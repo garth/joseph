@@ -44,6 +44,10 @@
           inherit nixpkgs;
           pkgs = import nixpkgs { inherit system; };
         };
+        subscriptions = import ./nix/tests/subscriptions.nix {
+          inherit nixpkgs;
+          pkgs = import nixpkgs { inherit system; };
+        };
       });
 
       overlays.default = final: _prev: { joseph = packageFor final; };

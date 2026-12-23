@@ -63,6 +63,11 @@ defmodule Joseph.Application do
       # Looks for a new named workspace's favicon (Joseph.Workspaces.Icons).
       {Task.Supervisor, name: Joseph.Workspaces.IconSupervisor},
       {Joseph.Schedules.Store, schedules()},
+      # The subscriptions' files (Joseph.Subscriptions), read by a store
+      # of their own.
+      Supervisor.child_spec({Joseph.Schedules.Store, Joseph.Subscriptions.store_options()},
+        id: Joseph.Subscriptions.Store
+      ),
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
 
@@ -76,6 +81,7 @@ defmodule Joseph.Application do
         widget_stale() ++
         topic_settle() ++
         topic_backfill() ++
+        mqtt() ++
         [JosephWeb.Endpoint]
 
     # The children are independent of one another, so one that stops is
@@ -134,6 +140,35 @@ defmodule Joseph.Application do
       [{Task.Supervisor, name: Joseph.Push.TaskSupervisor}, Joseph.Push.Notifier]
     else
       []
+    end
+  end
+
+  # The broker's messages, handed to the subscriptions: only with a broker
+  # to connect to. The connection asks the dispatcher for its filters, so
+  # a restart of the dispatcher restarts the connection too. The courier
+  # gives the browsers what the dispatcher sent.
+  defp mqtt do
+    case Joseph.Subscriptions.mqtt() do
+      nil ->
+        []
+
+      mqtt ->
+        children = [
+          Joseph.Subscriptions.Courier,
+          Joseph.Subscriptions.Dispatcher,
+          {Joseph.Subscriptions.Connection,
+           Keyword.take(mqtt, ~w(url username password_file client_id keep_alive)a)}
+        ]
+
+        [
+          %{
+            id: Joseph.Subscriptions.Supervisor,
+            type: :supervisor,
+            start:
+              {Supervisor, :start_link,
+               [children, [strategy: :rest_for_one, name: Joseph.Subscriptions.Supervisor]]}
+          }
+        ]
     end
   end
 

@@ -101,7 +101,7 @@ There are twelve colours. Each new topic in a conversation takes the colour fewe
 
 Nothing is lost by a reset. The **History** overlay (the speech bubbles in the header, History in the menu on a phone, or `/?history=1`) opens over the page you are on and lists every conversation, newest first, with when it began and ended, how many messages it holds and its first line, and searches the messages of all of them, newest first, in any case (`strasse` finds `Straße`). The search matches the messages with their secrets masked, as Joseph's search does, so a word that is only inside a password or token is not found. A search reads the newest 50,000 events at most; when it stops there before it has found everything, it says so and offers to search each older conversation on its own. Choose one to read it as it was, pictures and reactions included, on a page of its own (`/history/<number>`), whose list button brings the overlay back. The new Joseph is told the number of the conversation before its own and when and how it ended, and it reads that conversation's last messages, or searches any earlier one, with its own tools, so you can say "go on with what we were doing" or ask about something from last week. Old conversations are never removed.
 
-If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**. The request says what the tool is asked to do, in rows with labels: a command in a code box with its description and timeout, an edit as the file and the lines removed and added, a fetch as a link, an MCP tool by its name and server with its arguments as fields. Long text is folded to its first line and opens with a tap. A tool Joseph has no layout for still gets its arguments as labelled fields, and the same words go into the push notification (masked and cut like a message) and the task's log.
+If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**. The request says what the tool is asked to do, in rows with labels: a command in a code box with its description and timeout, an edit as the file and the lines removed and added, a fetch as a link, an MCP tool by its name and server with its arguments as fields. Long text is folded to its first line and opens with a tap. A tool Joseph has no layout for still gets its arguments as labelled fields, and the same words go into the task's log. The push notification shows nothing from the request, since it leaves the server and shows on a locked screen: only what kind of tool it is, in the server's words, as "It wants to run a shell command." A tool the server does not know, an MCP server's tool among them, is "a tool", and a Copilot prompt is "It is waiting at a permission prompt." Open the request to see the rest.
 
 A task sometimes stops and waits without telling anyone, for example by writing a question in its terminal. The server reminds it once to use its tools. If it stops again, Joseph is told what the task wrote and puts the question to you or tells the task to carry on. Such a task is labelled **stopped, no report** in the task list, and its page shows what it wrote last. A task that has been running for ten minutes with nothing new in its log or its terminal is labelled **running, gone quiet**, and Joseph tells you about it: open its page and look at the terminal. A task whose turn ended in an error, such as a rate limit, is labelled **stopped on an error**: Joseph hears of it at once, sends the task on if the error looks passing, and otherwise tells you what it says. A task whose agent has put up a prompt in its own terminal that the dashboard cannot answer is labelled **waiting at a prompt**: Joseph tells you what the prompt asks, and you answer it in the terminal on the task's page. All of these count in the number on the tasks button.
 
@@ -320,7 +320,7 @@ versions, run the tests, and open a PR if they pass.
 
 Add, edit or delete a file at any time. The server reads the folder again every five seconds, so there is nothing to restart and nothing to rebuild; schedules are never part of the NixOS configuration. The files may equally arrive through whatever syncs the vault.
 
-A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The schedules overlay lists such files too, with what is wrong in each. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
+A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The schedules overlay lists such files too, with what is wrong in each. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored. A symbolic or hard link is refused. A file the server has no permission to read keeps working as it was last read, and the overlay lists the problem.
 
 You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The clock in the header (Schedules in the menu on a phone) opens the schedules overlay, which lists them all with when each runs in words, such as "Every Monday at 07:30" or "Every 6 hours", its next and last run, and a button to pause or resume it. One it cannot put in words is shown as the expression. Tap a schedule to see everything in its file: the expression, the workspace and lane, the harness, model and effort, how it reports, what happens to a run that overlaps or is missed, any problem, and the whole brief. From there you can pause, resume or delete it; delete asks first. To change anything else, such as when it runs, its zone or its lane, ask Joseph, or edit the file. `/schedules` opens the overlay, and `/?schedules=1&schedule=<id>` opens one schedule.
 
@@ -383,6 +383,40 @@ Only one session works on a repository's direct lane at a time, so a run can fin
 
 In each case the run is in the log and in the schedules overlay, and the next run comes at its usual time.
 
+## Notifications from MQTT
+
+A subscription tells your devices when a message arrives on an MQTT topic. So far it can only send a notification, and it reads only the messages NUT's `upsmon` sends about a UPS. The server must be connected to a broker first; see [Connecting to an MQTT broker](setup.md#connecting-to-an-mqtt-broker).
+
+A subscription is a file in the vault's `subscriptions/` folder, such as `subscriptions/ups.md`:
+
+```markdown
+---
+topic: home/storage/alerts/ups
+action: notify
+format: nut
+---
+```
+
+The file name, less `.md`, is the subscription's ID. `topic` is one MQTT filter or a list of them, with `+` and `#` as wildcards, and each must be within the topics the server's configuration allows (`subscriptions.topics`). `rate` limits it to a number of notifications an hour, `12/h` by default. It cannot go above the server's ceiling, `subscriptions.maxRate`, and all the subscriptions together send at most `subscriptions.totalRate` an hour. When a limit is reached, the latest news of each kind waits and is sent when the hour allows, after a restart of the server too, unless by then it says what you were last told. The count of the hour survives a restart. A filter with a wildcard that matches several topics, such as `home/+/alerts/ups` for two UPSes, keeps the news of each topic apart, for up to 16 topics. `paused: true` turns a subscription off. The server reads the folder every five seconds, so a new or changed file takes effect without a restart. A file it cannot use is logged with the reason. Joseph has no tool for subscriptions yet, so write the file yourself, or ask Joseph to have a task write it.
+
+A NUT message such as `onbatt status=OB charge=100 runtime=13800` becomes "UPS on battery" with "About 3 h 50 min left, battery at 100%.", and `online` becomes "UPS back on mains". A low battery, a forced shutdown, the server shutting down, the UPS not answering and a battery that needs replacing each have a notification too. A newer notification about the power replaces the older one on a device.
+
+You are told each change once. The same event again, whether the broker resends it after a reconnect or the server restarts, sends nothing, however long after. NUT repeats some events while they last, such as a battery that needs replacing, and these are told once too, until the state changes. The server keeps what it last told you in its database, and writes each notification there before any device is sent it, so one interrupted by a restart is sent after it. These notifications go to every device whether or not you are using Joseph at the time.
+
+To try it without pulling the plug, publish NUT's messages yourself as a broker user that may write the topic. Put the user and password in an options file, so that the password is not on the command line, where every user can see it in the process list:
+
+```sh
+umask 077
+printf -- '-u %s\n-P %s\n' <user> "$(cat <password file>)" > ~/.config/mqtt-test.conf
+mosquitto_pub -o ~/.config/mqtt-test.conf -h 127.0.0.1 \
+  -t home/storage/alerts/ups -m 'onbatt status=OB charge=100 runtime=13800'
+mosquitto_pub -o ~/.config/mqtt-test.conf -h 127.0.0.1 \
+  -t home/storage/alerts/ups -m 'online status=OL charge=100'
+rm ~/.config/mqtt-test.conf
+```
+
+The first sends "UPS on battery" and the second "UPS back on mains". The same message twice in a row sends nothing the second time.
+
 ## Workspace icons
 
 A repository or a named workspace can have an icon of its own. Each task there shows it at the top left of its card in the task list and beside its name on its page, and the workspaces overlay shows it on the project's row. Every worktree of a repository shows the repository's icon. Without one, the generic icons stay: speech bubbles on a card, a folder on a task's page and the kind's icon in the overlay.
@@ -420,3 +454,13 @@ Known limits:
 It uses about 150 MB when idle and a few hundred with a window open. Without `editor.enable`, the links are not drawn and `/code` and `/vscode` answer 404.
 
 [Running the editor](setup.md#running-the-editor) says how it is run, how it is kept private and what that does not cover.
+
+### Opening a workspace in a terminal
+
+Each row of the workspaces overlay also has a terminal button, **Open in terminal**, beside the pencil when there is one. It does not need the editor. It copies a command to the clipboard and says so in a toast. Paste the command into a terminal on your own computer, such as Ghostty, and it logs in to the server over SSH with your own key and opens a shell in that folder:
+
+```sh
+ssh -t garth@joseph.example 'cd /var/lib/joseph/workspaces/web/worktrees/fix-login && exec "$SHELL" -l'
+```
+
+A folder name with spaces or quotes in it is quoted so that the command works as it is. The command needs SSH access to the server as the account it names, which is the service's user at `services.joseph.host` unless `services.joseph.sshDestination` says otherwise (see [configuration.md](configuration.md#nixos-module-options)). It is a command to copy and not a link because a link cannot open a terminal in a folder: macOS gives an `ssh://` link to Terminal.app, which logs in and ignores the folder, Ghostty does not take one, and Linux desktops have no handler for one by default.

@@ -528,6 +528,37 @@ defmodule JosephWeb.JosephComponents do
   defp code_icon, do: "hero-pencil-square-mini"
 
   @doc """
+  A button that opens a workspace in a terminal of the user's own: it
+  copies `command`, from `Joseph.Workspaces.SshCommand.command/1`, for the
+  user to paste, and says so in a toast (`assets/js/copy_command.js`).
+  Nothing is drawn without a command.
+
+  It looks like `code_link/1` with `icon_only`, beside which it goes: a
+  small round button with a terminal prompt, titled "Open in terminal",
+  whose words for screen readers name the workspace when `name` is given.
+  """
+  attr :command, :string, default: nil
+  attr :id, :string, required: true
+  attr :name, :string, default: nil, doc: "what the command opens"
+
+  def terminal_button(assigns) do
+    ~H"""
+    <button
+      :if={@command}
+      type="button"
+      id={@id}
+      data-copy-command={@command}
+      data-copied="SSH command copied. Paste it into your terminal."
+      title="Open in terminal"
+      class="glass-btn glass-btn-quiet glass-btn-icon code-link-icon"
+    >
+      <.icon name="hero-command-line-mini" class="size-4" />
+      <span class="sr-only">{if(@name, do: "Open #{@name} in terminal", else: "Open in terminal")}</span>
+    </button>
+    """
+  end
+
+  @doc """
   A project's icon (`Joseph.Workspaces.Icons`) where it has one, or the
   generic icon `fallback` where it has none (`src` is `nil`). The picture
   says nothing the words beside it do not, so it has no text of its own.

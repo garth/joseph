@@ -10,7 +10,8 @@
 //     library, the camera and the files are offered;
 //   * a paste into the message box named by data-box, when the clipboard
 //     holds files, such as a screenshot or files copied in a file manager;
-//   * a drop, which LiveView handles itself (phx-drop-target);
+//   * a drop, which LiveView handles itself (phx-drop-target); drop_zone.js
+//     decides when the drop zone's overlay shows;
 //   * in the Android app, a share from another app (android.js).
 //
 // A paste of text is left alone. Text copied from a document or a

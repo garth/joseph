@@ -16,8 +16,9 @@ defmodule JosephWeb.WorkspacesComponent do
   a time, with Previous and Next (`#workspace-<id>-pager`) and the range
   on show; the page of each group is kept in `pages`.
 
-  Each row is two lines in a grid (`row/1`), with the VS Code button an
-  icon on the right; `docs/architecture/workspaces.md` describes it.
+  Each row is two lines in a grid (`row/1`), with the VS Code and terminal
+  buttons as icons on the right; `docs/architecture/workspaces.md`
+  describes it.
 
   The button and the overlay are `JosephWeb.OverlayComponents.overlay/1`,
   shared with the history overlay, and open and close as the widgets
@@ -55,7 +56,9 @@ defmodule JosephWeb.WorkspacesComponent do
 
   alias Joseph.Workspaces.{Overview, Sizes}
 
-  import JosephWeb.JosephComponents, only: [code_link: 1, status: 1, workspace_icon: 1]
+  import JosephWeb.JosephComponents,
+    only: [code_link: 1, status: 1, terminal_button: 1, workspace_icon: 1]
+
   import JosephWeb.OverlayComponents, only: [overlay: 1, root_attrs: 2]
 
   @id "workspaces-menu"
@@ -489,7 +492,7 @@ defmodule JosephWeb.WorkspacesComponent do
   attr :nested, :boolean, default: false, doc: "a child, under its repository or group"
 
   # One workspace, in a grid of two lines: its name, its kind and its git
-  # facts with its size and the VS Code button on the right, and under
+  # facts with its size and the VS Code and terminal buttons on the right, and under
   # them the disclosure button of a repository or the scratch group, a
   # repository's sizes in parts, the task that used it and its path, which
   # wrap onto more lines only when the row is too narrow. A child's kind
@@ -504,6 +507,7 @@ defmodule JosephWeb.WorkspacesComponent do
       assign(assigns,
         group?: group?,
         code: assigns.editor && Joseph.Editor.link_for(entry),
+        terminal: terminal_command(entry),
         total: group? && Overview.total(entry, assigns.sizes),
         size: assigns.sizes[entry.path],
         own_measuring: is_binary(entry.path) and MapSet.member?(assigns.measuring, entry.path),
@@ -518,7 +522,7 @@ defmodule JosephWeb.WorkspacesComponent do
       <div
         class={[
           "workspaces-row",
-          @code && "workspaces-row-code",
+          (@code || @terminal) && "workspaces-row-code",
           if(@archived, do: "workspaces-row-archived", else: "glass-solid")
         ]}
         data-archived={@archived}
@@ -608,8 +612,13 @@ defmodule JosephWeb.WorkspacesComponent do
             <span dir="ltr">{@path}</span>
           </span>
         </div>
-        <div :if={@code} class="workspaces-code">
+        <div :if={@code || @terminal} class="workspaces-code">
           <.code_link id={"workspace-#{@entry.id}-code"} href={@code} name={@entry.name} icon_only />
+          <.terminal_button
+            id={"workspace-#{@entry.id}-terminal"}
+            command={@terminal}
+            name={@entry.name}
+          />
         </div>
       </div>
       <ul
@@ -630,6 +639,14 @@ defmodule JosephWeb.WorkspacesComponent do
       <.pager :if={@group? and @expanded} entry={@entry} page={@page} target={@target} />
     </li>
     """
+  end
+
+  # The SSH command for the terminal button, on the rows that have a
+  # folder of their own: the ones the editor opens, whether or not the
+  # server has an editor.
+  defp terminal_command(entry) do
+    if Joseph.Editor.link_for(entry) && is_binary(entry.path),
+      do: Joseph.Workspaces.SshCommand.command(entry.path)
   end
 
   attr :entry, :map, required: true

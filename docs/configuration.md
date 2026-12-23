@@ -45,11 +45,19 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `opencode.permissions` | `auto` | How OpenCode workers run: `auto` (OpenCode's `--auto`, which allows whatever OpenCode's own rules do not refuse; no sandbox) or `ask` (OpenCode's own rules, with each question sent to the web app as a permission request). |
 | `opencode.blockForcePush` | `true` | Refuse OpenCode workers a force push in either mode, with the same checks as `copilot.blockForcePush` except Copilot's `--deny-tool` rules. |
 | `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
+| `sshDestination` | `null` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host`. Unset, it is `user` at `host`. See [Opening a workspace in a terminal](using.md#opening-a-workspace-in-a-terminal). |
 | `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](setup.md#running-the-editor). |
 | `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
 | `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
 | `editor.reconnectionGraceTime` | `900` | Seconds the editor keeps a window's extension processes for a browser that went away without closing it. It does not end a terminal. |
 | `editor.extraArgs` | `[ ]` | Further arguments for openvscode-server. |
+| `subscriptions.topics` | `[ ]` | The MQTT topic filters a subscription may listen to. Each filter a subscription names must be within one of these. With none, no subscription is used. An empty filter, or one with a comma or a space in it, is refused. See [Notifications from MQTT](using.md#notifications-from-mqtt). |
+| `subscriptions.maxRate` | `12` | The most notifications one subscription may send in an hour. A subscription's own `rate` can lower it but not raise it. |
+| `subscriptions.totalRate` | `30` | The most notifications all the subscriptions together may send in an hour. |
+| `subscriptions.mqtt.url` | `null` | The MQTT broker, as `unix:///path/to/socket` or `mqtt://host:port`. It must be on the same machine (a Unix socket, a loopback address or `localhost`), because the connection is not encrypted. Prefer a Unix socket in a directory only the broker can write: on a loopback port, another local program that takes the port while the broker is down would be sent the password. A user or password in the URL is refused. Unset, the server connects to no broker. |
+| `subscriptions.mqtt.username` | `null` | The user the server logs in to the broker as. It is needed when `passwordFile` is set. |
+| `subscriptions.mqtt.passwordFile` | `null` | The absolute path, as a string, of a file holding that user's password, such as `"/run/secrets/mqtt-joseph"`. systemd reads it and gives the server a copy as a credential, so the server's user need not be able to read the original. A Nix path (`./password`) or a file in the Nix store is refused, since everything in the store can be read by every user. |
+| `subscriptions.mqtt.clientId` | `joseph` | The client ID the server connects with. A second client with the same ID pushes the first off the broker. |
 | `environment` | `{ }` | Further environment variables, for the server and for agents. One whose name is the server's own does not reach agents: see [What agents get of the environment](#what-agents-get-of-the-environment). |
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](setup.md#restarting-and-updating-the-service).
@@ -76,6 +84,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_EDITOR_RESTART_FILE` | A file the server writes when a device is logged out, for whatever runs the editor to watch and restart it. The editor stays shut from the logout until it has restarted. |
 | `JOSEPH_EDITOR_RUN_FILE` | A file whose contents differ for each run of the editor, written by whatever starts it, by which the server knows the editor has restarted. Unset, it goes by the socket file, which proves less. |
 | `JOSEPH_EDITOR_HOLD_FILE` | Where the server keeps the fact that the editor is shut, so that a restart of the server does not open it. Unset, `editor-hold` in the runtime location. |
+| `JOSEPH_SSH_DESTINATION` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host` or a host alone. The NixOS module sets it from `sshDestination`. Unset, the command names the app's host (`PHX_HOST`, or the host of `JOSEPH_URL`) and SSH logs in as the user's own name. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_FILES_URL` | Not one you set: the server gives each agent the address of its own files area under this name, made from `JOSEPH_URL` (or `PHX_HOST` and `PORT`). Behind a proxy, a wrong `JOSEPH_URL` gives agents addresses that browsers cannot open. |
 | `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
@@ -107,6 +116,11 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_DICTATION_CORRECTION` | `off`, `matcher` or `local` (the default): how a dictation is corrected. `local` with no `JOSEPH_LLM_URL` is `off`. |
 | `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
+| `JOSEPH_SUBSCRIPTION_TOPICS` | The MQTT topic filters a subscription may listen to, separated by commas. |
+| `JOSEPH_SUBSCRIPTION_MAX_RATE`, `JOSEPH_SUBSCRIPTION_TOTAL_RATE` | The most notifications one subscription, and all of them together, may send in an hour. 12 and 30 by default. |
+| `JOSEPH_MQTT_URL` | The MQTT broker, `unix:///path` or `mqtt://host:port` on a loopback address or `localhost`. Without it the server connects to no broker. |
+| `JOSEPH_MQTT_USERNAME`, `JOSEPH_MQTT_PASSWORD_FILE` | The broker user, and a file holding its password. The password is never logged. |
+| `JOSEPH_MQTT_CLIENT_ID` | The client ID the server connects with. `joseph` by default. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
 | `JOSEPH_CODEX` | `0` or `false` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |

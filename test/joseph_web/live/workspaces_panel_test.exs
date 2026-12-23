@@ -178,7 +178,48 @@ defmodule JosephWeb.WorkspacesPanelTest do
              view,
              "#workspace-repo-app > .workspaces-row a, #workspace-repo-app > .workspaces-row button"
            ) ==
-             [["workspace-repo-app-toggle"], ["workspace-repo-app-code"]]
+             [
+               ["workspace-repo-app-toggle"],
+               ["workspace-repo-app-code"],
+               ["workspace-repo-app-terminal"]
+             ]
+  end
+
+  test "each row has a button that copies an SSH command to open it in a terminal", %{
+    conn: conn,
+    root: root
+  } do
+    Application.put_env(:joseph, :ssh_destination, "garth@joseph.example")
+    on_exit(fn -> Application.delete_env(:joseph, :ssh_destination) end)
+
+    path = Path.join(root, "it's a $HOME tree")
+    File.mkdir_p!(path)
+    worktree = Repo.insert!(%Workspace{type: "repo", repo: "app", branch: "fix", path: path})
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    toggle(view)
+    expand(view, "repo-app")
+
+    # It needs no editor: the terminal is the user's own.
+    refute found?(view, "#workspace-ws-#{worktree.id}-code")
+    button = "button#workspace-ws-#{worktree.id}-terminal"
+    assert found?(view, ~s(#{button}[type="button"][title="Open in terminal"]))
+    assert text(view, button) == "Open fix in terminal"
+    assert found?(view, "#{button} .hero-command-line-mini")
+
+    assert found?(
+             view,
+             ~s(#{button}[data-copied="SSH command copied. Paste it into your terminal."])
+           )
+
+    [command] =
+      view |> panel() |> LazyHTML.query(button) |> LazyHTML.attribute("data-copy-command")
+
+    assert command == Joseph.Workspaces.SshCommand.command(path)
+    assert "ssh -t garth@joseph.example '" <> _ = command
+
+    # A listed repository's checkout has one too.
+    assert found?(view, "button#workspace-repo-app-terminal[data-copy-command]")
   end
 
   test "each row shows the name, type, git facts, task and size", %{conn: conn, root: root} do
