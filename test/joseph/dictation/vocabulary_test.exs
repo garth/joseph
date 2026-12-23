@@ -165,4 +165,24 @@ defmodule Joseph.Dictation.VocabularyTest do
     assert "Android push-to-talk" in terms
     refute "fix_login_flow" in terms
   end
+
+  # Review of PR #172, finding 11: a task name with a password in plain
+  # words passed the identifier filter and went to the models.
+  test "a task name that holds a secret goes to no model" do
+    looked_at = create_session(%{name: "Mail login password: hunter"})
+    running_session(%{name: "Router admin pwd: swordfish"})
+    running_session(%{name: "Android push-to-talk"})
+
+    context = %{session_id: looked_at.id}
+    prompt = Vocabulary.prompt(context)
+    terms = Vocabulary.terms(context) ++ Vocabulary.match_terms(context)
+
+    assert prompt =~ "Android push-to-talk"
+    assert "Android push-to-talk" in terms
+
+    for text <- [prompt | terms] do
+      refute text =~ "hunter"
+      refute text =~ "swordfish"
+    end
+  end
 end

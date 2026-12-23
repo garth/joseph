@@ -30,7 +30,7 @@ defmodule Joseph.Dictation.Vocabulary do
   """
 
   alias Joseph.Dictation.Matcher
-  alias Joseph.{Sessions, Vault, Workspaces}
+  alias Joseph.{Secrets, Sessions, Vault, Workspaces}
 
   # Names that come up in any conversation with Joseph.
   @builtin ~w(Joseph LiveView Phoenix Elixir NixOS nixos-rebuild systemd tailnet Claude Fable Opus Sonnet Haiku)
@@ -214,7 +214,7 @@ defmodule Joseph.Dictation.Vocabulary do
     session = context[:session_id] && Sessions.get_session(context[:session_id])
 
     [
-      if(session && session.name, do: [session.name], else: []),
+      if(session && session.name, do: task_names([session.name]), else: []),
       Enum.map(workspace_glossary(context), & &1.term),
       harvest(context),
       Enum.map(glossary(), & &1.term),
@@ -308,5 +308,12 @@ defmodule Joseph.Dictation.Vocabulary do
     |> Enum.filter(&(&1.status in @open and is_binary(&1.name)))
     |> Enum.take(6)
     |> Enum.map(& &1.name)
+    |> task_names()
   end
+
+  # Task names are written by agents and people, and they go to the
+  # models: Whisper's prompt and the correction's glossary. A name that
+  # holds a secret, or could not be scanned, is left out whole, since a
+  # masked one would put "[redacted]" in the prompt.
+  defp task_names(names), do: Enum.reject(names, &Secrets.secret?/1)
 end
