@@ -26,6 +26,9 @@ defmodule Joseph.Secrets.Rules do
     * `:reject` (optional), a pattern a masked value must not match: a
       value that does is left alone (a count after `pass:`, a type in a
       table)
+    * `:record` (optional), true for a rule that finds a name/value
+      record, whose groups `nk`, `pn` and `vk` are the member that holds
+      the name, the name and the member that holds the value
     * `:near` (optional), a map from a group's name to pairs of patterns,
       one for the value and one, or a list of which all must match, for
       what stands near it; one pair must match. The second reads the
@@ -130,11 +133,11 @@ defmodule Joseph.Secrets.Rules do
 
   # A value under a short name or a short option that is no secret: one
   # that begins with a number or a count (`2314`, `12,345`, `8080:80`,
-  # `100%`, `2314 tests`) or a path (`/home/garth`, `~/src`, `.`,
+  # `100%`, `2314 tests`, `12.4k left`) or a path (`/home/garth`, `~/src`, `.`,
   # `test/joseph/x_test.exs`), or a word of letters followed by more words
   # (`lint, format, tests`). A word with a digit or a symbol followed by
   # more ("x7#q to Bob") is a secret in a sentence.
-  @plain_value "\\A(?:(?:[+-]?[0-9][0-9,._:]*%?|(?:~|\\.{1,2})?/\\S*|~|\\.{1,2}|" <>
+  @plain_value "\\A(?:(?:[+-]?[0-9][0-9,._:]*(?:%|[A-Za-z]{1,2}(?=\\s))?|(?:~|\\.{1,2})?/\\S*|~|\\.{1,2}|" <>
                  "[\\w.-]+(?:/[\\w.-]+)*/[\\w.-]*\\.[A-Za-z][A-Za-z0-9]{0,7})(?:\\s[\\s\\S]*)?|" <>
                  "[A-Za-z]+[,.;:!?]?\\s[\\s\\S]*)\\z"
 
@@ -608,66 +611,94 @@ defmodule Joseph.Secrets.Rules do
     ] ++ records()
   end
 
-  # A record's name, written as text: one that names a secret, a header
-  # or a cookie, whose value goes whatever it is, and one that is a short
-  # password name or a session's, whose value goes when it looks like a
-  # secret. The name characters before the word are bounded, and each
-  # match starts at a record's member, so no start costs more than that.
-  @record_secret "[A-Za-z0-9_.-]{0,64}?(?:(?i:#{@words})|(?<![a-z])KEY|" <>
-                   "(?i:(?:proxy[_-]?)?authori[sz]ation|cookies?))"
-  @record_short "[A-Za-z0-9_.-]{0,64}?(?:(?<=[_.-])|(?<![A-Za-z0-9_.-]))(?i:pgpass|pwd|pw|pass)|" <>
-                  "(?<![A-Za-z0-9_.-])(?i:session|sessionid|session_id|sessid|sid|jsessionid|" <>
-                  "phpsessid|login[_-]?code)"
+  # A name/value record is found by its layout alone: which member holds
+  # the name (`nk`), what it is (`pn`), and which holds the value (`vk`).
+  # `Joseph.Secrets.Json.record?/4` then says whether the name makes the
+  # value a secret, as it does in a whole JSON document.
+  @record_name_key "(?<![A-Za-z0-9_])(?<nk>(?i:name|key|variable|label))"
+  @record_value_key "(?<![A-Za-z0-9_])(?<vk>(?i:value|val|content))"
 
-  # A member of a record in JSON or JavaScript, its name in quotes, which
-  # JSON may have escaped, or none, and its colon.
-  @record_member "\\\\*[\"'`]?[ \\t]*:[ \\t]*"
-  @record_name_key "(?<![A-Za-z0-9_])\\\\*[\"'`]?(?i:name|key|variable|label)" <> @record_member
-  @record_value_key "\\\\*[\"'`]?(?i:value|val|content)" <> @record_member
+  # What stands between a member's name and its value: the quote that
+  # closes the name, which JSON may have escaped, and a colon, or the
+  # arrow of a map in Elixir or Ruby.
+  @record_colon "\\\\*[\"'`]?[ \\t]*(?::|=>)[ \\t]*"
+
+  @record_name "\\\\*[\"'](?<pn>[^\"'\\\\\\r\\n]{1,80})\\\\*[\"']"
+
+  # The comma between two members, with any line breaks round it (written
+  # as breaks by the scanner when JSON escaped them, after what is left of
+  # the backslashes), then up to four members with a plain value. White
+  # space is never given back, and a member's name and value are bounded,
+  # so each record costs a bounded amount of work.
+  @record_comma "[\\s\\\\]*+,(?:\\s|\\\\(?!\\\\*[\"'`]))*+"
+  @record_between @record_comma <>
+                    "(?:\\\\*[\"'`]?[\\w$.@-]{1,40}" <>
+                    @record_colon <>
+                    "(?:\\\\*\"[^\"\\r\\n]{0,200}\"|\\\\*'[^'\\r\\n]{0,200}'|\\{\\}|\\[\\]|" <>
+                    "[^\\s\"',{}\\[\\]\\\\]{1,64})" <> @record_comma <> "){0,4}?\\\\*[\"'`]?"
+
+  # The same in YAML: a name that ends its line, but for a comment, and
+  # up to three lines of members between, none of which begins another
+  # record or names one.
+  @yaml_name "(?<![A-Za-z0-9_.-])(?<nk>(?i:name|key|variable|label))[ \\t]*:[ \\t]*" <>
+               "(?<yq>\\\\*[\"']|)(?<pn>[^\\s\"'#,{}\\[\\]\\\\][^\"'#,{}\\[\\]\\\\\\r\\n]{0,79}?)\\k<yq>"
+  @yaml_end "[ \\t\\\\]*(?:#[^\\r\\n]*)?"
+  @yaml_between "\\r?\\n(?:[ \\t]*(?!(?i:name|key|variable|label|value|val|content)[ \\t]*:)" <>
+                  "[A-Za-z_][\\w./-]{0,40}:[^\\r\\n]{0,200}\\r?\\n){0,3}?[ \\t]*"
 
   # Name/value records in a text that is not one whole JSON document,
   # which `Joseph.Secrets.Json` reads: in prose, in a JSON string, in a
-  # text of several documents (`{"name": "DB_PASS", "value": "..."}`,
-  # the value first too), and in YAML as `kubectl get -o yaml` prints a
-  # container's environment (`- name: DB_PASSWORD` and `value: ...` on
-  # the next line), wherever the record begins, since the line that
-  # follows says it is one.
+  # text of several documents (`{"name": "DB_PASS", "value": "..."}`, on
+  # one line or several, the value first too), a pair
+  # (`["DB_PASSWORD", "..."]`), and in YAML as `kubectl get -o yaml`
+  # prints a container's environment (`- name: DB_PASSWORD` and
+  # `value: ...` under it), wherever the record begins.
   defp records do
-    for {kind, name, opts} <- [
-          {"secret", @record_secret, []},
-          {"short", @record_short, [reject: @plain_value]}
-        ],
-        {form, regex, keywords, gate} <- [
+    string = "(?:" <> @double <> "|" <> @single <> ")"
+
+    for {form, regex, keywords, gate} <- [
           {"json",
            @record_name_key <>
-             "\\\\*[\"'](?<pn>#{name})\\\\*[\"'][ \\t]*,[ \\t]*" <>
-             @record_value_key <> "(?:" <> @double <> "|" <> @single <> ")", ["val", "content"],
-           "(?i:name|key|variable|label)"},
+             @record_colon <>
+             @record_name <> @record_between <> @record_value_key <> @record_colon <> string,
+           ["val", "content"],
+           "(?i:name|key|variable|label)\\\\*[\"'`]?[ \\t]*(?::|=>)[ \\t]*\\\\*[\"']"},
           {"json-value-first",
            @record_value_key <>
-             "(?:" <>
-             @double <>
-             "|" <>
-             @single <>
-             ")[ \\t]*,[ \\t]*" <>
-             @record_name_key <> "\\\\*[\"'](?<pn>#{name})\\\\*[\"']", ["val", "content"],
-           "(?i:name|key|variable|label)"},
+             @record_colon <>
+             string <> @record_between <> @record_name_key <> @record_colon <> @record_name,
+           ["val", "content"],
+           "(?i:value|val|content)\\\\*[\"'`]?[ \\t]*(?::|=>)[ \\t]*\\\\*[\"']"},
+          {"pair",
+           "\\[[\\s\\\\]*+" <> @record_name <> @record_comma <> string <> "[\\s\\\\]*+\\]",
+           ~w(pass pw secret token credential key authori cookie session sessid sid login),
+           "[\"'][\\s\\\\nrt]*+,[\\s\\\\nrt]*+[\"']"},
           {"yaml",
-           "(?:-[ \\t]+)?(?<![A-Za-z0-9_.-])(?i:name|key)[ \\t]*:[ \\t]*(?<yq>\\\\*[\"']|)(?<pn>#{name})\\k<yq>" <>
-             "[ \\t\\\\]*\\r?\\n[ \\t]*(?i:value)[ \\t]*:[ \\t]*(?:" <>
-             @double <> "|" <> @single <> "|" <> @line <> ")", ["value"], "(?i:name|key)"}
+           @yaml_name <>
+             @yaml_end <>
+             @yaml_between <>
+             "(?<vk>(?i:value|val|content))[ \\t]*:[ \\t]*(?:" <>
+             @double <> "|" <> @single <> "|" <> @line <> ")", ["val", "content"],
+           "(?i:value|val|content)[ \\t]*:"},
+          {"yaml-value-first",
+           "(?<![A-Za-z0-9_.-])(?<vk>(?i:value|val|content))[ \\t]*:[ \\t]*(?:" <>
+             "[|>][-+0-9]*[ \\t\\\\]*(?:#[^\\r\\n]*)?\\r?\\n[ \\t]+(?<bl>[^\\r\\n]*(?:\\r?\\n[ \\t]+[^\\r\\n]*){0,20}?)|" <>
+             "(?<vq>\\\\*[\"'])(?<v>(?:(?!\\k<vq>)[^\\r\\n]){1,400})\\k<vq>" <>
+             @yaml_end <>
+             "|(?<l>[^\\s\"'|>][^\\r\\n]{0,400}))" <>
+             @yaml_between <> @yaml_name <> @yaml_end <> "(?=[\"'\\r\\n]|\\z)",
+           ["val", "content"], "(?i:value|val|content)[ \\t]*:"}
         ] do
-      Map.merge(
-        %{
-          id: "joseph-record-#{kind}-#{form}",
-          regex: regex,
-          keywords: keywords,
-          gate: gate,
-          secret: ["q", "qt", "s", "l"],
-          allow: :empty
-        },
-        Map.new(opts)
-      )
+      %{
+        id: "joseph-record-#{form}",
+        regex: regex,
+        keywords: keywords,
+        gate: gate,
+        record: true,
+        extend: if(form == "yaml", do: :named),
+        secret: ["q", "qt", "s", "bl", "v", "l"],
+        allow: :empty
+      }
     end
   end
 
@@ -737,6 +768,36 @@ defmodule Joseph.Secrets.Rules do
   between them.
   """
   def plain_value, do: @plain_value
+
+  @doc """
+  A pattern for a value that is no secret where the name beside it may be
+  a person's label or one word of a pair (`["Authorization",
+  "Content-Type"]`): a value `plain_value/0` or a table's second cell
+  leaves (`VALUE`, `required`).
+  """
+  def label_value, do: "(?:#{@plain_value}|#{@table_plain})"
+
+  @doc """
+  A pattern for a short word that may name a secret or something else
+  (`PASS` a result, `TOKEN` a part of speech), beside which only a value
+  `word_value/0` does not match is a secret.
+  """
+  def weak_name, do: "\\A(?i:pass|pwd|pw|token|key|credentials?)\\z"
+
+  @doc """
+  A pattern for a value of one word, or of words joined as code joins
+  them (`refresh`, `test_login_2`, `TestLogin`).
+  """
+  def word_value,
+    do:
+      "\\A(?:[A-Za-z]{1,15}|[a-z]+[0-9]{0,2}(?:_(?:[a-z]+[0-9]{0,2}|[0-9]{1,4}))+|" <>
+        "(?:[A-Z][a-z]+)+[0-9]{0,2})\\z"
+
+  @doc "A pattern for a value that is itself the name of an HTTP header."
+  def header_value,
+    do:
+      "\\A(?i:[a-z]+(?:-[a-z]+)+|accept|age|allow|authori[sz]ation|connection|cookie|date|etag|" <>
+        "expires|forwarded|from|host|link|location|origin|range|referer|server|upgrade|vary|via)\\z"
 
   @doc """
   A pattern that matches a whole name whose value is a secret when it is

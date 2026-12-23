@@ -873,6 +873,81 @@ defmodule Joseph.SecretsTest do
       end
     end
 
+    # R5: the record rules took a comma and nothing else between the two
+    # members, and in YAML a name and then its value on the next line.
+    test "a name/value record over several lines, or with members between, is masked" do
+      secret = "kq8zR2m1xx"
+
+      for text <- [
+            ~s(Result:\n{\n  "name": "DB_PASSWORD",\n  "value": "#{secret}"\n}),
+            ~s({\n  "name": "DB_PASSWORD",\n  "value": "#{secret}"\n}\n{\n  "name": "PORT",\n  "value": "80"\n}),
+            ~s(got {"name": "DB_PASSWORD", "type": "plain", "value": "#{secret}"} back),
+            ~s(got {"value": "#{secret}", "type": "plain", "n": 3, "name": "DB_PASSWORD"} back),
+            ~s(%{"name" => "DB_PASSWORD", "value" => "#{secret}"}),
+            ~s(env:\n- value: #{secret}\n  name: DB_PASSWORD\n),
+            ~s(env:\n- value: "#{secret}"\n  type: x\n  name: DB_PASSWORD\n),
+            ~s(env:\n- value: |\n    #{secret}\n  name: DB_PASSWORD\n),
+            ~s(env:\n- name: DB_PASSWORD # the database's\n  value: #{secret}\n),
+            ~s(env:\n- name: DB_PASSWORD\n  value: |\n    #{secret}\n- name: PORT\n),
+            ~s(env:\n- name: DB_PASSWORD\n  value: >-\n    #{secret}\n    #{secret}\n- name: PORT\n),
+            ~s(env:\n- key: DB_PASSWORD\n  val: #{secret}\n),
+            ~s(env [["DB_PASSWORD", "#{secret}"]] ok),
+            ~s(env [\n  [\n    "DB_PASSWORD",\n    "#{secret}"\n  ]\n] ok)
+          ],
+          shape <- shapes(text) do
+        masked = mask(shape)
+        refute masked =~ secret, masked
+        assert masked =~ "[redacted]", masked
+      end
+
+      # The next record's value is its own.
+      for text <- [
+            "- name: FOO\n  value: plain\n- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: x",
+            ~s(got {"name": "DB_PASSWORD"}, {"name": "PORT", "value": "80"}),
+            ~s(got {"value": "80"}, {"name": "DB_PASSWORD"}),
+            # R9: the value's member had no boundary before it.
+            ~s(interval: "5s", name: "token")
+          ],
+          shape <- shapes(text) do
+        assert mask(shape) == shape
+      end
+    end
+
+    # R7: any pair of strings whose first is a secret's name in capitals,
+    # or a header's, lost its second, and so did a person's label.
+    test "a pair of words and a label's text are no name and value" do
+      for text <- [
+            ~s(["Authorization","Content-Type"]),
+            ~s(["PASS","FAIL"]),
+            ~s(["TOKEN","REFRESH"]),
+            ~s(["KEY","VALUE"]),
+            ~s(["DB_PASSWORD","API_KEY"]),
+            ~s({"results":[["PASS","test_login"],["FAIL","x"]]}),
+            ~s({"results":[["PASS","test_login_v2"],["PASS","TestLogin2"]]}),
+            ~s({"label":"Token","value":"12.4k left"}),
+            ~s({"label":"Token","value":12400}),
+            ~s({"label":"password","value":"Password login"}),
+            ~s({"label":"Password","value":"Required"}),
+            ~s({"name":"API key","content":"How to rotate it"})
+          ],
+          shape <- [text, "it gave #{text} back", Jason.encode!(%{o: "it gave #{text} back"})] do
+        assert mask(shape) == shape
+      end
+
+      for {text, secret} <- [
+            {~s(["PASSWORD","swordfish"]), "swordfish"},
+            {~s(["DB_PASSWORD","swordfish"]), "swordfish"},
+            {~s(["TOKEN","tok_123abc"]), "tok_123abc"},
+            {~s(["Authorization","Bearer a8f3k2m9q1"]), "a8f3k2m9q1"},
+            {~s(["Cookie","sid=a8f3k2m9q1"]), "a8f3k2m9q1"},
+            {~s({"label":"Token","value":"a8f3k2m9q1"}), "a8f3k2m9q1"},
+            {~s({"name":"API key","content":"a8f3k2m9q1"}), "a8f3k2m9q1"}
+          ],
+          shape <- [text, "it gave #{text} back", Jason.encode!(%{o: "it gave #{text} back"})] do
+        refute mask(shape) =~ secret, shape
+      end
+    end
+
     # R2: the rules asked for a digit and for a letter after the dash,
     # which about one printed code in seventeen does not have.
     test "every code is masked where the text says it is one, whatever its groups hold" do

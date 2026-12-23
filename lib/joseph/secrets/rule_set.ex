@@ -125,6 +125,10 @@ defmodule Joseph.Secrets.RuleSet do
       string_name: compile!(Joseph.Secrets.Rules.string_name_pattern()),
       cookie_name: compile!(Joseph.Secrets.Rules.cookie_name_pattern()),
       token_value: compile!(Joseph.Secrets.Rules.token_value()),
+      label_value: compile!(Joseph.Secrets.Rules.label_value()),
+      weak_name: compile!(Joseph.Secrets.Rules.weak_name()),
+      word_value: compile!(Joseph.Secrets.Rules.word_value()),
+      header_value: compile!(Joseph.Secrets.Rules.header_value()),
       option: compile!(Joseph.Secrets.Rules.option_pattern()),
       short_option: compile!(Joseph.Secrets.Rules.short_option_pattern()),
       version: version(fingerprint(raw, definitions))
@@ -207,6 +211,7 @@ defmodule Joseph.Secrets.RuleSet do
       require: definition[:require] && compile_each(definition.require),
       reject: definition[:reject] && compile!(definition.reject),
       near: definition[:near] && compile_near(definition.near),
+      record: definition[:record],
       prose: definition[:prose] && compile!(definition.prose),
       query: definition[:query],
       allow: definition[:allow],

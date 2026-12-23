@@ -30,8 +30,10 @@ defmodule Joseph.Secrets.Scanner do
   # worst inputs they hold pass with room to spare.
   @match_limit 5_000_000
 
-  # A YAML block indicator, with its modifiers and an optional comment.
-  @block_indicator ~r/\A[|>][-+0-9]*[ \t]*(?:#.*)?\z/
+  # A YAML block indicator, with its modifiers and an optional comment,
+  # and what is left of the backslashes when JSON escaped its line break
+  # twice.
+  @block_indicator ~r/\A[|>][-+0-9]*[ \t\\]*(?:#.*)?\z/
 
   @doc "The two markers a finding is replaced by."
   def markers, do: [@marker, @key_marker]
@@ -88,6 +90,29 @@ defmodule Joseph.Secrets.Scanner do
     do: value != "" and not matches?(String.trim(value), RuleSet.get().plain_value)
 
   def secret_value?(_value), do: false
+
+  @doc """
+  Whether `value` looks like a secret beside `name`, where the name may be
+  a person's label (`{"label": "Token", "value": "12.4k left"}`) or one
+  word of a pair (`["PASS", "FAIL"]`): it is no value
+  `Joseph.Secrets.Rules.label_value/0` matches, nor, beside a word that
+  may name something else (`PASS`, `TOKEN`), a word or an identifier.
+  """
+  def labelled_value?(name, value) when is_binary(name) and is_binary(value) do
+    set = RuleSet.get()
+    value = String.trim(value)
+
+    value != "" and not matches?(value, set.label_value) and
+      not (matches?(String.trim(name), set.weak_name) and matches?(value, set.word_value))
+  end
+
+  def labelled_value?(_name, _value), do: false
+
+  @doc "Whether `value`, as a whole, is itself the name of an HTTP header (`Content-Type`)."
+  def header_value?(value) when is_binary(value),
+    do: matches?(String.trim(value), RuleSet.get().header_value)
+
+  def header_value?(_value), do: false
 
   @doc """
   Whether `value`, under a session's name, looks like a token (see
@@ -264,7 +289,7 @@ defmodule Joseph.Secrets.Scanner do
     |> Enum.reduce({[], 0}, fn values, {spans, covered} ->
       groups = Map.new(Enum.zip(rule.names, values))
 
-      if query_parameter?(rule, groups, ctx.text) do
+      if query_parameter?(rule, groups, ctx.text) or no_record?(rule, groups, ctx.text) do
         {spans, covered}
       else
         found = joseph_spans(rule, groups, ctx)
@@ -287,6 +312,28 @@ defmodule Joseph.Secrets.Scanner do
   end
 
   defp query_parameter?(_rule, _groups, _text), do: false
+
+  # Whether what a record rule found is no secret's record, by its name
+  # and by its value (`Joseph.Secrets.Json.record?/4`).
+  defp no_record?(%Rule{record: true} = rule, groups, text) do
+    value = Enum.find_value(rule.secret, "", &group(groups, &1, text))
+
+    not Json.record?(
+      group(groups, "nk", text),
+      group(groups, "pn", text),
+      group(groups, "vk", text),
+      value
+    )
+  end
+
+  defp no_record?(_rule, _groups, _text), do: false
+
+  defp group(groups, name, text) do
+    case groups do
+      %{^name => {at, length}} when at >= 0 and length > 0 -> binary_part(text, at, length)
+      _ -> nil
+    end
+  end
 
   defp run(text, regex, capture) do
     options = [:global, {:capture, capture, :index}, {:match_limit, @match_limit}, :report_errors]

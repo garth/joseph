@@ -19,9 +19,14 @@ defmodule Joseph.Secrets.Json do
       name of a password, the value that looks like a secret
       (`{"name": "DB_PASS", "value": "..."}`); when it is a header's,
       a cookie's or a session's, the value as under that name
-      (`{"name": "Cookie", "value": "..."}`, as a HAR file has it);
+      (`{"name": "Cookie", "value": "..."}`, as a HAR file has it). A
+      `label` and a `content` are often a person's words, so with either
+      of them the value must look like a secret
+      (`{"label": "Token", "value": "12.4k left"}` stays);
     * in an array of two strings, the second is the value the first
-      names, as in such an object (`[["DB_PASS", "..."]]`);
+      names, as in such an object (`[["DB_PASS", "..."]]`), when it
+      looks like a secret (`["PASS", "FAIL"]` and `["Authorization",
+      "Content-Type"]` stay);
     * a string under a session's name (`{"session": "..."}`,
       `Joseph.Secrets.Scanner.string_secret_name?/1`) is replaced when it
       looks like a token, and not a UUID or a word, and under
@@ -99,7 +104,7 @@ defmodule Joseph.Secrets.Json do
         masked_name = cached({:scan, name, level}, fn -> Scanner.scan(name, level) end)
         kind = cached({:kind, name}, fn -> kind(name) end)
         # A record's `value` is what its `name` or `key` names.
-        kind = if kind == :value and paired != nil, do: paired, else: kind
+        kind = if kind == :value, do: record_kind(paired, name, value), else: kind
 
         {value, value_changed?} = value(kind, value, level)
         {{masked_name, value}, changed? or value_changed? or masked_name != name}
@@ -113,11 +118,13 @@ defmodule Joseph.Secrets.Json do
   # (`["DB_PASS", "..."]`), so that a pair of words (`["token",
   # "refresh"]`) stays.
   defp walk([name, value] = list, level) when is_binary(name) and is_binary(value) do
-    case cached({:pair, name}, fn -> pair_kind(name) end) do
-      nil ->
+    kind = cached({:pair, name}, fn -> pair_kind(name) end)
+
+    case kind != nil and labelled?(kind, name, value) do
+      false ->
         items(list, level)
 
-      kind ->
+      true ->
         {masked_name, name_changed?} = walk(name, level)
         {value, value_changed?} = value(kind, value, level)
         {[masked_name, value], name_changed? or value_changed?}
@@ -225,9 +232,7 @@ defmodule Joseph.Secrets.Json do
   # looks like a token goes whole; in a jar, every string but the
   # attributes.
   defp cookies(value, level) when is_binary(value) do
-    if String.contains?(value, "=") or Scanner.token_value?(value),
-      do: {@marker, true},
-      else: walk(value, level)
+    if cookie?(value), do: {@marker, true}, else: walk(value, level)
   end
 
   defp cookies(list, level) when is_list(list) do
@@ -258,6 +263,8 @@ defmodule Joseph.Secrets.Json do
 
   defp cookies(other, level), do: walk(other, level)
 
+  defp cookie?(value), do: String.contains?(value, "=") or Scanner.token_value?(value)
+
   # An Authorization header's value keeps a scheme it names, and loses
   # the rest.
   defp header(value) when is_binary(value) do
@@ -269,20 +276,74 @@ defmodule Joseph.Secrets.Json do
 
   defp header(_value), do: @marker
 
-  # What an object's `name`, `key`, `variable` or `label` member names:
-  # a secret (`:secret`), a header (`:header`), a password by a short
-  # name (`:short`), a cookie (`:cookie`), a session (`:session`), a
-  # login code (`:login_code`), or none of them (nil).
-  defp paired(members) do
-    kinds =
-      for {name, value} <- members,
-          is_binary(value),
-          record_name?(String.downcase(name), value),
-          kind = cached({:paired, value}, fn -> paired_kind(value) end),
-          do: kind
-
-    Enum.find([:secret, :header, :short, :cookie, :session, :login_code], &(&1 in kinds))
+  @doc """
+  Whether a name/value record found in a text that is no document holds a
+  secret, as it would in one: `name_key` is the member that holds the
+  `name` and `value_key` the one that holds the `value`, or both are nil
+  for a pair of strings.
+  """
+  def record?(nil, name, nil, value) do
+    kind = pair_kind(name)
+    kind != nil and labelled?(kind, name, value) and secret?(kind, value)
   end
+
+  def record?(name_key, name, value_key, value) do
+    member = String.downcase(name_key)
+
+    with true <- record_name?(member, name),
+         kind when kind != nil <- paired_kind(name),
+         kind when kind != nil <- record_kind([{kind, member, name}], value_key, value) do
+      secret?(kind, value)
+    else
+      _ -> false
+    end
+  end
+
+  # Whether a string is a secret, by what its name says of it.
+  defp secret?(kind, value) do
+    case kind do
+      :short -> Scanner.secret_value?(value)
+      :cookie -> cookie?(value)
+      :session -> Scanner.token_value?(value)
+      :login_code -> login_code?(value)
+      _header_or_secret -> true
+    end
+  end
+
+  # What an object's `name`, `key`, `variable` and `label` members name,
+  # as `{kind, member, name}`: a secret (`:secret`), a header (`:header`),
+  # a password by a short name (`:short`), a cookie (`:cookie`), a session
+  # (`:session`) or a login code (`:login_code`), the one that masks the
+  # most first.
+  @kinds [:secret, :header, :short, :cookie, :session, :login_code]
+
+  defp paired(members) do
+    names =
+      for {member, name} <- members,
+          is_binary(name),
+          member = String.downcase(member),
+          record_name?(member, name),
+          kind = cached({:paired, name}, fn -> paired_kind(name) end),
+          do: {kind, member, name}
+
+    Enum.sort_by(names, fn {kind, _, _} -> Enum.find_index(@kinds, &(&1 == kind)) end)
+  end
+
+  # What the names of a record say of the value of its `value_key`, or
+  # nil. Under a `label`, or a `content`, the value must look like a
+  # secret too.
+  defp record_kind(names, value_key, value) do
+    Enum.find_value(names, fn {kind, member, name} ->
+      if (member != "label" and String.downcase(value_key) != "content") or
+           labelled?(kind, name, value),
+         do: kind
+    end)
+  end
+
+  defp labelled?(kind, _name, value) when kind in [:header, :cookie],
+    do: is_binary(value) and not Scanner.header_value?(value)
+
+  defp labelled?(_kind, name, value), do: Scanner.labelled_value?(name, value)
 
   # A label is often a person's words ("API key"), so only one with no
   # space names a variable.
