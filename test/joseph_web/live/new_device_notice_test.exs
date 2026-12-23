@@ -102,6 +102,24 @@ defmodule JosephWeb.NewDeviceNoticeTest do
     refute has_element?(third, "#flash-info")
   end
 
+  # The user logs in again before anyone was told of the login before
+  # theirs, so their new session is the first that can say so.
+  test "a new session shows a login made before it that nobody was told of", %{device: device} do
+    :ok = Auth.mark_alerted([device])
+    code = fn -> Auth.create_login_link().code end
+    {:ok, intruder, _} = Auth.log_in_with_code(code.(), "Chrome on Windows")
+    {:ok, _again, token} = Auth.log_in_with_code(code.(), "Chrome on Linux")
+    conn = Plug.Test.init_test_session(build_conn(), %{"device_token" => token})
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert notice(view) =~ "New login with a login code"
+    assert notice(view) =~ "(ID #{Auth.short_id(intruder)})"
+
+    render_hook(element(view, "#app"), "logins_seen", %{"ids" => [intruder.id]})
+    {:ok, next, _html} = live(conn, ~p"/")
+    refute has_element?(next, "#flash-info")
+  end
+
   # The notice names a login by its time and ID, and Settings lists the
   # browsers with the same, so the one to log out can be found even when
   # two report the same name. An open list gains the new one at once.

@@ -121,7 +121,8 @@ defmodule JosephWeb.Auth do
   # reaches a page that is in use, and the app, which takes no
   # notifications. When it connects, which it does again after a lost
   # connection, it also shows the logins of the last day that this
-  # device has not been shown (`Joseph.Auth.unseen_logins/1`). Logins
+  # device has not been shown, and those nobody has been told of, which
+  # can be from before its own (`Joseph.Auth.unseen_logins/1`). Logins
   # that come while one notice is still up are added to it, not put in
   # its place.
   #

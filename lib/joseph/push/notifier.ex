@@ -56,17 +56,27 @@ defmodule Joseph.Push.Notifier do
   An app whose device has been logged out is not told: the outbox hands
   nothing to it.
 
-  A login is marked as told of (`alerted_at`) when every one of those
-  devices has been: its app's outbox holds the notification, and its push
-  service has taken it or refused it for good. Until then the devices
-  that are left are tried again, for a day and with longer waits
-  (`@alert_retries`). A login that is not marked when the server stops is
-  told of when it starts again, however long that takes, and one whose
-  announcement never reached this process is found within the hour. So a
-  notice can arrive twice, and takes the place of the first by its tag.
+  A device is done with when its app's outbox holds the notification, or
+  its push service has taken it or refused it for good. The devices that
+  are left are tried again, for a day and with longer waits
+  (`@alert_retries`). When every device is done with, or the day is over,
+  the login is marked as told of (`alerted_at`) if at least one device
+  has the notification. A login that every push service refused, or that
+  there was nobody to tell of, is not marked. It is looked for again
+  every hour and when the server starts, however long that takes, and so
+  is one whose announcement never reached this process. A login found
+  that way is not sent to a device whose page has shown it since, and one
+  that a day of trying did not bring to anybody is tried once each time.
+  A notice can arrive twice, and takes the place of the first by its tag.
   The work is done in a task, and other notifications do not wait for it.
+
   The pages show the login when they connect, whatever happened to the
-  notification (`Joseph.Auth.unseen_logins/1`).
+  notification, and one that is not marked is shown to a session that
+  began after it too (`Joseph.Auth.unseen_logins/1`). That is how a user
+  who had to log in again hears of the login before theirs. When their
+  browser claims its subscription it takes its old place among the logins
+  with it (`Joseph.Push.subscribe/2`), so it is sent the notification as
+  well.
 
   A notification passes through the push service of the user's browser
   and shows on a locked screen, so its text is masked as an agent's copy
@@ -123,12 +133,13 @@ defmodule Joseph.Push.Notifier do
   `nil` for never. `opts[:alert]` is the function that tells devices of
   new logins, called in a task for each entry of `login_alerts/2` with
   its notification and its `to`; it returns the `to` that is left to try
-  again, and is `Joseph.Push.tell/2` by default. `opts[:replay]`, which
+  again, with `:told` for whether any device has it, and is
+  `Joseph.Push.tell/2` by default. `opts[:replay]`, which
   the application's notifier is started with, has it look at once, and
   then every hour, for logins nobody has been told of
   (`Joseph.Auth.unalerted_logins/0`). `opts[:alert_retries]` is the waits
   before the devices that are left are tried again, the last of them
-  repeated. `opts[:alert_grace]` and `opts[:alert_interval]`
+  repeated, and `opts[:alert_for]` is for how long. `opts[:alert_grace]` and `opts[:alert_interval]`
   override the `:grace` and `:interval` of `config :joseph,
   :login_alert`. `opts[:name]` names the process.
   """
@@ -153,6 +164,7 @@ defmodule Joseph.Push.Notifier do
       prune_every: prune_every,
       alert: Keyword.get(opts, :alert, &Push.tell/2),
       alert_retries: Keyword.get(opts, :alert_retries, @alert_retries),
+      alert_for: Keyword.get(opts, :alert_for, @alert_for),
       alert_grace: Keyword.get(opts, :alert_grace, Keyword.get(config, :grace, 10_000)),
       alert_interval: Keyword.get(opts, :alert_interval, Keyword.get(config, :interval, 60_000)),
       held: [],
@@ -173,7 +185,11 @@ defmodule Joseph.Push.Notifier do
       # The batches being told of now, by the reference of their task,
       # and the ids of every login that is in a batch, waiting or not.
       sending: %{},
-      telling: MapSet.new()
+      telling: MapSet.new(),
+      # The ids of the logins that were looked for and found, and of
+      # those a day of trying brought to nobody.
+      found: MapSet.new(),
+      given_up: MapSet.new()
     }
 
     if Keyword.get(opts, :replay, false), do: send(self(), :replay)
@@ -208,38 +224,65 @@ defmodule Joseph.Push.Notifier do
     do: {:noreply, gather(state, [device])}
 
   def handle_info(:alert, state) do
-    batch = %{
-      logins: state.logins,
-      # Planned in the task, the first time.
-      alerts: nil,
-      tries: 0,
-      since: System.monotonic_time(:millisecond)
-    }
-
+    now = System.monotonic_time(:millisecond)
     ids = MapSet.new(state.logins, & &1.id)
+    {once, logins} = Enum.split_with(state.logins, &(&1.id in state.given_up))
+
+    batches =
+      for {logins, once?} <- [{logins, false}, {once, true}], logins != [] do
+        %{
+          logins: logins,
+          # Planned in the task, the first time.
+          alerts: nil,
+          found: state.found,
+          # The ids of the logins somebody has been told of.
+          told: MapSet.new(),
+          tries: 0,
+          once?: once?,
+          planned_again?: false,
+          since: now
+        }
+      end
 
     state = %{
       state
       | logins: [],
         alert_timer: nil,
-        alerted_at: batch.since,
+        alerted_at: now,
         telling: MapSet.union(state.telling, ids)
     }
 
-    {:noreply, tell(state, batch)}
+    {:noreply, Enum.reduce(batches, state, &tell(&2, &1))}
   end
 
   def handle_info({:tell, batch}, state), do: {:noreply, tell(state, batch)}
 
-  # A batch's task is done, and says which alerts still have devices left.
-  def handle_info({ref, alerts}, %{sending: sending} = state) when is_map_key(sending, ref) do
+  # A batch's task is done, and says which alerts still have devices left
+  # and which logins somebody was told of.
+  def handle_info({ref, {alerts, told}}, %{sending: sending} = state)
+      when is_map_key(sending, ref) do
     Process.demonitor(ref, [:flush])
     {batch, sending} = Map.pop!(sending, ref)
     state = %{state | sending: sending}
+    batch = %{batch | alerts: alerts, told: MapSet.union(batch.told, told)}
+    untold = Enum.reject(batch.logins, &(&1.id in batch.told))
 
-    if alerts == [] and mark_alerted(batch.logins) == :ok,
-      do: {:noreply, told(state, batch)},
-      else: {:noreply, tell_again(state, %{batch | alerts: alerts})}
+    cond do
+      alerts != [] ->
+        {:noreply, tell_again(state, batch)}
+
+      # The plan is older than the wait, in which a browser that logged in
+      # again may have taken its subscription with it. So who can be told
+      # is looked up once more before the logins are left for the hour.
+      untold != [] and batch.tries > 0 and not batch.planned_again? ->
+        {:noreply, tell(state, %{batch | alerts: nil, planned_again?: true})}
+
+      mark_alerted(batch) == :ok ->
+        {:noreply, done(state, batch)}
+
+      true ->
+        {:noreply, tell_again(state, batch)}
+    end
   end
 
   # The task failed, so nothing is known of what it sent.
@@ -250,13 +293,15 @@ defmodule Joseph.Push.Notifier do
     {:noreply, tell_again(%{state | sending: sending}, batch)}
   end
 
-  # The logins that no run of the server has told of yet, gathered as if
-  # they had just happened.
+  # The logins that nobody has been told of yet, by this run of the server
+  # or one before it, gathered as if they had just happened.
   def handle_info(:replay, state) do
     Auth.number_logins()
     logins = Auth.unalerted_logins()
     Process.send_after(self(), :replay, @replay_every)
-    {:noreply, gather(state, logins)}
+    # Those on their way already stay what they are.
+    found = for %{id: id} <- logins, id not in known(state), into: state.found, do: id
+    {:noreply, gather(%{state | found: found}, logins)}
   rescue
     error -> {:noreply, replay_later(state, Exception.message(error))}
   catch
@@ -331,13 +376,15 @@ defmodule Joseph.Push.Notifier do
 
   # Adds the logins that are not here already to the next notice.
   defp gather(state, devices) do
-    known = MapSet.union(state.telling, MapSet.new(state.logins, & &1.id))
+    known = known(state)
 
     case Enum.reject(devices, &(&1.id in known)) do
       [] -> state
       new -> schedule_alert(%{state | logins: new ++ state.logins})
     end
   end
+
+  defp known(state), do: MapSet.union(state.telling, MapSet.new(state.logins, & &1.id))
 
   defp tell(state, batch) do
     alert = state.alert
@@ -350,25 +397,54 @@ defmodule Joseph.Push.Notifier do
   end
 
   defp tell_again(state, batch) do
-    if System.monotonic_time(:millisecond) - batch.since > @alert_for do
-      ids = Enum.map_join(batch.logins, ", ", &Auth.short_id/1)
-      Logger.error("Not every device could be told in a day of the logins #{ids}")
-      mark_alerted(batch.logins)
-      told(state, batch)
-    else
-      wait = Enum.at(state.alert_retries, batch.tries) || List.last(state.alert_retries)
-      Process.send_after(self(), {:tell, %{batch | tries: batch.tries + 1}}, wait)
-      state
+    cond do
+      batch.once? ->
+        mark_alerted(batch)
+        done(state, batch)
+
+      System.monotonic_time(:millisecond) - batch.since > state.alert_for ->
+        mark_alerted(batch)
+        state |> give_up(batch) |> done(batch)
+
+      true ->
+        wait = Enum.at(state.alert_retries, batch.tries) || List.last(state.alert_retries)
+        Process.send_after(self(), {:tell, %{batch | tries: batch.tries + 1}}, wait)
+        state
     end
   end
 
-  defp told(state, batch) do
-    ids = MapSet.new(batch.logins, & &1.id)
-    %{state | telling: MapSet.difference(state.telling, ids)}
+  # The day is over. What nobody was told of stays unmarked, and is tried
+  # once each time it is found again.
+  defp give_up(state, batch) do
+    {told, untold} = Enum.split_with(batch.logins, &(&1.id in batch.told))
+    ids = fn logins -> Enum.map_join(logins, ", ", &Auth.short_id/1) end
+
+    if told != [],
+      do: Logger.error("Not every device could be told in a day of the logins #{ids.(told)}")
+
+    if untold != [],
+      do: Logger.error("Nobody could be told in a day of the logins #{ids.(untold)}")
+
+    %{state | given_up: MapSet.union(state.given_up, MapSet.new(untold, & &1.id))}
   end
 
-  defp mark_alerted(devices) do
-    Auth.mark_alerted(devices)
+  # Nothing more is done about the batch. A login that was told of is not
+  # found again, so nothing about it is kept.
+  defp done(state, batch) do
+    ids = MapSet.new(batch.logins, & &1.id)
+
+    %{
+      state
+      | telling: MapSet.difference(state.telling, ids),
+        found: MapSet.difference(state.found, ids),
+        given_up: MapSet.difference(state.given_up, batch.told)
+    }
+  end
+
+  # Only those that somebody was told of: the rest are the next session's
+  # to show.
+  defp mark_alerted(%{logins: logins, told: told}) do
+    logins |> Enum.filter(&(&1.id in told)) |> Auth.mark_alerted()
   rescue
     error ->
       Logger.warning("Logins not marked as told of: #{Exception.message(error)}")
@@ -379,22 +455,30 @@ defmodule Joseph.Push.Notifier do
       :error
   end
 
-  # In the task: sends a batch's alerts, a few at a time so that one push
-  # service that hangs does not hold up the others, and returns those with
-  # devices left to try again.
+  # In the task: sends a batch's alerts, a few at a time, and returns
+  # those with devices left to try again and the ids of the logins that
+  # somebody was told of. Each send has a time limit of its own
+  # (`Joseph.Push.tell/2`), so this ends.
   defp send_alerts(batch, alert) do
-    alerts = batch.alerts || login_alerts(batch.logins, reachable(batch.logins))
+    alerts = batch.alerts || login_alerts(batch.logins, reachable(batch.logins), batch.found)
 
-    alerts
-    |> Task.async_stream(&send_alert(&1, alert), max_concurrency: 8, timeout: :infinity)
-    |> Enum.flat_map(fn {:ok, left} -> left end)
+    results =
+      alerts
+      |> Task.async_stream(&send_alert(&1, alert), max_concurrency: 8, timeout: :infinity)
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    {Enum.flat_map(results, &elem(&1, 0)), results |> Enum.flat_map(&elem(&1, 1)) |> MapSet.new()}
   end
 
-  defp send_alert(%{notification: notification, to: to} = entry, alert) do
-    case alert.(notification, to) do
-      %{apps: [], browsers: []} -> []
-      left -> [%{entry | to: left}]
-    end
+  defp send_alert(%{notification: notification, to: to, logins: logins} = entry, alert) do
+    %{apps: apps, browsers: browsers, told: told?} = alert.(notification, to)
+
+    left =
+      if apps == [] and browsers == [],
+        do: [],
+        else: [%{entry | to: %{apps: apps, browsers: browsers}}]
+
+    {left, if(told?, do: logins, else: [])}
   end
 
   # The devices that were there for one of the logins and that a
@@ -406,27 +490,38 @@ defmodule Joseph.Push.Notifier do
 
   @doc """
   Which of `recipients` is told what of the new `logins`, as a list of
-  `%{notification: notification, to: to}`, where `to` is what
-  `Joseph.Push.tell/2` takes. Each is told of the logins it was logged in
+  `%{notification: notification, to: to, logins: ids}`, where `to` is what
+  `Joseph.Push.tell/2` takes and `logins` are the ids of the logins the
+  notification is about. Each is told of the logins it was logged in
   for (`Joseph.Auth.there_for?/2`) in the order they were made, and those
-  with the same ones to be told of share a notification.
+  with the same ones to be told of share a notification. A device whose
+  page has shown a login that is among the ids `found` is not told of it:
+  such a login may be old, and the device's notifications only just
+  turned on.
   """
-  def login_alerts(logins, recipients) do
+  def login_alerts(logins, recipients, found \\ MapSet.new()) do
     logins = Enum.sort_by(logins, & &1.login_seq)
 
     recipients
     |> Enum.group_by(
-      fn device -> for %{login_seq: seq} = l <- logins, Auth.there_for?(device, l), do: seq end,
+      fn device ->
+        for %{login_seq: seq} = login <- logins,
+            Auth.there_for?(device, login),
+            login.id not in found or (device.logins_seen_seq || 0) < seq,
+            do: seq
+      end,
       & &1.id
     )
     |> Map.delete([])
     |> Enum.sort()
     |> Enum.map(fn {seqs, ids} ->
       seqs = MapSet.new(seqs)
+      logins = Enum.filter(logins, &(&1.login_seq in seqs))
 
       %{
-        notification: notification(Enum.filter(logins, &(&1.login_seq in seqs))),
-        to: %{apps: ids, browsers: ids}
+        notification: notification(logins),
+        to: %{apps: ids, browsers: ids},
+        logins: Enum.map(logins, & &1.id)
       }
     end)
   end

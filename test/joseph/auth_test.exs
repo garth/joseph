@@ -518,12 +518,65 @@ defmodule Joseph.AuthTest do
         Repo.get!(Device, device.id)
       end
 
-      _before_mine = at.("Before mine", 31)
+      before_mine = at.("Before mine", 31)
       mine = at.("Mine", 30)
-      _too_old = at.("Too old", 25)
+      too_old = at.("Too old", 25)
       recent = at.("Recent", 1)
+      :ok = Auth.mark_alerted([before_mine, too_old])
 
       assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [recent.id]
+    end
+  end
+
+  # A login nobody has been told of waits for the next session, on
+  # whichever device that is and however long it takes.
+  describe "unseen_logins/1 of a login nobody was told of" do
+    defp log_in(name, hours_ago \\ 0) do
+      {:ok, device, _} = Auth.log_in_with_code(Auth.create_login_link().code, name)
+      at = DateTime.add(DateTime.utc_now(), -hours_ago, :hour)
+      Repo.update_all(from(d in Device, where: d.id == ^device.id), set: [inserted_at: at])
+      Repo.get!(Device, device.id)
+    end
+
+    defp unseen(device),
+      do: Device |> Repo.get!(device.id) |> Auth.unseen_logins() |> Enum.map(& &1.name)
+
+    test "is given to a session that began after it, days later too, until one has shown it" do
+      user = log_in("User", 200)
+      :ok = Auth.mark_alerted([user])
+      intruder = log_in("Intruder", 72)
+      again = log_in("User again", 48)
+      assert unseen(again) == ["Intruder"]
+
+      :ok = Auth.logins_seen(again, [intruder.id])
+      assert unseen(again) == []
+
+      # The next is given only the one that nobody has seen.
+      assert "User once more" |> log_in() |> unseen() == ["User again"]
+    end
+
+    test "is given to an older session however late it comes back" do
+      user = log_in("User", 100)
+      _intruder = log_in("Intruder", 72)
+      assert unseen(user) == ["Intruder"]
+    end
+
+    # Whoever logs in twice can have the second session show the first,
+    # which hides neither from the user for a day.
+    test "is given to the next session within the day, whoever has shown it" do
+      user = log_in("User", 30)
+      :ok = Auth.mark_alerted([user])
+      first = log_in("Intruder")
+      second = log_in("Intruder again")
+      :ok = Auth.logins_seen(second, [first.id])
+      :ok = Auth.logins_seen(first, [second.id])
+
+      assert "User again" |> log_in() |> unseen() == ["Intruder", "Intruder again"]
+    end
+
+    test "is not given to a session that began after it once somebody was told" do
+      :ok = Auth.mark_alerted([log_in("User"), log_in("Phone")])
+      assert "Tablet" |> log_in() |> unseen() == []
     end
   end
 

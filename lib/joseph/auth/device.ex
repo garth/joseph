@@ -20,11 +20,17 @@ defmodule Joseph.Auth.Device do
     # have the same time, and one can be recorded after another with a
     # later time, but never with a higher number.
     field :login_seq, :integer
+    # The number of the login this browser had before, when it logged in
+    # again and claimed the push subscription of its older record
+    # (`Joseph.Push.subscribe/2`). It has been there since then, so it is
+    # told of the logins in between. `nil` when it claimed none.
+    field :place_seq, :integer
     # The number of the newest login of another device that this one has
     # been shown, with every one before it.
     field :logins_seen_seq, :integer
-    # When the other devices had been told of this one's login
-    # (`Joseph.Push.Notifier`), `nil` until then.
+    # When another device had been told of this one's login
+    # (`Joseph.Push.Notifier`), `nil` for as long as none has. A page that
+    # shows the login does not set it.
     field :alerted_at, :utc_datetime_usec
     # The IANA zone the time of this login is told in, set at the login.
     field :login_zone, :string

@@ -20,9 +20,9 @@ defmodule Joseph.Auth do
   the server's log, and `{:device_logged_in, device}` to whoever called
   `subscribe/0`. `Joseph.Push.Notifier` turns that into a notification
   for the other devices and `JosephWeb.Auth` into a notice on the pages
-  they have open, and a page opened later shows the logins of the last
-  day it has not been told of (`unseen_logins/1`), so a login the user
-  did not make is seen. It detects and does not prevent: what stops a
+  they have open, and a page opened later shows the logins it has yet to
+  show and those nobody has been told of (`unseen_logins/1`), so a login
+  the user did not make is seen. It detects and does not prevent: what stops a
   login is the link, the code or the password.
 
   The way in and the time are the server's own record. The device's
@@ -493,20 +493,41 @@ defmodule Joseph.Auth do
   @unseen_window_hours 24
 
   @doc """
-  The other devices that logged in after `device` and in the last day,
-  and that it has not said it was shown, oldest first, those logged out
-  since among them. Nothing is marked here: a page that is in the
+  The logins of other devices that a page of `device` has to show, oldest
+  first, those logged out since among them. None of them is one the
+  device has said it was shown. They are
+
+  - the logins after its own in the last day; and
+  - the logins nobody has been told of (`alerted_at`), before its own or
+    after it. In the last day they are shown on every device. After that
+    they are shown until a page of one device has shown them.
+
+  The second kind is for a user who logs in again, their browser logged
+  out or its cookie gone, when someone else's login was the one before:
+  their new session may be the first that can say so.
+
+  Nothing is marked here: a page that is in the
   background, or loses its connection before the notice reaches it, has
   shown nothing, so a page says what it showed with `logins_seen/2`
   once it is on screen.
   """
   def unseen_logins(%Device{id: id} = device, now \\ DateTime.utc_now()) do
-    mark = device.logins_seen_seq || device.login_seq || 0
+    mark = device.logins_seen_seq || 0
+    own = device.login_seq || 0
     since = DateTime.add(now, -@unseen_window_hours, :hour)
+
+    # Whoever else has a mark at the login or past it was shown it.
+    shown =
+      from e in Device,
+        where: e.id not in [^id, parent_as(:login).id],
+        where: e.logins_seen_seq >= parent_as(:login).login_seq
 
     Repo.all(
       from d in Device,
-        where: d.id != ^id and d.login_seq > ^mark and d.inserted_at > ^since,
+        as: :login,
+        where: d.id != ^id and d.login_seq > ^mark,
+        where: d.login_seq > ^own or is_nil(d.alerted_at),
+        where: d.inserted_at > ^since or (is_nil(d.alerted_at) and not exists(shown)),
         order_by: [asc: d.login_seq]
     )
   end
@@ -567,7 +588,7 @@ defmodule Joseph.Auth do
   defp next_login_seq, do: (Repo.aggregate(Device, :max, :login_seq) || 0) + 1
 
   @doc """
-  The devices whose logins the others have not been told of
+  The devices whose logins no other device has been told of
   (`Joseph.Push.Notifier`), oldest first, those since logged out among
   them. There is no limit on their age: a login made just before the
   server was off for days is still news.
@@ -582,7 +603,8 @@ defmodule Joseph.Auth do
 
   @doc """
   The devices that were there for at least one of `logins`: logged in
-  before the last of them, and not logged out before the first.
+  before the last of them (`there_for?/2`), and not logged out before the
+  first.
   """
   def there_for([%Device{} | _] = logins) do
     last = logins |> Enum.map(& &1.login_seq) |> Enum.max()
@@ -590,21 +612,28 @@ defmodule Joseph.Auth do
 
     Repo.all(
       from d in Device,
-        where: d.login_seq < ^last and (is_nil(d.revoked_at) or d.revoked_at > ^first),
+        where: coalesce(d.place_seq, d.login_seq) < ^last,
+        where: is_nil(d.revoked_at) or d.revoked_at > ^first,
         order_by: [asc: d.login_seq]
     )
   end
 
   @doc """
   Whether `device` was logged in when `login` was made: it had logged in
-  before it, and had not been logged out.
+  before it, and had not been logged out. A browser that logged in again
+  and claimed its push subscription was there from the login it had
+  before (`place_seq`). No device is there for its own login.
   """
   def there_for?(%Device{} = device, %Device{} = login) do
-    device.login_seq < login.login_seq and
+    device.id != login.id and (device.place_seq || device.login_seq) < login.login_seq and
       (is_nil(device.revoked_at) or DateTime.after?(device.revoked_at, login.inserted_at))
   end
 
-  @doc "Records that the others have been told of these devices' logins."
+  @doc """
+  Records that another device has been told of these devices' logins. A
+  login nobody was told of is not to be marked, or `unseen_logins/1`
+  would keep it from the user's next session.
+  """
   def mark_alerted(devices, at \\ DateTime.utc_now()) do
     ids = Enum.map(devices, & &1.id)
 

@@ -43,7 +43,7 @@ defmodule Joseph.PushTest do
   defp tells(test) do
     fn notification, to ->
       send(test, {:alerted, notification, to})
-      %{apps: [], browsers: []}
+      %{apps: [], browsers: [], told: true}
     end
   end
 
@@ -67,6 +67,12 @@ defmodule Joseph.PushTest do
     after
       0 -> n
     end
+  end
+
+  # Whether a notifier has done all it is going to about the logins.
+  defp idle?(notifier) do
+    state = :sys.get_state(notifier)
+    state.logins == [] and state.sending == %{} and MapSet.size(state.telling) == 0
   end
 
   defp alerted?(device), do: Repo.get!(Auth.Device, device.id).alerted_at != nil
@@ -482,7 +488,8 @@ defmodule Joseph.PushTest do
 
       assert Push.tell(%{title: "x"}, %{apps: ids, browsers: ids}) == %{
                apps: [],
-               browsers: [busy.id]
+               browsers: [busy.id],
+               told: true
              }
 
       for path <- ~w(/gone /fine /busy /refuses), do: assert_received({:pushed, ^path})
@@ -807,7 +814,9 @@ defmodule Joseph.PushTest do
       tag = "login-#{new.id}"
       assert_receive {:alerted, %{tag: ^tag}, %{browsers: ids}}, 1_000
       assert ids == [between.id]
-      assert eventually(fn -> alerted?(old) and alerted?(new) end)
+      assert eventually(fn -> alerted?(new) end)
+      # Nobody was there for it, so nobody has been told of it.
+      refute alerted?(old)
     end
 
     test "a browser logged out before a login is told nothing of it" do
@@ -903,7 +912,7 @@ defmodule Joseph.PushTest do
       refute alerted?(phone)
 
       # The app has it and the browser does not: the browser is tried again.
-      send(task, {:answer, %{apps: [], browsers: ids}})
+      send(task, {:answer, %{apps: [], browsers: ids, told: true}})
       assert_receive {:asked, task, %{apps: [], browsers: ^ids}}
       refute alerted?(phone)
 
@@ -912,13 +921,15 @@ defmodule Joseph.PushTest do
       assert_receive {:asked, task, %{apps: [], browsers: ^ids}}
       refute alerted?(phone)
 
-      send(task, {:answer, %{apps: [], browsers: []}})
+      send(task, {:answer, %{apps: [], browsers: [], told: false}})
       assert eventually(fn -> alerted?(phone) end)
       refute_receive {:asked, _, _}, 100
       assert phone.id not in Enum.map(Auth.unalerted_logins(), & &1.id)
     end
 
-    test "a login with nobody to tell is marked at once" do
+    # Marked, it would never be told of again. The next session shows it
+    # (`Joseph.Auth.unseen_logins/1`).
+    test "a login with nobody to tell is not marked as told of" do
       tasks()
 
       start_supervised!(
@@ -926,8 +937,141 @@ defmodule Joseph.PushTest do
       )
 
       only = device("Only")
-      assert eventually(fn -> alerted?(only) end)
+      assert eventually(fn -> idle?(:alone_notifier) end)
       refute_received {:alerted, _, _}
+      refute alerted?(only)
+      assert Enum.map(Auth.unseen_logins(device("Next")), & &1.id) == [only.id]
+    end
+
+    test "a login every push service refused for good is not marked as told of" do
+      _laptop = subscribed("laptop")
+      tasks()
+      push_service(self(), 410)
+      start_supervised!({Notifier, name: :gone_notifier, alert_grace: 0, alert_interval: 0})
+
+      intruder = device("Intruder")
+      assert_receive {:pushed, "/laptop"}, 1_000
+      assert eventually(fn -> idle?(:gone_notifier) end)
+      refute alerted?(intruder)
+      assert intruder.id in Enum.map(Auth.unseen_logins(device("Next")), & &1.id)
+    end
+
+    # The user's browser loses its cookie, or is logged out by whoever
+    # logged in, and logs in again before the notice goes. The browser
+    # keeps its subscription, and with it the place of its old record.
+    for revoked? <- [false, true] do
+      @tag revoked: revoked?
+      test "a login made just before the user logs in again is told to them (logged out: #{revoked?})",
+           %{revoked: revoked?} do
+        user = device("Chrome on Linux")
+        chrome = browser()
+        :ok = Push.subscribe(user, subscription(chrome, "https://push.example/user"))
+        push_service(self())
+        tasks()
+        start_supervised!({Notifier, name: :again_notifier, alert_grace: 300, alert_interval: 0})
+
+        intruder = device("Chrome on Windows")
+        if revoked?, do: :ok = Auth.revoke_device(user.id)
+        again = device("Chrome on Linux")
+        :ok = Push.subscribe(again, subscription(chrome, "https://push.example/user"))
+
+        assert_receive {:pushed, "/user"}, 2_000
+        assert eventually(fn -> alerted?(intruder) end)
+        # Its own login is told to nobody, there being nobody else.
+        refute alerted?(again)
+
+        reached = [Repo.get!(Auth.Device, again.id)]
+
+        assert [%{notification: %{tag: tag}}] =
+                 Notifier.login_alerts([intruder, again], reached)
+
+        assert tag == "login-#{intruder.id}"
+      end
+    end
+
+    test "a notice that waits for a push service follows a browser that logs in again" do
+      user = device("Chrome on Linux")
+      chrome = browser()
+      :ok = Push.subscribe(user, subscription(chrome, "https://push.example/user"))
+      {:ok, status} = Agent.start_link(fn -> 503 end)
+      push_service(self(), fn _path -> Agent.get(status, & &1) end)
+      tasks()
+
+      start_supervised!(
+        {Notifier, name: :moved_notifier, alert_grace: 0, alert_interval: 0, alert_retries: [300]}
+      )
+
+      intruder = device("Chrome on Windows")
+      assert_receive {:pushed, "/user"}, 1_000
+      again = device("Chrome on Linux")
+      :ok = Push.subscribe(again, subscription(chrome, "https://push.example/user"))
+      Agent.update(status, fn _ -> 201 end)
+
+      assert_receive {:pushed, "/user"}, 2_000
+      assert eventually(fn -> alerted?(intruder) end)
+    end
+
+    # After a day the server tries less often, and does not take the login
+    # for told.
+    test "a login nobody could be told of in a day is not marked, and is told of later" do
+      _laptop = subscribed("laptop")
+      Auth.mark_alerted(Repo.all(Auth.Device))
+      {:ok, status} = Agent.start_link(fn -> 503 end)
+      push_service(self(), fn _path -> Agent.get(status, & &1) end)
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :day_notifier,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert_retries: [10],
+         alert_for: 50}
+      )
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          send(self(), {:login, device("Intruder")})
+          assert eventually(fn -> idle?(:day_notifier) end)
+        end)
+
+      assert_received {:login, intruder}
+      assert log =~ "Nobody could be told in a day of the logins #{Auth.short_id(intruder)}"
+      refute alerted?(intruder)
+
+      # Each look for such logins, once an hour, tries once.
+      count({:pushed, "/laptop"})
+      send(:day_notifier, :replay)
+      assert_receive {:pushed, "/laptop"}, 1_000
+      refute_receive {:pushed, "/laptop"}, 100
+      refute alerted?(intruder)
+
+      Agent.update(status, fn _ -> 201 end)
+      send(:day_notifier, :replay)
+      assert eventually(fn -> alerted?(intruder) end)
+    end
+
+    # Such as a user who turns notifications on for the first time, on a
+    # device whose pages have shown the logins since.
+    test "a login found later is not told to a device whose page has shown it" do
+      laptop = subscribed("laptop")
+      tablet = subscribed("tablet")
+      Auth.mark_alerted([laptop, tablet])
+      seen = device("Seen")
+      :ok = Auth.logins_seen(laptop, [tablet.id, seen.id])
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :seen_notifier,
+         replay: true,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert: tells(self())}
+      )
+
+      assert_receive {:alerted, _, %{browsers: ids}}, 1_000
+      assert ids == [tablet.id]
     end
 
     test "a push service that is down is tried until it takes the notice, and the others once" do

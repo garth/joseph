@@ -37,7 +37,9 @@ defmodule Joseph.Push do
   when the keys given are its keys: the browser that holds it, logged in
   again under a new device, can give them, and a device that has learnt
   only the address cannot, so it cannot take another's notifications or
-  break them with keys of its own.
+  break them with keys of its own. The new device takes the older one's
+  place among the logins with it (`place_seq`), since it is the same
+  browser, and is told of a login made between the two.
   """
   def subscribe(%Device{id: device_id}, %{
         "endpoint" => endpoint,
@@ -69,7 +71,7 @@ defmodule Joseph.Push do
 
         held ->
           if same_keys?(held, subscription),
-            do: held |> Ecto.Changeset.change(device_id: subscription.device_id) |> Repo.update(),
+            do: take_over(held, subscription.device_id),
             else: {:error, :invalid_subscription}
       end
     end)
@@ -77,6 +79,18 @@ defmodule Joseph.Push do
       {:ok, _} -> :ok
       {:error, _} -> {:error, :invalid_subscription}
     end
+  end
+
+  defp take_over(held, device_id) do
+    place =
+      Repo.one(
+        from d in Device,
+          where: d.id in ^[held.device_id, device_id],
+          select: min(coalesce(d.place_seq, d.login_seq))
+      )
+
+    Repo.update_all(from(d in Device, where: d.id == ^device_id), set: [place_seq: place])
+    held |> Ecto.Changeset.change(device_id: device_id) |> Repo.update()
   end
 
   defp same_keys?(a, b) do
@@ -155,8 +169,10 @@ defmodule Joseph.Push do
   @doc """
   Tells devices of something they must hear of, a new login
   (`Joseph.Push.Notifier`), and says which were not told. `to` has the
-  ids of the devices whose `:apps` and whose `:browsers` to tell, and what
-  is returned is the same, with those that are left: the apps when their
+  ids of the devices whose `:apps` and whose `:browsers` to tell. What is
+  returned has `:told`, whether at least one of them has it, which is to
+  say that a push service took it or an app's outbox holds it. It also
+  has the `:apps` and the `:browsers` that are left: the apps when their
   outbox could not be written, and the browsers whose push service could
   not be reached, answered 429 or 5xx, or did not finish in time. A
   refusal is final, and a device with no app or no subscription is not
@@ -168,28 +184,30 @@ defmodule Joseph.Push do
   its device is logged in.
   """
   def tell(notification, %{apps: apps, browsers: browsers}) do
-    %{apps: tell_apps(notification, apps), browsers: tell_browsers(notification, browsers)}
+    {apps, queued} = tell_apps(notification, apps)
+    {browsers, sent} = tell_browsers(notification, browsers)
+    %{apps: apps, browsers: browsers, told: queued + sent > 0}
   end
 
-  defp tell_apps(_notification, []), do: []
+  # Each returns the ids that are left and how many were told.
+  defp tell_apps(_notification, []), do: {[], 0}
 
   defp tell_apps(notification, ids) do
     left_on_failure(ids, "Notification not queued for the apps", fn ->
-      Joseph.Phone.Outbox.notify(notification, devices: ids)
-      []
+      {[], Joseph.Phone.Outbox.notify(notification, devices: ids)}
     end)
   end
 
-  defp tell_browsers(_notification, []), do: []
+  defp tell_browsers(_notification, []), do: {[], 0}
 
   defp tell_browsers(notification, ids) do
     left_on_failure(ids, "Push not sent", fn ->
-      {_sent, again} =
+      {sent, again} =
         from(s in Subscription, where: s.device_id in ^ids)
         |> Repo.all()
         |> deliver_each(encode(notification))
 
-      again |> Enum.map(& &1.device_id) |> Enum.uniq()
+      {again |> Enum.map(& &1.device_id) |> Enum.uniq(), sent}
     end)
   end
 
@@ -198,11 +216,11 @@ defmodule Joseph.Push do
   rescue
     error ->
       Logger.warning("#{what}: #{Exception.message(error)}")
-      ids
+      {ids, 0}
   catch
     :exit, reason ->
       Logger.warning("#{what}: #{Exception.format_exit(reason)}")
-      ids
+      {ids, 0}
   end
 
   @doc """
