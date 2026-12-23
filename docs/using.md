@@ -36,15 +36,17 @@ Once logged in, open **Settings** (the cog in the header, or Settings in the men
 
 Each time a browser or the app logs in, by a link, a code or the password, your other devices are told:
 
-- Every device with notifications turned on gets a notification within about ten seconds, even while you are using Joseph, since the login may not be yours. It leads with how and when, then the name the browser gave, for example "New login with the password: at 14:32 CET on 15 December, from a browser reported as Chrome on Linux". Pressing it opens **Settings**. Several logins close together come as one notification that lists them, and after one has gone the next waits at least a minute. A device that was logged in when the login happened is told even if it was logged out straight afterwards.
+- Every device with notifications turned on gets a notification within about ten seconds, even while you are using Joseph, since the login may not be yours. It leads with how and when, then the name the browser gave, for example "New login with the password: at 14:32 CET on 15 December, from a browser reported as Chrome on Linux (ID 3f2a9c1b)". The ID is the start of the device's own, and **Settings** shows it beside each browser under **Logged-in browsers**, with the same login time, so you can tell which one to log out when two report the same name. The time is on the clock of your devices that were logged in already. Pressing it opens **Settings**, and if Settings is already open the new browser appears in its list straight away. Several logins close together come as one notification that lists them, and after one has gone the next waits at least a minute. A device that was logged in when the login happened is told even if it was logged out straight afterwards.
 - Every page that is open shows the same as a notice at the top. If another login comes while it is still showing, it is added to that notice. The Android app shows it there too, and gets the notification as well once it is [connected](android.md#connecting-the-phone) with its notifications on.
-- A page opened later, or one that lost its connection for a while, shows the logins of the last day that this device has not been shown yet.
+- A page opened later, or one that lost its connection for a while, shows the logins of the last day that this device has not yet shown on screen. A notice that arrived while the page was in the background, or that a page lost its connection before showing, counts as unseen until a page of this device is on screen with it.
+- A device that logged in while the server restarted is still told of once the server is back.
+- If someone logs the Android app out from another browser, the app shows a notification of its own that it was logged out, since the login warnings meant for it are dropped with it.
 
 The device that logged in is not told. If the login was not yours, log that device out under **Logged-in browsers** in **Settings**, and change the password if it was used. The notice holds the way in, the time and the browser's name, and nothing of the link, the code or the password. A first login on a new server tells nobody, because there is no other device.
 
 Trust the way in and the time, which come from the server. The name does not: it comes from what the browser says about itself, and whoever logs in can make it say anything, the name of one of your own devices included. So "reported as Chrome on Linux" at a time you were not logging in is a login to look at, whatever the name.
 
-It tells you of a login and cannot stop one. What it does not cover is in [What a task can reach](setup.md#what-a-task-can-reach).
+It tells you of a login and cannot stop one. It is told of a new device: someone who copies the session cookie of a browser that is logged in already uses that browser's device, and nothing is announced. What it does not cover is in [What a task can reach](setup.md#what-a-task-can-reach).
 
 ## Notifications and installing the app
 
