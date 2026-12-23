@@ -172,7 +172,9 @@ Given back to each agent by name, with its own values: `JOSEPH_MCP_SOCKET`, `JOS
 
 Everything else reaches agents as before: `PATH`, `HOME`, the locale, and whatever you set for tasks, such as `DOCKER_HOST`, a toolchain's variables, `CODEX_HOME`, `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `GH_TOKEN` or an API key. So a variable meant for tasks must not have a name that begins `JOSEPH_`, `PHX_` or `RELEASE_`, and one meant for the server alone must have such a name or be listed in `serverOnlyEnvironment`.
 
-The editor's unit (`editor.enable`) gets `environment` with the same names taken out, so its terminal holds none of them. With `RELEASE_DISTRIBUTION` at `none`, the module's default, the release's cookie is set to `none`: nothing uses it, and the start script puts it on `erl`'s command line, which every local user can read.
+The editor's unit (`editor.enable`) gets `environment` with the same names taken out, those in `serverOnlyEnvironment` and those a `JOSEPH_SERVER_ONLY_ENV` in `environment` lists among them, so its terminal holds none of them. Nix works that out, so it cannot take account of a `JOSEPH_SERVER_ONLY_ENV` in an `EnvironmentFile`: name such a variable in the option.
+
+With `RELEASE_DISTRIBUTION` at `none`, the module's default, the release's cookie is set to `none`: nothing uses it, and Elixir's start script puts it on `erl`'s command line, which every local user can read. The service looks at the value it starts with, from an `EnvironmentFile` too, and with anything but `none` it uses the secret in the state directory's `release_cookie`. That secret is then on the command line, so any local user who reads it can connect to the node and run code as the server. Turn distribution on only where you trust every local user, or hide other users' processes (`hidepid` on `/proc`).
 
 This keeps the server's key and settings out of logs and out of a project's own `mix phx.server`, which would otherwise find the live database and port. It is not a wall between tasks and the server: see [What a task can reach](setup.md#what-a-task-can-reach).
 

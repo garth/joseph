@@ -628,10 +628,11 @@ defmodule Joseph.ServerEnvTest do
       assert "DATABASE_PATH" in names
       assert "JOSEPH_EDITOR_SOCKET" in names
 
-      # The locale and Claude Code's auto-compact window are for agents too.
+      # The locale and Claude Code's auto-compact window are for agents
+      # too, and the count is of git's settings in the editor's unit.
       assert [] ==
                Enum.reject(
-                 names -- ["LANG", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"],
+                 names -- ["LANG", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "GIT_CONFIG_COUNT"],
                  &ServerEnv.own?/1
                )
 
@@ -651,7 +652,7 @@ defmodule Joseph.ServerEnvTest do
       end
 
       assert list.("serverOwnPrefixes") == ServerEnv.prefixes()
-      assert list.("serverOwnNames") == ServerEnv.secrets() ++ ServerEnv.settings()
+      assert list.("serverOwnNames") == ServerEnv.names()
     end
 
     test "every variable the release's scripts export is the server's own" do

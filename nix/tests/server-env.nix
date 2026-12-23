@@ -1,31 +1,34 @@
-# Evaluation check for what the editor's unit and the server's unit are
-# given of services.joseph.environment and serverOnlyEnvironment: the
-# editor gets the operator's variables less the server's own, and the
-# server is told the names that are its alone. Run with
-# `nix build .#checks.<system>.server-env`.
+# Check of what the server's unit and the editor's unit are given. The
+# units are evaluated: the editor gets the operator's variables less the
+# server's own, and the server is told the names that are its alone. The
+# server's start script and the script that updates the tmux server are
+# also run, with a stand-in for the release, since what they do depends on
+# an environment that a systemd `EnvironmentFile` can change after Nix has
+# finished. Run with `nix build .#checks.<system>.server-env`.
 { nixpkgs, pkgs }:
 let
-  system =
-    (nixpkgs.lib.nixosSystem {
+  inherit (nixpkgs) lib;
+
+  # What the start script hands to the release.
+  release = pkgs.writeShellScriptBin "joseph" ''
+    printf '%s' "$RELEASE_COOKIE" > "$SEEN"
+  '';
+
+  evaluate =
+    joseph:
+    (lib.nixosSystem {
       inherit (pkgs.stdenv.hostPlatform) system;
       modules = [
         ../module.nix
         {
           services.joseph = {
             enable = true;
-            package = pkgs.hello;
+            package = release;
             editor.enable = true;
             editor.package = pkgs.hello;
-            environment = {
-              DOCKER_HOST = "unix:///made/up.sock";
-              JOSEPH_DEFAULT_TIME_ZONE = "Europe/London";
-              PHX_MADE_UP = "1";
-              RELEASE_MADE_UP = "1";
-              SECRET_KEY_BASE = "made-up";
-              PORT = "4999";
-              SERVICE_API_TOKEN = "made-up";
-            };
-            serverOnlyEnvironment = [ "SERVICE_API_TOKEN" ];
+            paths = lib.genAttrs [ "scratch" "workspaces" "files" "uploads" "vault" ] (
+              name: "/tmp/joseph-check/${name}"
+            );
           };
           boot.loader.grub.enable = false;
           fileSystems."/" = {
@@ -34,42 +37,136 @@ let
           };
           system.stateVersion = "25.05";
         }
+        {
+          services.joseph = {
+            paths.database = "/tmp/joseph-check/joseph.db";
+          }
+          // joseph;
+        }
       ];
     }).config.systemd.services;
+
+  # Every name of the server's own (test/joseph/server_env_test.exs checks
+  # that the module's list is Joseph.ServerEnv's), some of the prefixed
+  # ones, and those the operator adds in both of the ways there are.
+  own = {
+    JOSEPH_DEFAULT_TIME_ZONE = "Europe/London";
+    JOSEPH_SERVER_ONLY_ENV = "NAMED_IN_THE_VARIABLE, ALSO_THERE";
+    PHX_MADE_UP = "1";
+    RELEASE_MADE_UP = "1";
+    SECRET_KEY_BASE = "made-up";
+    PORT = "4999";
+    BINDIR = "/made/up";
+    ROOTDIR = "/made/up";
+    CREDENTIALS_DIRECTORY = "/made/up";
+    NOTIFY_SOCKET = "/made/up";
+    SERVICE_API_TOKEN = "made-up";
+    NAMED_IN_THE_VARIABLE = "made-up";
+    ALSO_THERE = "made-up";
+  };
+
+  system = evaluate {
+    environment = own // {
+      DOCKER_HOST = "unix:///made/up.sock";
+    };
+    serverOnlyEnvironment = [ "SERVICE_API_TOKEN" ];
+  };
 
   editor = system.joseph-editor.environment;
   server = system.joseph.environment;
 
-  failures = nixpkgs.lib.filter (c: !c.ok) [
+  # Git exits with an error when a numbered setting is missing.
+  git =
+    (evaluate {
+      environment = {
+        GIT_CONFIG_COUNT = "3";
+        GIT_CONFIG_KEY_0 = "user.name";
+        GIT_CONFIG_VALUE_0 = "Server";
+        GIT_CONFIG_KEY_1 = "http.extraHeader";
+        GIT_CONFIG_VALUE_1 = "Authorization: made-up";
+        GIT_CONFIG_KEY_2 = "user.email";
+        GIT_CONFIG_VALUE_2 = "server@example.org";
+      };
+      serverOnlyEnvironment = [ "GIT_CONFIG_VALUE_1" ];
+    }).joseph-editor.environment;
+
+  gitSettings = lib.filterAttrs (name: _value: lib.hasPrefix "GIT_CONFIG_" name) git;
+
+  failures = lib.filter (c: !c.ok) [
     {
       name = "the editor gets the operator's other variables";
       ok = (editor.DOCKER_HOST or null) == "unix:///made/up.sock";
     }
     {
       name = "the editor gets none of the server's own";
-      ok =
-        !nixpkgs.lib.any (name: editor ? ${name}) [
-          "JOSEPH_DEFAULT_TIME_ZONE"
-          "PHX_MADE_UP"
-          "RELEASE_MADE_UP"
-          "SECRET_KEY_BASE"
-          "PORT"
-          "SERVICE_API_TOKEN"
-        ];
+      ok = lib.intersectLists (lib.attrNames own) (lib.attrNames editor) == [ ];
     }
     {
       name = "the server is told which names are its alone";
-      ok = (server.JOSEPH_SERVER_ONLY_ENV or null) == "SERVICE_API_TOKEN";
+      ok =
+        (server.JOSEPH_SERVER_ONLY_ENV or null) == "SERVICE_API_TOKEN,NAMED_IN_THE_VARIABLE,ALSO_THERE";
     }
     {
       name = "the server still gets them";
       ok = (server.SERVICE_API_TOKEN or null) == "made-up";
     }
+    {
+      name = "the editor's git settings stay whole without the private one";
+      ok =
+        gitSettings == {
+          GIT_CONFIG_COUNT = "2";
+          GIT_CONFIG_KEY_0 = "user.name";
+          GIT_CONFIG_VALUE_0 = "Server";
+          GIT_CONFIG_KEY_1 = "user.email";
+          GIT_CONFIG_VALUE_1 = "server@example.org";
+        };
+    }
   ];
 in
-pkgs.runCommand "joseph-server-env-check" { } (
-  if failures == [ ] then
-    "touch $out"
+pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; } (
+  if failures != [ ] then
+    "echo ${lib.escapeShellArg (lib.concatMapStringsSep ", " (c: c.name) failures)} >&2; exit 1"
   else
-    "echo ${nixpkgs.lib.escapeShellArg (nixpkgs.lib.concatMapStringsSep ", " (c: c.name) failures)} >&2; exit 1"
+    ''
+      fail() { echo "$1" >&2; exit 1; }
+
+      export HOME=$TMPDIR USER=joseph STATE_DIRECTORY=$TMPDIR/state RELEASE_TMP=$TMPDIR/release
+      export SEEN=$TMPDIR/seen TMUX_TMPDIR=$TMPDIR
+      mkdir -p "$STATE_DIRECTORY"
+
+      # The cookie is on the Erlang runtime's command line, so it is only a
+      # public word when nothing checks it. The release reads
+      # RELEASE_DISTRIBUTION when it starts, and so must this.
+      start() {
+        rm -f "$SEEN"
+        env "$@" ${system.joseph.serviceConfig.ExecStart}
+      }
+
+      start RELEASE_DISTRIBUTION=none
+      [ "$(cat "$SEEN")" = none ] || fail "the cookie is a secret with distribution off"
+
+      for on in RELEASE_DISTRIBUTION=sname RELEASE_DISTRIBUTION=name RELEASE_DISTRIBUTION= -uRELEASE_DISTRIBUTION; do
+        start "$on"
+        [ "$(cat "$SEEN")" != none ] || fail "the cookie is public with $on"
+        [ "$(cat "$SEEN")" = "$(cat "$STATE_DIRECTORY/release_cookie")" ] || fail "not the kept cookie with $on"
+        [ "$(cat "$SEEN" | wc -c)" -ge 64 ] || fail "a short cookie with $on"
+      done
+
+      # The tmux server gets the auto-compact window the unit has now, and
+      # not one the operator has made the server's alone.
+      window=CLAUDE_CODE_AUTO_COMPACT_WINDOW
+      held() { tmux -L joseph show-environment -g "$window" 2>/dev/null || true; }
+      tmux -L joseph -f /dev/null new-session -d -s check sleep 600
+
+      env "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "$window=250000" ] || fail "tmux was not given the window: $(held)"
+      env "$window=250000" "JOSEPH_SERVER_ONLY_ENV=OTHER, $window" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "" ] || fail "tmux was given a window that is the server's alone"
+      env "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env -u "$window" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "" ] || fail "tmux kept a window the unit no longer has"
+
+      tmux -L joseph kill-server
+      touch $out
+    ''
 )
