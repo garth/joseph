@@ -369,7 +369,7 @@ defmodule Joseph.Schedules.Scheduler do
     report(schedule, "schedule_skipped", %{
       reason: "busy",
       rule: rule,
-      task: %{id: task.id, name: task.name},
+      task: %{id: task.id, name: Secrets.masked_strings(task.name)},
       message:
         "This firing started nothing: the workspace it asked for is in use by the task " <>
           "named here, and the policy says to ask the user. Ask them whether to send " <>

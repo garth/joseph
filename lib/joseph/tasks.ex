@@ -1396,12 +1396,15 @@ defmodule Joseph.Tasks do
   # The report is JSON on one line, and a field with nothing in it (null,
   # or an empty list) is left out: every report adds to the context of the
   # agent upstream for as long as its conversation lasts, and the
-  # indentation and the empty fields told it nothing.
+  # indentation and the empty fields told it nothing. The task's name is
+  # masked as `get_task` masks it: Joseph gave it in an earlier
+  # conversation, perhaps, and a report about an older task goes to a new
+  # one after a reset.
   defp notify(target, session, type, payload, idempotency_key) do
     body =
       Jason.encode!(%{
         type: type,
-        task: %{id: session.id, name: session.name},
+        task: %{id: session.id, name: Secrets.masked_strings(session.name)},
         payload: Map.reject(payload, fn {_key, value} -> value in [nil, []] end)
       })
 

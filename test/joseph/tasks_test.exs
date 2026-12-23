@@ -423,6 +423,30 @@ defmodule Joseph.TasksTest do
                question_reports(fresh.id)
     end
 
+    # Reviews of PR #241, M1 and N1: the payload was masked, but the task's
+    # name beside it went as stored, in this report and every other.
+    test "a report names its task masked", %{coordinator: coordinator} do
+      {:ok, task} =
+        Tasks.start_task(coordinator, %{brief: "Fix it", name: "fix login password: swordfish"})
+
+      {:ok, _} = Tasks.request_input(task, "May I?")
+      {:ok, _} = Tasks.report_progress(task, "Half way", nil, important: true)
+      {:ok, _} = Sessions.cancel(coordinator.id)
+      {:ok, fresh} = Joseph.Coordinator.ensure_started()
+
+      reports =
+        for input <- Sessions.list_inputs(coordinator.id) ++ Sessions.list_inputs(fresh.id),
+            %{"task" => %{"name" => _}} = report <- [Jason.decode!(input.body)],
+            do: report
+
+      assert Enum.any?(reports, &(&1["type"] == "input_requested"))
+      assert length(reports) >= 3
+
+      for report <- reports do
+        assert report["task"] == %{"id" => task.id, "name" => "fix login password: [redacted]"}
+      end
+    end
+
     # Round 2, finding 3: two questions at once were recorded in one order
     # and could be reported in the other.
     test "a question and its report are one step, so reports keep the questions' order",
