@@ -1,6 +1,6 @@
 # Inter-session messaging: a design proposal
 
-*Status, 23 December 2026: a proposal, not built. Nothing here changes the code yet. Garth answered D1, D3 and D7 on 23 December 2026. D3 changed the plan: tasks in scratch, named and `none` workspaces can now be linked in phase 1 as well (sections 3 and 9). D2, D4 to D6 and D8 to D12 are still open, and so is a new D13 on links across repositories ([section 13](#13-decisions-for-garth)).*
+*Status, 23 December 2026: accepted, ready to build. Nothing here changes the code yet. Garth answered D1, D3 and D7 earlier on 23 December 2026, and the rest (D2, D4 to D6 and D8 to D13) later the same day, so every decision in [section 13](#13-decisions-for-garth) is answered. D3 brought tasks in scratch, named and `none` workspaces into phase 1 (sections 3 and 9). Garth also saw no reason to treat a direct-lane workspace differently, so the plan has no rule about it.*
 
 The roadmap's Phase 2 has "inter-session messaging with guardrails" ([MVP scope and roadmap](design-spec.md#mvp-scope-and-roadmap)), and the spec describes it in [Messaging and scheduling](design-spec.md#messaging-and-scheduling): `send_message(to, body)` through the server, logged with sender, chain ID and hop count, any session free to message any other, and limits that pause a chain and hand it to Joseph. Garth said "start this" on 23 December 2026, with a design first. A review that morning found gaps in the spec's version: who may message whom, how a worker finds a peer, what Garth and Joseph see, what delivery does in each state, whether the limits can be measured, and what a message between tasks means for prompt injection. This proposal settles each of them and ends with a small first phase.
 
@@ -26,7 +26,7 @@ This is what happens now with Joseph in the middle. The pull requests on this re
 
 Garth's answer to D3 brings a second case into phase 1. Project tasks are often started in scratch workspaces, so **a research task in a scratch area handing findings to a task on a repository** can be linked from the start. It is also the riskiest case, since the research task reads the web and the repository task can push (section 9).
 
-Cases that fit later: a long-running task that other tasks ask questions of. A server task and an Android task agreeing on an endpoint fits phase 1 when both are on one repository, as they are here, and depends on D13 when they are not.
+Cases that fit later: a long-running task that other tasks ask questions of. A server task and an Android task agreeing on an endpoint fits phase 1 when both are on one repository, as they are here, and depends on the `links.across_repositories` switch (D13) when they are not.
 
 ## 3. Scope: who may message whom
 
@@ -43,8 +43,8 @@ The spec's "any session may message any other" is too broad. Messages between ta
 **What the server checks** (rules in code, so not left to Joseph's prompt):
 
 - Both tasks are open and are workers. Joseph's own session is never a peer: tasks reach Joseph with the reporting tools they already have, and Joseph reaches them with `send_to_task`.
-- **Any workspace type may be linked** (D3, answered), apart from one pairing: a task on the direct lane is not linked to a scratch, named or `none` task (section 9). A task in a `scratch`, `named` or `none` workspace can be linked to another of any type, including a task on a repository. Named and `none` follow from scratch: a named workspace is a scratch area kept for longer, and a `none` task has an empty scratch directory, so neither reads or writes more than a scratch task does. Leaving them out would only send Joseph back to relaying for them.
-- **Two different repositories** are the one case still set apart. The recommendation (D13, open) is to allow them in phase 1 as well, on Joseph's grant, behind a front matter switch, `links.across_repositories`, so that Garth can turn them off without a release. Until Garth answers, the switch is off and such a link is refused with a reason that names D13. Section 9 gives the reasoning.
+- **Any workspace type may be linked** (D3, answered), the direct lane included: a direct-lane task links like any other (Garth, D3 follow-up). A task in a `scratch`, `named` or `none` workspace can be linked to another of any type, including a task on a repository. Named and `none` follow from scratch: a named workspace is a scratch area kept for longer, and a `none` task has an empty scratch directory, so neither reads or writes more than a scratch task does. Leaving them out would only send Joseph back to relaying for them.
+- **Two different repositories** are the one case still set apart. Garth accepted (D13) allowing them in phase 1 as well, on Joseph's grant, behind a front matter switch, `links.across_repositories`, so that Garth can turn them off without a release. The switch is off until Garth turns it on, and until then such a link is refused with a reason that names the switch. Section 9 gives the reasoning.
 - The link records each task's workspace type, repository and branch as they are when it is granted, and the notices, `list_peers` and the envelope repeat them (section 4), so a receiver always knows whether its peer works in a scratch area.
 - A task has at most four links at once (`limits.peers_per_task`), which keeps a mesh from forming.
 
@@ -178,11 +178,11 @@ So the defence is in what a message is allowed to do, and these are what keep li
 - **Masking**, so a peer cannot pass on a secret it found, and **control-character stripping**, so a body cannot reach the terminal (below).
 - **The limits**, which keep a hostile or confused peer from flooding a task or keeping it in a loop (section 6).
 - **The existing guards on a repository task**: on the branch lane it works on a branch of its own and ends with a pull request it does not merge, and Garth reviews the pull request.
-- **No link between a direct-lane task and a scratch, named or `none` task** in phase 1. A task on the direct lane pushes to the default branch with no pull request ([Git modes](configuration.md#git-modes)), so that pairing is the one where text from outside could land on the default branch with nobody reviewing it. The server refuses it with a reason. A direct-lane task may still be linked to a task on the same repository, which reads only what a repository task reads.
+- **Direct-lane work has no pull request review.** A task on the direct lane pushes to the default branch ([Git modes](configuration.md#git-modes)), so for it the rule to check a peer's claims before acting is the main check.
 
 What is left is a message within the brief that is wrong on purpose: a research task, steered by a page it read, reports a false endpoint or a library with a planted flaw, and the writer builds on it. The server cannot catch that. The rule to check claims from a scratch peer and Garth's review of the result are the checks, as they are now when Joseph relays the same findings by hand. Messages add no path for outside text that relaying through Joseph lacks. They take Joseph's reading of each round out of it, and that is why Joseph's grant and the instructions matter more here than the workspace types.
 
-**Links across repositories (D13).** With scratch tasks in, the injection argument no longer sets two repositories apart: a task on repository A reads less from outside than a scratch task does. What remains is the flow of one project's code and data into another, such as a customer's private code into a task that pushes to a public repository. Masking catches secrets, not private code. But Joseph can already move that text with `send_to_task`, and the 8,000-character limit and the rule against changes to another repository bound what a link adds. The recommendation is therefore to allow such links in phase 1, granted by Joseph only when Garth's request spans both projects, with the purpose naming both. They are behind `links.across_repositories`, off until Garth answers D13. The alternative is to keep them for a signed approval from Garth in the web app, which waits on the approvals work. That gives more assurance, but phase 1 would have no cross-repository links at all.
+**Links across repositories (D13).** With scratch tasks in, the injection argument no longer sets two repositories apart: a task on repository A reads less from outside than a scratch task does. What remains is the flow of one project's code and data into another, such as a customer's private code into a task that pushes to a public repository. Masking catches secrets, not private code. But Joseph can already move that text with `send_to_task`, and the 8,000-character limit and the rule against changes to another repository bound what a link adds. Garth accepted the recommendation (D13): such links are allowed in phase 1, granted by Joseph only when Garth's request spans both projects, with the purpose naming both. They are behind `links.across_repositories`, off until Garth turns it on. The alternative is to keep them for a signed approval from Garth in the web app, which waits on the approvals work. That gives more assurance, but phase 1 would have no cross-repository links at all.
 
 **Masking.** A body is masked with `Joseph.Secrets.masked/2` before it is stored, before it is delivered and before it goes into any report, so the receiver, Joseph and the page all see the same masked text and the raw text is kept nowhere. Masking fails closed: a body that cannot be scanned in full (too large, past the deadline) is refused to the sender with the reason, rather than delivered as a `[withheld]` placeholder that would confuse the receiver. The `input_queued` payload holds only the masked body, so the history masker has nothing new to do, and `Joseph.History.Masks.project/1` needs no field added.
 
@@ -233,7 +233,7 @@ Each grant, message, pause, extension and end is also an event in the logs of th
 **Phase 1** (about one pull request, with tests):
 
 1. `session_links`, `messages` and `message_chains`, and the events.
-2. `link_tasks`, `unlink_tasks` and `start_task`'s `peers`, for any workspace type, four links at most. No direct-lane task linked to a scratch, named or `none` task. Links across two repositories behind `links.across_repositories`, off until D13 is answered.
+2. `link_tasks`, `unlink_tasks` and `start_task`'s `peers`, for any workspace type, four links at most. Links across two repositories behind `links.across_repositories`, off until Garth turns it on.
 3. `send_message` and `list_peers`, with the envelope (carrying the sender's workspace type), masking, the size limit and control-character stripping.
 4. Delivery as in section 5: held behind an open question, refused to a closed peer, undelivered reported to the sender.
 5. `expects_reply` and `attention: awaiting_peer`, with the `peer_no_reply` report.
@@ -245,8 +245,8 @@ Each grant, message, pause, extension and end is also an event in the logs of th
 **Tests** (with `Joseph.Harness.Fake`), for what depended on "same repository" before:
 
 - A link is granted between each pairing of `repo`, `scratch`, `named` and `none`, and recorded with both tasks' workspace type, repository and branch.
-- A direct-lane task and a scratch, named or `none` task cannot be linked, by `link_tasks` or by `start_task`'s `peers`. The refusal gives the reason, and the new task is not started with a half-made link.
-- Two tasks on different repositories are refused while `links.across_repositories` is off, with a reason that names D13, and linked when it is on.
+- A direct-lane task is linked like any other, to a repository, scratch, named or `none` task.
+- Two tasks on different repositories are refused while `links.across_repositories` is off, with a reason that names the switch, and linked when it is on.
 - The envelope's `workspace` is the sender's type from the link's record, and the link notice for a scratch peer says its messages may carry outside text.
 - A scratch peer's body that holds a forged `</joseph-message>` or `<joseph-message …>`, a bracketed-paste end mark and other escape sequences, and a token that `Joseph.Secrets` knows, reaches the receiver as one envelope, with no control sequences and the token masked.
 - The worker instructions of each of the four harnesses hold the rule for messages from a scratch, named or `none` peer.
@@ -256,7 +256,7 @@ Each grant, message, pause, extension and end is also an event in the logs of th
 
 **Later:**
 
-- Links across repositories by default, or granted by Garth in the web app once approvals are built, depending on D13.
+- Links across repositories by default, or granted by Garth in the web app once approvals are built, if Garth wants more assurance than the switch gives (D13).
 - One-way links.
 - Token figures per task from the adapters, shown on the task page, then token limits.
 - The dashboard's link mark, and a view of a chain as a thread.
@@ -264,27 +264,22 @@ Each grant, message, pause, extension and end is also an event in the logs of th
 
 ## 13. Decisions for Garth
 
-Garth answered D1, D3 and D7 on 23 December 2026. The rest are still open; each has a recommendation, and the proposal above follows the recommendations.
+Garth answered every decision on 23 December 2026. Garth accepted D2, D4 to D6 and D8 to D12 as recommended ("Accept the rest"), and the proposal above follows them.
 
 **Answered**
 
 | # | Decision | Garth's answer | What the plan does |
 | --- | --- | --- | --- |
 | D1 | Who may message whom | "D1: OK" | **Links Joseph grants**, and nothing automatic. Joseph keeps `send_to_task` to every task |
-| D3 | Links with scratch tasks in phase 1 | "Project tasks are often started in scratch workspaces, so it seems that they should be included" | **Scratch, named and `none` tasks may be linked** in phase 1, to each other and to repository tasks, except that a direct-lane task is not linked to one of them. Links across two repositories are split out as D13 |
+| D3 | Links with scratch tasks in phase 1 | "Project tasks are often started in scratch workspaces, so it seems that they should be included" | **Scratch, named and `none` tasks may be linked** in phase 1, to each other and to repository tasks, with no exception for the direct lane (Garth: "I don't see why we should treat a direct-lane workspace differently"). Links across two repositories are split out as D13 |
 | D7 | Token limits | "D7: OK" | **Left out of phase 1**. Measure first, then limit on output and uncached input |
-
-**Still open**
-
-| # | Decision | Options | Recommendation |
-| --- | --- | --- | --- |
-| D2 | How Joseph grants a link | `start_task` `peers` only; a `link_tasks` tool only; both | **Both**: `peers` for the common case, `link_tasks` for tasks already running |
-| D4 | Does Joseph hear of each message | Every message as a report; only pauses, missed replies and undelivered messages, plus counts in reports | **Only pauses, missed replies and undelivered messages**, plus `messages` in completion reports and `get_task` |
-| D5 | A peer message to a task waiting on its own question | Deliver it, which closes the question; hold it until the question is answered | **Hold it**, and show it held in `get_task` |
-| D6 | A worker waiting for a peer's reply | Must end its turn with `request_input` (goes to Joseph); may end it in plain text after `expects_reply`, idle with `attention: awaiting_peer` and a 30-minute report | **`expects_reply` with `awaiting_peer`** |
-| D8 | What a tripped per-task budget does | Pause the task (interrupt its agent); report to Joseph only | **Report to Joseph only**, once |
-| D9 | What pausing a chain does | Refuse the message (the sender must resend); hold it for Joseph | **Hold it**; Joseph resumes (delivering it) or ends (cancelling it) |
-| D10 | Masking | Mask on the way in and keep no raw text; keep the raw text and mask what agents read | **Mask on the way in**; refuse a body that cannot be scanned |
-| D11 | Limits' defaults | The spec's (12 hops, 60 an hour, 3 identical, 4 h a chain, 8 h a task); others | **The spec's**, plus 4 links a task, 200 messages a task a day, 8,000 characters a message and 30 minutes to wait for a reply |
-| D12 | The first use case | Author and reviewer on one repository; server and Android tasks agreeing an endpoint; research handed to a writer | **Author and reviewer**, on this repository. Research in a scratch area handed to a writer is now in phase 1 too, as the second case the exit test runs |
-| D13 | Links across two different repositories (new, split from D3) | Allowed in phase 1 on Joseph's grant; allowed in phase 1 behind `links.across_repositories`; kept for a signed approval from Garth once approvals are built | **Allowed in phase 1 behind `links.across_repositories`**, granted only when Garth's request spans both projects. With scratch tasks in, the injection risk no longer sets them apart; what is left is code moving between projects, which `send_to_task` can do already (section 9). The switch is off until Garth answers |
+| D2 | How Joseph grants a link | "Accept the rest" | **Both**: `peers` for the common case, `link_tasks` for tasks already running |
+| D4 | Does Joseph hear of each message | "Accept the rest" | **Only pauses, missed replies and undelivered messages**, plus `messages` in completion reports and `get_task` |
+| D5 | A peer message to a task waiting on its own question | "Accept the rest" | **Hold it**, and show it held in `get_task` |
+| D6 | A worker waiting for a peer's reply | "Accept the rest" | **`expects_reply` with `awaiting_peer`** |
+| D8 | What a tripped per-task budget does | "Accept the rest" | **Report to Joseph only**, once |
+| D9 | What pausing a chain does | "Accept the rest" | **Hold it**; Joseph resumes (delivering it) or ends (cancelling it) |
+| D10 | Masking | "Accept the rest" | **Mask on the way in**; refuse a body that cannot be scanned |
+| D11 | Limits' defaults | "Accept the rest" | **The spec's**, plus 4 links a task, 200 messages a task a day, 8,000 characters a message and 30 minutes to wait for a reply |
+| D12 | The first use case | "Accept the rest" | **Author and reviewer**, on this repository. Research in a scratch area handed to a writer is now in phase 1 too, as the second case the exit test runs |
+| D13 | Links across two different repositories (new, split from D3) | "D13: OK" | **Allowed in phase 1 behind `links.across_repositories`**, granted only when Garth's request spans both projects. With scratch tasks in, the injection risk no longer sets them apart; what is left is code moving between projects, which `send_to_task` can do already (section 9). The switch is off until Garth turns it on |
