@@ -121,6 +121,42 @@ defmodule Joseph.MCP.ShortResultsTest do
     end
   end
 
+  # Review of PR #172, finding 17: get_task loaded every input of a task,
+  # bodies and all, to give the state of each.
+  describe "get_task" do
+    test "gives the newest hundred inputs without their bodies, and counts the rest",
+         %{joseph: joseph} do
+      task = running_session(%{parent_id: joseph.id, name: "Long task"})
+
+      for seq <- 1..105 do
+        Repo.insert!(%Joseph.Sessions.Input{
+          session_id: task.id,
+          seq: seq,
+          sender: "session/" <> joseph.id,
+          idempotency_key: "key-#{seq}",
+          body: "brief #{seq} pwd: swordfish",
+          state: "delivered"
+        })
+      end
+
+      assert {:ok, %{inputs: inputs, earlier_inputs: 5}} =
+               Tools.call(joseph, "get_task", %{"task_id" => task.id, "events" => 0})
+
+      assert length(inputs) == 100
+      assert %{seq: 6, state: "delivered", idempotency_key: "key-6"} = hd(inputs)
+      assert List.last(inputs).seq == 105
+      refute Enum.any?(inputs, &Map.has_key?(&1, :body))
+      refute inspect(inputs) =~ "swordfish"
+
+      assert {:ok, few} =
+               Tools.call(joseph, "get_task", %{
+                 "task_id" => running_session(%{parent_id: joseph.id}).id
+               })
+
+      refute Map.has_key?(few, :earlier_inputs)
+    end
+  end
+
   describe "a report from a task" do
     test "is one line and leaves out the empty fields", %{joseph: joseph} do
       task = task_in_app(joseph)

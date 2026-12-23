@@ -45,6 +45,8 @@ defmodule Joseph.MCP.Tools do
 
   # The most events get_task gives, each masked when it is read.
   @max_events 100
+  # get_task gives the state of this many of a task's newest inputs.
+  @max_inputs 100
 
   # How long the masking of one get_task's events may take in all; an
   # event not masked by then is withheld.
@@ -214,7 +216,7 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator, :ops],
       description:
         "Get one task with its most recent events and the state of each message sent " <>
-          "to it. The task gives its harness, model and effort as list_tasks does, and " <>
+          "to it (the newest #{@max_inputs}; earlier_inputs counts the rest). The task gives its harness, model and effort as list_tasks does, and " <>
           "started_at, ended_at and duration_seconds in the same way. Anything in the " <>
           "events that looks like a password, token or key reads as [redacted], though " <>
           "the task was given it as it was written; an event that could not be checked " <>
@@ -913,7 +915,7 @@ defmodule Joseph.MCP.Tools do
         do: min(args["events"], @max_events)
 
     with {:ok, task, events} <- Tasks.get_task(args["task_id"], events: count, caller: caller) do
-      {:ok, task, events, Joseph.Sessions.list_inputs(task.id)}
+      {:ok, task, events, Joseph.Sessions.recent_input_heads(task.id, @max_inputs)}
     end
   end
 
@@ -1133,15 +1135,19 @@ defmodule Joseph.MCP.Tools do
 
   defp opts(args), do: %{reason: args["reason"], idempotency_key: args["idempotency_key"]}
 
-  # The inputs come without their bodies, which the events have. Every
-  # string an event holds is masked as it is read (`masked_events/1`).
-  defp result({:ok, %Session{} = task, events, inputs}) do
-    {:ok,
-     %{
-       task: task(task),
-       events: masked_events(events),
-       inputs: Enum.map(inputs, &(&1 |> input() |> Map.delete(:body) |> Secrets.masked_strings()))
-     }}
+  # The inputs come without their bodies, which the events have, and only
+  # the newest of them, read without their bodies too, so that a status
+  # read of a long task does not load its whole history. Every string an
+  # event holds is masked as it is read (`masked_events/1`).
+  defp result({:ok, %Session{} = task, events, {inputs, total}}) do
+    result = %{
+      task: task(task),
+      events: masked_events(events),
+      inputs: Secrets.masked_strings(inputs)
+    }
+
+    earlier = total - length(inputs)
+    {:ok, if(earlier > 0, do: Map.put(result, :earlier_inputs, earlier), else: result)}
   end
 
   defp result({:ok, %Session{} = task}), do: {:ok, %{task: summary(task)}}

@@ -878,6 +878,32 @@ defmodule Joseph.Sessions do
     Repo.all(query)
   end
 
+  @doc """
+  The newest `limit` of a session's inputs, in arrival order, without
+  their bodies: maps of `:seq`, `:state`, `:sender` and
+  `:idempotency_key`, for a status read that has no use for the text and
+  should not load a long task's whole history. Also gives how many
+  inputs the session has in all: `{inputs, total}`.
+  """
+  def recent_input_heads(session_id, limit) when is_integer(limit) and limit >= 0 do
+    heads =
+      Repo.all(
+        from i in Input,
+          where: i.session_id == ^session_id,
+          order_by: [desc: i.seq],
+          limit: ^limit,
+          select: %{
+            seq: i.seq,
+            state: i.state,
+            sender: i.sender,
+            idempotency_key: i.idempotency_key
+          }
+      )
+
+    total = Repo.one(from i in Input, where: i.session_id == ^session_id, select: count(i.seq))
+    {Enum.reverse(heads), total}
+  end
+
   ## Processes
 
   @doc """
