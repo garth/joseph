@@ -1199,7 +1199,8 @@ defmodule Joseph.Tasks do
               idempotency_key: input.idempotency_key
             }
 
-            fields = if input.sender == sender(target), do: fields, else: Secrets.masked_strings(fields)
+            fields =
+              if input.sender == sender(target), do: fields, else: Secrets.masked_strings(fields)
 
             # `sent` inputs were typed into the session and may have been read.
             Map.merge(fields, %{seq: input.seq, was: input.state})

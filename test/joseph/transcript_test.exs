@@ -148,7 +148,6 @@ defmodule Joseph.TranscriptTest do
       refute text =~ "correcthorse"
       assert text =~ "DB_PASS"
       assert text =~ "path: /tmp/a"
-
     end
 
     test "redacts before it shortens" do
