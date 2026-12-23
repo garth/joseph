@@ -26,7 +26,7 @@ A task's events have no copies, so its user inputs and progress notes are masked
 `Joseph.Sessions.recent_events_of/3` filters the event types in the query, so other events cannot crowd the messages out.
 The checker puts the transcript, candidates, glossary and messages in escaped double quotes.
 `Correction.correct/2` returns `fallback` (`nil`, `"queue"`, `"model"` or `"dropped"`), which the channel sends in `corrections` and `hint/1` in `assets/js/dictation.js` shows for four seconds in the message box unless an error is showing; `report/3` sends the `[:joseph, :dictation, :correction]` telemetry event and a debug line, counts only.
-`Vocabulary.workspace_glossary/1` reads `dictation/workspaces/<name>.md` and `Vocabulary.harvest/1` takes terms from the workspace's README, CLAUDE and AGENTS files (cached in `:persistent_term` by file and mtime); `terms/1`, `match_terms/1` and `aliases/1` take the context.
+`Vocabulary.workspace_glossary/1` reads `dictation/workspaces/<name>.md` and `Vocabulary.harvest/1` takes terms from the workspace's README, CLAUDE and AGENTS files (cached in `:persistent_term` by file and mtime); `terms/1`, `match_terms/1` and `aliases/1` take the context. `Vocabulary.glossary/0`, `workspace_glossary/1` and the learned aliases leave out an entry whose term or aliases hold a secret (`Joseph.Secrets.secret?/2`), as the task names are left out, since they all go to the speech and correction models.
 `Joseph.Dictation.correction/0` is the backend in effect.
 The channel pushes `final` with `correcting`, releases the device's registry entry, then pushes `corrections` (`at` in UTF-16 units).
 

@@ -49,15 +49,25 @@ defmodule Joseph.Dictation.Vocabulary do
 
   @doc """
   The glossary's entries, in the file's order: `%{term: term, aliases:
-  [alias]}`. A missing file is an empty glossary.
+  [alias]}`, without one that holds a secret. A missing file is an empty
+  glossary.
   """
   def glossary do
     path = Path.join(Vault.location(:dictation), "glossary.md")
 
     case File.read(path) do
-      {:ok, text} -> parse(text)
+      {:ok, text} -> text |> parse() |> checked()
       {:error, _reason} -> []
     end
+  end
+
+  # The glossaries go to the speech and correction models, so an entry
+  # with a secret in its term or its aliases is left out, as the task
+  # names are (`task_names/1`).
+  defp checked(entries) do
+    Enum.reject(entries, fn %{term: term, aliases: aliases} ->
+      Secrets.secret?(Enum.join([term | aliases], "\n"))
+    end)
   end
 
   # Files a workspace's terms are harvested from, the most bytes read of
@@ -72,14 +82,15 @@ defmodule Joseph.Dictation.Vocabulary do
 
   @doc """
   The glossary of the session's workspace: `%{term: term, aliases:
-  [alias]}` entries from `dictation/workspaces/<name>.md`, or `[]` when
-  the session has no workspace or the file is missing.
+  [alias]}` entries from `dictation/workspaces/<name>.md`, without one
+  that holds a secret, or `[]` when the session has no workspace or the
+  file is missing.
   """
   def workspace_glossary(context \\ %{}) do
     with {key, _path} <- workspace(context),
          {:ok, path} <- Vault.resolve(:dictation, Path.join("workspaces", key <> ".md")),
          {:ok, text} <- File.read(path) do
-      parse(text)
+      text |> parse() |> checked()
     else
       _none -> []
     end
@@ -254,7 +265,8 @@ defmodule Joseph.Dictation.Vocabulary do
   (`Joseph.Dictation.Learned`): a list of `{heard, term}`, longest first.
   """
   def aliases(context \\ %{}) do
-    entries = workspace_glossary(context) ++ glossary() ++ Joseph.Dictation.Learned.aliases()
+    entries =
+      workspace_glossary(context) ++ glossary() ++ checked(Joseph.Dictation.Learned.aliases())
 
     for %{term: term, aliases: heard} <- entries,
         alias <- heard do
