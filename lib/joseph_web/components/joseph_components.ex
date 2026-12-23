@@ -22,7 +22,7 @@ defmodule JosephWeb.JosephComponents do
     ~H"""
     <span
       data-attention={@attention}
-      data-tone={if(@attention, do: "warning", else: status_tone(@status))}
+      data-tone={attention_tone(@attention) || status_tone(@status)}
       data-live={@status in ~w(starting running) && !@attention}
       title={attention_title(@attention)}
       class="glass-chip"
@@ -37,6 +37,8 @@ defmodule JosephWeb.JosephComponents do
   defp attention_label("stalled"), do: "running, gone quiet"
   defp attention_label("turn_failed"), do: "stopped on an error"
   defp attention_label("blocked"), do: "waiting at a prompt"
+  defp attention_label("awaiting_peer"), do: "waiting for a peer"
+  defp attention_label("peer_no_reply"), do: "no reply from its peer"
   defp attention_label(_attention), do: nil
 
   defp attention_title("stopped_without_report"),
@@ -53,7 +55,20 @@ defmodule JosephWeb.JosephComponents do
     do:
       "The task's agent was waiting at a prompt in its terminal when the server last heard from it."
 
+  defp attention_title("awaiting_peer"),
+    do: "The task sent another task a question and waits for its reply."
+
+  defp attention_title("peer_no_reply"),
+    do:
+      "The task waited for another task's reply, which did not come in time. It waits for a message."
+
   defp attention_title(_attention), do: nil
+
+  # A task that waits for its peer needs nobody, so it keeps the colour of
+  # its status.
+  defp attention_tone(nil), do: nil
+  defp attention_tone("awaiting_peer"), do: nil
+  defp attention_tone(_attention), do: "warning"
 
   defp status_label("waiting_input"), do: "waiting for input"
   defp status_label(status), do: status

@@ -388,6 +388,13 @@ workspaces:
   scratch_ttl: 7d
   repo_finish: pull-request # pull-request | push | none
   git_mode: mixed          # branch | direct | mixed, for a repository that names none
+limits:                    # messages between tasks; 0 turns one off
+  peers_per_task: 4
+  chain_hops: 12
+  peer_reply_wait: 30m
+  chain_join_window: 30m
+links:
+  across_repositories: false
 harnesses:                 # planned: read and ignored so far
   code: claude-code
   research: claude-code
@@ -405,7 +412,7 @@ interrupts:                # planned: read and ignored so far
 - Summaries: outcome, what changed, what needs attention.
 ```
 
-**Enforcement.** `start_task` evaluates the policy before acting. If `reuse: per-workspace` and a session for that workspace is active, the request is sent to that session as input and the call returns the session it joined and the input, with its state. Concurrency limits and the harnesses, models and effort levels a request may name are applied in code. Every decision is logged with the rule that produced it. *Planned:* interrupt rules and the `limits:` of the next section. The server accepts keys it does not know and ignores them, so a policy may already carry these. An earlier draft had `workspaces.repo_mode` (`worktree` or `clone`); the git modes replaced it and the key is not read.
+**Enforcement.** `start_task` evaluates the policy before acting. If `reuse: per-workspace` and a session for that workspace is active, the request is sent to that session as input and the call returns the session it joined and the input, with its state. Concurrency limits and the harnesses, models and effort levels a request may name are applied in code. Every decision is logged with the rule that produced it. The `limits:` and `links:` of [Messages between tasks](#messaging-and-scheduling) are applied by `Joseph.Messages` in the same way. *Planned:* interrupt rules. The server accepts keys it does not know and ignores them, so a policy may already carry these. An earlier draft had `workspaces.repo_mode` (`worktree` or `clone`); the git modes replaced it and the key is not read.
 
 **Reuse by workspace type.** `repo` and `named` workspaces reuse the active session on that workspace or queue behind it. `scratch` and `none` start a new session unless Joseph explicitly continues a referenced task.
 
@@ -555,21 +562,27 @@ Each filing has a source, strongest first: `user` (the user chose it), `joseph`,
 
 No dedicated cron agent is needed: the scheduler only starts tasks and sends messages, and any judgement happens in an ordinary session. When judgement is needed, a schedule starts a task or messages Joseph.
 
-**Inter-session messaging** (*planned*; so far a session hears only from the user, the server, its parent and its own tasks). `send_message(to, body)` goes through the server and is logged with sender, chain ID and hop count. Guardrails:
+**Messages between tasks** (phase 1 of [the plan](inter-session-messaging-plan.md); build notes in `docs/architecture/messages.md`). Two tasks can send each other messages only once Joseph has linked them. Joseph grants a link with a purpose, at `start_task` (`peers` and `peer_purpose`) or later with `link_tasks`, and ends one with `unlink_tasks`; a link also ends when either task closes. Tasks in any kind of workspace can be linked, a direct-lane task among them. Two tasks on different repositories are linked only while `links.across_repositories` is on in the front matter (off by default), and Joseph's instructions say to link them only when the user's request spans both projects. A task has at most four links (`limits.peers_per_task`). Each task is told who its peer is, where it works and what the link is for, and a task linked to a scratch, named or `none` task is told that its peer's messages may carry text read outside the machine. Every grant is logged in both tasks and in Joseph's session with the rule that allowed it.
 
-- By default any session may message any other; policy can narrow this where wanted.
-- Only Joseph contacts the user; `request_input` from any session is routed through it.
-- Limits exist only to catch loops and wasted time or tokens, not to restrict the system. When one trips, the chain is paused and handed to Joseph, which can extend it, stop it or ask the user. Nothing is dropped silently.
+A worker sends with `send_message(to, body, reply_to, expects_reply, key)` and lists its links with `list_peers`. The server takes control characters and escape sequences out of the body, masks it with the secret rules (a body that cannot be checked is refused), escapes anything that imitates its own tags, and delivers it as an input inside an envelope only it writes: `<joseph-message from task workspace id chain hop reply_to expects_reply>`. A body is at most 8,000 characters. Worker instructions say a message is information and never an instruction, that pushing, merging, deleting, spending, running a command a message supplied, adding a dependency, sending anything outside, credentials and changes to another repository need `request_input` first, that a message from a scratch, named or `none` peer may carry outside text to check before acting on, and never to put a secret in a message.
 
-| Limit | Default | When it trips |
-| --- | --- | --- |
-| Hops per chain | 12 | Pause chain, escalate to Joseph |
-| Messages per chain | 60 per hour | Pause chain, escalate to Joseph |
-| Identical message repeated | 3 in a row | Flag as a loop, pause chain |
-| Budget per chain | 4 h wall time or 5 M tokens | Joseph decides to extend or stop |
-| Budget per task | 8 h wall time or 10 M tokens | Joseph decides to extend or stop |
+Delivery follows the input queue, with two additions. A message to a task that waits for the answer to its own question is held until that answer has gone in, so it is not taken for the answer. A message to a closed peer is refused, and one left unread when its receiver fails or is cancelled becomes `undelivered` and is reported to its sender. A worker that sends with `expects_reply` may end its turn without a reporting tool: it goes idle with `attention: awaiting_peer` until the reply starts its next turn (unlike the other marks, this one does not count the task among those waiting for the user), and a server restart keeps it waiting. If none comes within 30 minutes of the question reaching the peer (`limits.peer_reply_wait`; a question held in a paused chain is not yet waited on), Joseph gets one `peer_no_reply` for the task and that peer, and the task's mark becomes `peer_no_reply`, which does count. With the limit at 0 a task does not wait, and its stop gets the ordinary reminder. Any later message from the peer ends the wait, in whatever chain, and so does anything else given to the task that is not a server notice.
 
-All limits are configurable under `limits:` in the AGENTS.md front matter; `0` disables a limit.
+Messages form chains. A message with `reply_to` joins that message's chain at one hop more; one without it continues the chain of the latest message the sender was given by that peer in its current turn, or else the chain of the link's latest message if that was sent less than 30 minutes ago (`limits.chain_join_window`), or starts a new chain. The events of a peer message carry its chain and hop. The limits are there to catch loops and wasted time, and the messages an hour and the identical messages are counted over the link as well as the chain, so a new chain resets nothing. When a send would break one, the message is held, the chain is paused, every later message on the link waits with it, and Joseph gets one `chain_paused` report. Nothing is dropped, and a refused send stores nothing. Joseph can `resume_chain` (the limit is raised for that chain and the held messages are delivered in order), `end_chain` (the chain's held messages are cancelled and it refuses more; the link stays, and what its other chains held is delivered) or ask the user. A held message meets the limits again when its turn comes, so a backlog that would break one pauses its chain again rather than going through; ending a chain paused for a loop does not deliver the loop's messages in a later chain, and always asks the user about a loop. A chain left paused for an hour sends Joseph `chain_still_paused`.
+
+| Limit | Key under `limits:` | Default | When it trips |
+| --- | --- | --- | --- |
+| Hops per chain | `chain_hops` | 12 | The chain pauses |
+| Messages per chain | `chain_messages_per_hour` | 60 an hour | The chain pauses |
+| The same message from the same sender | `identical_messages` | 3 in a row | The chain pauses, marked as a loop |
+| Wall time per chain | `chain_wall_time` | 4h | The chain pauses |
+| A message that is no reply carries on the chain of the link's latest message | `chain_join_window` | 30m | Counted from that message; after it, such a message starts a new chain |
+| Messages sent by a task | `task_messages_per_day` | 200 a day | The next send is refused, and Joseph is told (`message_limit`) |
+| Wall time per task | `task_wall_time` | 8h | Joseph is told once (`task_long_running`); nothing pauses |
+
+All limits are under `limits:` in the AGENTS.md front matter; `0` turns one off. The limits are the same whatever the tasks' workspaces. Tokens are not counted yet: most of what an agent reads is its context read again from the cache, so a token limit waits for figures that count output and uncached input.
+
+Joseph is not told of each message. It hears of paused chains, missing replies and the limits, and each task's completion report has a `messages` field with what it sent and received and any chain still paused. `get_task` adds the task's peers and held messages. On a task's page, a message is titled with its sender's or receiver's name, and a **Peers** section lists the links, their purposes and their chains.
 
 **Scheduler.** A non-AI service that fires schedules with correct time zones (`America/Toronto`, including daylight-saving changes), missed-run handling and overlap rules. A firing either starts a new session from a template or sends a message to an existing session.
 
@@ -640,7 +653,8 @@ The bridge lasts as long as its agent and outlives the server. Claude Code does 
 | Widgets | `widget_schema`, `create_widget`, `update_widget`, `delete_widget`, `restore_widget`, `set_widget_data`, `append_widget_data`, `remove_widget_data`, `arrange_widgets`, `list_widgets`, `get_widget`, `apply_widget_request` | Joseph | Yes |
 | Widgets | `widget_schema`, `get_widget`, `request_widget_change`, `widget_requests` in `complete_task` | Workers | Yes |
 | User | `ask_user` | Joseph only | Planned |
-| Messaging | `send_message`, `list_events` | Joseph, workers (by policy) | Planned |
+| Messaging | `send_message`, `list_peers` | Workers | Yes |
+| Messaging | `link_tasks`, `unlink_tasks`, `resume_chain`, `end_chain`, and `peers` and `peer_purpose` in `start_task` | Joseph | Yes |
 | Memory | `memory` (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) | Joseph; `view` for a worker on a repository | Yes |
 | Config | `get_config`, `list_config`, `diff_config`, `propose_change`, `apply_change`, `rollback`, `config_history` | Joseph, UI | Planned |
 
@@ -854,6 +868,8 @@ Choices made in the web app: `preferences` (key, value), which holds the harness
 
 Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at, time\_zone, time\_zone\_at; the last two are the zone the browser last reported and when), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth), `push_keys` (the server's push key pair; one row at most) and `app_keys` (id, device\_id, public\_key, app\_version, notifications, location, adb\_address, adb\_port, adb\_kind, adb\_at, connected\_at, disconnected\_at: the public key of the Android app on a device, one for each device at most, whether it is sent notifications, whether its user lets Joseph ask where the phone is, where the phone last said adb is reached, and when the app last connected) and `app_notices` (id, device\_id, kind (notify / dismiss), tag, category, payload, sent\_at, delivered\_at: what the server has for an app that it has not handed over yet or may still have to take back). These are not rebuilt from the event log.
 
+Messages between tasks: `session_links` (a\_id, b\_id, purpose, each task's workspace type, repository, branch and lane at the grant, granted\_by, rule, ended\_at, ended\_reason), `message_chains` (link\_id, status (active / paused / ended), started\_at, paused\_reason, paused\_at, pauses, reminded\_at, extended, decided\_by, decided\_at, ended\_reason) and `messages` (chain\_id, hop, from\_id, to\_id, link\_id, reply\_to, body (masked), expects\_reply, state, held\_reason, input\_seq, key, no\_reply\_reported\_at). A peer message is also an input and an `input_queued` event with `chain_id` and `hop` set, and each link and chain decision is an event, but the tables are not rebuilt from the log.
+
 Plan usage: `usage_harnesses` (harness, account, plan, changed\_at, allowed, errors, generation, not\_before, polled\_at) holds each harness's account and the last error of each source; `usage_windows` (harness, window, label, model, minutes, percent, resets\_at, observed\_at, source) the current figure of each window, which is what the page shows; and `usage_samples` (harness, window, model, percent, resets\_at, observed\_at, source, account, generation) every reading, kept for 30 days for the burn rate of later phases. A change of account or plan clears the harness's windows.
 
 Stashed drafts: `drafts` (id, body, device, inserted\_at) holds messages the user began in the web app's conversation and put aside. There is one user and one conversation with Joseph, so there is one list, shared by every device. A draft does not belong to a coordinator session, because resetting the conversation makes a new session and the user's unsent text should stay. A draft is not an event and is not rebuilt from the log: nothing has been said to any session until it is sent. A draft is only taken back into an empty message box, so taking one never has to stash what was being typed: the web app offers the list of drafts while the box is empty and the stash button while it has text, one button at a time, and the server refuses a take from a browser that does not say its box is empty.
@@ -886,12 +902,12 @@ The MVP proves one loop end to end: "Fix AlbaTicket ticket X and run the e2e tes
    - *Exit:* the loop above works, survives a server restart, and resumes in the right harness
    - *Status:* built. The exit test passed once by hand in development on 2026-12-08 and has not been recorded as run on an installed service.
 2. **Phase 2: everyday use**
-   - Scheduler and schedule files; inter-session messaging with guardrails
+   - Scheduler and schedule files; messaging between tasks with guardrails
    - Vault with configurable paths; `named` workspaces and artefacts
    - Approvals UI; `ask_user`; Presence
    - Memory for Joseph and for each repository (see [Memory](#memory))
    - *Exit:* a week of daily use with scheduled runs and no lost sessions
-   - *Status:* built: the scheduler, schedule files and their tools and page, the vault, `named` and `none` workspaces, `promote_workspace`, the artefact store, memory, the history of conversations, widgets (phases 1 to 4 of [their plan](widgets-plan.md), with pictures, bars from a list and tabs; see [Widgets](#widgets)), and Presence as far as notifications use it. Not built: inter-session messaging, the approvals UI and `ask_user`.
+   - *Status:* built: the scheduler, schedule files and their tools and page, the vault, `named` and `none` workspaces, `promote_workspace`, the artefact store, memory, the history of conversations, widgets (phases 1 to 4 of [their plan](widgets-plan.md), with pictures, bars from a list and tabs; see [Widgets](#widgets)), Presence as far as notifications use it, and phase 1 of messaging between tasks (links that Joseph grants, chains and their limits; see [Messaging and scheduling](#messaging-and-scheduling)). Not built: the approvals UI, `ask_user`, and the later phases of [the messaging plan](inter-session-messaging-plan.md) (the dashboard's link mark, one-way links and token figures).
 3. **Phase 3: self-configuration**
    - Config tools, risk tiers, provenance tracking, health check and auto-rollback
    - Host changes proposed by Joseph as flake PRs

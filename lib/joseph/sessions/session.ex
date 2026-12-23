@@ -63,7 +63,9 @@ defmodule Joseph.Sessions.Session do
     # said through the task tools, `turn_failed` for one whose turn ended
     # in an error, `blocked` for one whose agent waits at a prompt in its
     # terminal, `stalled` for a session in a turn whose agent shows no
-    # sign of life. Any change of status clears it.
+    # sign of life, `awaiting_peer` for an idle worker that waits for a
+    # peer's reply (`Joseph.Messages`), `peer_no_reply` for one whose
+    # reply did not come in time. Any change of status clears it.
     field :attention, :string
     # When the session left `queued` for `starting`, and when it became
     # `completed`, `failed` or `cancelled`. A session that closed in the

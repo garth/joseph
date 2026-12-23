@@ -69,7 +69,7 @@ This is the design, and parts of it are not built; the spec's roadmap says what 
 - **Workspaces** (`repo` worktree, `scratch`, `named`, `none`) are separate from sessions and are created, mounted and cleaned up by the server.
 - **Terminal**: belongs to the task. A process per session drives tmux in control mode; clients multi-attach with an optional take-control lock. The browser side is ghostty-web over a Phoenix Channel, coded against the xterm.js-compatible API.
 
-Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, `subscription_states`, `subscription_held`, `subscription_sent`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. In the spec's data model and not built: `config_changes`, `approvals`. Memory has no table: it is files in the vault.
+Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `session_links`, `message_chains`, `messages`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, `subscription_states`, `subscription_held`, `subscription_sent`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. In the spec's data model and not built: `config_changes`, `approvals`. Memory has no table: it is files in the vault.
 
 ## Invariants to preserve
 
@@ -139,6 +139,7 @@ The architecture files, with the modules each one covers:
 | [dictation.md](docs/architecture/dictation.md) | `Joseph.Dictation` |
 | [android.md](docs/architecture/android.md) | `android/` and `assets/js/android.js`, `Joseph.Phone` (the connection the app keeps), `Joseph.Phone.Outbox` (its notifications), `Joseph.Phone.Adb` (the adb address), `Joseph.Phone.Location` (where the phone is) |
 | [usage.md](docs/architecture/usage.md) | `Joseph.Usage` |
+| [messages.md](docs/architecture/messages.md) | `Joseph.Messages` (links, chains and their limits, delivery), `Joseph.MCP.MessageTools`, `Joseph.Messages.Watch` |
 
 To find where an identifier is described, search `docs/architecture/` and `lib/` for it.
 

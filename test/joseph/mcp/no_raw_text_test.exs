@@ -311,7 +311,11 @@ defmodule Joseph.MCP.NoRawTextTest do
       "get_widget" => %{"id" => "deploys"},
       "apply_widget_request" => %{"request" => "nothing", "decision" => "reject"},
       "set_workspace_icon" => %{"workspace" => "no-such-project", "detect" => true},
-      "clear_workspace_icon" => %{"workspace" => "no-such-project"}
+      "clear_workspace_icon" => %{"workspace" => "no-such-project"},
+      "link_tasks" => %{"a" => task_id, "b" => missing, "purpose" => "review"},
+      "unlink_tasks" => %{"a" => task_id, "b" => missing},
+      "resume_chain" => %{"chain" => "c_999"},
+      "end_chain" => %{"chain" => "c_999", "reason" => "done"}
     }
   end
 end

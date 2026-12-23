@@ -198,14 +198,16 @@ defmodule Joseph.Harness.Copilot do
   by nobody. What you find or do reaches someone only through a call to a joseph tool. In \
   this terminal the joseph tools are named joseph-complete_task, joseph-request_input, \
   joseph-fail_task and joseph-report_progress, and every turn of yours must call one of \
-  the first three.
+  the first three. The tools for linked tasks are joseph-send_message and \
+  joseph-list_peers.
   """
 
   @worker_closing """
   Before a turn of yours ends, check that you called joseph-complete_task, \
   joseph-request_input or joseph-fail_task in it, and if you did not, call one now: a reply \
-  left in the terminal is never seen. In complete_task, put the result itself in outcome, not \
-  an account of the work. \
+  left in the terminal is never seen. The one turn that may end without them is one that sent \
+  a peer a message with expects_reply set to true and now waits for its answer. In \
+  complete_task, put the result itself in outcome, not an account of the work. \
   A question asked with joseph-request_input stays open until it is answered, even if \
   you do more work in the same turn after asking, so do not ask it again.
   """

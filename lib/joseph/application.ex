@@ -45,6 +45,8 @@ defmodule Joseph.Application do
       {Registry, keys: :duplicate, name: Joseph.Phone.Registry},
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
+      # The notices to the senders of messages a closing task never read.
+      {Task.Supervisor, name: Joseph.Messages.TaskSupervisor},
       # The quick guesses at the topics of the user's messages.
       Joseph.Dictation.GPU,
       Joseph.ServerStatus,
@@ -79,6 +81,7 @@ defmodule Joseph.Application do
         scheduler() ++
         usage() ++
         widget_stale() ++
+        messages_watch() ++
         topic_settle() ++
         topic_backfill() ++
         mqtt() ++
@@ -239,6 +242,15 @@ defmodule Joseph.Application do
     case Application.get_env(:joseph, :widget_stale_check, 60_000) do
       nil -> []
       every -> [{Joseph.Widgets.Stale, every}]
+    end
+  end
+
+  # The links between tasks are looked after this often
+  # (Joseph.Messages.Watch). Tests run the checks themselves.
+  defp messages_watch do
+    case Application.get_env(:joseph, :messages_watch, 60_000) do
+      nil -> []
+      every -> [{Joseph.Messages.Watch, every}]
     end
   end
 
