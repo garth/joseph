@@ -321,7 +321,7 @@ defmodule Joseph.Push do
     with {:error, reason} <- Endpoint.check(subscription.endpoint) do
       Logger.warning(
         "Push not sent to one subscription, whose push service's address " <>
-          if(reason == :not_public,
+          if(reason in [:not_public, :private_address],
             do: "is not on the public internet",
             else: "could not be looked up: #{inspect(reason)}"
           )

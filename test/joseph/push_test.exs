@@ -306,7 +306,7 @@ defmodule Joseph.PushTest do
   end
 
   describe "notify/2" do
-    test "nothing is posted to a name that points inside, and it is not tried again" do
+    test "nothing is posted to a name that points inside, however often it is tried" do
       test = self()
 
       Req.Test.stub(Joseph.Push, fn conn ->
@@ -319,12 +319,54 @@ defmodule Joseph.PushTest do
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
-          assert Push.notify(%{title: "Hello"}, retries: [60_000]) == 1
+          assert Push.notify(%{title: "Hello"}, retries: [1]) == 1
+        end)
+
+      assert log |> String.split("is not on the public internet") |> length() == 3
+      assert_received {:posted, "push.example"}
+      refute_received {:posted, _}
+    end
+
+    # A DNS blocker or a captive portal can answer so for a moment.
+    test "a push service whose name leads to a private address for a moment is tried again" do
+      resolver = Application.fetch_env!(:joseph, :push_resolver)
+      on_exit(fn -> Application.put_env(:joseph, :push_resolver, resolver) end)
+      {:ok, lookups} = Agent.start_link(fn -> 0 end)
+
+      Application.put_env(:joseph, :push_resolver, fn _host ->
+        if Agent.get_and_update(lookups, &{&1, &1 + 1}) == 0,
+          do: {:ok, [{0, 0, 0, 0}]},
+          else: {:ok, [{93, 184, 216, 34}]}
+      end)
+
+      laptop = subscribed("laptop")
+      push_service(self())
+      to = %{apps: [], browsers: [laptop.id]}
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{browsers: [left]} = Push.tell(%{title: "Hello"}, to)
+        assert left == laptop.id
+        refute_received {:pushed, _}
+
+        assert %{browsers: []} = Push.tell(%{title: "Hello"}, to)
+        assert_received {:pushed, "/laptop"}
+      end)
+    end
+
+    test "an address that is not well formed is refused for good" do
+      Repo.insert!(%Subscription{
+        device_id: device("Old").id,
+        endpoint: "https://192.168.1.10/x",
+        p256dh: Message.b64(browser().public),
+        auth: Message.b64(:crypto.strong_rand_bytes(16))
+      })
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Push.notify(%{title: "Hello"}, retries: [60_000]) == 0
         end)
 
       assert log =~ "is not on the public internet"
-      assert_received {:posted, "push.example"}
-      refute_received {:posted, _}
     end
 
     test "a name that cannot be looked up is tried again" do

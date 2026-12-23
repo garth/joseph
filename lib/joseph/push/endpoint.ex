@@ -61,16 +61,20 @@ defmodule Joseph.Push.Endpoint do
   end
 
   @doc """
-  Whether the server may post to `endpoint` now: `:ok`,
-  `{:error, :not_public}` when it never may, or `{:error, reason}` when
-  its host could not be looked up, which can pass.
+  Whether the server may post to `endpoint` now: `:ok`, or an error that
+  says whether another try can help. `{:error, :not_public}` is final: the
+  address itself is not one a public push service can have. The others can
+  pass: `{:error, :private_address}` when the host's name led to an
+  address that is not public, which a DNS blocker or a captive portal
+  makes any name do for a while, and `{:error, reason}` when the host
+  could not be looked up.
   """
   def check(endpoint) do
     if well_formed?(endpoint) do
       with {:ok, addresses} <- resolver().(URI.parse(endpoint).host) do
         if addresses != [] and Enum.all?(addresses, &public?/1),
           do: :ok,
-          else: {:error, :not_public}
+          else: {:error, :private_address}
       end
     else
       {:error, :not_public}
