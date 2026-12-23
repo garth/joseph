@@ -35,7 +35,7 @@ Only events in Joseph's own sessions (kind `coordinator`), because only those ar
 
 Task reports and outcomes reach Joseph as `input_queued` reports, so they are covered. Tool output is not stored by the server (the harness keeps it), so `read_task_log` and the screen keep masking when they read, with the same scanner (section 7). Memory files and widget text are refused at write time if they hold a secret, as now, with the same scanner. Workers' own sessions get no copies.
 
-After the review: this paragraph used to say that no tool reads workers' events back. `get_task` does, for Joseph and `ops`, and gave them as stored, so a later conversation could read a brief or a report with its secrets. It now masks each event it gives when it reads it, with the current rules (section 7). A worker's log needs no masked copies: nothing searches it in bulk, and `get_task` reads 100 events at most.
+After the review: this paragraph used to say that no tool reads workers' events back. `get_task` does, for Joseph, and gave them as stored, so a later conversation could read a brief or a report with its secrets. It now masks each event it gives when it reads it, with the current rules (section 7). A worker's log needs no masked copies: nothing searches it in bulk, and `get_task` reads 100 events at most.
 
 ### Storage
 
@@ -198,7 +198,7 @@ After the review, these read event or conversation text too, and now mask it:
 
 | Caller | Before | After |
 |---|---|---|
-| `get_task`'s events (Joseph, `ops`) | as stored | each event's payload, sender and device masked as one JSON document when read (`Joseph.Secrets.mask_data/2`), side by side within five seconds in all; one not masked in time keeps only its number, type and time. 100 events at most. |
+| `get_task`'s events (Joseph) | as stored | each event's payload, sender and device masked as one JSON document when read (`Joseph.Secrets.mask_data/2`), side by side within five seconds in all; one not masked in time keeps only its number, type and time. 100 events at most. |
 | The task in `list_tasks`, `get_task` and `start_task`, the task in `read_task_log`'s answer, and `list_artefacts` | as stored | every string masked (`Joseph.Secrets.masked_strings/2`): a task's name is Joseph's own words, and an artefact's summary the task's |
 | The screen in `task_blocked` and `task_stalled` reports, and the message of a `task_blocked` | shortened only | masked, then shortened, before the event is written and the report sent |
 | The dictation checker's recent messages, posted to `JOSEPH_LLM_URL` | raw, cut to 200 characters | read from the masked copies, then cut; a message with no current copy is left out |
