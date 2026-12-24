@@ -30,6 +30,7 @@ function page() {
       },
       contains: other => other === el,
       getClientRects: () => [{}],
+      addEventListener() {},
       ...extra,
     }
     elements[id] = el
@@ -38,6 +39,7 @@ function page() {
   doc.body = element("body")
   doc.activeElement = doc.body
   globalThis.document = doc
+  globalThis.window = {addEventListener() {}, removeEventListener() {}}
   globalThis.requestAnimationFrame = fn => fn()
   return {doc, element}
 }

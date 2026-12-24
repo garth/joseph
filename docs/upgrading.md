@@ -4,6 +4,10 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 24 December 2026: overlays close without waiting for the server
+
+- The settings, memory, history, schedules and workspaces overlays close at once when you press Close, press Esc or tap outside, on a phone whose connection has not come back yet as well. One that was left on the screen after the server had closed it can now be closed too; before, only closing and opening the app again got rid of it. The update needs no step.
+
 ## 24 December 2026: logging out closes terminals, tasks end whole, and tokens stay out of the log
 
 - Logging a device out closes its open terminals and any dictation at once, and stops a file it is being sent. A terminal now needs a logged-in device as well as its token. A task page that was open during the update cannot open its terminal with the token it holds; it reloads by itself when it connects to the new server, and gets another.
