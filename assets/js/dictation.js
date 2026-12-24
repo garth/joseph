@@ -68,7 +68,16 @@ import {accept, render as renderLive, clear as clearLive} from "./live_text.js"
 import {createHold} from "./mic_hold.js"
 import {holdEdge, holdMounted, holdDestroyed} from "./ptt.js"
 import {pauseWatch} from "./pause.js"
-import {assistMounted, assistDestroyed, assistFinished, report, QUICK_WAIT_MS} from "./assist.js"
+import {
+  assistMounted,
+  assistDestroyed,
+  assistFinished,
+  boxCorrected,
+  boxTouched,
+  leftFromGesture,
+  report,
+  QUICK_WAIT_MS,
+} from "./assist.js"
 import {screenReason, DICTATION} from "./wake_lock.js"
 
 const HOLD_MS = 300
@@ -409,6 +418,14 @@ export const Dictation = {
   assist({locked = false} = {}) {
     if (this.state !== "idle" && this.state !== "error") return
     const box = this.box()
+    // What the last gesture left in the box, unsent and untouched, is not
+    // a draft: this one's words take its place.
+    if (leftFromGesture(this)) {
+      this.write(box, "", 0)
+      this.tracked = null
+      this.hideStrip()
+    }
+    boxTouched(this)
     this.assisting = {wasEmpty: !box || box.value.trim() === "", locked: locked === true}
     this.pause = pauseWatch({}, {quiet: ms => this.askTurn(ms), speech: () => this.spokeAgain()})
     this.forgetLift()
@@ -791,6 +808,11 @@ export const Dictation = {
     this.liveSeq = payload.seq
     this.note(`interim-${payload.seq}`)
     renderLive(this.live, payload)
+    // Over the lock screen the app's own screen shows the words.
+    if (this.assisting) {
+      const text = [payload.stable, payload.tentative].map(part => (part || "").trim()).filter(Boolean).join(" ")
+      if (text) report(this, this.state, text)
+    }
   },
 
   send(buffer) {
@@ -965,7 +987,9 @@ export const Dictation = {
     }
     const old = tracked.segment
     const next = replace(box.value, old, text)
+    const before = box.value
     this.write(box, next.value, this.caretAfter(box, old, text.length - old.text.length))
+    boxCorrected(this, before, box.value)
     tracked.segment = next.segment
     tracked.dictated = text
     this.changes = changes.map(c => ({...c}))
@@ -992,6 +1016,7 @@ export const Dictation = {
   },
 
   edited() {
+    if (!this.ours) boxTouched(this)
     if (this.ours || !this.tracked) return
     const box = this.box()
     const segment = follow(this.tracked.segment, this.known ?? box.value, box.value)
@@ -1011,6 +1036,7 @@ export const Dictation = {
   },
 
   sent() {
+    boxTouched(this)
     window.clearTimeout(this.learnTimer)
     this.learn()
     this.tracked = null

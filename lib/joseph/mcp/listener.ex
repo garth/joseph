@@ -84,7 +84,7 @@ defmodule Joseph.MCP.Listener do
           Connection.activate(pid)
         else
           error ->
-            Logger.warning("MCP connection not started: #{inspect(error)}")
+            Logger.warning("MCP connection not started: #{Joseph.Failure.name(error)}")
             :gen_tcp.close(socket)
         end
 

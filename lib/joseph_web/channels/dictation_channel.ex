@@ -8,7 +8,8 @@ defmodule JosephWeb.DictationChannel do
   its LiveView for just before (the `dictation_token` event, answered by
   `JosephWeb.DictationHook`). The token names the device and lasts five
   minutes, and the device must still be logged in, so a revoked device
-  cannot start a dictation. A device has one dictation at a time.
+  cannot start a dictation. Logging the device out ends one that is open,
+  with the error `unauthorised`. A device has one dictation at a time.
 
   Messages:
 
@@ -118,6 +119,9 @@ defmodule JosephWeb.DictationChannel do
   @frames_per_second 20
   # How long the channel waits for the page to leave after the final text.
   @linger 30_000
+  # How often the device is looked up again, in case the broadcast of its
+  # logout never came.
+  @recheck 30_000
   # The page's account of a stop (log_stop/2): at most this many events,
   # each a short name and a time.
   @trace_max 32
@@ -139,9 +143,12 @@ defmodule JosephWeb.DictationChannel do
       when byte_size(id) in 1..64 and is_binary(token) do
     with {:ok, device} <-
            Phoenix.Token.verify(JosephWeb.Endpoint, @salt, token, max_age: @max_age),
+         # Subscribed first, so that a logout after the check is seen.
+         :ok <- JosephWeb.Endpoint.subscribe(Auth.live_socket_id(device)),
          true <- Auth.active_device?(device),
          {:ok, _owner} <- register(device, id) do
       Process.send_after(self(), :too_long, :timer.seconds(Dictation.max_seconds() + 30))
+      check_later()
       wake()
 
       socket =
@@ -512,6 +519,21 @@ defmodule JosephWeb.DictationChannel do
 
   # A newer dictation of the same device has started.
   def handle_info(:replaced, socket), do: fail(socket, "replaced")
+
+  # The device has been logged out. What it said is dropped, and work on it
+  # stops with this process (`terminate/2`).
+  def handle_info(%Phoenix.Socket.Broadcast{event: "disconnect"}, socket),
+    do: fail(socket, "unauthorised")
+
+  def handle_info(:check_device, socket) do
+    if Auth.active_device?(socket.assigns.device) do
+      check_later()
+      {:noreply, socket}
+    else
+      fail(socket, "unauthorised")
+    end
+  end
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   # The gesture's words are sent to Joseph only with proof that the phone
@@ -525,6 +547,11 @@ defmodule JosephWeb.DictationChannel do
   end
 
   defp final(_socket, text, correcting), do: %{text: text, correcting: correcting}
+
+  defp check_later do
+    every = Application.get_env(:joseph, __MODULE__, [])[:recheck] || @recheck
+    Process.send_after(self(), :check_device, every)
+  end
 
   defp corrections(%{text: text, changes: changes} = result) do
     %{

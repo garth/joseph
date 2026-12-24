@@ -17,6 +17,7 @@ defmodule Joseph.MCP.WidgetReviewTest do
   alias Joseph.Sessions
   alias Joseph.Sessions.Event
   alias Joseph.Tasks
+  alias Joseph.Tasks.Endings
   alias Joseph.Widgets
   alias Joseph.Widgets.Requests
 
@@ -101,11 +102,11 @@ defmodule Joseph.MCP.WidgetReviewTest do
   end
 
   defp rpc(caller, method, params) do
-    %{jsonrpc: "2.0", id: 1, method: method, params: params}
-    |> Jason.encode!()
-    |> Protocol.handle_line(caller)
-    |> IO.iodata_to_binary()
-    |> Jason.decode!()
+    line = Jason.encode!(%{jsonrpc: "2.0", id: 1, method: method, params: params})
+    test = self()
+    :ok = Protocol.serve(line, caller, &(send(test, {:reply, &1}) && :ok))
+    assert_received {:reply, reply}
+    reply |> IO.iodata_to_binary() |> Jason.decode!()
   end
 
   defp call(caller, name, args) do
@@ -632,7 +633,17 @@ defmodule Joseph.MCP.WidgetReviewTest do
 
     test "a task the server fails reports what it wrote as a feeder", %{feeder: f, coordinator: c} do
       {:ok, %{"status" => "applied"}} = request(f, @append)
-      :ok = Tasks.report_failure(f, "harness_error: gone")
+
+      ending = %{
+        type: "task_failed",
+        sender: "server",
+        payload: %{reason: "harness_error: gone"},
+        artefacts: [],
+        before: nil
+      }
+
+      {:ok, _} = Sessions.finish(f.id, "failed", %{}, ending)
+      :ok = Endings.settle(f.id)
 
       assert [%{"type" => "task_failed", "payload" => payload}] = reports(c)
       assert [%{"op" => "append_data"}] = payload["widgets_applied"]

@@ -41,6 +41,8 @@ class AssistTest {
         assertEquals(Cover.WRITING, assist.cover("transcribing", null))
         assertEquals(Cover.UNLOCK_TO_SEND, assist.cover("sending", "Book a table"))
         assertEquals("Book a table", assist.words)
+        // Android's prompt is over it and takes every touch.
+        assertEquals(emptyList<Button>(), Cover.UNLOCK_TO_SEND.buttons)
         // The words stay while they are not sent.
         assertEquals(Cover.NOT_SENT, assist.cover("kept", null))
         assertEquals("Book a table", assist.words)
@@ -87,6 +89,72 @@ class AssistTest {
         assertFalse(assist.reads("answer", true, " "))
         assist.requested()
         assertFalse(assist.reads("answer", true, null))
+    }
+
+    @Test
+    fun theWordsShowWhileTheyAreSpoken() {
+        assist.requested()
+        assertEquals(Cover.LISTENING, assist.cover("listening", null))
+        assertNull(assist.words)
+        assist.cover("listening", "Remind me")
+        assertEquals("Remind me", assist.words)
+        assertTrue(Cover.LISTENING.words)
+        // What was heard stays while the final words are written down.
+        assertEquals(Cover.WRITING, assist.cover("transcribing", null))
+        assertEquals("Remind me", assist.words)
+        assertTrue(Cover.WRITING.words)
+        assist.cover("transcribing", "Remind me to buy milk")
+        assertEquals("Remind me to buy milk", assist.words)
+        // They are not the words of a dictation that heard nothing, or of
+        // one whose words went into a draft.
+        assist.cover("draft", null)
+        assertNull(assist.words)
+    }
+
+    @Test
+    fun wordsKeptWithNoUnlockAskedForAreShownToo() {
+        // The screen went off while they were spoken.
+        assertEquals(Cover.NOT_SENT, assist.cover("kept", "Remind me to buy milk"))
+        assertEquals("Remind me to buy milk", assist.words)
+        assist.cover("kept", null)
+        assertEquals("Remind me to buy milk", assist.words)
+    }
+
+    @Test
+    fun anErrorsTextIsNotTheUsersWords() {
+        assist.cover("listening", "Remind me")
+        assertEquals(Cover.FAILED, assist.cover("error", "No microphone"))
+        assertNull(assist.words)
+    }
+
+    @Test
+    fun noButtonIsShownUnderAndroidsPrompt() {
+        for (cover in Cover.entries) {
+            assertEquals(cover.name, emptyList<Button>(), Assist.buttons(cover, asking = true))
+            assertEquals(cover.name, cover.buttons, Assist.buttons(cover, asking = false))
+        }
+        // "Unlock and send" pressed after backing out: the words are for the prompt's screen again.
+        assertEquals(Cover.UNLOCK_TO_SEND, Assist.asked(Cover.NOT_SENT))
+        assertEquals(Cover.UNLOCK_TO_SEND, Assist.asked(Cover.UNSURE))
+        assertEquals(Cover.DRAFT, Assist.asked(Cover.DRAFT))
+        assertEquals(Cover.LOGIN, Assist.asked(Cover.LOGIN))
+        // Backing out always leaves a way to drop the words.
+        assertEquals(Cover.NOT_SENT, Assist.backedOut(Cover.UNLOCK_TO_SEND))
+        assertEquals(listOf(Button.DISCARD, Button.UNLOCK), Assist.buttons(Assist.backedOut(Cover.UNLOCK_TO_SEND), asking = false))
+        assertEquals(Cover.DRAFT, Assist.backedOut(Cover.DRAFT))
+    }
+
+    @Test
+    fun longWordsKeepTheirEnd() {
+        assertEquals("Book a table", Assist.fitted("Book a table", Cover.UNLOCK_TO_SEND))
+        val long = (1..200).joinToString(" ") { "word$it" }
+        val large = Assist.fitted(long, Cover.UNLOCK_TO_SEND)
+        assertTrue(large, large.startsWith("\u2026word") && large.endsWith(" word200"))
+        assertTrue(large.length <= Assist.LARGE_CHARS + 1)
+        // With no prompt over it there is room for more.
+        val most = Assist.fitted(long, Cover.NOT_SENT)
+        assertTrue(most.length in Assist.LARGE_CHARS + 1..Assist.MOST_CHARS + 1)
+        assertTrue(Assist.fitted("x".repeat(400), Cover.LISTENING).length <= Assist.LARGE_CHARS + 1)
     }
 
     @Test
@@ -186,8 +254,8 @@ class AssistTest {
         assertEquals(listOf(Button.DONE, Button.UNLOCK), Cover.LOGIN.buttons)
         assertEquals(Cover.LONG, Assist.coverOf("long"))
         assertEquals(listOf(Button.DONE, Button.UNLOCK), Cover.LONG.buttons)
-        // Every cover but the last has a button.
-        for (cover in Cover.entries - Cover.CLOSE - Cover.WRITING) assertTrue(cover.name, cover.buttons.isNotEmpty())
+        // Every cover but the last has a button, unless Android's prompt is over it.
+        for (cover in Cover.entries - Cover.CLOSE - Cover.WRITING - Cover.UNLOCK_TO_SEND) assertTrue(cover.name, cover.buttons.isNotEmpty())
     }
 
     @Test

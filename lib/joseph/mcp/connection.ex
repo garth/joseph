@@ -13,10 +13,18 @@ defmodule Joseph.MCP.Connection do
   The process traps exits, so when the server is stopped in the ordinary
   way a call it is in the middle of is finished and answered before the
   socket closes.
+
+  Its state and the messages it is sent hold the token and the text of
+  requests, so nothing here may crash with them in hand: a request that
+  fails is answered with an error (`Joseph.MCP.Protocol`), and
+  `format_status/1` keeps them out of what OTP prints about the process.
   """
 
   use GenServer, restart: :temporary, shutdown: 2_000
 
+  require Logger
+
+  alias Joseph.Failure
   alias Joseph.MCP
   alias Joseph.MCP.Protocol
   alias Joseph.Sessions
@@ -37,10 +45,7 @@ defmodule Joseph.MCP.Connection do
   end
 
   @impl true
-  def handle_cast(:activate, state) do
-    :ok = :inet.setopts(state.socket, active: :once)
-    {:noreply, state}
-  end
+  def handle_cast(:activate, state), do: listen(state)
 
   @impl true
   def handle_info({:tcp, socket, data}, %{socket: socket} = state) do
@@ -49,9 +54,7 @@ defmodule Joseph.MCP.Connection do
     if byte_size(buffer) > @max_line do
       {:stop, :normal, state}
     else
-      state = Enum.reduce(lines, %{state | buffer: buffer}, &handle_line/2)
-      :ok = :inet.setopts(socket, active: :once)
-      {:noreply, state}
+      lines |> Enum.reduce(%{state | buffer: buffer}, &handle_line/2) |> listen()
     end
   end
 
@@ -62,28 +65,84 @@ defmodule Joseph.MCP.Connection do
   @impl true
   def terminate(_reason, state), do: :gen_tcp.close(state.socket)
 
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, %{phase: phase}} -> {:state, %{phase: phase}}
+      {:message, _message} -> {:message, :withheld}
+      {:log, _log} -> {:log, []}
+      other -> other
+    end)
+  end
+
+  # The bridge may have gone while its request was handled.
+  defp listen(state) do
+    case :inet.setopts(state.socket, active: :once) do
+      :ok -> {:noreply, state}
+      {:error, _reason} -> {:stop, :normal, state}
+    end
+  end
+
   defp handle_line("", state), do: state
 
-  defp handle_line(line, %{phase: :token} = state) do
-    caller =
-      with {:ok, %{"token" => token} = hello} <- Jason.decode(line),
-           {:ok, session} <- MCP.authenticate(token) do
-        if hello["reconnect"] == true, do: note_reconnect(session)
-        session
-      else
-        _ -> nil
-      end
+  defp handle_line(line, %{phase: :token} = state),
+    do: %{state | phase: :rpc, caller: check(line)}
 
-    %{state | phase: :rpc, caller: caller}
+  defp handle_line(line, %{caller: {:unchecked, hello}} = state) do
+    caller = check(hello)
+    Protocol.serve(line, with({:unchecked, _hello} <- caller, do: :unchecked), &reply(state, &1))
+    %{state | caller: caller}
   end
 
   defp handle_line(line, state) do
-    case Protocol.handle_line(line, state.caller) do
-      nil -> :ok
-      reply -> :gen_tcp.send(state.socket, reply)
-    end
-
+    Protocol.serve(line, state.caller, &reply(state, &1))
     state
+  end
+
+  defp reply(state, answer), do: :gen_tcp.send(state.socket, answer)
+
+  # A token that cannot be checked, such as while the database does not
+  # answer, is checked again with each request, and a request that comes
+  # before it could be is answered that nothing was done. Closing the
+  # connection would leave a hook, which has sent its one request by then,
+  # with no word of what became of it.
+  defp check(hello) do
+    caller(hello)
+  catch
+    kind, reason ->
+      Logger.warning(
+        "The token of an MCP connection could not be checked: " <>
+          Failure.describe(kind, reason, __STACKTRACE__)
+      )
+
+      {:unchecked, hello}
+  end
+
+  defp caller(line) do
+    case Jason.decode(line) do
+      # `joseph login` and `joseph phone` have no session to act as.
+      {:ok, %{"token" => ""}} ->
+        nil
+
+      {:ok, %{"token" => token} = hello} ->
+        case MCP.authenticate(token) do
+          {:ok, session} ->
+            if hello["reconnect"] == true, do: note_reconnect(session)
+            session
+
+          {:error, {:ended, id}} ->
+            {:ended, id}
+
+          {:error, :ended} ->
+            :ended
+
+          {:error, :unauthorised} ->
+            :refused
+        end
+
+      _ ->
+        :refused
+    end
   end
 
   # A session that is over keeps its log as it ended.

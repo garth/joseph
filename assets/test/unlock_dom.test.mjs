@@ -105,6 +105,7 @@ const PAGE = `<!doctype html>
   <span data-dictation-time></span>
 </div>
 <div id="message-assist" hidden>
+  <p data-assist-words></p>
   <span data-assist-text></span>
   <button type="button" data-assist-cancel>Don't send</button>
   <button type="button" data-assist-send>Send now</button>
@@ -212,12 +213,15 @@ const sent = page => page.evaluate(() => sent)
 const lastState = async page => (await page.evaluate(() => states())).at(-1)
 const tick = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 20)))
 
-// The dictation over the lock screen, and the user's unlock.
+// The dictation over the lock screen, the user's unlock and the countdown
+// after it, which the test ends with "Send now".
 async function unlockAfter(page, text, options) {
   await dictate(page, text, options)
   assert.equal((await told(page, "unlock")).length, 1)
   await fromApp(page, {type: "unlocked", was: "locked"})
   await tick(page)
+  assert.deepEqual(await told(page, "unlock-proof"), [], "asked for a proof before the countdown was over")
+  await page.click("[data-assist-send]")
 }
 
 test("the gesture's dictation tells the server that it is the gesture's", {skip}, async t => {
@@ -360,6 +364,20 @@ test("typing while the app signs keeps the words", {skip}, async t => {
   assert.equal(await page.evaluate(() => box()), "Send the report to nobody")
 })
 
+test("the screen going off while the app signs keeps the words", {skip}, async t => {
+  const page = await open(t)
+  await unlockAfter(page, "Send the report")
+  const [asked] = await told(page, "unlock-proof")
+
+  await fromApp(page, {type: "screen-off"})
+  assert.equal((await lastState(page)).state, "kept")
+  await fromApp(page, {type: "unlock-proof", id: asked.id, origin: "https://joseph.example", signature: "c2ln"})
+  await tick(page)
+
+  assert.deepEqual(await sent(page), [])
+  assert.equal(await page.evaluate(() => box()), "Send the report")
+})
+
 test("a new gesture drops the proof that was being waited for", {skip}, async t => {
   const page = await open(t)
   await unlockAfter(page, "Send the report")
@@ -401,6 +419,7 @@ test("words thrown away take their nonce with them", {skip}, async t => {
   await t.test("and words kept for the user are sent with theirs", async () => {
     await dictate(page, "Thank you.", {proof: "nonce-2"})
     await fromApp(page, {type: "unlocked", was: "locked"})
+    await page.click("[data-assist-send]")
     await tick(page)
     const [asked] = await told(page, "unlock-proof")
     assert.equal(asked.nonce, "nonce-2")

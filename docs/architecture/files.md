@@ -15,6 +15,8 @@ The controllers read only from that handle (`Files.read/2`, never more than the 
 The session page lists it and can delete it.
 It is kept at archive, because the conversation may still show what is in it.
 Range requests are honoured, for video.
+A file goes out in pieces of 256 KB, and the request's process listens for the device being logged out (`Joseph.Auth.live_socket_id/1`) and looks before each piece; a logout ends the connection there, since the `content-length` has gone out and nothing else can say that the rest is not coming.
+Uploads (`JosephWeb.UploadsController`) go out with `send_file`, which the kernel finishes by itself, so one that is on its way when its device is logged out still arrives.
 Workers' instructions give the folder and address outright.
 
 ### Files in the conversation, and the image viewer
@@ -44,7 +46,7 @@ Writers take a folder's lock in the order they ask: `Joseph.Vault.Queue` hands o
 `commit/2` changes several files of a folder as one (new files staged with `O_EXCL`, a replaced file kept under a hard link until the end, everything put back when a change fails); what it or `write/3` can leave behind is `.<name>.<random>.tmp` or `.old` (`leftover?/1`, `backup_of?/2`), which `sweep/3` puts right: the leftovers of each file are taken together, and its `:choose` function may say which copy to keep (`{:keep, path}`), to remove the file and every copy (`:remove`) or to touch nothing (`:leave`).
 `commit/2` calls a function under `{Joseph.Vault, :step}` in the process dictionary after each step, so a test can stop it where a crash would.
 Erlang has no `openat`, so a folder swapped for a link after the check is not caught.
-It holds `named` workspaces (`promote_workspace` moves a finished task's scratch area there), the artefact store (`Joseph.Artefacts`, filled at `complete_task` and read by `list_artefacts`), the schedule files, the memory (`coordinator/`, `repos/`), the widgets (`widgets/`) and dictation's glossary and learned words (`dictation/`).
+It holds `named` workspaces (`promote_workspace` moves a finished task's scratch area there), the artefact store (`Joseph.Artefacts`, filled at `complete_task` and read by `list_artefacts`; `Vault.copy/4` copies each file from a handle `Joseph.VerifiedFile` opened, so a link swapped in while the copy waits is not followed, and a file with a second name is copied), the schedule files, the memory (`coordinator/`, `repos/`), the widgets (`widgets/`) and dictation's glossary and learned words (`dictation/`).
 A `none` workspace is no directory at all.
 
 ## Memory: `Joseph.Memory`

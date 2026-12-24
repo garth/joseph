@@ -55,4 +55,24 @@ class CoverContrastTest {
             assertTrue("$name: $ink on $surface is only %.2f:1".format(ratio), ratio >= 4.5)
         }
     }
+
+    // Android lays a dark layer over the screen under its prompt.
+    private fun dimmed(hex: String, black: Double): String =
+        "#" + (0..2).joinToString("") { i ->
+            "%02x".format((hex.substring(1 + i * 2, 3 + i * 2).toInt(16) * (1 - black)).toInt())
+        }
+
+    @Test
+    fun theWordsUnderAndroidsPromptCanBeReadWhenItDimsThem() {
+        val day = colours("values")
+        val night = day + colours("values-night")
+        for ((name, theme) in listOf("light" to day, "dark" to night)) {
+            val ink = theme.getValue("cover_prompt_ink")
+            val ground = theme.getValue("cover_prompt")
+            assertTrue("$name, not dimmed", contrast(ink, ground) >= 15)
+            // The words are large, for which WCAG asks 3:1.
+            val half = contrast(dimmed(ink, 0.5), dimmed(ground, 0.5))
+            assertTrue("$name, half dimmed: %.2f:1".format(half), half >= 4.5)
+        }
+    }
 }

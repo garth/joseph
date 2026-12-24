@@ -1,7 +1,8 @@
 defmodule Joseph.MCP.EndedSessionTest do
-  # A token never expires, and a connection keeps the session it was
-  # opened for as it was then. A task or long-running session that has
-  # ended keeps neither its tools nor its access through them.
+  # A token outlives its session by a few minutes, and a connection keeps
+  # the session it was opened for as it was then. A task or long-running
+  # session that has ended keeps neither its tools nor its access through
+  # them.
   use Joseph.DataCase
 
   import Joseph.SessionHelpers

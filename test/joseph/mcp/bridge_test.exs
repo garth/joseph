@@ -4,6 +4,7 @@ defmodule Joseph.MCP.BridgeTest do
   # and output, which stays up while the server comes and goes.
   use Joseph.DataCase
 
+  import ExUnit.CaptureLog
   import Joseph.SessionHelpers
 
   alias Joseph.MCP
@@ -279,6 +280,46 @@ defmodule Joseph.MCP.BridgeTest do
       start_server(socket)
 
       assert Task.await(signal, 10_000) == :ok
+      assert Sessions.get_session(worker.id).status == "running"
+    end
+
+    test "a signal is sent again when its token could not be checked",
+         %{worker: worker, socket: socket} do
+      {:ok, _} = Sessions.set_status(worker.id, "idle")
+      token = MCP.token(worker.id)
+      start_server(socket)
+
+      log =
+        capture_log(fn ->
+          Repo.query!("ALTER TABLE sessions RENAME TO sessions_away")
+
+          signal =
+            Task.async(fn ->
+              Joseph.Harness.Signal.send_signal("turn_started", nil, socket: socket, token: token)
+            end)
+
+          Process.sleep(600)
+          Repo.query!("ALTER TABLE sessions_away RENAME TO sessions")
+          assert Task.await(signal, 10_000) == :ok
+        end)
+
+      assert log =~ "could not be checked"
+      assert Sessions.get_session(worker.id).status == "running"
+    end
+
+    test "a signal gives up when its token cannot be checked for long",
+         %{worker: worker, socket: socket} do
+      token = MCP.token(worker.id)
+      start_server(socket)
+
+      capture_log(fn ->
+        Repo.query!("ALTER TABLE sessions RENAME TO sessions_away")
+        opts = [socket: socket, token: token, recheck: 300]
+        assert {:error, message} = Joseph.Harness.Signal.send_signal("turn_started", nil, opts)
+        assert message =~ "could not check"
+        Repo.query!("ALTER TABLE sessions_away RENAME TO sessions")
+      end)
+
       assert Sessions.get_session(worker.id).status == "running"
     end
 
