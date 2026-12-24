@@ -1,6 +1,8 @@
 defmodule JosephWeb.LoginControllerTest do
   use JosephWeb.ConnCase
 
+  import ExUnit.CaptureLog
+
   alias Joseph.Auth
 
   setup do
@@ -154,5 +156,61 @@ defmodule JosephWeb.LoginControllerTest do
     assert conn
            |> put_req_header("user-agent", webview <> " JosephAndroid/0.1.0")
            |> JosephWeb.Auth.device_name() == "Joseph app on Android"
+  end
+
+  describe "the log" do
+    # At debug, which shows the router's line with the parameters too.
+    setup do
+      level = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: level) end)
+      %{token: "a-made-up-token-that-no-log-may-hold-0123456"}
+    end
+
+    @tag :logged_out
+    test "has no address of a login link", %{conn: conn, token: token} do
+      log =
+        capture_log(fn ->
+          for path <- [
+                "/login/link/#{token}",
+                "/login//link/#{token}",
+                "/login/%6Cink/#{token}",
+                "/Login/Link/#{token}",
+                "/login/link/#{token}/more"
+              ] do
+            try do
+              get(conn, path)
+            rescue
+              Phoenix.Router.NoRouteError -> :ok
+            end
+          end
+
+          get(conn, ~p"/login")
+        end)
+
+      refute log =~ token
+      # Every other request is logged as before.
+      assert log =~ "GET /login\n"
+    end
+
+    @tag :logged_out
+    test "has no token or code from the forms", %{conn: conn, token: token} do
+      log =
+        capture_log(fn ->
+          post(conn, ~p"/login/link", login: %{token: token})
+          post(conn, ~p"/login/code", login: %{code: "http://localhost/login/link/" <> token})
+          post(conn, ~p"/login/code", login: %{code: "ZZZZ-9999"})
+        end)
+
+      refute log =~ token
+      refute log =~ "ZZZZ-9999"
+      assert log =~ "[FILTERED]"
+    end
+  end
+
+  @tag :logged_out
+  test "a login link's page keeps its address out of the Referer header", %{conn: conn} do
+    conn = get(conn, ~p"/login/link/#{link_token()}")
+    assert get_resp_header(conn, "referrer-policy") == ["strict-origin"]
   end
 end

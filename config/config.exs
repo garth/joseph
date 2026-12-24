@@ -90,6 +90,10 @@ config :os_mon,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
+# Parameters whose names hold one of these are left out of the logs. The
+# first two are Phoenix's own; `code` is the login code's name.
+config :phoenix, :filter_parameters, ["password", "token", "code"]
+
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
 import_config "#{config_env()}.exs"

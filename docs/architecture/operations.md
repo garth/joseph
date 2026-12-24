@@ -26,6 +26,11 @@ Development keeps the full reports (`config :joseph, Joseph.CrashLog, full: true
 Production logs at `:info`. At `:debug` Ecto prints each query with its parameters, which hold the text of events, so do not run the service at that level.
 `test/joseph/crash_log_test.exs` crashes each kind of process, a request to a real Bandit listener among them, and checks the captured log.
 
+A login link has its token in its address, so `JosephWeb.Endpoint.log_level/1`, the `log:` of `Plug.Telemetry`, leaves requests for `/login/link/` out of the log, however the address is encoded.
+The router's line of parameters, shown at `:debug`, leaves out the login code (`filter_parameters` in `config/config.exs`).
+The page that a login link opens sends `Referrer-Policy: strict-origin`, because its address would otherwise be the `Referer` of every file it loads, which nginx's default log format prints.
+With `services.joseph.nginx.enable`, nginx has a location for `/login/link/` that is a copy of the app's own, a host's changes to it included, with the access log and the error log off.
+
 ## Login and devices: `Joseph.Auth`
 
 `Joseph.Auth`: one user, logged-in browsers as devices.
