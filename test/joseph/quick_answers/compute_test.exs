@@ -97,6 +97,17 @@ defmodule Joseph.QuickAnswers.ComputeTest do
       assert ask("What is the square root of 144") == {:ok, :sum, "The square root of 144 is 12."}
     end
 
+    test "a minus in front of a power is taken after it" do
+      assert ask("What is -2 squared?") == {:ok, :sum, "Minus 2 to the power of 2 is -4."}
+      assert ask("what is minus 2 cubed") == {:ok, :sum, "Minus 2 to the power of 3 is -8."}
+
+      assert ask("what is 10 minus 2 squared") ==
+               {:ok, :sum, "10 minus 2 to the power of 2 is 6."}
+
+      assert ask("what is 2 to the power of minus 2") ==
+               {:ok, :sum, "2 to the power of minus 2 is 0.25."}
+    end
+
     test "a part of a number is worked out before what is done with it" do
       assert ask("what is 20 divided by half of 10") ==
                {:ok, :sum, "20 divided by half of 10 is 4."}

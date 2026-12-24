@@ -547,6 +547,11 @@ defmodule Joseph.QuickAnswers.Compute do
     end
   end
 
+  # A minus in front is taken after the power, as it is written: -2² is -4.
+  defp power([:minus, number, :power | rest]) when is_float(number) do
+    with {:ok, value, rest} <- power([number, :power | rest]), do: {:ok, -value, rest}
+  end
+
   defp power(tokens) do
     with {:ok, base, rest} <- single(tokens) do
       case rest do
