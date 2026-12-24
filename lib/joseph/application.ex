@@ -9,6 +9,9 @@ defmodule Joseph.Application do
 
   @impl true
   def start(_type, _args) do
+    # Before anything can crash with a token in its state.
+    Joseph.CrashLog.install()
+
     # The configuration has read the server's secrets by now. Nothing the
     # server starts from here on is to inherit them (`Joseph.ServerEnv`).
     Joseph.ServerEnv.forget_secrets()

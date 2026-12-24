@@ -34,13 +34,21 @@ defmodule Joseph.Sessions.Resumer do
       {started, failed} ->
         Logger.warning(
           "Started the processes of #{started} open sessions; could not start " <>
-            Enum.map_join(failed, ", ", fn {id, reason} -> "#{id} (#{inspect(reason)})" end)
+            Enum.map_join(failed, ", ", fn {id, reason} ->
+              "#{id} (#{Joseph.Failure.name(reason)})"
+            end)
         )
     end
   rescue
     # A database that has not been migrated yet should not stop the boot.
-    error -> Logger.warning("Could not resume sessions: #{Exception.message(error)}")
+    error ->
+      Logger.warning(
+        "Could not resume sessions: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
   catch
-    :exit, reason -> Logger.warning("Could not resume sessions: #{inspect(reason)}")
+    :exit, reason ->
+      Logger.warning(
+        "Could not resume sessions: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
+      )
   end
 end

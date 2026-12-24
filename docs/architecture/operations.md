@@ -16,6 +16,16 @@ Its OS Data page needs `:os_mon`, which is in `extra_applications` and configure
 The session and terminal processes set `Logger.metadata(session_id: ...)` in `init/1`, and the formatter prints it.
 `priv/static/favicon.ico` holds 16, 32 and 48 pixel renderings of `icons/icon.svg`, so redraw it too when that changes.
 
+## The log: `Joseph.CrashLog`
+
+A crash report prints the process's last message and its state, and the reason of a call that timed out prints the whole call. In this server those can hold a session's token, an `Authorization` header or the text of a request.
+`Joseph.CrashLog` is a primary `:logger` filter, installed first when the application starts, that rewrites every such report before Elixir's translator prints it. It keeps what crashed, the kind of failure and the stacktrace, with arities in place of arguments, and leaves out messages, states, reasons and exception messages. Its moduledoc lists the reports it covers.
+A report it cannot rewrite is replaced by a line that says it was withheld.
+It does not touch a line that the code writes itself, so a caught error is described with `Joseph.Failure.describe/3` (or `Joseph.Failure.name/1` for its kind alone), never with `inspect/1` or `Exception.message/1`.
+Development keeps the full reports (`config :joseph, Joseph.CrashLog, full: true` in `config/dev.exs`).
+Production logs at `:info`. At `:debug` Ecto prints each query with its parameters, which hold the text of events, so do not run the service at that level.
+`test/joseph/crash_log_test.exs` crashes each kind of process, a request to a real Bandit listener among them, and checks the captured log.
+
 ## Login and devices: `Joseph.Auth`
 
 `Joseph.Auth`: one user, logged-in browsers as devices.

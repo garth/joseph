@@ -23,7 +23,10 @@ defmodule Joseph.Topics.Settle do
     try do
       Joseph.Topics.settle()
     rescue
-      error -> Logger.error("Settling the topics of messages failed: #{Exception.message(error)}")
+      error ->
+        Logger.error(
+          "Settling the topics of messages failed: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+        )
     end
 
     Process.send_after(self(), :settle, every)

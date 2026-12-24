@@ -227,8 +227,10 @@ defmodule Joseph.Subscriptions.ConnectionTest do
       end)
 
     assert log =~ "The MQTT connection stopped"
-    # The crash report held the password, and it was hidden.
-    assert log =~ "[MQTT password]"
+    # The crashed process held the password. `Joseph.CrashLog` leaves its
+    # state out of the report, before `Joseph.Subscriptions.LogFilter` looks.
+    assert log =~ "terminating"
+    refute log =~ "State:"
     refute_password(log)
   end
 

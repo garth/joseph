@@ -7,12 +7,23 @@ defmodule Joseph.MCP do
   first line, the token names the session, and the session's kind decides
   which tools the caller sees. The server issues tokens when it launches an
   agent, so a worker cannot present itself as Joseph.
+
+  A token works for as long as its session. It stops when the session is
+  archived, or ten minutes after it completed, failed or was cancelled.
+  In those minutes an agent whose reply was lost can repeat the call that
+  finished its task, and the harness's hook can report the end of the
+  turn (`Joseph.MCP.Tools.call/3` refuses everything else). The signature
+  has no date of its own: the session's row decides, and it is read when
+  a bridge connects and again on every request.
   """
 
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
 
   @salt "mcp session"
+
+  # Seconds that a token outlives its session's end.
+  @grace 10 * 60
 
   @doc "The socket path from configuration, or `nil` when the listener is disabled."
   def socket_path do
@@ -24,17 +35,40 @@ defmodule Joseph.MCP do
     Phoenix.Token.sign(secret(), @salt, session_id)
   end
 
-  @doc "Returns the session a token was issued for."
+  @doc """
+  Returns the session a token was issued for, `{:error, :ended}` when that
+  session is over, or `{:error, :unauthorised}`.
+  """
   def authenticate(token) when is_binary(token) do
-    with {:ok, session_id} <- Phoenix.Token.verify(secret(), @salt, token, max_age: :infinity),
-         %Session{} = session <- Sessions.get_session(session_id) do
-      {:ok, session}
-    else
+    case Phoenix.Token.verify(secret(), @salt, token, max_age: :infinity) do
+      {:ok, session_id} -> session_id |> Sessions.get_session() |> in_time()
       _ -> {:error, :unauthorised}
     end
   end
 
   def authenticate(_token), do: {:error, :unauthorised}
+
+  @doc """
+  Whether a connection may still act as `session`, which it presented the
+  token of earlier: `:ok` or `{:error, :ended}`.
+  """
+  def check(%Session{id: id}) do
+    case id |> Sessions.get_session() |> in_time() do
+      {:ok, _session} -> :ok
+      {:error, _reason} -> {:error, :ended}
+    end
+  end
+
+  defp in_time(nil), do: {:error, :unauthorised}
+  defp in_time(%Session{status: "archived"}), do: {:error, :ended}
+
+  defp in_time(%Session{ended_at: ended_at} = session) do
+    cond do
+      not Session.closed?(session) -> {:ok, session}
+      ended_at && DateTime.diff(DateTime.utc_now(), ended_at) < @grace -> {:ok, session}
+      true -> {:error, :ended}
+    end
+  end
 
   @doc "The role a session has as an MCP caller."
   def role(%Session{kind: "coordinator"}), do: :coordinator

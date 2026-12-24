@@ -13,10 +13,18 @@ defmodule Joseph.MCP.Connection do
   The process traps exits, so when the server is stopped in the ordinary
   way a call it is in the middle of is finished and answered before the
   socket closes.
+
+  Its state and the messages it is sent hold the token and the text of
+  requests, so nothing here may crash with them in hand: a request that
+  fails is answered with an error (`Joseph.MCP.Protocol`), and
+  `format_status/1` keeps them out of what OTP prints about the process.
   """
 
   use GenServer, restart: :temporary, shutdown: 2_000
 
+  require Logger
+
+  alias Joseph.Failure
   alias Joseph.MCP
   alias Joseph.MCP.Protocol
   alias Joseph.Sessions
@@ -37,10 +45,7 @@ defmodule Joseph.MCP.Connection do
   end
 
   @impl true
-  def handle_cast(:activate, state) do
-    :ok = :inet.setopts(state.socket, active: :once)
-    {:noreply, state}
-  end
+  def handle_cast(:activate, state), do: listen(state)
 
   @impl true
   def handle_info({:tcp, socket, data}, %{socket: socket} = state) do
@@ -49,9 +54,10 @@ defmodule Joseph.MCP.Connection do
     if byte_size(buffer) > @max_line do
       {:stop, :normal, state}
     else
-      state = Enum.reduce(lines, %{state | buffer: buffer}, &handle_line/2)
-      :ok = :inet.setopts(socket, active: :once)
-      {:noreply, state}
+      case Enum.reduce_while(lines, %{state | buffer: buffer}, &handle_line/2) do
+        :close -> {:stop, :normal, state}
+        state -> listen(state)
+      end
     end
   end
 
@@ -62,19 +68,38 @@ defmodule Joseph.MCP.Connection do
   @impl true
   def terminate(_reason, state), do: :gen_tcp.close(state.socket)
 
-  defp handle_line("", state), do: state
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, %{phase: phase}} -> {:state, %{phase: phase}}
+      {:message, _message} -> {:message, :withheld}
+      {:log, _log} -> {:log, []}
+      other -> other
+    end)
+  end
 
+  # The bridge may have gone while its request was handled.
+  defp listen(state) do
+    case :inet.setopts(state.socket, active: :once) do
+      :ok -> {:noreply, state}
+      {:error, _reason} -> {:stop, :normal, state}
+    end
+  end
+
+  defp handle_line("", state), do: {:cont, state}
+
+  # A token that could not be checked, such as while the database does not
+  # answer, closes the connection, and the bridge connects again.
   defp handle_line(line, %{phase: :token} = state) do
-    caller =
-      with {:ok, %{"token" => token} = hello} <- Jason.decode(line),
-           {:ok, session} <- MCP.authenticate(token) do
-        if hello["reconnect"] == true, do: note_reconnect(session)
-        session
-      else
-        _ -> nil
-      end
+    {:cont, %{state | phase: :rpc, caller: caller(line)}}
+  catch
+    kind, reason ->
+      Logger.warning(
+        "MCP connection closed, as its token could not be checked: " <>
+          Failure.describe(kind, reason, __STACKTRACE__)
+      )
 
-    %{state | phase: :rpc, caller: caller}
+      {:halt, :close}
   end
 
   defp handle_line(line, state) do
@@ -83,7 +108,31 @@ defmodule Joseph.MCP.Connection do
       reply -> :gen_tcp.send(state.socket, reply)
     end
 
-    state
+    {:cont, state}
+  end
+
+  defp caller(line) do
+    case Jason.decode(line) do
+      # `joseph login` and `joseph phone` have no session to act as.
+      {:ok, %{"token" => ""}} ->
+        nil
+
+      {:ok, %{"token" => token} = hello} ->
+        case MCP.authenticate(token) do
+          {:ok, session} ->
+            if hello["reconnect"] == true, do: note_reconnect(session)
+            session
+
+          {:error, :ended} ->
+            :ended
+
+          {:error, :unauthorised} ->
+            :refused
+        end
+
+      _ ->
+        :refused
+    end
   end
 
   # A session that is over keeps its log as it ended.

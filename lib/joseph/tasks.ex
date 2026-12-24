@@ -808,7 +808,7 @@ defmodule Joseph.Tasks do
     case notify_upstream(session, "input_requested", payload, question_key(session, event)) do
       {:error, reason} when tries > 1 ->
         Logger.info(
-          "The question of #{session.id} was not queued, trying again: #{inspect(reason)}"
+          "The question of #{session.id} was not queued, trying again: #{Joseph.Failure.name(reason)}"
         )
 
         Process.sleep(report_retry_ms())
@@ -816,7 +816,7 @@ defmodule Joseph.Tasks do
 
       {:error, reason} = error ->
         Logger.warning(
-          "The question of #{session.id} was not queued: #{inspect(reason)}. " <>
+          "The question of #{session.id} was not queued: #{Joseph.Failure.name(reason)}. " <>
             "Joseph's next conversation is told of it."
         )
 
@@ -827,7 +827,10 @@ defmodule Joseph.Tasks do
     end
   catch
     :exit, reason ->
-      Logger.warning("The question of #{session.id} was not queued: #{inspect(reason)}")
+      Logger.warning(
+        "The question of #{session.id} was not queued: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
+      )
+
       {:error, {:exit, reason}}
   end
 
