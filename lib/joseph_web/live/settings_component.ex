@@ -1434,12 +1434,19 @@ defmodule JosephWeb.SettingsComponent do
 
   defp location_other(_view, _device), do: nil
 
+  # The switch covers the quick lane's weather too, which no notification
+  # tells of (`Joseph.Phone.Location.nearby/2`).
+  @weather_reads "Asking the locked phone about the weather, where the server offers " <>
+                   "quick answers, also reads it, to about a kilometre and for the " <>
+                   "forecast only. That shows no notification, and it works with " <>
+                   "notifications blocked."
+
   # Whether Joseph may ask where the phone is (`Joseph.Phone.Location`),
   # as the app says: the switch is on the phone.
   defp location_text("on"),
     do:
       "On. Joseph may ask where this phone is, and the phone shows a notification " <>
-        "each time it does."
+        "each time it does. " <> @weather_reads
 
   defp location_text("permission"),
     do:
@@ -1454,14 +1461,16 @@ defmodule JosephWeb.SettingsComponent do
   defp location_text("notifications"),
     do:
       "On, but Android does not let the app show notifications, or the \"Phone access\" " <>
-        "kind is blocked. The phone gives its location only when it can show you that it " <>
-        "was read, so allow them for Joseph in the phone's settings."
+        "kind is blocked. The phone gives Joseph its location only when it can show you that " <>
+        "it was read, so allow them for Joseph in the phone's settings. " <> @weather_reads
 
   defp location_text(_off),
     do:
       "Off. Turned on, Joseph asks where this phone is only when you ask for something " <>
         "that needs it, at most once a minute and a few times an hour, and the phone shows " <>
-        "a notification each time. Nothing is tracked, and the server keeps no record of " <>
+        "a notification each time. " <>
+        @weather_reads <>
+        " Nothing is tracked, and the server keeps no record of " <>
         "where the phone was. A place Joseph is given is in what Joseph has read, though: " <>
         "it goes to the model Joseph runs on and stays in Joseph's transcript on the " <>
         "server, and what Joseph then says about it stays in the conversation like any " <>

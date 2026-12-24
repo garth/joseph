@@ -363,6 +363,9 @@ defmodule JosephWeb.SettingsPhoneTest do
 
       assert has?(view, "#phone-location-state", "stays in Joseph's transcript")
       assert has?(view, "#phone-location-state", "at most once a minute")
+      # The weather on a locked phone reads it with no notification.
+      assert has?(view, "#phone-location-state", "about the weather")
+      assert has?(view, "#phone-location-state", "That shows no notification")
       refute has?(view, "#phone-location-other")
       refute has?(view, "#phone-location-off")
 
@@ -379,6 +382,7 @@ defmodule JosephWeb.SettingsPhoneTest do
 
       app_says(view, device, "on")
       assert has?(view, "#phone-location-state", "On. Joseph may ask")
+      assert has?(view, "#phone-location-state", "That shows no notification")
       refute has?(view, "#phone-location-on")
 
       app_says(view, device, "background")
@@ -389,7 +393,8 @@ defmodule JosephWeb.SettingsPhoneTest do
 
       # A phone that cannot show that it was read gives no location.
       app_says(view, device, "notifications")
-      assert has?(view, "#phone-location-state", "only when it can show you that it")
+      assert has?(view, "#phone-location-state", "gives Joseph its location only when")
+      assert has?(view, "#phone-location-state", "works with notifications blocked")
       assert has?(view, "#phone-location-off")
 
       says(view, "phone_location_off")
