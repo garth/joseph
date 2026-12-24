@@ -4,15 +4,19 @@
 # server's start script and the script that updates the tmux server are
 # also run, with a stand-in for the release, since what they do depends on
 # an environment that a systemd `EnvironmentFile` can change after Nix has
-# finished. Run with `nix build .#checks.<system>.server-env`.
+# finished. The start script updates the tmux server before it starts the
+# release, so the stand-in also writes down what tmux holds by then. Run
+# with `nix build .#checks.<system>.server-env`.
 { nixpkgs, pkgs }:
 let
   inherit (nixpkgs) lib;
 
-  # What the start script hands to the release.
+  # What the start script hands to the release, and what tmux holds for
+  # agents when the release starts.
   release = pkgs.writeShellScriptBin "joseph" ''
     printf '%s' "$RELEASE_COOKIE" > "$SEEN"
     printf '%s' "''${JOSEPH_SERVER_ONLY_ENV-}" > "$SEEN.only"
+    ${lib.getExe pkgs.tmux} -L joseph show-environment -g > "$SEEN.tmux" 2>/dev/null || true
   '';
 
   evaluateWith =
@@ -156,6 +160,13 @@ let
 
   failures = lib.filter (c: !c.ok) [
     {
+      # systemd reads an EnvironmentFile afresh for each process it starts,
+      # so a script of its own could be told other values and other
+      # private names than the server is.
+      name = "tmux is updated by the start script, not after it";
+      ok = !(system.joseph.serviceConfig ? ExecStartPost);
+    }
+    {
       name = "the editor gets the operator's other variables";
       ok = (editor.DOCKER_HOST or null) == "unix:///made/up.sock";
     }
@@ -285,26 +296,26 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       held() { tmux -L joseph show-environment -g "$window" 2>/dev/null || true; }
       tmux -L joseph -f /dev/null new-session -d -s check sleep 600
 
-      env "$unit" "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env "$unit" "$window=250000" ${system.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "$window=250000" ] || fail "tmux was not given the window: $(held)"
-      env "$unit" "$window=250000" "JOSEPH_SERVER_ONLY_ENV=OTHER, $window" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env "$unit" "$window=250000" "JOSEPH_SERVER_ONLY_ENV=OTHER, $window" ${system.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "" ] || fail "tmux was given a window that is the server's alone"
-      env "$unit" "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env "$unit" "$window=250000" ${system.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "$window=250000" ] || fail "tmux was not given the window again: $(held)"
-      env -u "$window" "$unit" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env -u "$window" "$unit" ${system.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "" ] || fail "tmux kept a window the unit no longer has"
       env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${windowOwn.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
-        "$window=250000" ${lib.head windowOwn.joseph.serviceConfig.ExecStartPost}
+        "$window=250000" ${windowOwn.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "" ] || fail "tmux was given a window the option makes the server's alone"
       env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${windowOwn.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
-        "$window=250000" JOSEPH_SERVER_ONLY_ENV=OTHER ${lib.head windowOwn.joseph.serviceConfig.ExecStartPost}
+        "$window=250000" JOSEPH_SERVER_ONLY_ENV=OTHER ${windowOwn.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "" ] || fail "tmux was given a window the option makes the server's alone when a file sets the list"
 
       # tmux's client gets none of the unit's environment but what finds
       # the server.
       rm -f "$HOME"/tmux-env.*
       env FOR_THE_SERVER=made-up ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${watched.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
-        FROM_A_FILE=made-up SECRET_KEY_BASE=made-up "$window=250000" ${lib.head watched.joseph.serviceConfig.ExecStartPost}
+        FROM_A_FILE=made-up SECRET_KEY_BASE=made-up "$window=250000" ${watched.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "$window=250000" ] || fail "the watched tmux was not given the window: $(held)"
       clients=$(ls "$HOME"/tmux-env.* | wc -l)
       [ "$clients" -ge 2 ] || fail "tmux ran $clients times"
@@ -324,7 +335,9 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
           lib.mapAttrsToList (name: value: "${name}=${toString value}") (removeAttrs server [ "PATH" ])
         )
       })
-      copy() { env "''${server[@]}" "$@" ${lib.head system.joseph.serviceConfig.ExecStartPost}; }
+      # The start script runs the update and then the release, with a
+      # folder for the release that a build can make.
+      copy() { env "''${server[@]}" RELEASE_TMP="$RELEASE_TMP" "$@" ${system.joseph.serviceConfig.ExecStart}; }
       has() { [ "$(tmux -L joseph show-environment -g "$1" 2>/dev/null)" = "$1=$2" ] || fail "tmux has not $1=$2 $3"; }
       hasNot() { ! tmux -L joseph show-environment -g "$1" >/dev/null 2>&1 || fail "tmux has $1 $2"; }
 
@@ -347,6 +360,11 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       ! tmux -L joseph show-environment -g | grep made-up || fail "tmux has a value of the server's own"
       ! grep -xF -e SERVICE_API_TOKEN -e FROM_THE_FILE "$STATE_DIRECTORY/tmux-environment" ||
         fail "a private name counts as copied"
+      # The release is told the same private names as tmux was kept from,
+      # and tmux is done before the release starts.
+      tr ', ' '\n\n' < "$SEEN.only" | grep -qx FROM_THE_FILE || fail "the release was not told of the file's private name"
+      [ -s "$SEEN.tmux" ] || fail "tmux had nothing for agents when the release started"
+      ! grep -q made-up "$SEEN.tmux" || fail "tmux had a private value when the release started"
 
       # A name made private after it was copied goes.
       copy LATER_PRIVATE=1
@@ -371,6 +389,10 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       copy DOCKER_HOST=unix:///from/the/file.sock TASK_TOKEN=first
       has DOCKER_HOST unix:///from/the/file.sock "from the file"
       has TASK_TOKEN first "from the file"
+      # The release starts with tmux updated, so no agent it starts at boot
+      # gets the value before.
+      copy TASK_TOKEN=rotated
+      grep -qx TASK_TOKEN=rotated "$SEEN.tmux" || fail "tmux had not the new value when the release started"
       odd=$'~/it\'s "odd" $HOME #{pid} ; } \\n \\\n  second line\t# \xc3\xa9'
       copy TASK_TOKEN="$odd" EMPTY=
       has EMPTY "" "from the file"

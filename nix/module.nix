@@ -376,12 +376,12 @@ let
     Nice = 5;
   };
 
-  # Shell for the start script and the post-start script. It adds the list
-  # Nix made to JOSEPH_SERVER_ONLY_ENV, which an EnvironmentFile that sets
-  # the variable replaces. With refuse=yes it stops at a name that only
-  # such a file made private but that `environment` gives the editor,
-  # whose environment Nix worked out without knowing. `set -f` keeps a
-  # name from being taken as a pattern.
+  # Shell for the start script. It adds the list Nix made to
+  # JOSEPH_SERVER_ONLY_ENV, which an EnvironmentFile that sets the variable
+  # replaces. With refuse=yes it stops at a name that only such a file
+  # made private but that `environment` gives the editor, whose
+  # environment Nix worked out without knowing. `set -f` keeps a name from
+  # being taken as a pattern.
   serverOnlyBaked = lib.concatStringsSep "," serverOnly;
   editorNames = lib.optionals cfg.editor.enable (lib.attrNames editorEnvironment);
   editorGit = lib.any (name: lib.hasPrefix "GIT_CONFIG_" name) editorNames;
@@ -417,12 +417,18 @@ let
   # a new tmux server would give them. Sessions already running keep
   # theirs.
   #
-  # The variables are the ones the script itself is run with, so an
-  # EnvironmentFile's are among them and override Nix's as they do for the
-  # server. Those that are the server's own stay out: serverOwnPrefixes
-  # and serverOwnNames, and the names the operator has made private,
-  # whether Nix knows them or an EnvironmentFile adds them. With one of
-  # git's numbered settings private, none of the set is copied, as in
+  # The start script runs it just before it starts the release, with the
+  # environment it gives the release: the values and the list of private
+  # names are the server's own, from the one reading of the unit and its
+  # EnvironmentFile that systemd made for that process, so tmux and the
+  # server cannot be told different things. A script of its own in
+  # ExecStartPost would be given a reading of its own, and would run while
+  # the server starts its first agents. An EnvironmentFile's variables
+  # are among those copied and override Nix's as they do for the server.
+  # Those that are the server's own stay out: serverOwnPrefixes and
+  # serverOwnNames, and the names in JOSEPH_SERVER_ONLY_ENV, which the
+  # start script has joined (serverOnlyUnion). With one of git's numbered
+  # settings private, none of the set is copied, as in
   # Joseph.ServerEnv.own?/2: the agent's launcher gives it the others.
   # PATH stays out too, since tmux gives a new session the PATH of
   # whoever starts it, which is the server.
@@ -430,14 +436,17 @@ let
   # tmux's client gets only what it needs to find the server, since the
   # unit's environment holds the server's secrets, and the values go to it
   # over a pipe, since any user can read a command line. They are written
-  # in octal, which tmux reads as it stands whatever is in them.
+  # in octal, which tmux reads as it stands whatever is in them. Each tmux
+  # command has 10 seconds, so a tmux server that does not answer holds
+  # up the start by no more than that.
   tmuxEnvironment = pkgs.writeShellScript "joseph-tmux-environment" ''
     mapfile -d "" -t joseph_unit < <(${pkgs.coreutils}/bin/env -0)
     keep=(HOME="''${HOME-}" PATH="''${PATH-}")
     if [ -n "''${TMUX_TMPDIR+x}" ]; then keep+=(TMUX_TMPDIR="$TMUX_TMPDIR"); fi
-    tmux() { ${pkgs.coreutils}/bin/env -i "''${keep[@]}" ${lib.getExe pkgs.tmux} -L joseph "$@"; }
+    tmux() {
+      ${pkgs.coreutils}/bin/timeout 10 ${pkgs.coreutils}/bin/env -i "''${keep[@]}" ${lib.getExe pkgs.tmux} -L joseph "$@"
+    }
 
-    ${serverOnlyUnion}
     private=",''${JOSEPH_SERVER_ONLY_ENV//[[:space:]]/,},"
     case "$private" in
       *,GIT_CONFIG_COUNT,* | *,GIT_CONFIG_KEY_[0-9]* | *,GIT_CONFIG_VALUE_[0-9]*) private_git=yes ;;
@@ -547,6 +556,10 @@ let
     # those Nix knows with those an EnvironmentFile adds.
     refuse=yes
     ${serverOnlyUnion}
+
+    # The variables agents get, into a tmux server that is running
+    # (tmuxEnvironment above), before the release can start an agent.
+    ${tmuxEnvironment} || echo "joseph: the variables for agents were not copied into tmux" >&2
 
     # The MQTT broker's password, which systemd hands over as a credential
     # (services.joseph.subscriptions.mqtt.passwordFile).
@@ -1678,9 +1691,6 @@ in
             # Stopping the server leaves the agents running in tmux; the server
             # finds them again when it starts.
             KillMode = "process";
-            # The variables agents get, copied into the tmux server
-            # (tmuxEnvironment above).
-            ExecStartPost = [ tmuxEnvironment ];
           };
         };
       }
