@@ -138,6 +138,21 @@ defmodule Joseph.Phone.UnlockTest do
     end
   end
 
+  # The page signs the words as `spoken` in assets/js/assist.js trims
+  # them, and assets/test/assist.test.mjs has the same list.
+  test "a message is trimmed of the white space the page trims" do
+    trimmed =
+      for code <- 0..0xFFFF,
+          code not in 0xD800..0xDFFF,
+          String.trim(<<code::utf8>>) == "",
+          do: code
+
+    assert trimmed ==
+             Enum.to_list(9..13) ++
+               [32, 133, 160, 5760] ++
+               Enum.to_list(8192..8202) ++ [8232, 8233, 8239, 8287, 12288]
+  end
+
   describe "a device whose app gave no unlock key" do
     test "is asked for nothing", %{device: device} do
       assert Unlock.required?(device.id) == false

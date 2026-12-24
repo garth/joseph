@@ -437,9 +437,15 @@ function held(hook, box) {
 }
 
 // The words as the server will read them: it takes the white space from
-// around a message, and the signature is over what is left.
+// around a message, and the signature is over what is left. Elixir's
+// String.trim takes Unicode's White_Space, which has U+0085 and not
+// U+FEFF, and JavaScript's trim is the other way round.
+export function spoken(text) {
+  return text.replace(/\r\n/g, "\n").replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
+}
+
 function wording(box) {
-  return box.value.replace(/\r\n/g, "\n").trim()
+  return spoken(box.value)
 }
 
 // Sends the box's words as the gesture's, with `mark` in the form's
