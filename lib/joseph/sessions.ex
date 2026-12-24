@@ -481,8 +481,9 @@ defmodule Joseph.Sessions do
 
   A move to `completed` is refused with `{:error, {:unread_input, inputs}}`
   while the session has inputs that are `queued` or `sent`. Those inputs
-  are returned for the caller to show to the agent and become `delivered`,
-  so the next attempt succeeds unless more have arrived.
+  are returned for the caller to show to the agent. Once it has, it calls
+  `refusal_sent/3`, and the next attempt succeeds unless more have arrived.
+  Until then every attempt is refused with them.
 
   `before`, a function, runs in the session's process once the move is
   sure to be allowed and just before it is made, for work that must
@@ -512,6 +513,22 @@ defmodule Joseph.Sessions do
   """
   def finish(session_id, status, meta, ending) when status in ["completed", "failed"],
     do: call(session_id, {:set_status, status, meta, ending.before, ending}, 30_000)
+
+  @doc """
+  Says that the agent has been sent the inputs `seqs` with the refusal of
+  its completion (`set_status/4`). Those still outstanding become
+  `delivered`, with a `completion_refused` event.
+  """
+  def refusal_sent(session_id, seqs, meta \\ %{}) when is_list(seqs),
+    do: call(session_id, {:refusal_sent, seqs, meta})
+
+  @doc """
+  Stops the agent of a session that has closed, because its last turn has
+  ended. Nothing else is recorded, and nothing happens to a session that is
+  open or archived. This is all that a token can do once its time is up
+  (`Joseph.MCP`).
+  """
+  def last_turn_ended(session_id), do: call(session_id, :last_turn_ended)
 
   @doc """
   Records the artefacts of a closed task (`Joseph.Artefacts.copy/3`) with

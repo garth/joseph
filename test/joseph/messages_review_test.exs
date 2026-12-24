@@ -402,7 +402,8 @@ defmodule Joseph.MessagesReviewTest do
         Enum.reduce_while(1..6, [], fn n, acc ->
           age_chains()
           sent = send!(b, a, "Wait, one more thing #{n}")
-          done = Tasks.complete_task(Sessions.get_session(a.id), %{outcome: "done"})
+          done = a.id |> Sessions.get_session() |> Tasks.complete_task(%{outcome: "done"})
+          shown(done, a)
           acc = [{sent, done} | acc]
           if match?({:ok, _}, done), do: {:halt, acc}, else: {:cont, acc}
         end)

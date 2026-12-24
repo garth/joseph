@@ -6,6 +6,7 @@ defmodule Joseph.MCP.ConnectionTest do
   import ExUnit.CaptureLog
   import Joseph.SessionHelpers
 
+  alias Joseph.Harness.Fake
   alias Joseph.MCP
   alias Joseph.MCP.Connection
   alias Joseph.Sessions
@@ -57,10 +58,12 @@ defmodule Joseph.MCP.ConnectionTest do
   defp send_line(socket, message), do: :gen_tcp.send(socket, Jason.encode!(message) <> "\n")
 
   defp request(socket, method, params \\ %{}, timeout \\ 10_000) do
-    :ok = send_line(socket, %{jsonrpc: "2.0", id: 1, method: method, params: params})
+    :ok = send_line(socket, rpc(method, params))
     {:ok, line} = :gen_tcp.recv(socket, 0, timeout)
     Jason.decode!(line)
   end
+
+  defp rpc(method, params), do: %{jsonrpc: "2.0", id: 1, method: method, params: params}
 
   defp call_tool(socket, name, arguments),
     do: request(socket, "tools/call", %{name: name, arguments: arguments})
@@ -174,6 +177,107 @@ defmodule Joseph.MCP.ConnectionTest do
     refute_secrets(log, token)
   end
 
+  test "a token that cannot be checked gets an answer that nothing was done",
+       %{worker: worker, path: path} do
+    {socket, pid} = connect(path)
+    hello(socket, MCP.token(worker.id))
+    assert %{"result" => %{}} = request(socket, "ping")
+    events = Sessions.list_events(worker.id)
+
+    log =
+      capture_log(fn ->
+        Repo.query!("ALTER TABLE sessions RENAME TO sessions_away")
+
+        assert %{"result" => %{"isError" => true, "content" => [%{"text" => text}]}} =
+                 call_tool(socket, "report_progress", %{message: "half way"})
+
+        assert text =~ "nothing has changed"
+        refute text =~ "not known"
+
+        assert %{"error" => %{"code" => -32_603, "message" => message}} =
+                 request(socket, "tools/list")
+
+        assert message =~ "nothing has changed"
+        Repo.query!("ALTER TABLE sessions_away RENAME TO sessions")
+      end)
+
+    assert log =~ "its token could not be checked"
+    assert Sessions.list_events(worker.id) == events
+    assert Process.alive?(pid)
+
+    assert %{"result" => %{"isError" => false}} =
+             call_tool(socket, "report_progress", %{message: "half way"})
+  end
+
+  describe "a completion refused for a message the agent has not read" do
+    setup %{coordinator: coordinator, worker: worker} do
+      {:ok, _} = Tasks.send_to_task(coordinator, worker.id, "one more thing")
+      :ok
+    end
+
+    defp refused?(%{"result" => %{"isError" => true, "content" => [%{"text" => text}]}}),
+      do: text =~ "one more thing"
+
+    defp refused?(_answer), do: false
+
+    defp unread(worker),
+      do: for(i <- Sessions.list_inputs(worker.id), i.state != "delivered", do: i)
+
+    test "completes the next time, once the answer has been sent",
+         %{worker: worker, path: path} do
+      {socket, _} = connect(path)
+      hello(socket, MCP.token(worker.id))
+      assert refused?(call_tool(socket, "complete_task", %{outcome: "done"}))
+
+      assert %{"result" => %{"isError" => false}} =
+               call_tool(socket, "complete_task", %{outcome: "done"})
+
+      assert Sessions.get_session(worker.id).status == "completed"
+    end
+
+    test "is refused with it again when the answer could not be sent",
+         %{worker: worker, path: path} do
+      {socket, _} = connect(path)
+      hello(socket, MCP.token(worker.id))
+
+      line =
+        Jason.encode!(rpc("tools/call", %{name: "complete_task", arguments: %{outcome: "x"}}))
+
+      session = Sessions.get_session(worker.id)
+
+      assert :ok = Joseph.MCP.Protocol.serve(line, session, fn _reply -> {:error, :closed} end)
+      assert [%{body: "one more thing"}] = unread(worker)
+
+      assert refused?(call_tool(socket, "complete_task", %{outcome: "done"}))
+      # The connection has done with a line before it takes the next.
+      assert %{"result" => %{}} = request(socket, "ping")
+      assert unread(worker) == []
+    end
+
+    test "logs why when it cannot be marked as read, and gives it again",
+         %{worker: worker} do
+      line =
+        Jason.encode!(rpc("tools/call", %{name: "complete_task", arguments: %{outcome: "x"}}))
+
+      session = Sessions.get_session(worker.id)
+      [{pid, _}] = Registry.lookup(Joseph.Sessions.Registry, worker.id)
+
+      log =
+        capture_log(fn ->
+          assert :ok =
+                   Joseph.MCP.Protocol.serve(line, session, fn _reply ->
+                     :sys.suspend(pid)
+                     :ok
+                   end)
+
+          :sys.resume(pid)
+        end)
+
+      assert log =~ "could not be marked as read"
+      refute log =~ "one more thing"
+    end
+  end
+
   describe "a token whose session is over" do
     test "still works for a completion repeated soon after", %{worker: worker, path: path} do
       {:ok, _} = Tasks.complete_task(worker, %{outcome: "done"})
@@ -196,7 +300,7 @@ defmodule Joseph.MCP.ConnectionTest do
 
       {:ok, _} = Tasks.complete_task(worker, %{outcome: "done"})
       ended(worker, 11 * 60)
-      assert MCP.authenticate(token) == {:error, :ended}
+      assert MCP.authenticate(token) == {:error, {:ended, worker.id}}
 
       {new, _} = connect(path)
       hello(new, token)
@@ -223,6 +327,60 @@ defmodule Joseph.MCP.ConnectionTest do
       end
     end
 
+    test "stops the agent when its last turn ends, however late, and does nothing else",
+         %{coordinator: coordinator, path: path} do
+      worker = running_session(%{harness: "claude-code", parent_id: coordinator.id})
+      id = worker.id
+      token = MCP.token(id)
+      {old, _} = connect(path)
+      hello(old, token)
+      assert %{"result" => %{}} = request(old, "ping")
+
+      {:ok, _} = Tasks.complete_task(worker, %{outcome: "done"})
+      ended(worker, 3 * 60 * 60)
+      before = {Sessions.get_session(id), Sessions.list_events(id)}
+
+      Fake.observe()
+      {new, _} = connect(path)
+      hello(new, token)
+
+      data = %{"model" => "another", "effort" => "max", "native_session_id" => "another"}
+
+      for socket <- [old, new] do
+        for event <- ["ready", "turn_started", "notification", "made-up"] do
+          assert %{"result" => %{}} =
+                   request(socket, "joseph/signal", %{event: event, data: data})
+        end
+
+        refute_received {:harness, :stop, _, _}
+
+        for event <- ["turn_ended", "turn_failed"] do
+          assert %{"result" => %{}} =
+                   request(socket, "joseph/signal", %{event: event, data: data})
+
+          assert_received {:harness, :stop, ^id, _}
+        end
+      end
+
+      assert {Sessions.get_session(id), Sessions.list_events(id)} == before
+    end
+
+    test "does nothing at all once the session is archived",
+         %{coordinator: coordinator, path: path} do
+      worker = running_session(%{harness: "claude-code", parent_id: coordinator.id})
+      {:ok, _} = Tasks.complete_task(worker, %{outcome: "done"})
+      {:ok, _} = Tasks.archive_task(coordinator, worker.id)
+      ended(worker, 11 * 60)
+      before = Sessions.list_events(worker.id)
+
+      Fake.observe()
+      {socket, _} = connect(path)
+      hello(socket, MCP.token(worker.id))
+      assert %{"result" => %{}} = request(socket, "joseph/signal", %{event: "turn_ended"})
+      refute_received {:harness, _, _, _}
+      assert Sessions.list_events(worker.id) == before
+    end
+
     test "is refused at once when the session is archived",
          %{coordinator: coordinator, worker: worker} do
       token = MCP.token(worker.id)
@@ -236,7 +394,7 @@ defmodule Joseph.MCP.ConnectionTest do
       token = MCP.token(coordinator.id)
       {:ok, _} = Sessions.cancel(coordinator.id)
       ended(coordinator, 11 * 60)
-      assert MCP.authenticate(token) == {:error, :ended}
+      assert MCP.authenticate(token) == {:error, {:ended, coordinator.id}}
     end
   end
 

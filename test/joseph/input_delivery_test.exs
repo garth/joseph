@@ -81,7 +81,8 @@ defmodule Joseph.InputDeliveryTest do
         do: report
   end
 
-  defp complete(task, outcome \\ "done"), do: Tasks.complete_task(task, %{outcome: outcome})
+  defp complete(task, outcome \\ "done"),
+    do: task |> Tasks.complete_task(%{outcome: outcome}) |> shown(task)
 
   describe "a harness that takes input only between turns" do
     test "a message for a busy task is not lost when the task completes straight afterwards",
@@ -98,6 +99,43 @@ defmodule Joseph.InputDeliveryTest do
       # With nothing left unread, the task completes.
       assert {:ok, %Session{status: "completed"}} = complete(task, "done, and the other thing")
       assert Enum.all?(inputs(task), &(&1.state == "delivered"))
+    end
+
+    test "messages in an answer that never reached the agent are given again",
+         %{coordinator: coordinator} do
+      task = task(coordinator)
+      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "one more thing")
+      before = Sessions.list_events(task.id)
+
+      # Refused twice, and neither answer is known to have arrived.
+      for _ <- 1..2 do
+        assert {:error, {:unread_input, [%Input{seq: seq, body: "one more thing"}]}} =
+                 Tasks.complete_task(task, %{outcome: "done"})
+
+        assert seq == 2
+      end
+
+      assert status(task) == "running"
+      assert [_brief, %Input{state: "queued"}] = inputs(task)
+      assert Sessions.list_events(task.id) == before
+    end
+
+    test "only the messages the agent was shown count as delivered",
+         %{coordinator: coordinator} do
+      task = task(coordinator)
+      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "first")
+      refused = Tasks.complete_task(task, %{outcome: "done"})
+      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "second")
+      shown(refused, task)
+
+      assert [_brief, %Input{state: "delivered"}, %Input{state: "queued"}] = inputs(task)
+      assert {:error, {:unread_input, [%Input{body: "second"}]}} = complete(task)
+
+      # Said again, it records nothing more.
+      before = Sessions.list_events(task.id)
+      shown(refused, task)
+      assert Sessions.list_events(task.id) == before
+      assert {:ok, %Session{status: "completed"}} = complete(task)
     end
 
     test "the same holds for a brief that joined the task", %{coordinator: coordinator} do
@@ -120,7 +158,9 @@ defmodule Joseph.InputDeliveryTest do
       {:ok, _} = Tasks.send_to_task(coordinator, task.id, "first\nsecond line")
       {:ok, _} = Tasks.send_to_task(coordinator, task.id, "another")
 
-      assert {:error, message} = Tools.call(task, "complete_task", %{"outcome" => "done"})
+      assert {:error, message} =
+               task |> Tools.call("complete_task", %{"outcome" => "done"}) |> shown(task)
+
       assert message =~ "not completed"
       assert message =~ "first\nsecond line"
       assert message =~ "another"

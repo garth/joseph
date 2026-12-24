@@ -177,7 +177,7 @@ defmodule Joseph.TaskFinishTest do
       push(workspace)
 
       assert {:error, {:unread_input, [%Input{body: "one more thing"}]}} =
-               Tasks.complete_task(task, %{outcome: "done"})
+               task |> Tasks.complete_task(%{outcome: "done"}) |> shown(task)
 
       assert status(task) == "running"
       refute "task_completed" in types(task)

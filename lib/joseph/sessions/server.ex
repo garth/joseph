@@ -388,11 +388,11 @@ defmodule Joseph.Sessions.Server do
 
       # A session does not complete while it has input the agent may not
       # have read. The caller gets those inputs back to show to the agent,
-      # which is a delivery that needs nothing from the harness, so they
-      # count as delivered and the next attempt goes through.
+      # which is a delivery that needs nothing from the harness. They stay
+      # as they are until the caller says that it has shown them
+      # (`:refusal_sent`), since this answer can come too late for it.
       to == "completed" and outstanding?(state) ->
-        {inputs, state} = transact(state, &refuse_completion!(&1, meta))
-        reply({:error, {:unread_input, inputs}}, state)
+        reply({:error, {:unread_input, outstanding(state)}}, state)
 
       true ->
         case run_before(before) do
@@ -416,6 +416,27 @@ defmodule Joseph.Sessions.Server do
             reply({:error, reason}, state)
         end
     end
+  end
+
+  # Only what was shown counts: more may have arrived since, and the
+  # session may have closed.
+  def handle_call({:refusal_sent, seqs, meta}, _from, state) do
+    case Enum.filter(outstanding(state), &(&1.seq in seqs)) do
+      [] ->
+        reply(:ok, state)
+
+      inputs ->
+        {_inputs, state} = transact(state, &refused_completion!(&1, inputs, meta))
+        reply(:ok, state)
+    end
+  end
+
+  def handle_call(:last_turn_ended, _from, state) do
+    session = state.session
+
+    if Session.closed?(session) and session.status != "archived",
+      do: reply(:ok, stop_harness(state)),
+      else: reply(:ok, state)
   end
 
   def handle_call({:artefacts_stored, rows}, _from, state) do
@@ -963,11 +984,11 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # Hands every input the agent may not have read back to the caller, and
-  # counts it as delivered by that.
-  defp refuse_completion!(state, meta) do
+  # The inputs were shown to the agent in the answer that refused its
+  # completion, and are delivered by that.
+  defp refused_completion!(state, inputs, meta) do
     {inputs, state} =
-      Enum.map_reduce(outstanding(state), state, fn input, state ->
+      Enum.map_reduce(inputs, state, fn input, state ->
         mark_delivered!(state, input, %{body: input.body, reason: "completion_refused"})
       end)
 

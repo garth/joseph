@@ -18,6 +18,7 @@ defmodule Joseph.MCP.NoRawTextTest do
   alias Joseph.Sessions
   alias Joseph.Tasks
 
+  import Joseph.SessionHelpers
   import Joseph.VaultHelpers
 
   # The vault, and the schedules in it, are this test's own.
@@ -154,7 +155,9 @@ defmodule Joseph.MCP.NoRawTextTest do
     }
 
     # The first call hands over the message it may not have read.
-    {:error, {:unread_input, _}} = Tasks.complete_task(Sessions.get_session(task.id), report)
+    {:error, {:unread_input, _}} =
+      task.id |> Sessions.get_session() |> Tasks.complete_task(report) |> shown(task)
+
     {:ok, _} = Tasks.complete_task(Sessions.get_session(task.id), report)
 
     # The user resets. Conversation 2 has none of this in its context.

@@ -103,11 +103,7 @@ defmodule Joseph.MCP.Connection do
   end
 
   defp handle_line(line, state) do
-    case Protocol.handle_line(line, state.caller) do
-      nil -> :ok
-      reply -> :gen_tcp.send(state.socket, reply)
-    end
-
+    Protocol.serve(line, state.caller, &:gen_tcp.send(state.socket, &1))
     {:cont, state}
   end
 
@@ -122,6 +118,9 @@ defmodule Joseph.MCP.Connection do
           {:ok, session} ->
             if hello["reconnect"] == true, do: note_reconnect(session)
             session
+
+          {:error, {:ended, id}} ->
+            {:ended, id}
 
           {:error, :ended} ->
             :ended
