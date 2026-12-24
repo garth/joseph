@@ -275,6 +275,14 @@ defmodule Joseph.Tasks.EndingsTest do
     end
   end
 
+  test "whether a report was sent is looked up by its key, not by reading every input" do
+    query = "SELECT 1 FROM inputs WHERE sender = 'session/x' AND idempotency_key = 'y'"
+    %{rows: rows} = Repo.query!("EXPLAIN QUERY PLAN " <> query)
+    plan = rows |> List.flatten() |> Enum.filter(&is_binary/1) |> Enum.join(" ")
+    assert plan =~ "SEARCH inputs"
+    assert plan =~ "sender=? AND idempotency_key=?"
+  end
+
   # Its file cannot be read until `readable/1`.
   describe "an artefact that cannot be copied" do
     setup %{dir: dir} do
