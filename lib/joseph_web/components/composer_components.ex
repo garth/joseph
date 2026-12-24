@@ -262,9 +262,10 @@ defmodule JosephWeb.ComposerComponents do
 
   @doc """
   The countdown above the box before the words of the phone's assistant
-  gesture are sent (`assets/js/assist.js`), with a button that sends at
-  once and one that stops it and leaves the words in the box. A touch on
-  the box, or a key, stops it too. The `Dictation` hook shows it.
+  gesture are sent (`assets/js/assist.js`): the words, all of them, a
+  button that sends at once and one that stops it and leaves the words in
+  the box. Long words scroll. A touch on the box, or a key, stops it too.
+  The `Dictation` hook shows it.
   """
   attr :id, :string, required: true
 
@@ -276,18 +277,29 @@ defmodule JosephWeb.ComposerComponents do
       hidden
       class="absolute inset-x-0 bottom-full z-10 mb-2"
     >
-      <div class="glass flex min-h-14 w-full items-center gap-2 rounded-3xl py-2 pr-2 pl-4">
-        <span
-          data-assist-text
-          role="status"
-          class="min-w-0 flex-1 text-sm font-semibold text-ink tabular-nums"
-        ></span>
-        <.action id={"#{@id}-assist-cancel"} type="button" data-assist-cancel>
-          Don't send
-        </.action>
-        <.action id={"#{@id}-assist-send"} type="button" variant="primary" data-assist-send>
-          Send now
-        </.action>
+      <div class="glass w-full rounded-3xl py-2 pr-2 pl-4">
+        <p
+          id={"#{@id}-assist-words"}
+          data-assist-words
+          class={[
+            "max-h-[40dvh] overflow-y-auto pt-1 pr-2 pb-2 text-lg/7 wrap-anywhere",
+            "whitespace-pre-wrap text-ink empty:hidden"
+          ]}
+        >
+        </p>
+        <div class="flex min-h-10 items-center gap-2">
+          <span
+            data-assist-text
+            role="status"
+            class="min-w-0 flex-1 text-sm font-semibold text-ink tabular-nums"
+          ></span>
+          <.action id={"#{@id}-assist-cancel"} type="button" data-assist-cancel>
+            Don't send
+          </.action>
+          <.action id={"#{@id}-assist-send"} type="button" variant="primary" data-assist-send>
+            Send now
+          </.action>
+        </div>
       </div>
     </div>
     """

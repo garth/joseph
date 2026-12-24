@@ -14,7 +14,15 @@ package io.github.garth.joseph
  *
  * Over the lock screen the conversation is never shown. The app covers it
  * with a screen of its own, which says how the dictation stands from the
- * page's `assist-state` messages ([cover]) and offers what can be done.
+ * page's `assist-state` messages ([cover]) and offers what can be done. It
+ * shows the user's own words of this request too, while they are spoken
+ * and afterwards, and never what else the message box holds.
+ *
+ * While Android's prompt to unlock is up it covers that screen and takes
+ * every touch, so the screen has no buttons then ([buttons]). They come
+ * back if the user backs out ([backedOut]). The unlock is not the user's
+ * word that the request may go: the page counts down once the phone is
+ * open, with a way to stop it.
  *
  * Android tells an app nothing of the power button being let go (it keeps
  * the key to itself), so the dictation ends on a pause or a tap, which the
@@ -41,7 +49,7 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
     /** When the gesture came, until the page says how its dictation stands. */
     private var unansweredSince: Long? = null
 
-    /** The words of the dictation that is waiting to be sent, for the cover. */
+    /** The words of the gesture's dictation, as heard so far or as they are to be sent, for the cover. */
     var words: String? = null
         private set
 
@@ -92,7 +100,7 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
     /** What the cover shows for the page's `assist-state`, which also keeps the words for it. */
     fun cover(state: String, text: String?): Cover {
         unansweredSince = null
-        if ((state == "sending" || state == "unsure") && !text.isNullOrBlank()) words = text
+        if (state in WITH_WORDS && !text.isNullOrBlank()) words = text
         val cover = coverOf(state)
         if (!cover.words) words = null
         return cover
@@ -102,9 +110,11 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
     enum class Cover(val words: Boolean, val buttons: List<Button>) {
         /** The gesture came and the page has not started listening yet. */
         STARTING(false, listOf(Button.DONE)),
-        LISTENING(false, listOf(Button.STOP)),
-        WRITING(false, emptyList()),
-        UNLOCK_TO_SEND(true, listOf(Button.DISCARD, Button.UNLOCK)),
+        LISTENING(true, listOf(Button.STOP)),
+        WRITING(true, emptyList()),
+
+        /** Android's prompt is up over it, so it has no buttons and its words keep to the top. */
+        UNLOCK_TO_SEND(true, emptyList()),
         NOT_SENT(true, listOf(Button.DISCARD, Button.UNLOCK)),
         DRAFT(false, listOf(Button.DONE, Button.UNLOCK)),
         NOTHING(false, listOf(Button.DONE)),
@@ -130,7 +140,7 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         /** Stop listening, and write down what was said. */
         STOP,
 
-        /** Ask Android to unlock: then the words are sent. */
+        /** Ask Android to unlock: then the page counts down and sends the words. */
         UNLOCK,
 
         /** Throw the words away and go back to the lock screen. */
@@ -143,6 +153,37 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
     companion object {
         /** How long a request waits for the page, in milliseconds. */
         const val WAIT_MS = 15_000L
+
+        /** The page's states whose text is the user's words. An error's is not. */
+        private val WITH_WORDS = setOf("listening", "transcribing", "sending", "kept", "unsure")
+
+        /** The most of the words the cover shows in large letters, about six lines on a phone. */
+        const val LARGE_CHARS = 150
+
+        /** The most it shows at all, about what is said in the longest dictation. */
+        const val MOST_CHARS = 500
+
+        /** The buttons the cover has: none while Android's prompt is over it ([asking]). */
+        fun buttons(cover: Cover, asking: Boolean): List<Button> = if (asking) emptyList() else cover.buttons
+
+        /** What the cover shows once Android is asked to unlock from it. */
+        fun asked(cover: Cover): Cover = if (cover.words) Cover.UNLOCK_TO_SEND else cover
+
+        /** What it shows when the user backs out of that, without waiting for the page to say so. */
+        fun backedOut(cover: Cover): Cover = if (cover == Cover.UNLOCK_TO_SEND) Cover.NOT_SENT else cover
+
+        /**
+         * The most of [words] the cover has room for: the end, cut at a
+         * word, since the newest words are the ones to check. While the
+         * prompt is up or the user is speaking they are large ([LARGE_CHARS]).
+         */
+        fun fitted(words: String, cover: Cover): String {
+            val most = if (cover == Cover.NOT_SENT || cover == Cover.UNSURE) MOST_CHARS else LARGE_CHARS
+            if (words.length <= most) return words
+            val end = words.takeLast(most)
+            val space = end.indexOf(' ')
+            return "\u2026" + if (space in 0 until end.length - 1) end.substring(space + 1) else end
+        }
 
         /** The intent that means the assistant gesture. */
         const val ACTION = "android.intent.action.ASSIST"
