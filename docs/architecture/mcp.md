@@ -21,7 +21,8 @@ After a reconnection the bridge sends `notifications/tools/list_changed` and the
 `Joseph.MCP.Protocol.handle_line/2` catches whatever a request raises, exits with or throws, so a call to a session that does not answer in time ends in an error and the connection lives on.
 A tool call gets a result with `isError`, and any other request gets the error `-32603`. Both say that it is not known whether the request took effect.
 The log gets the kind of failure and the place (`Joseph.Failure.describe/3`), without the request.
-A token that cannot be checked as a bridge connects, because the database does not answer for example, closes the connection cleanly, and the bridge connects again. On a connection that is open, the check comes before the work, so the answer says that the call was not made and can be repeated.
+The check of the token comes before the work. When it cannot be made, because the database does not answer for example, a tool call is told that it was not made and can be repeated, and any other request gets the error `-32004` (`Protocol.not_checked/0`) with the same text. That holds for a token that could not be checked as the bridge connected too: it is checked again with each request.
+A hook runs only once, so `joseph signal` and `joseph permission` make their request again after that error, every 250 ms for up to five seconds (`Joseph.Harness.Signal`).
 The connection's state and messages hold the token and the text of requests, so `Joseph.MCP.Connection.format_status/1` keeps both out of what OTP prints about the process, and `Joseph.CrashLog` leaves them out of any crash report ([operations.md](operations.md#the-log-josephcrashlog)).
 `test/joseph/mcp/connection_test.exs` crashes a connection with a token and with a request in hand and reads the captured log.
 

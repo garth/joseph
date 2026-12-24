@@ -54,10 +54,7 @@ defmodule Joseph.MCP.Connection do
     if byte_size(buffer) > @max_line do
       {:stop, :normal, state}
     else
-      case Enum.reduce_while(lines, %{state | buffer: buffer}, &handle_line/2) do
-        :close -> {:stop, :normal, state}
-        state -> listen(state)
-      end
+      lines |> Enum.reduce(%{state | buffer: buffer}, &handle_line/2) |> listen()
     end
   end
 
@@ -86,25 +83,39 @@ defmodule Joseph.MCP.Connection do
     end
   end
 
-  defp handle_line("", state), do: {:cont, state}
+  defp handle_line("", state), do: state
 
-  # A token that could not be checked, such as while the database does not
-  # answer, closes the connection, and the bridge connects again.
-  defp handle_line(line, %{phase: :token} = state) do
-    {:cont, %{state | phase: :rpc, caller: caller(line)}}
-  catch
-    kind, reason ->
-      Logger.warning(
-        "MCP connection closed, as its token could not be checked: " <>
-          Failure.describe(kind, reason, __STACKTRACE__)
-      )
+  defp handle_line(line, %{phase: :token} = state),
+    do: %{state | phase: :rpc, caller: check(line)}
 
-      {:halt, :close}
+  defp handle_line(line, %{caller: {:unchecked, hello}} = state) do
+    caller = check(hello)
+    Protocol.serve(line, with({:unchecked, _hello} <- caller, do: :unchecked), &reply(state, &1))
+    %{state | caller: caller}
   end
 
   defp handle_line(line, state) do
-    Protocol.serve(line, state.caller, &:gen_tcp.send(state.socket, &1))
-    {:cont, state}
+    Protocol.serve(line, state.caller, &reply(state, &1))
+    state
+  end
+
+  defp reply(state, answer), do: :gen_tcp.send(state.socket, answer)
+
+  # A token that cannot be checked, such as while the database does not
+  # answer, is checked again with each request, and a request that comes
+  # before it could be is answered that nothing was done. Closing the
+  # connection would leave a hook, which has sent its one request by then,
+  # with no word of what became of it.
+  defp check(hello) do
+    caller(hello)
+  catch
+    kind, reason ->
+      Logger.warning(
+        "The token of an MCP connection could not be checked: " <>
+          Failure.describe(kind, reason, __STACKTRACE__)
+      )
+
+      {:unchecked, hello}
   end
 
   defp caller(line) do
