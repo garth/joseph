@@ -2015,7 +2015,7 @@
 |surgut|	Surgut	RU	32		61.26	73.42		
 |swansea|	Swansea	GB	WLS	Z1	51.62	-3.94		
 |san pablo|	San Pablo	PH	40		14.07	121.33		
-|newcastle upon tyne|newcastle on tyne|	Newcastle upon Tyne	GB	ENG	I7	54.97	-1.61		
+|newcastle upon tyne|newcastle on tyne|newcastle|	Newcastle upon Tyne	GB	ENG	I7	54.97	-1.61		
 |gundupalaiyam|	Gundupālaiyam	IN	22		11.94	79.80		
 |varzea grande|	Várzea Grande	BR	14		-15.65	-56.13		
 |gatineau|	Gatineau	CA	10		45.48	-75.70		
@@ -2053,7 +2053,7 @@
 |rufisque|	Rufisque	SN	01		14.72	-17.27		
 |murmansk|	Murmansk	RU	49		68.97	33.10		
 |tirupati|tirumala tirupati|	Tirupati	IN	02		13.64	79.42		
-|southend on sea|	Southend-on-Sea	GB	ENG	M5	51.54	0.71		
+|southend on sea|southend|	Southend-on-Sea	GB	ENG	M5	51.54	0.71		
 |petropolis|	Petrópolis	BR	21		-22.50	-43.18		
 |guaruja|	Guarujá	BR	27		-23.99	-46.26		
 |itajai|	Itajaí	BR	26		-26.91	-48.66		
@@ -2359,7 +2359,7 @@
 |jining|	Jining	CN	20		41.03	113.11		
 |north shore|	North Shore	NZ	E7		-36.80	174.75		
 |hiratsuka|	Hiratsuka	JP	19		35.33	139.34		
-|stoke on trent|	Stoke-on-Trent	GB	ENG	N4	53.00	-2.19		
+|stoke on trent|stoke|	Stoke-on-Trent	GB	ENG	N4	53.00	-2.19		
 |buffalo|	Buffalo	US	NY		42.89	-78.88		
 |verona|	Verona	IT	20		45.44	10.99		|verona|
 |ða lat|da lat|	Ðà Lạt	VN	68		11.95	108.44		
@@ -4846,7 +4846,7 @@
 |seto|	Seto	JP	01		35.23	137.10		
 |alhambra|	Alhambra	US	AZ		33.50	-112.13		
 |titagarh|	Titāgarh	IN	28		22.74	88.37		
-|newcastle under lyme|	Newcastle under Lyme	GB	ENG	M9	53.00	-2.23		
+|newcastle under lyme|newcastle|	Newcastle under Lyme	GB	ENG	M9	53.00	-2.23		
 |opole|	Opole	PL	79		50.67	17.93		
 |worcester|	Worcester	ZA	11		-33.65	19.45		
 |elblag|	Elblag	PL	85		54.15	19.41		
@@ -5061,7 +5061,7 @@
 |tekirdag|	Tekirdağ	TR	59		40.98	27.51		
 |shahr e sadra|	Shahr-e Ṣadrā	IR	07		29.80	52.50		
 |victorville|	Victorville	US	CA		34.54	-117.29		
-|burton upon trent|burton on trent|	Burton upon Trent	GB	ENG	M9	52.81	-1.64		
+|burton upon trent|burton on trent|burton|	Burton upon Trent	GB	ENG	M9	52.81	-1.64		|burton|
 |calumpit|	Calumpit	PH	03		14.92	120.77		
 |lat phrao|	Lat Phrao	TH	40		13.80	100.61		
 |gottingen|goettingen|	Göttingen	DE	06		51.53	9.93		
@@ -7824,7 +7824,7 @@
 |xigaze|shigatse|	Xigazê	CN	14		29.25	88.88		
 |ughelli|	Ughelli	NG	36		5.49	6.00		
 |dorsten|	Dorsten	DE	07		51.66	6.97		
-|stockton on tees|	Stockton-on-Tees	GB	ENG	N3	54.57	-1.32		
+|stockton on tees|stockton|	Stockton-on-Tees	GB	ENG	N3	54.57	-1.32		
 |tan tan|	Tan-Tan	MA	10		28.44	-11.10		
 |parma|	Parma	US	OH		41.40	-81.72		
 |miabi|	Miabi	CD	04		-6.22	23.39		
@@ -11172,7 +11172,7 @@
 |qishan|	Qishan	CN	01		29.84	117.72		
 |vyazma|	Vyazma	RU	69		55.21	34.30		
 |buriticupu|	Buriticupu	BR	13		-4.32	-46.45		
-|barrow in furness|	Barrow in Furness	GB	ENG	C9	54.11	-3.23		
+|barrow in furness|barrow|	Barrow in Furness	GB	ENG	C9	54.11	-3.23		
 |videira|	Videira	BR	26		-27.01	-51.15		
 |besuki|	Besuki	ID	08		-7.73	113.70		
 |ribnita|	Rîbniţa	MD	58		47.77	29.01		
@@ -12189,7 +12189,7 @@
 |abovyan|	Abovyan	AM	05		40.27	44.63		
 |pelengana|	Pèlèngana	ML	05		13.43	-6.22		
 |el negrito|	El Negrito	HN	18		15.32	-87.70		
-|clacton on sea|	Clacton-on-Sea	GB	ENG	E4	51.79	1.16		
+|clacton on sea|clacton|	Clacton-on-Sea	GB	ENG	E4	51.79	1.16		
 |gronau|	Gronau	DE	07		52.21	7.02		
 |kawalu|	Kawalu	ID	30		-7.38	108.21		
 |zhob|	Zhob	PK	02		31.34	69.45		
@@ -13925,7 +13925,7 @@
 |cheshunt|	Cheshunt	GB	ENG	F8	51.70	-0.03		
 |shihao|	Shihao	CN	33		28.54	106.68		
 |yeongdong|	Yeongdong	KR	05		36.17	127.78		
-|ashton under lyne|	Ashton-under-Lyne	GB	ENG	O1	53.49	-2.10		
+|ashton under lyne|ashton|	Ashton-under-Lyne	GB	ENG	O1	53.49	-2.10		|ashton|
 |jingguan|	Jingguan	CN	33		29.90	106.56		
 |freiberg|	Freiberg	DE	13		50.91	13.34		
 |ramachandrapuram|	Rāmachandrapuram	IN	02		16.84	82.03		
@@ -14005,7 +14005,7 @@
 |volksrust|	Volksrust	ZA	07		-27.37	29.88		
 |nilithi|	Nilithi	IN	07		28.65	77.06		
 |miliana|	Miliana	DZ	35		36.31	2.22		
-|newark on trent|newark upon trent|	Newark on Trent	GB	ENG	J9	53.07	-0.82		
+|newark on trent|newark upon trent|newark|	Newark on Trent	GB	ENG	J9	53.07	-0.82		
 |sierra vista|	Sierra Vista	US	AZ		31.55	-110.30		
 |le cannet|	Le Cannet	FR	93		43.58	7.02		
 |jambusar|	Jambusar	IN	09		22.05	72.80		
@@ -16356,7 +16356,7 @@
 |estahban|	Estahbān	IR	07		29.13	54.04		
 |los realejos|	Los Realejos	ES	53		28.38	-16.58		
 |letlhakane|	Letlhakane	BW	01		-21.41	25.59		
-|sutton in ashfield|	Sutton in Ashfield	GB	ENG	J9	53.13	-1.26		
+|sutton in ashfield|sutton|	Sutton in Ashfield	GB	ENG	J9	53.13	-1.26		|sutton|
 |novokubansk|	Novokubansk	RU	38		45.11	41.04		
 |lakki|	Lakki	PK	03		32.61	70.91		
 |airdrie|	Airdrie	GB	SCT	V8	55.87	-3.98		
@@ -19171,7 +19171,7 @@
 |nagavaram|	Nāgāvaram	IN	40		17.49	78.60		
 |inseno|	Insēno	ET	55		8.07	38.47		
 |khorugh|	Khorugh	TJ	01		37.49	71.55		
-|stratford upon avon|	Stratford-upon-Avon	GB	ENG	P3	52.19	-1.71		
+|stratford upon avon|stratford|	Stratford-upon-Avon	GB	ENG	P3	52.19	-1.71		
 |paraiso|	Paraiso	PH	06		10.88	123.36		
 |lawrenceville|	Lawrenceville	US	GA		33.96	-83.99		
 |glenfield jane heights|	Glenfield-Jane Heights	CA	08		43.75	-79.51		
@@ -20803,7 +20803,7 @@
 |vadnagar|	Vadnagar	IN	09		23.79	72.64		
 |gasuba|	Gasuba	ET	56		6.72	37.57		
 |sijunjung|	Sijunjung	ID	24		-0.70	100.98		
-|sunbury on thames|	Sunbury-on-Thames	GB	ENG	N7	51.40	-0.42		
+|sunbury on thames|sunbury|	Sunbury-on-Thames	GB	ENG	N7	51.40	-0.42		
 |jaswantnagar|	Jaswantnagar	IN	36		26.88	78.90		
 |champs sur marne|	Champs-sur-Marne	FR	11		48.85	2.60		
 |vicuna|	Vicuña	CL	07		-30.04	-70.71		
@@ -20962,7 +20962,7 @@
 |bad zwischenahn|	Bad Zwischenahn	DE	06		53.18	8.00		
 |novo oriente|	Novo Oriente	BR	06		-5.53	-40.77		
 |selm|	Selm	DE	07		51.70	7.47		
-|kirkby in ashfield|	Kirkby in Ashfield	GB	ENG	J9	53.10	-1.24		
+|kirkby in ashfield|kirkby|	Kirkby in Ashfield	GB	ENG	J9	53.10	-1.24		
 |mechernich|	Mechernich	DE	07		50.59	6.65		
 |gabriel leyva solano|	Gabriel Leyva Solano	MX	25		25.66	-108.64		
 |mahad|	Mahād	IN	16		18.08	73.42		
@@ -21726,7 +21726,7 @@
 |namapa erati|	Namapa-erati	MZ	06		-13.71	39.83		
 |zaltbommel|	Zaltbommel	NL	03		51.81	5.24		
 |izegem|	Izegem	BE	VLG		50.91	3.21		
-|ashton in makerfield|	Ashton in Makerfield	GB	ENG	N1	53.48	-2.65		
+|ashton in makerfield|ashton|	Ashton in Makerfield	GB	ENG	N1	53.48	-2.65		|ashton|
 |kakunyu|	Kakunyu	TZ	19		-1.01	30.94		
 |espelkamp|	Espelkamp	DE	07		52.38	8.62		
 |kahone|	Kahone	SN	10		14.16	-16.04		
@@ -24228,7 +24228,7 @@
 |koscierzyna|	Kościerzyna	PL	82		54.12	17.98		
 |calp|calpe|	Calp	ES	60		38.64	0.04		
 |berehove|	Berehove	UA	25		48.21	22.64		
-|burnham on sea|	Burnham-on-Sea	GB	ENG	M3	51.24	-3.00		
+|burnham on sea|burnham|	Burnham-on-Sea	GB	ENG	M3	51.24	-3.00		
 |shirahama|	Shirahama	JP	43		33.68	135.35		
 |teotihuacan de arista|	Teotihuacán de Arista	MX	15		19.69	-98.86		
 |collipulli|	Collipulli	CL	04		-37.95	-72.43		
@@ -24687,7 +24687,7 @@
 |dokuchayevsk|dokuchaievsk|	Dokuchayevsk	UA	05		47.75	37.68		
 |almendrales|	Almendrales	ES	29		40.38	-3.70		
 |kumano|	Kumano	JP	11		34.33	132.57		
-|walton on thames|	Walton-on-Thames	GB	ENG	N7	51.39	-0.41		
+|walton on thames|walton|	Walton-on-Thames	GB	ENG	N7	51.39	-0.41		|walton|
 |zapotiltic|	Zapotiltic	MX	14		19.63	-103.42		
 |naraingarh|	Naraingarh	IN	10		30.48	77.13		
 |rio chico|	Río Chico	VE	15		10.32	-65.98		
@@ -26776,7 +26776,7 @@
 |talwandi sabo|	Talwandi Sābo	IN	23		29.98	75.08		
 |bobrov|	Bobrov	RU	86		51.10	40.03		
 |jahazpur|	Jahāzpur	IN	24		25.62	75.28		
-|stourport on severn|	Stourport-on-Severn	GB	ENG	Q4	52.34	-2.28		
+|stourport on severn|stourport|	Stourport-on-Severn	GB	ENG	Q4	52.34	-2.28		
 |cuprija|	Ćuprija	RS	SE		43.93	21.37		
 |riverview|	Riverview	CA	04		46.05	-64.82		
 |savda|	Sāvda	IN	16		21.15	75.89		
@@ -30180,7 +30180,7 @@
 |mahudha|	Mahudha	IN	09		22.82	72.94		
 |oxon hill|	Oxon Hill	US	MD		38.80	-76.99		
 |santuario|	Santuario	CO	02		6.14	-75.26		
-|amersham on the hill|	Amersham on the Hill	GB	ENG	B9	51.67	-0.61		
+|amersham on the hill|amersham|	Amersham on the Hill	GB	ENG	B9	51.67	-0.61		
 |formosa da serra negra|	Formosa da Serra Negra	BR	13		-6.44	-46.19		
 |luganville|luganville bay|	Luganville	VU	13		-15.52	167.16		
 |nassjo|naessjoe|	Nässjö	SE	08		57.65	14.70		
@@ -30533,7 +30533,7 @@
 |cruz do espirito santo|	Cruz do Espírito Santo	BR	17		-7.14	-35.09		
 |illela|	Illela	NG	51		13.73	5.30		
 |vovchansk|	Vovchansk	UA	07		50.29	36.94		
-|walton on the naze|	Walton-on-the-Naze	GB	ENG	E4	51.85	1.27		
+|walton on the naze|walton|	Walton-on-the-Naze	GB	ENG	E4	51.85	1.27		|walton|
 |montargis|	Montargis	FR	24		48.00	2.73		
 |tzaneen|	Tzaneen	ZA	09		-23.83	30.16		
 |atuntaqui|	Atuntaqui	EC	11		0.33	-78.22		
@@ -31193,7 +31193,7 @@
 |templestowe|	Templestowe	AU	07		-37.75	145.15		
 |valvachatottam|	Valvachatottam	IN	25		8.28	77.26		
 |bijaipur|	Bijaipur	IN	35		26.05	77.37		
-|wath upon dearne|	Wath upon Dearne	GB	ENG	L3	53.50	-1.35		
+|wath upon dearne|wath|	Wath upon Dearne	GB	ENG	L3	53.50	-1.35		
 |este|	Este	IT	20		45.22	11.66		
 |sestri levante|	Sestri Levante	IT	08		44.27	9.40		
 |artesia|	Artesia	US	CA		33.87	-118.08		
@@ -31220,7 +31220,7 @@
 |mostyska|	Mostyska	UA	15		49.79	23.15		
 |ranpur|	Rānpur	IN	09		22.35	71.71		
 |dukli|	Dukli	IN	26		23.80	91.30		
-|frinton on sea|	Frinton-on-Sea	GB	ENG	E4	51.83	1.24		
+|frinton on sea|frinton|	Frinton-on-Sea	GB	ENG	E4	51.83	1.24		
 |medvedovskaya|	Medvedovskaya	RU	38		45.45	39.02		
 |mula|	Mula	ES	31		38.04	-1.49		
 |bato|	Bato	PH	05		13.35	123.37		
@@ -37327,7 +37327,7 @@
 |yaya|	Yaya	RU	29		56.20	86.43		
 |yeghvard|	Yeghvard	AM	05		40.32	44.48		
 |ankang|	Ankang	CN	29		23.18	99.74		
-|bolton upon dearne|	Bolton upon Dearne	GB	ENG	A3	53.52	-1.32		
+|bolton upon dearne|bolton|	Bolton upon Dearne	GB	ENG	A3	53.52	-1.32		|bolton|
 |kaniyarakod kizhakumuri|	Kaniyārakōd-Kizhakumuri	IN	13		10.74	76.43		
 |ol kalau south settlement|	Ol Kalau South Settlement	KE	43		-0.27	36.34		
 |spring lake|	Spring Lake	US	NC		35.17	-78.97		
@@ -39777,7 +39777,7 @@
 |snihurivka|	Snihurivka	UA	16		47.08	32.82		
 |kovilpalaiyampudur|	Kovilpālaiyampūdur	IN	25		11.51	77.36		
 |valenii de munte|	Vălenii de Munte	RO	30		45.18	26.03		
-|berwick upon tweed|berwick on tweed|	Berwick-Upon-Tweed	GB	ENG	J6	55.77	-2.01		
+|berwick upon tweed|berwick on tweed|berwick|	Berwick-Upon-Tweed	GB	ENG	J6	55.77	-2.01		
 |biao|	Biao	PH	11		7.16	125.52		
 |kranichstein|	Kranichstein	DE	05		49.90	8.68		
 |mubarakpur dobas|	Mubārakpur Dobās	IN	07		28.71	77.04		
@@ -41124,7 +41124,7 @@
 |maru|	Maru	NG	57		12.33	6.40		
 |canatlan|	Canatlán	MX	10		24.53	-104.77		
 |oissel sur seine|	Oissel-sur-Seine	FR	28		49.33	1.09		
-|henley on thames|	Henley on Thames	GB	ENG	K2	51.53	-0.90		
+|henley on thames|henley|	Henley on Thames	GB	ENG	K2	51.53	-0.90		
 |kemigawa|	Kemigawa	JP	04		35.65	140.07		
 |phrai bueng|	Phrai Bueng	TH	30		14.75	104.36		
 |kamalapuram|	Kamalāpuram	IN	40		18.27	80.49		
@@ -41890,7 +41890,7 @@
 |villa media agua|	Villa Media Agua	AR	18		-31.98	-68.42		
 |obidos|	Óbidos	PT	13		39.36	-9.16		
 |pacoti|	Pacoti	BR	06		-4.22	-38.92		
-|ince in makerfield|	Ince-in-Makerfield	GB	ENG	P7	53.53	-2.62		
+|ince in makerfield|ince|	Ince-in-Makerfield	GB	ENG	P7	53.53	-2.62		
 |jerome|	Jerome	US	ID		42.72	-114.52		|jerome|
 |jibou|	Jibou	RO	31		47.26	23.26		
 |suzdal|	Suzdal	RU	83		56.42	40.45		
@@ -42195,7 +42195,7 @@
 |lauffen am neckar|	Lauffen am Neckar	DE	01		49.07	9.15		
 |dekina|	Dekina	NG	41		7.69	7.04		
 |kac|	Kać	RS	VO		45.30	19.94		
-|barton upon humber|	Barton upon Humber	GB	ENG	J3	53.69	-0.44		
+|barton upon humber|barton|	Barton upon Humber	GB	ENG	J3	53.69	-0.44		|barton|
 |bhattian|	Bhattiān	IN	23		30.96	75.83		
 |hanur|	Hanūr	IN	19		12.09	77.30		
 |jessen|	Jessen	DE	14		51.79	12.96		
@@ -43321,7 +43321,7 @@
 |kriftel|	Kriftel	DE	05		50.08	8.47		
 |satellite beach|	Satellite Beach	US	FL		28.18	-80.59		
 |borshchiv|	Borshchiv	UA	22		48.80	26.03		
-|harrow on the hill|	Harrow on the Hill	GB	ENG	GLA	51.57	-0.33		
+|harrow on the hill|harrow|	Harrow on the Hill	GB	ENG	GLA	51.57	-0.33		
 |kulattur|	Kulattūr	IN	25		9.00	78.19		
 |brow of the hill|	Brow of the Hill	CA	02		49.20	-122.92		
 |hajeb el aioun|	Hajeb el Aïoun	TN	03		35.40	9.54		
@@ -43465,7 +43465,7 @@
 |harrington park|	Harrington Park	AU	02		-34.02	150.74		|harrington park|
 |kiso|	Kiso	JP	26		35.84	137.69		
 |pornichet|	Pornichet	FR	52		47.27	-2.34		
-|ross on wye|	Ross on Wye	GB	ENG	F7	51.92	-2.57		
+|ross on wye|ross|	Ross on Wye	GB	ENG	F7	51.92	-2.57		|ross|
 |talen|	Talen	IN	35		23.57	76.73		
 |yingwusitang|	Yingwusitang	CN	13		38.31	77.23		
 |norwell|	Norwell	US	MA		42.16	-70.79		
@@ -45112,9 +45112,9 @@
 |pont saint esprit|	Pont-Saint-Esprit	FR	76		44.26	4.65		
 |yunoo|	Yunoo	JP	06		35.79	136.20		
 |del aire|	Del Aire	US	CA		33.92	-118.37		
-|kingston upon thames|	Kingston upon Thames	GB	ENG	GLA	51.41	-0.30		
+|kingston upon thames|kingston|	Kingston upon Thames	GB	ENG	GLA	51.41	-0.30		
 |raja ranapur|	Rāja Ranapur	IN	21		20.06	85.34		
-|saint leonards on sea|	Saint Leonards-on-Sea	GB	ENG	E2	50.86	0.55		
+|saint leonards on sea|saint leonards|	Saint Leonards-on-Sea	GB	ENG	E2	50.86	0.55		|saint leonards|
 |aajaltoun|ajaltoun|	Aajaltoûn	LB	05		33.97	35.68		
 |akademmistechko|	Akademmistechko	UA	12		50.47	30.36		
 |akim swedru|	Akim Swedru	GH	05		5.89	-1.02		
@@ -47416,7 +47416,7 @@
 |kabala|	Kabala	TR	72		37.35	40.80		
 |mamontovo|	Mamontovo	RU	04		52.71	81.62		
 |atauro|	Atauro	TL	DI		-8.27	125.60		
-|bradford on avon|	Bradford on Avon	GB	ENG	P8	51.35	-2.25		
+|bradford on avon|bradford|	Bradford on Avon	GB	ENG	P8	51.35	-2.25		|bradford|
 |bag|	Bāg	IN	35		22.36	74.79		
 |dolores|	Dolores	PH	08		12.04	125.48		|dolores|
 |hirske|gorskoye|	Hirske	UA	14		48.74	38.50		
@@ -48724,7 +48724,7 @@
 |colonia nicolich|	Colonia Nicolich	UY	02		-34.82	-56.02		
 |eagle point|	Eagle Point	US	OR		42.47	-122.80		
 |uncia|	Uncía	BO	07		-18.47	-66.57		
-|caister on sea|	Caister-on-Sea	GB	ENG	I9	52.65	1.73		
+|caister on sea|caister|	Caister-on-Sea	GB	ENG	I9	52.65	1.73		
 |veltheim|veltheim kreis|	Veltheim	CH	ZH		47.51	8.72		
 |yelandur|	Yelandūr	IN	19		12.05	77.03		
 |languyan|	Languyan	PH	14		5.26	120.08		
@@ -52783,7 +52783,7 @@
 |nallur|	Nallūr	IN	25		8.87	77.52		
 |sidi amor bou hajela|	Sidi Amor Bou Hajela	TN	03		35.40	10.05		
 |banavar|	Bānāvar	IN	19		13.41	76.16		
-|dalton in furness|	Dalton in Furness	GB	ENG	C9	54.16	-3.18		
+|dalton in furness|dalton|	Dalton in Furness	GB	ENG	C9	54.16	-3.18		|dalton|
 |elattur|	Elattūr	IN	25		11.39	77.31		
 |nyiradony|	Nyíradony	HU	10		47.70	21.92		
 |osinovo|	Osinovo	RU	73		55.88	48.88		
@@ -53950,7 +53950,7 @@
 |labodougou|	Labodougou	CI	95		5.71	-5.41		
 |testaccio|	Testaccio	IT	07		41.87	12.48		
 |coburg north|	Coburg North	AU	07		-37.73	144.96		
-|burnham on crouch|	Burnham-on-Crouch	GB	ENG	E4	51.63	0.81		
+|burnham on crouch|burnham|	Burnham-on-Crouch	GB	ENG	E4	51.63	0.81		
 |mutge|	Mutge	IN	19		15.87	74.59		
 |santiponce|	Santiponce	ES	51		37.44	-6.04		
 |bansoa|	Bansoa	CM	08		5.45	10.31		
@@ -54168,7 +54168,7 @@
 |semibratovo|	Semibratovo	RU	88		57.30	39.54		
 |havsa|	Havsa	TR	22		41.55	26.82		
 |mount cook|	Mount Cook	NZ	G2		-41.30	174.77		
-|radcliffe on trent|	Radcliffe on Trent	GB	ENG	J9	52.95	-1.04		
+|radcliffe on trent|radcliffe|	Radcliffe on Trent	GB	ENG	J9	52.95	-1.04		
 |bonjoia|	Bonjoia	PT	17		41.15	-8.58		
 |deh qaed|	Deh Qā’ed	IR	22		29.30	51.19		
 |lancaster|	Lancaster	US	MA		42.46	-71.67		|lancaster|
@@ -55516,7 +55516,7 @@
 |beacon square|	Beacon Square	US	FL		28.21	-82.76		
 |chak one hundred eighty seven nine left|	Chak One Hundred Eighty-seven Nine Left	PK	04		30.61	72.96		
 |gniewkowo|	Gniewkowo	PL	73		52.89	18.41		
-|lee on the solent|	Lee-on-the-Solent	GB	ENG	F2	50.80	-1.20		
+|lee on the solent|lee|	Lee-on-the-Solent	GB	ENG	F2	50.80	-1.20		|lee|
 |martellago|	Martellago	IT	20		45.54	12.16		
 |swanzey|	Swanzey	US	NH		42.87	-72.28		
 |winterton|	Winterton	ZA	02		-28.81	29.54		
@@ -58385,7 +58385,7 @@
 |bheraghat|	Bherāghāt	IN	35		23.13	79.80		
 |litchfield|	Litchfield	US	MN		45.13	-94.53		
 |roskovec|	Roskovec	AL	44		40.74	19.70		
-|sherburn in elmet|	Sherburn in Elmet	GB	ENG	J7	53.80	-1.25		
+|sherburn in elmet|sherburn|	Sherburn in Elmet	GB	ENG	J7	53.80	-1.25		
 |sint laureins|	Sint-Laureins	BE	VLG		51.24	3.52		
 |boyes hot springs|	Boyes Hot Springs	US	CA		38.31	-122.48		
 |brier|	Brier	US	WA		47.78	-122.27		
@@ -58694,7 +58694,7 @@
 |flen|	Flen	SE	18		59.06	16.59		
 |isen|	Isen	JP	18		27.68	128.94		
 |tayikkad|	Tayikkād	IN	13		10.59	76.06		
-|westgate on sea|	Westgate on Sea	GB	ENG	G5	51.38	1.34		
+|westgate on sea|westgate|	Westgate on Sea	GB	ENG	G5	51.38	1.34		
 |melilli|	Melilli	IT	15		37.18	15.13		
 |nova praha|	Nova Praha	UA	10		48.57	32.90		
 |papatowai|	Papatowai	NZ	F7		-46.56	169.47		
@@ -62090,7 +62090,7 @@
 |patao|	Patao	PH	07		11.22	123.69		
 |punao|	Punao	PH	06		10.57	123.41		
 |rio hondo|	Río Hondo	GT	22		15.05	-89.59		
-|burley in wharfedale|	Burley in Wharfedale	GB	ENG	B4	53.91	-1.76		
+|burley in wharfedale|burley|	Burley in Wharfedale	GB	ENG	B4	53.91	-1.76		
 |dudley park|	Dudley Park	AU	08		-32.55	115.73		|dudley park|
 |kadioha|	Kadioha	CI	87		8.97	-5.88		
 |masratu|	Masrātu	IN	38		23.98	85.32		
@@ -62760,11 +62760,11 @@
 |palpa|	Palpa	PE	11		-14.53	-75.19		
 |plau am see|	Plau am See	DE	12		53.46	12.26		
 |plouguerneau|	Plouguerneau	FR	53		48.61	-4.51		
-|purfleet on thames|	Purfleet-on-Thames	GB	ENG	O3	51.48	0.24		
+|purfleet on thames|purfleet|	Purfleet-on-Thames	GB	ENG	O3	51.48	0.24		
 |rhenok|	Rhenok	IN	29		27.18	88.65		
 |zakueoua|	Zakuéoua	CI	76		6.25	-6.51		
 |campina das missoes|	Campina das Missões	BR	23		-27.99	-54.84		
-|gorleston on sea|	Gorleston-on-Sea	GB	ENG	I9	52.57	1.73		
+|gorleston on sea|gorleston|	Gorleston-on-Sea	GB	ENG	I9	52.57	1.73		
 |hartstown|	Hartstown	IE	L	35	53.39	-6.43		
 |helsa|	Helsa	DE	05		51.26	9.69		
 |kariat arkmane|	Kariat Arkmane	MA	02		35.11	-2.75		
@@ -64460,7 +64460,7 @@
 |minchinbury|	Minchinbury	AU	02		-33.79	150.83		
 |timberlea|	Timberlea	CA	07		44.66	-63.75		
 |villeneuve sur yonne|	Villeneuve-sur-Yonne	FR	27		48.08	3.30		
-|wotton under edge|	Wotton-under-Edge	GB	ENG	E6	51.63	-2.35		
+|wotton under edge|wotton|	Wotton-under-Edge	GB	ENG	E6	51.63	-2.35		
 |ile de lameque|	Île-de-Lamèque	CA	04		47.85	-64.60		
 |al kittah|	Al Kittah	JO	22		32.28	35.84		
 |karaivalimadappur|	Karaivalimādappūr	IN	25		11.07	77.16		
@@ -65699,7 +65699,7 @@
 |qiongkulecun|	Qiongkulecun	CN	13		38.09	85.54		
 |tilff|	Tilff	BE	WAL		50.56	5.58		
 |abegondo|	Abegondo	ES	58		43.22	-8.28		
-|barton on sea|	Barton on Sea	GB	ENG	F2	50.74	-1.68		
+|barton on sea|barton|	Barton on Sea	GB	ENG	F2	50.74	-1.68		|barton|
 |chavannes|	Chavannes	CH	VD		46.53	6.57		
 |dronero|	Dronero	IT	12		44.46	7.36		
 |gbimanan|	Gbimanan	CI	97		8.23	-6.80		
@@ -67636,7 +67636,7 @@
 |rakamaz|	Rakamaz	HU	18		48.12	21.46		
 |sainte anne de bellevue|	Sainte-Anne-de-Bellevue	CA	10		45.41	-73.95		
 |vaduz|	Vaduz	LI	11		47.14	9.52	c	
-|barrow upon soar|	Barrow upon Soar	GB	ENG	H5	52.75	-1.15		
+|barrow upon soar|barrow|	Barrow upon Soar	GB	ENG	H5	52.75	-1.15		
 |genoa|	Genoa	US	IL		42.10	-88.69		
 |mahuda|	Mahuda	IN	38		23.73	86.28		
 |schengen|	Schengen	LU	RM		49.47	6.36		
@@ -68857,7 +68857,7 @@
 |peso da regua|peso da regua municipality|	Peso da Régua	PT	21		41.16	-7.79		
 |seddon|	Seddon	AU	07		-37.81	144.89		
 |alexandria|	Alexandria	US	IN		40.26	-85.68		|alexandria|
-|bidford on avon|	Bidford-on-Avon	GB	ENG	P3	52.17	-1.86		
+|bidford on avon|bidford|	Bidford-on-Avon	GB	ENG	P3	52.17	-1.86		
 |fontenay tresigny|	Fontenay-Trésigny	FR	11		48.71	2.87		
 |hingene|	Hingene	BE	VLG		51.10	4.27		
 |laisamis|	Laisamis	KE	34		1.59	37.81		
@@ -68942,7 +68942,7 @@
 |pequizeiro|	Pequizeiro	BR	31		-8.59	-48.93		
 |ploneour lanvern|	Plonéour-Lanvern	FR	53		47.90	-4.28		
 |seshcha|	Seshcha	RU	10		53.74	33.34		
-|shipston on stour|	Shipston on Stour	GB	ENG	P3	52.06	-1.63		
+|shipston on stour|shipston|	Shipston on Stour	GB	ENG	P3	52.06	-1.63		
 |wirksworth|	Wirksworth	GB	ENG	D3	53.08	-1.57		
 |znamyanka druha|	Znamyanka Druha	UA	10		48.71	32.60		
 |duda|	Duda	RO	38		46.75	28.04		

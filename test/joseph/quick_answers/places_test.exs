@@ -31,6 +31,13 @@ defmodule Joseph.QuickAnswers.PlacesTest do
     assert name("paris narnia") == :unlisted
   end
 
+  test "an English town on a river or the coast is found by its short name" do
+    assert name("newcastle england") == "Newcastle upon Tyne, United Kingdom"
+    assert name("newcastle uk") == "Newcastle upon Tyne, United Kingdom"
+    assert name("southend") == "Southend-on-Sea, United Kingdom"
+    assert name("stoke") == "Stoke-on-Trent, United Kingdom"
+  end
+
   test "a country, a county and a state are no town" do
     for said <- ["france", "ontario", "kent"], do: assert(name(said) == :unlisted, said)
   end

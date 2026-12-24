@@ -55,6 +55,10 @@ CALLED = {
 # Short names GeoNames has as slang or not at all.
 SHORT = {("Rio de Janeiro", "BR"): "rio", ("Las Vegas", "US"): "vegas"}
 
+# "Newcastle upon Tyne", "Southend-on-Sea" and "Barrow-in-Furness" are said
+# without the river or the coast, whatever else has the short name.
+RIVER = re.compile(r"(.+?)[ -](?:upon|on|under|in)[ -].+", re.IGNORECASE)
+
 # Two letters are a town when it is called by them. The rest are words
 # ("as", "of", "us") more often than they are the towns As and Of.
 LETTERS = {"dc", "hk", "kl", "la", "ny", "sf"}
@@ -156,6 +160,9 @@ def main():
         own[fold(name)] = min(people, own.get(fold(name), 0))
     for row in rows:
         row[3] = [key for key in row[3] if key == fold(row[1]) or key not in own or own[key] * 3 > row[0]]
+        river = RIVER.fullmatch(row[1]) if row[4] == "GB" else None
+        if river and fold(river[1]) not in row[3]:
+            row[3].append(fold(river[1]))
 
     rows = [row for row in rows if row[3]]
     rows.sort(key=lambda row: row[:3])
