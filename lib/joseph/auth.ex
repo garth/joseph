@@ -733,7 +733,10 @@ defmodule Joseph.Auth do
     zone
   rescue
     error ->
-      Logger.warning("No time zone for a new login: #{Exception.message(error)}")
+      Logger.warning(
+        "No time zone for a new login: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
+
       nil
   catch
     # A database that does not answer must not stop the login here.
@@ -746,7 +749,10 @@ defmodule Joseph.Auth do
     Phoenix.PubSub.broadcast(Joseph.PubSub, @topic, {:device_logged_in, device})
     :ok
   rescue
-    error -> Logger.warning("New device not announced: #{Exception.message(error)}")
+    error ->
+      Logger.warning(
+        "New device not announced: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
   end
 
   defp random_token,

@@ -57,13 +57,19 @@ defmodule Joseph.Widgets.Stale do
     try do
       Widgets.retry_index()
     rescue
-      error -> Logger.error("Writing the widgets' index failed: #{Exception.message(error)}")
+      error ->
+        Logger.error(
+          "Writing the widgets' index failed: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+        )
     end
 
     try do
       check()
     rescue
-      error -> Logger.error("Checking widgets for stale data failed: #{Exception.message(error)}")
+      error ->
+        Logger.error(
+          "Checking widgets for stale data failed: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+        )
     end
 
     Process.send_after(self(), :check, every)

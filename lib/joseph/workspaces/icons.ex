@@ -301,7 +301,11 @@ defmodule Joseph.Workspaces.Icons do
     fun.()
   rescue
     error ->
-      Logger.warning("Looking for a workspace icon failed: " <> Exception.message(error))
+      Logger.warning(
+        "Looking for a workspace icon failed: " <>
+          Joseph.Failure.describe(:error, error, __STACKTRACE__)
+      )
+
       {:error, :failed}
   end
 

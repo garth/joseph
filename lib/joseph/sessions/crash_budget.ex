@@ -61,6 +61,7 @@ defmodule Joseph.Sessions.CrashBudget do
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Server, Session}
+  alias Joseph.Tasks.Endings
 
   @crashes 3
   @window_seconds 60
@@ -446,17 +447,23 @@ defmodule Joseph.Sessions.CrashBudget do
     end
   rescue
     error ->
-      Logger.error("Could not mark session #{session_id} failed: #{Exception.message(error)}")
+      Logger.error(
+        "Could not mark session #{session_id} failed: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
+
       :error
   catch
     :exit, exit_reason ->
-      Logger.error("Could not mark session #{session_id} failed: #{inspect(exit_reason)}")
+      Logger.error(
+        "Could not mark session #{session_id} failed: #{Joseph.Failure.describe(:exit, exit_reason, __STACKTRACE__)}"
+      )
+
       :error
   end
 
   defp fail_session(session, crashes, reason, text) do
     if Session.transition_allowed?(session.status, "failed") do
-      {:ok, {session, lost, events}} =
+      {:ok, {session, events}} =
         Repo.transaction(fn ->
           next = next_seq(session.id)
 
@@ -467,20 +474,24 @@ defmodule Joseph.Sessions.CrashBudget do
                 reason: text,
                 crashes: crashes,
                 seconds: @window_seconds,
-                error: reason && inspect(reason, limit: 20, printable_limit: 500)
+                error: reason && words(reason)
               }
             })
 
           {lost, input_events} = lose_inputs!(session.id, next + 1)
           {session, status_event} = fail!(session, next + 1 + length(lost))
-          {session, lost, [crash_event | input_events] ++ [status_event]}
+
+          # What is owed about it is written down with the failure, so
+          # that a stop between the two loses no report.
+          payload = Joseph.Tasks.with_widgets(%{reason: "crash_loop: " <> text}, session)
+          Endings.record!(session, report: {"task_failed", payload}, lost: lost)
+          {session, [crash_event | input_events] ++ [status_event]}
         end)
 
       Enum.each(events, &Sessions.broadcast/1)
       Joseph.Tasks.Dispatcher.kick()
       stop_harness(session)
-      Joseph.Tasks.report_failure(session, "crash_loop: " <> text)
-      Joseph.Tasks.report_undelivered(session, lost, "failed")
+      Endings.settle(session.id)
       :failed
     else
       :closed
@@ -492,14 +503,18 @@ defmodule Joseph.Sessions.CrashBudget do
   defp stop_harness(session) do
     with {:ok, adapter} <- Harness.fetch(session.harness),
          {:error, reason} <- adapter.stop(session) do
-      Logger.warning("Could not stop the agent of #{session.id}: #{inspect(reason)}")
+      Logger.warning("Could not stop the agent of #{session.id}: #{Joseph.Failure.name(reason)}")
     end
   rescue
     error ->
-      Logger.warning("Could not stop the agent of #{session.id}: #{Exception.message(error)}")
+      Logger.warning(
+        "Could not stop the agent of #{session.id}: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
   catch
     :exit, reason ->
-      Logger.warning("Could not stop the agent of #{session.id}: #{inspect(reason)}")
+      Logger.warning(
+        "Could not stop the agent of #{session.id}: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
+      )
   end
 
   defp lose_inputs!(session_id, seq) do
@@ -566,11 +581,14 @@ defmodule Joseph.Sessions.CrashBudget do
 
   defp describe(nil), do: "."
 
-  defp describe({exception, _stacktrace}) when is_exception(exception),
-    do: ". The last crash: " <> Exception.message(exception)
+  # Joseph and the user read this, and a crash's reason can hold the text
+  # of an input, so it is described without it.
+  defp describe(reason), do: ". The last crash: " <> words(reason)
 
-  defp describe(reason),
-    do: ". The last crash: " <> inspect(reason, limit: 5, printable_limit: 200)
+  defp words(reason) do
+    {words, _stacktrace} = Joseph.Failure.crash(reason)
+    words
+  end
 
   defp config(key, default),
     do: Application.get_env(:joseph, __MODULE__, []) |> Keyword.get(key, default)

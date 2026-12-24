@@ -37,7 +37,9 @@ defmodule Joseph.Sessions.SupervisionTest do
       crash = Enum.find(Sessions.list_events(poisoned.id), &(&1.type == "crash_loop"))
       assert crash.payload["crashes"] == crashes
       assert crash.payload["seconds"] == seconds
-      assert crash.payload["reason"] =~ "the harness is poisoned"
+      assert crash.payload["reason"] =~ "raised RuntimeError"
+      # An exception's message can quote what the process was given.
+      refute crash.payload["reason"] =~ "the harness is poisoned"
 
       assert %{payload: %{"from" => "running", "to" => "failed", "reason" => "crash_loop"}} =
                List.last(status_changes(poisoned.id))
@@ -169,6 +171,34 @@ defmodule Joseph.Sessions.SupervisionTest do
 
       assert [%{"body" => "before the crashes"}] =
                report(parent.id, "input_undelivered")["payload"]["inputs"]
+    end
+  end
+
+  describe "a session given up while its report cannot be queued" do
+    test "is reported by the server later, once" do
+      parent = idle_session()
+      poisoned = poisoned_session(parent, input: "before the crashes")
+
+      Joseph.Repo.query!("""
+      CREATE TRIGGER broken BEFORE INSERT ON inputs
+      BEGIN SELECT RAISE(ABORT, 'broken by the test'); END
+      """)
+
+      assert {:ok, _pid} = Sessions.ensure_started(poisoned.id)
+      wait_until(fn -> settled?(poisoned.id) and status_changes(poisoned.id) != [] end)
+      wait_until(fn -> Sessions.get_session(poisoned.id).status == "failed" end)
+      wait_until(fn -> settled?(poisoned.id) end)
+      assert report(parent.id, "task_failed") == nil
+
+      Joseph.Repo.query!("DROP TRIGGER broken")
+      assert Joseph.Tasks.Endings.check() == %{}
+      assert Joseph.Tasks.Endings.check() == %{}
+
+      types =
+        for input <- Sessions.list_inputs(parent.id), do: Jason.decode!(input.body)["type"]
+
+      assert Enum.sort(types) == ["input_undelivered", "task_failed"]
+      assert report(parent.id, "task_failed")["payload"]["reason"] =~ "crash_loop: "
     end
   end
 

@@ -37,7 +37,7 @@ defmodule JosephWeb.SessionLive do
       socket =
         socket
         |> assign(:page_title, session_title(session))
-        |> assign(:terminal_token, TerminalChannel.token(id))
+        |> assign(:terminal_token, TerminalChannel.token(id, socket.assigns.current_device.id))
         |> assign(:form, message_form())
         |> assign(:last_seq, events |> Enum.map(& &1.seq) |> Enum.max(fn -> 0 end))
         |> assign(:names, Messages.sender_names(Enum.flat_map(events, &named/1)))
@@ -892,6 +892,12 @@ defmodule JosephWeb.SessionLive do
     ]
     |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.join("\n")
+  end
+
+  defp event_detail(%{type: "artefacts_stored"} = event) do
+    with [_ | _] = entries <- get(event, "not_copied") do
+      list("Could not be copied", Enum.map(entries, &"#{&1["path"]} (#{&1["reason"]})"))
+    end
   end
 
   defp event_detail(%{type: "permission_requested"} = event) do

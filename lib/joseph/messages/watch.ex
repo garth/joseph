@@ -30,7 +30,7 @@ defmodule Joseph.Messages.Watch do
       kind, reason ->
         Logger.error(
           "Checking the links between tasks failed: " <>
-            Exception.format_banner(kind, reason, __STACKTRACE__)
+            Joseph.Failure.describe(kind, reason, __STACKTRACE__)
         )
     end
 

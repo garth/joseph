@@ -487,16 +487,26 @@ defmodule Joseph.PushTest do
                Push.tell(%{title: "Hello"}, %{apps: [], browsers: ids})
     end
 
-    test "only the start of a push service's answer is kept" do
+    test "a push service's reason is logged, and no more of its answer" do
       :ok = Push.subscribe(device(), subscription(browser(), "https://push.example/x"))
-      Req.Test.stub(Push, &Plug.Conn.send_resp(&1, 400, String.duplicate("x", 100_000)))
 
-      log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          assert Push.notify(%{title: "Hello"}) == 0
-        end)
+      refused = fn body ->
+        Req.Test.stub(Push, &Plug.Conn.send_resp(&1, 400, body))
+        ExUnit.CaptureLog.capture_log(fn -> assert Push.notify(%{title: "Hello"}) == 0 end)
+      end
 
-      assert log =~ "Push refused with status 400: \"" <> String.duplicate("x", 1_024) <> "\""
+      assert refused.(~s({"reason":"BadJwtToken"})) =~ "Push refused with status 400: BadJwtToken"
+
+      # Only the start of a long answer is kept, so it cannot be read.
+      long = Jason.encode!(%{reason: "BadJwtToken", more: String.duplicate("x", 100_000)})
+
+      for body <- ["Authorization: vapid t=abc", ~s({"reason":"vapid t=abc"}), long] do
+        log = refused.(body)
+        assert log =~ "Push refused with status 400"
+        refute log =~ "vapid"
+        refute log =~ "BadJwtToken"
+        refute log =~ "xxx"
+      end
     end
 
     test "a name that cannot be looked up is tried again" do

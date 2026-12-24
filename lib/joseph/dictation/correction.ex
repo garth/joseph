@@ -127,7 +127,10 @@ defmodule Joseph.Dictation.Correction do
 
       {:error, reason} ->
         # The reason only: never the words.
-        Logger.warning("Dictation: the local model gave no answer (#{inspect(reason)})")
+        Logger.warning(
+          "Dictation: the local model gave no answer (#{Joseph.Failure.name(reason)})"
+        )
+
         {[], false, if(reason in [:timeout, :busy], do: "queue", else: "model")}
     end
   end

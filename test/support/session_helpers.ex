@@ -30,6 +30,24 @@ defmodule Joseph.SessionHelpers do
   end
 
   @doc """
+  What a call that completes a task gave, once its answer has reached the
+  agent. `Joseph.MCP.Connection` sends the answer, and a test that calls
+  `Joseph.Tasks.complete_task/2` or `Joseph.MCP.Tools.call/3` itself says
+  here that it has gone.
+  """
+  def shown({:error, {:unread_input, inputs}} = refused, session) do
+    :ok = Sessions.refusal_sent(session.id, Enum.map(inputs, & &1.seq))
+    refused
+  end
+
+  def shown({:unread_input, message, seqs}, session) do
+    :ok = Sessions.refusal_sent(session.id, seqs)
+    {:error, message}
+  end
+
+  def shown(answer, _session), do: answer
+
+  @doc """
   A path for a Unix socket of the test's own. The path of a socket can be
   no longer than 107 bytes, so a long temporary directory is passed over
   for `/tmp`. The name has the number of the operating system's process

@@ -164,7 +164,10 @@ defmodule Joseph.Push do
     Joseph.Phone.Outbox.notify(notification, opts)
   rescue
     error ->
-      Logger.warning("Notification not queued for the apps: #{Exception.message(error)}")
+      Logger.warning(
+        "Notification not queued for the apps: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
+
       0
   end
 
@@ -178,7 +181,7 @@ defmodule Joseph.Push do
     web_push(notification, opts)
   rescue
     error ->
-      Logger.warning("Push not sent: #{Exception.message(error)}")
+      Logger.warning("Push not sent: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}")
       0
   end
 
@@ -252,11 +255,11 @@ defmodule Joseph.Push do
     fun.()
   rescue
     error ->
-      Logger.warning("#{what}: #{Exception.message(error)}")
+      Logger.warning("#{what}: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}")
       {left, 0}
   catch
     :exit, reason ->
-      Logger.warning("#{what}: #{Exception.format_exit(reason)}")
+      Logger.warning("#{what}: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}")
       {left, 0}
   end
 
@@ -282,7 +285,10 @@ defmodule Joseph.Push do
     Joseph.Phone.Outbox.withdraw(target)
   rescue
     error ->
-      Logger.warning("Notification not taken back: #{Exception.message(error)}")
+      Logger.warning(
+        "Notification not taken back: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
+
       0
   end
 
@@ -388,7 +394,10 @@ defmodule Joseph.Push do
   defp answer({:ok, answer}), do: answer
 
   defp answer({:exit, reason}) do
-    Logger.warning("Push not sent, as its push service did not finish: #{inspect(reason)}")
+    Logger.warning(
+      "Push not sent, as its push service did not finish: #{Joseph.Failure.describe(:exit, reason)}"
+    )
+
     {:error, reason}
   end
 
@@ -397,7 +406,10 @@ defmodule Joseph.Push do
   defp forget(subscription) do
     Repo.delete_all(from s in Subscription, where: s.id == ^subscription.id)
   rescue
-    error -> Logger.warning("Push subscription not deleted: #{Exception.message(error)}")
+    error ->
+      Logger.warning(
+        "Push subscription not deleted: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
   end
 
   defp transient?(:gone), do: false
@@ -414,14 +426,14 @@ defmodule Joseph.Push do
   rescue
     error ->
       Logger.warning(
-        "Push not sent to one subscription: #{Exception.format_banner(:error, error)}"
+        "Push not sent to one subscription: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
       )
 
       {:error, :unsendable}
   catch
     # Such as a connection pool that is gone.
     :exit, reason ->
-      Logger.warning("Push not sent: #{Exception.format_exit(reason)}")
+      Logger.warning("Push not sent: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}")
       {:error, reason}
   end
 
@@ -431,7 +443,7 @@ defmodule Joseph.Push do
         "Push not sent to one subscription, whose push service's address " <>
           if(reason in [:not_public, :private_address],
             do: "is not on the public internet",
-            else: "could not be looked up: #{inspect(reason)}"
+            else: "could not be looked up: #{Joseph.Failure.name(reason)}"
           )
       )
 
@@ -488,12 +500,24 @@ defmodule Joseph.Push do
         {:error, :gone}
 
       {:ok, %Req.Response{status: status, body: body}} ->
-        Logger.warning("Push refused with status #{status}: #{inspect(body)}")
+        Logger.warning("Push refused with status #{status}#{refusal(body)}")
         {:error, status}
 
       {:error, reason} ->
-        Logger.warning("Push not sent: #{inspect(reason)}")
+        Logger.warning("Push not sent: #{Joseph.Failure.name(reason)}")
         {:error, reason}
+    end
+  end
+
+  # Apple's and Mozilla's services name the reason in a word. The rest of
+  # an answer may quote the request, which carries a signed header.
+  defp refusal(body) do
+    with {:ok, %{} = answer} <- Jason.decode(body),
+         reason when is_binary(reason) <- answer["reason"] || answer["error"],
+         true <- reason =~ ~r/\A[A-Za-z ]{1,60}\z/ do
+      ": " <> reason
+    else
+      _ -> ""
     end
   end
 
