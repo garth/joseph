@@ -120,6 +120,7 @@ defmodule Joseph.Harness.ClaudeCode do
   @impl true
   def start(session, brief, context) do
     native_id = Ecto.UUID.generate()
+    context = Map.put(context, :native_session_id, native_id)
 
     with :ok <- launch(session, ["--session-id", native_id], brief, context) do
       {:ok, native_id}
@@ -136,23 +137,30 @@ defmodule Joseph.Harness.ClaudeCode do
 
   @impl true
   def send(session, input) do
-    Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+    Tmux.submit(session, input, runtime(session), &Screen.box/1)
   end
+
+  @impl true
+  def retract(session, input), do: Tmux.retract(session, input, runtime(session), &Screen.box/1)
+
+  @impl true
+  def last_launch(session), do: Tmux.last_launch(session)
+
+  defp runtime(session), do: Paths.session_dir(:runtime, session.id)
 
   # Claude Code takes a message typed while it works and reads it at its
   # next step. The message is typed only when the prompt is on the screen
   # and empty; in a dialog the Enter that sends it would answer the dialog.
+  # One that ran out of time before may be in the prompt already, and
+  # `Tmux.submit/4` looks for it there.
   @impl true
   def interject(session, input) do
-    case Tmux.capture(session) do
-      {:ok, screen} ->
-        case Screen.state(screen) do
-          :prompt -> send(session, input)
-          other -> {:hold, other}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
+    with :look <- if(Tmux.unsent?(runtime(session)), do: send(session, input), else: :look),
+         {:ok, screen} <- Tmux.capture(session) do
+      case Screen.state(screen) do
+        :prompt -> send(session, input)
+        other -> {:hold, other}
+      end
     end
   end
 
@@ -359,7 +367,7 @@ defmodule Joseph.Harness.ClaudeCode do
     with :ok <- trust(config, context) do
       Tmux.start(
         session,
-        Tmux.launcher(context.runtime_dir, argv, launch_env(context)),
+        Tmux.launcher(context.runtime_dir, argv, launch_env(context), context),
         context.cwd
       )
     end

@@ -581,8 +581,19 @@ defmodule Joseph.Sessions.Server do
         reply({:ok, input}, state)
 
       input ->
-        {input, state} = transact(state, &cancel_input!(&1, input, meta))
-        reply({:ok, input}, state)
+        case take_back(state, input) do
+          :sent ->
+            {_input, state} = transact(state, &delivered_before!(&1, input))
+            reply({:error, :already_delivered}, state)
+
+          # The agent most likely has it. The next check settles that.
+          :unsure ->
+            reply({:error, :already_delivered}, state)
+
+          _gone_or_later ->
+            {input, state} = transact(state, &cancel_input!(&1, input, meta))
+            reply({:ok, input}, state)
+        end
     end
   end
 
@@ -804,10 +815,18 @@ defmodule Joseph.Sessions.Server do
         hold_peer_message(state)
 
       input ->
-        case hand_over(state, input) do
+        {given, state} = after_others(state, input, &hand_over(&1, input))
+
+        case given do
           :ok ->
             {_session, state} = transact(state, &deliver!(&1, input))
             # More can follow it, in a harness that takes input mid-turn.
+            maybe_deliver(%{state | held: nil})
+
+          # It was sent by a try that got no answer, so no turn starts now:
+          # the one it started has said so itself.
+          :already ->
+            {_input, state} = transact(state, &delivered_before!(&1, input))
             maybe_deliver(%{state | held: nil})
 
           {:hold, reason} ->
@@ -830,8 +849,15 @@ defmodule Joseph.Sessions.Server do
     with %Input{} = input <- next_queued(state),
          {:ok, adapter} <- Harness.fetch(state.session.harness),
          true <- Harness.mid_turn_input?(adapter) do
-      case adapter.interject(state.session, input.body) do
-        :ok ->
+      {given, state} =
+        after_others(state, input, fn state ->
+          if launched_with?(state, input),
+            do: :ok,
+            else: adapter.interject(state.session, input.body)
+        end)
+
+      case given do
+        given when given in [:ok, :already] ->
           {_input, state} = transact(state, &mark_sent!(&1, input))
           maybe_deliver(%{state | held: nil})
 
@@ -850,6 +876,61 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp maybe_deliver(state), do: state
+
+  defp after_others(state, input, give) do
+    case settle_others(state, input) do
+      {:ok, state} -> {give.(state), state}
+      not_now -> {not_now, state}
+    end
+  end
+
+  # What a try to give the agent another queued input left behind, when it
+  # ran out of time and this one now goes first, as an answer goes ahead of
+  # a peer's message. One that was sent after all must not be sent again
+  # when its turn comes, and until that is known nothing else is typed.
+  defp settle_others(state, input) do
+    others =
+      Repo.all(
+        from i in queued_inputs(state.session.id),
+          where: i.seq != ^input.seq and i.body != ^input.body
+      )
+
+    Enum.reduce_while(others, {:ok, state}, fn other, {:ok, state} ->
+      case Harness.retract(state.session, other.body) do
+        :none ->
+          {:cont, {:ok, state}}
+
+        :removed ->
+          {:halt, {:ok, state}}
+
+        :sent ->
+          {_input, state} = transact(state, &delivered_before!(&1, other))
+          {:halt, {:ok, state}}
+
+        {:hold, reason} ->
+          {:halt, {:hold, reason}}
+
+        _not_known ->
+          {:halt, {:error, :timeout}}
+      end
+    end)
+  end
+
+  # Takes an input that is cancelled out of the agent's input box, if a try
+  # to send it ran out of time. The harness knows it by its text, so of two
+  # with the same text it is the older one.
+  defp take_back(state, input) do
+    older =
+      from i in queued_inputs(state.session.id),
+        where: i.seq < ^input.seq and i.body == ^input.body
+
+    if Repo.exists?(older), do: :none, else: Harness.retract(state.session, input.body)
+  end
+
+  # Whether the agent was started with this input already, by a launch that
+  # the server stopped too soon after to have written down.
+  defp launched_with?(state, %Input{seq: seq}),
+    do: match?({:ran, %{input_seq: ^seq}}, Harness.last_launch(state.session))
 
   # A message from a peer task (`Joseph.Messages`) is not delivered to a
   # task that waits for the answer to its own question, so that it is not
@@ -969,6 +1050,9 @@ defmodule Joseph.Sessions.Server do
     {_input, state} = mark_delivered!(state, input, %{body: input.body})
     change_status!(state, "running", %{reason: "input_delivered"})
   end
+
+  defp delivered_before!(state, input),
+    do: mark_delivered!(state, input, %{body: input.body, reason: "sent_before"})
 
   defp mark_delivered!(state, input, payload) do
     input = input |> Ecto.Changeset.change(state: "delivered") |> Repo.update!()
@@ -2171,37 +2255,57 @@ defmodule Joseph.Sessions.Server do
 
     case adapter.start(state.session, prompt, Harness.context(state.session, delivering: brief)) do
       {:ok, native_id} ->
-        {_result, state} =
-          transact(state, fn state ->
-            session =
-              state.session
-              |> Ecto.Changeset.change(native_session_id: native_id)
-              |> Repo.update!()
+        launched(state, native_id, brief)
 
-            {event, state} =
-              insert_event!(%{state | session: session}, %{
-                type: "harness_started",
-                payload: %{
-                  harness: session.harness,
-                  model: session.model,
-                  effort: session.effort,
-                  native_session_id: native_id
-                }
-              })
-
-            if brief, do: deliver!(state, brief), else: {event, state}
-          end)
-
-        state
-
-      # Nothing was started and the brief is still queued, so the next check
-      # on the agent (`check_agent/1`) starts it again.
+      # The harness has made sure that no agent runs from this launch, and
+      # the brief is still queued, so the next check on the agent
+      # (`check_agent/1`) starts it again.
       {:error, :timeout} ->
         state = %{state | launch_held: true}
         if brief, do: note_held(state, brief, :terminal_timeout), else: state
 
       {:error, reason} ->
         harness_failed(state, reason)
+    end
+  end
+
+  defp launched(state, native_id, brief) do
+    {_result, state} =
+      transact(state, fn state ->
+        session =
+          state.session
+          |> Ecto.Changeset.change(native_session_id: native_id)
+          |> Repo.update!()
+
+        {event, state} =
+          insert_event!(%{state | session: session}, %{
+            type: "harness_started",
+            payload: %{
+              harness: session.harness,
+              model: session.model,
+              effort: session.effort,
+              native_session_id: native_id
+            }
+          })
+
+        if brief, do: deliver!(state, brief), else: {event, state}
+      end)
+
+    state
+  end
+
+  # A launch the server stopped in the middle of. An agent that did start
+  # is taken over with the brief it was given, never started a second time.
+  defp resume_launch(state) do
+    case Harness.last_launch(state.session) do
+      {:ran, %{native_session_id: native_id, input_seq: seq}} when is_binary(native_id) ->
+        brief =
+          seq && Repo.one(from i in queued_inputs(state.session.id), where: i.seq == ^seq)
+
+        state |> launched(native_id, brief) |> recover_status()
+
+      _ ->
+        prepare_and_launch(state)
     end
   end
 
@@ -2219,7 +2323,12 @@ defmodule Joseph.Sessions.Server do
 
     case Harness.fetch(session.harness) do
       {:ok, adapter} ->
-        case adapter.status(session) do
+        status = adapter.status(session)
+
+        case if(status != :exited and launched_with?(state, input), do: :given, else: status) do
+          :given ->
+            :ok
+
           :exited ->
             workspace = Workspaces.get(session.workspace_id)
 
@@ -2306,7 +2415,7 @@ defmodule Joseph.Sessions.Server do
       {:ok, adapter} ->
         cond do
           status == "starting" and is_nil(session.native_session_id) ->
-            prepare_and_launch(state)
+            resume_launch(state)
 
           # Nobody can say whether the agent read what was typed in before
           # it went, so that goes back in the queue for when it is resumed.

@@ -158,6 +158,7 @@ defmodule Joseph.Harness.OpenCode do
   @impl true
   def start(session, brief, context) do
     native_id = native_id(session)
+    context = Map.put(context, :native_session_id, native_id)
     brief = if context[:role] == :worker, do: brief(brief), else: brief
 
     with :ok <- launch(session, native_id, brief, context) do
@@ -179,18 +180,24 @@ defmodule Joseph.Harness.OpenCode do
   # next message, so a draft is cleared first. While a dialog is on the
   # screen, or the screen cannot be read, nothing is typed: Enter would
   # answer the dialog. The message is held, and the server tries again.
-  # A draft that is this message, pasted by a try that ran out of time, is
-  # not cleared: `Tmux.submit/3` goes on from there.
+  # A draft left by a try that ran out of time is not cleared here:
+  # `Tmux.submit/4` looks whether it is the message, and goes on from there.
   @impl true
   def send(session, input) do
-    runtime = Paths.session_dir(:runtime, session.id)
-    tries = if Tmux.unsent?(input, runtime), do: 0, else: @clear_tries
-
-    case clear_draft(session, tries) do
-      :ok -> Tmux.submit(session, input, runtime)
-      hold -> hold
-    end
+    hold = if Tmux.unsent?(runtime(session)), do: :ok, else: clear_draft(session, @clear_tries)
+    with :ok <- hold, do: submit(session, input)
   end
+
+  defp submit(session, input),
+    do: Tmux.submit(session, input, runtime(session), &Screen.box/1)
+
+  @impl true
+  def retract(session, input), do: Tmux.retract(session, input, runtime(session), &Screen.box/1)
+
+  @impl true
+  def last_launch(session), do: Tmux.last_launch(session)
+
+  defp runtime(session), do: Paths.session_dir(:runtime, session.id)
 
   defp clear_draft(session, tries) do
     case Tmux.capture(session, escapes: true) do
@@ -219,15 +226,12 @@ defmodule Joseph.Harness.OpenCode do
   # be a person's.
   @impl true
   def interject(session, input) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} ->
-        case Screen.state(screen) do
-          :prompt -> Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
-          other -> {:hold, other}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
+    with :look <- if(Tmux.unsent?(runtime(session)), do: submit(session, input), else: :look),
+         {:ok, screen} <- Tmux.capture(session, escapes: true) do
+      case Screen.state(screen) do
+        :prompt -> submit(session, input)
+        other -> {:hold, other}
+      end
     end
   end
 
@@ -425,7 +429,7 @@ defmodule Joseph.Harness.OpenCode do
           else: env
       end)
 
-    Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env), context.cwd)
+    Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
   end
 
   @doc """

@@ -29,6 +29,8 @@ defmodule Joseph.Harness.OpenCode.Screen do
 
   @border ~r/^\s*╹▀{10,}\s*$/u
   @bar "┃"
+  # What an empty composer says before the first message.
+  @hint "Ask anything…"
 
   # A control sequence: colours, bold, faint and the rest.
   @sequence ~r/\e\[[0-9;:?]*[A-Za-z]/
@@ -42,6 +44,22 @@ defmodule Joseph.Harness.OpenCode.Screen do
     case composer(lines(screen)) do
       nil -> :dialog
       rows -> if Enum.all?(rows, &(&1 == "")), do: :prompt, else: :draft
+    end
+  end
+
+  @doc """
+  What the composer holds, from a capture with its colours: `:empty`,
+  `{:text, text}` with its rows as they show, or `:dialog` when the
+  composer is not on the screen.
+  """
+  def box(screen) when is_binary(screen) do
+    case composer(lines(screen)) do
+      nil ->
+        :dialog
+
+      rows ->
+        text = rows |> Enum.reverse() |> Enum.join("\n") |> String.trim()
+        if text == "" or String.starts_with?(text, @hint), do: :empty, else: {:text, text}
     end
   end
 

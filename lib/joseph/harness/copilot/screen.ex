@@ -21,6 +21,8 @@ defmodule Joseph.Harness.Copilot.Screen do
   interface; this is what Copilot CLI 1.0.108 draws.
   """
 
+  alias Joseph.Harness.Tmux
+
   @rule ~r/^─{10,}$/u
   @marker "❯"
 
@@ -45,6 +47,24 @@ defmodule Joseph.Harness.Copilot.Screen do
           rest == [] and blank?(drop_marker(line)) -> :prompt
           true -> :draft
         end
+
+      _ ->
+        :dialog
+    end
+  end
+
+  @doc """
+  What the prompt holds, from a capture with its colours: `:empty`,
+  `{:text, text}` with its rows as they show, or `:dialog` when the prompt
+  is not on the screen.
+  """
+  def box(screen) when is_binary(screen) do
+    lines = screen |> Tmux.unfaint() |> String.split("\n") |> Enum.map(&String.trim_trailing/1)
+
+    case prompt_box(lines) do
+      [@marker <> first | rest] ->
+        text = Enum.join([first | rest], "\n")
+        if blank?(text), do: :empty, else: {:text, text}
 
       _ ->
         :dialog

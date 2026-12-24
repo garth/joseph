@@ -229,6 +229,7 @@ defmodule Joseph.Harness.Copilot do
   @impl true
   def start(session, brief, context) do
     native_id = Ecto.UUID.generate()
+    context = Map.put(context, :native_session_id, native_id)
     brief = if context[:role] == :worker, do: brief(brief), else: brief
 
     with :ok <- launch(session, ["--session-id", native_id], brief, context) do
@@ -249,23 +250,29 @@ defmodule Joseph.Harness.Copilot do
 
   @impl true
   def send(session, input) do
-    Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+    Tmux.submit(session, input, runtime(session), &Screen.box/1)
   end
+
+  @impl true
+  def retract(session, input), do: Tmux.retract(session, input, runtime(session), &Screen.box/1)
+
+  @impl true
+  def last_launch(session), do: Tmux.last_launch(session)
+
+  defp runtime(session), do: Paths.session_dir(:runtime, session.id)
 
   # Copilot queues a message typed while it works and gives it to the
   # agent. It is typed only when the prompt is on the screen and empty;
-  # in a dialog the Enter that sends it would answer the dialog.
+  # in a dialog the Enter that sends it would answer the dialog. One that
+  # ran out of time before is looked for there by `Tmux.submit/4`.
   @impl true
   def interject(session, input) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} ->
-        case Screen.state(screen) do
-          :prompt -> send(session, input)
-          other -> {:hold, other}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
+    with :look <- if(Tmux.unsent?(runtime(session)), do: send(session, input), else: :look),
+         {:ok, screen} <- Tmux.capture(session, escapes: true) do
+      case Screen.state(screen) do
+        :prompt -> send(session, input)
+        other -> {:hold, other}
+      end
     end
   end
 
@@ -772,7 +779,7 @@ defmodule Joseph.Harness.Copilot do
     env = launch_env(context, instructions_dir, config)
 
     with :ok <- trust(config, context, session) do
-      Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env), context.cwd)
+      Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
     end
   end
 

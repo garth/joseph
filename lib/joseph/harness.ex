@@ -47,6 +47,7 @@ defmodule Joseph.Harness do
           cwd: String.t(),
           trust_dir: String.t(),
           runtime_dir: String.t(),
+          input_seq: integer() | nil,
           env: %{String.t() => String.t()},
           cli: String.t(),
           instructions: String.t(),
@@ -75,11 +76,39 @@ defmodule Joseph.Harness do
   `{:error, :timeout}` means that the terminal did not answer in time, so
   the agent may have the message or may still get it. The server tries
   again here as well, with the same message, and the adapter must not give
-  it to the agent twice. It is the same for `c:interject/2`, and for
-  `c:start/3` and `c:resume/3`, which must leave no agent running then.
+  it to the agent twice. A try that finds that the agent has it after all
+  gives `:already`, and the server then waits for no turn to begin with it.
+  It is the same for `c:interject/2`.
+
+  From `c:start/3` and `c:resume/3` it means something firmer: no agent
+  runs from that launch, and none will. One that did start, however late
+  the terminal was to say so, is `{:ok, native_session_id}` or `:ok`.
   """
   @callback send(Session.t(), input :: String.t()) ::
-              :ok | {:hold, reason :: atom()} | {:error, term()}
+              :ok | :already | {:hold, reason :: atom()} | {:error, term()}
+
+  @doc """
+  Takes back a message that `c:send/2` or `c:interject/2` ran out of time
+  with, because it was cancelled or because another goes first. `:none`
+  when it had not run out of time, `:removed` when the agent does not have
+  it and will not get it, `:sent` when the agent has it, and `:unsure` when
+  it most likely does. `{:hold, reason}` and `{:error, reason}` when nothing
+  could be done: the adapter must then see to it that the next message it
+  gives the agent is not joined to this one. Without this callback nothing
+  has to be taken back.
+  """
+  @callback retract(Session.t(), input :: String.t()) ::
+              :none | :removed | :sent | :unsure | {:hold, reason :: atom()} | {:error, term()}
+
+  @doc """
+  What became of the last launch of the session's agent, for a server that
+  may have stopped in the middle of it: `{:ran, note}` when it started the
+  agent, with the `:native_session_id` and `:input_seq` of its context, or
+  `:none`, after which that launch never will. Without this callback a
+  launch that was cut short is made again.
+  """
+  @callback last_launch(Session.t()) ::
+              {:ran, %{native_session_id: String.t() | nil, input_seq: integer() | nil}} | :none
 
   @doc """
   Gives a message to an agent that is in the middle of a turn, to be read
@@ -93,9 +122,9 @@ defmodule Joseph.Harness do
   sure of that: text that reaches a dialog can answer it.
   """
   @callback interject(Session.t(), input :: String.t()) ::
-              :ok | {:hold, reason :: atom()} | {:error, term()}
+              :ok | :already | {:hold, reason :: atom()} | {:error, term()}
 
-  @optional_callbacks interject: 2
+  @optional_callbacks interject: 2, retract: 2, last_launch: 1
 
   @doc "Pauses the current turn."
   @callback interrupt(Session.t()) :: :ok | {:error, term()}
@@ -320,6 +349,24 @@ defmodule Joseph.Harness do
 
   @doc "Whether `adapter` can give its agent a message in the middle of a turn."
   def mid_turn_input?(adapter), do: Map.get(adapter.capabilities(), :mid_turn_input, false)
+
+  @doc "Takes back a message as the `retract/2` callback does, `:none` without one."
+  def retract(%Session{harness: harness} = session, input) do
+    with {:ok, adapter} <- fetch(harness), true <- exports?(adapter, :retract, 2) do
+      adapter.retract(session, input)
+    else
+      _ -> :none
+    end
+  end
+
+  @doc "What became of the last launch, as the `last_launch/1` callback says."
+  def last_launch(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness), true <- exports?(adapter, :last_launch, 1) do
+      adapter.last_launch(session)
+    else
+      _ -> :none
+    end
+  end
 
   @doc "The names of the registered harnesses, in order."
   def names, do: :joseph |> Application.get_env(:harnesses, %{}) |> Map.keys() |> Enum.sort()
@@ -668,6 +715,7 @@ defmodule Joseph.Harness do
       cwd: cwd,
       trust_dir: trust_dir,
       runtime_dir: Paths.session_dir(:runtime, session.id),
+      input_seq: delivering,
       env: env,
       cli: Application.fetch_env!(:joseph, :cli),
       instructions: instructions(session),
