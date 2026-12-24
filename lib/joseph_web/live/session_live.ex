@@ -363,7 +363,7 @@ defmodule JosephWeb.SessionLive do
                 form={@form}
                 upload={@uploads.attachments}
                 notice={@attachment_notice}
-                unconfirmed={@unconfirmed_files != []}
+                unconfirmed={@unconfirmed_files}
                 session={@session.id}
                 data-keep={"joseph:input:#{@session.id}"}
                 aria-describedby="input-help"
@@ -534,18 +534,19 @@ defmodule JosephWeb.SessionLive do
     else
       id = socket.assigns.session.id
       device = socket.assigns.current_device.id
+      key = message_key(message)
 
       send = fn attachments ->
         Sessions.send_input(id, %{
           body: text,
           sender: "user",
           device: device,
-          idempotency_key: message_key(message),
+          idempotency_key: key,
           attachments: attachments
         })
       end
 
-      case AttachmentUploads.deliver(socket, id, device, send) do
+      case AttachmentUploads.deliver(socket, id, device, key, send) do
         # Nothing was sent, and the box keeps what was typed.
         {:held, socket} ->
           {:noreply, socket}

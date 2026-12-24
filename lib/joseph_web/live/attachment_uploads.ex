@@ -14,10 +14,10 @@ defmodule JosephWeb.AttachmentUploads do
   Until then it is held in a directory that only the server's user can
   read (`JosephWeb.AttachmentWriter`).
 
-  `deliver/4` is for the LiveView's own `send` event.
+  `deliver/5` is for the LiveView's own `send` event.
   """
 
-  import Phoenix.Component, only: [assign: 2, assign: 3, update: 3, upload_errors: 1]
+  import Phoenix.Component, only: [assign: 2, assign: 3, upload_errors: 1]
   import Phoenix.LiveView
 
   alias Joseph.Attachments
@@ -30,7 +30,7 @@ defmodule JosephWeb.AttachmentUploads do
 
     socket
     |> assign(:attachment_notice, nil)
-    |> assign(:unconfirmed_files, [])
+    |> assign(unconfirmed_files: [], unconfirmed_key: nil)
     |> allow_upload(@upload,
       accept: limits.accept,
       max_entries: limits.max_files,
@@ -52,7 +52,23 @@ defmodule JosephWeb.AttachmentUploads do
     {:halt, assign(socket, :attachment_notice, nil)}
   end
 
+  # A file of a message that got no answer. It is taken off the box and
+  # not deleted, because the message may have arrived with it.
+  defp event("remove_unconfirmed", %{"id" => id}, socket) do
+    left = Enum.reject(socket.assigns.unconfirmed_files, &(&1.id == id))
+
+    {:halt,
+     socket |> wait_with(left, socket.assigns.unconfirmed_key) |> assign(:attachment_notice, nil)}
+  end
+
   defp event(_event, _params, socket), do: {:cont, socket}
+
+  # The files that wait for the message with `key` to be sent again.
+  defp wait_with(socket, [], _key),
+    do: assign(socket, unconfirmed_files: [], unconfirmed_key: nil)
+
+  defp wait_with(socket, files, key),
+    do: assign(socket, unconfirmed_files: files, unconfirmed_key: key)
 
   @doc "Whether files are waiting to be sent, whatever state they are in."
   def pending?(socket),
@@ -62,7 +78,8 @@ defmodule JosephWeb.AttachmentUploads do
   Sends a message with the files that are waiting. They are stored as
   attachments to a message for the session `session_id`, and `send` is
   called with them (an empty list when there are none). It returns what
-  `Joseph.Sessions.send_input/2` does.
+  `Joseph.Sessions.send_input/2` does. `key` is the message's idempotency
+  key.
 
   Returns `{:sent, socket}`, or `{:held, socket}` when nothing was sent and
   the message should stay in its box: a file is still uploading, or one
@@ -74,21 +91,30 @@ defmodule JosephWeb.AttachmentUploads do
   A session that gives no answer (`{:error, :unanswered}`) may still take
   the message, so that is `:held` too. The box keeps its text and the key
   it was sent with. The files are stored by then, so they are kept in
-  `unconfirmed_files` and go with the next message, which is the same one
-  if the user sends it again unchanged. They are not deleted if that one
-  is refused, because the first may have arrived with them.
+  `unconfirmed_files`, which the box lists, and go only with a message
+  that has the same key: the same one, sent again unchanged. Any other
+  message is `:held` while they wait, so that they neither go with it nor
+  are lost without a word; the user can take them off. They are not
+  deleted if the repeat is refused, because the first may have arrived
+  with them.
   """
-  def deliver(socket, session_id, device, send) when is_function(send, 1) do
+  def deliver(socket, session_id, device, key, send) when is_function(send, 1) do
+    if socket.assigns.unconfirmed_files != [] and socket.assigns.unconfirmed_key != key,
+      do: {:held, assign(socket, :attachment_notice, notice(:other_message))},
+      else: deliver_with_files(socket, session_id, device, key, send)
+  end
+
+  defp deliver_with_files(socket, session_id, device, key, send) do
     case take(socket, session_id, device) do
       {:ok, attachments} ->
         case send.(socket.assigns.unconfirmed_files ++ attachments) do
           {:ok, _input} ->
-            {:sent, assign(socket, attachment_notice: nil, unconfirmed_files: [])}
+            {:sent, socket |> wait_with([], nil) |> assign(:attachment_notice, nil)}
 
           {:error, :unanswered} ->
             {:held,
              socket
-             |> update(:unconfirmed_files, &(&1 ++ attachments))
+             |> wait_with(socket.assigns.unconfirmed_files ++ attachments, key)
              |> assign(:attachment_notice, notice(:unanswered))}
 
           {:error, reason} ->
@@ -96,7 +122,8 @@ defmodule JosephWeb.AttachmentUploads do
 
             {:failed,
              socket
-             |> assign(attachment_notice: nil, unconfirmed_files: [])
+             |> wait_with([], nil)
+             |> assign(:attachment_notice, nil)
              |> put_flash(:error, "Not sent: #{inspect(reason)}")}
         end
 
@@ -158,6 +185,11 @@ defmodule JosephWeb.AttachmentUploads do
     do:
       "The server is slow to answer, so it is not known whether this message was sent. " <>
         "Send it again, unchanged: it will not be delivered twice."
+
+  defp notice(:other_message),
+    do:
+      "Not sent: the files here belong to an earlier message that got no answer. " <>
+        "Send that one again unchanged, or remove the files to send this one."
 
   defp notice(:not_started),
     do:

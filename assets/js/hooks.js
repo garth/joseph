@@ -675,15 +675,23 @@ export const Composer = {
     // of the submit, so nothing is sent.
     this.submit = event => {
       const files = form.hasAttribute("data-has-attachments")
-      if (this.empty() && !files && !form.hasAttribute("data-unconfirmed")) {
+      const waiting = this.waiting()
+      if (this.empty() && !files && !waiting) {
         event.preventDefault()
         event.stopImmediatePropagation()
         return
       }
       const text = this.el.value
-      if (files || this.attempt?.text !== text) this.setAttempt({text, key: newKey()})
+      let attempt = this.attempt
+      if (files || attempt?.text !== text || (attempt.emptied && !waiting)) {
+        attempt = {text, key: newKey()}
+        // While files wait for an earlier message the server holds any
+        // other, so the earlier one's key is kept: with its own text back
+        // in the box it can still go.
+        if (!waiting || !this.attempt) this.setAttempt(attempt)
+      }
       const input = form.querySelector("[data-message-key]")
-      if (input) input.value = this.attempt.key
+      if (input) input.value = attempt.key
     }
     form.addEventListener("submit", this.submit, true)
 
@@ -773,8 +781,10 @@ export const Composer = {
     this.grow()
     this.el.parentElement.classList.toggle("has-text", !this.empty())
     // The user took the text away, so the same words typed again are a new
-    // message.
-    if (this.attempt && this.attempt.text !== "" && this.el.value === "") this.setAttempt(null)
+    // message, unless files still wait for the first one.
+    if (this.attempt && this.attempt.text !== "" && this.el.value === "") {
+      this.setAttempt(this.waiting() ? {...this.attempt, emptied: true} : null)
+    }
     // The list of drafts is for an empty box. The style sheet has hidden
     // it already, and the server is told so that it stays closed.
     if (this.stashes && !this.empty() && document.getElementById("drafts-list")) {
@@ -786,8 +796,12 @@ export const Composer = {
     this.el.value = text
     this.changed()
   },
+  // Whether the box shows files of a message that got no answer.
+  waiting() {
+    return this.el.form.hasAttribute("data-unconfirmed")
+  },
   // The last message sent that the server has not said it has: its text and
-  // key.
+  // key, and whether the box has been emptied since.
   setAttempt(attempt) {
     this.attempt = attempt
     const name = this.el.dataset.keep

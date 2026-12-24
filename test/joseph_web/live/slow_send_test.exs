@@ -132,6 +132,32 @@ defmodule JosephWeb.SlowSendTest do
 
         assert id == file.id
       end
+
+      test "files of a message with no answer are shown and go with no other", context do
+        %{view: view, session: session, form: form} = context
+        upload(view, "shot.png")
+        while_slow(session, fn -> submit(view, form, "Look at this", @key) end)
+
+        assert [file] = Attachments.list(session.id)
+        item = "#attachments-pending-#{file.id}"
+        assert has_element?(view, item <> "[data-state=unconfirmed]", "shot.png")
+        assert has_element?(view, "#attachments-pending-status", "1 file attached.")
+
+        # Another message neither takes them nor loses them.
+        submit(view, form, "What is the time?", @other)
+        assert has_element?(view, "#attachments-pending-notice", "belong to an earlier message")
+        assert has_element?(view, item)
+        assert sent(session, "What is the time?") == []
+
+        view |> element(item <> "-remove") |> render_click()
+        refute has_element?(view, "#attachments-pending")
+        submit(view, form, "What is the time?", @other)
+
+        assert [event] = sent(session, "What is the time?")
+        refute event.payload["attachments"]
+        # The first message may have arrived with it.
+        assert File.exists?(Attachments.path(file))
+      end
     end
   end
 

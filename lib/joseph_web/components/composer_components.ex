@@ -45,9 +45,9 @@ defmodule JosephWeb.ComposerComponents do
   attr :upload, :any, required: true
   attr :notice, :string, default: nil
 
-  attr :unconfirmed, :boolean,
-    default: false,
-    doc: "files wait for a message whose sending got no answer"
+  attr :unconfirmed, :list,
+    default: [],
+    doc: "the stored files of a message whose sending got no answer"
 
   attr :attach_form, :string, default: "attach-form"
   attr :class, :any, default: nil
@@ -71,11 +71,16 @@ defmodule JosephWeb.ComposerComponents do
       id={"#{@id}-form"}
       phx-submit="send"
       data-has-attachments={@upload.entries != []}
-      data-unconfirmed={@unconfirmed}
+      data-unconfirmed={@unconfirmed != []}
       class={["relative flex flex-wrap items-end gap-2", @class]}
     >
       {render_slot(@above)}
-      <.pending_attachments id="attachments-pending" upload={@upload} notice={@notice} />
+      <.pending_attachments
+        id="attachments-pending"
+        upload={@upload}
+        unconfirmed={@unconfirmed}
+        notice={@notice}
+      />
       <%!-- The corrections of the last dictation, as chips that undo them.
       The Dictation hook fills it. --%>
       <div

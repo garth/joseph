@@ -612,7 +612,7 @@ defmodule JosephWeb.DashboardLive do
               form={@form}
               upload={@uploads.attachments}
               notice={@attachment_notice}
-              unconfirmed={@unconfirmed_files != []}
+              unconfirmed={@unconfirmed_files}
               class="glass p-2.5"
               data-keep="joseph:message"
               aria-label="Message to Joseph"
@@ -1821,7 +1821,7 @@ defmodule JosephWeb.DashboardLive do
       delivery =
         case Sessions.answered(fn -> Coordinator.ensure_started() end) do
           {:ok, session} ->
-            AttachmentUploads.deliver(socket, session.id, device, fn attachments ->
+            AttachmentUploads.deliver(socket, session.id, device, key, fn attachments ->
               Sessions.answered(fn -> send.(session, attachments) end)
             end)
 

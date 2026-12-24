@@ -148,6 +148,28 @@ test("files make a new message until the server has stored them", {skip}, async 
   assert.equal(await key(page), second)
 })
 
+test("a message whose files wait keeps its key while another is tried", {skip}, async t => {
+  const page = await open(t)
+  await mark(page, "data-has-attachments", true)
+  await type(page, "Look at this")
+  const first = await key(page)
+  await mark(page, "data-has-attachments", false)
+  await mark(page, "data-unconfirmed", true)
+
+  // The server holds these, because the files belong to the first.
+  await type(page, "")
+  await type(page, "What is the time?")
+  assert.notEqual(await key(page), first)
+  await type(page, "Look at this")
+  assert.equal(await key(page), first)
+
+  // The user takes the files off, and writes the same words again.
+  await type(page, "")
+  await mark(page, "data-unconfirmed", false)
+  await type(page, "Look at this")
+  assert.notEqual(await key(page), first)
+})
+
 test("files alone can be sent again, and an empty box cannot", {skip}, async t => {
   const page = await open(t)
   assert.equal(await send(page), null)
