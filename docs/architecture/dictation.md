@@ -107,7 +107,7 @@ Only the first kind asks the phone (`Joseph.Phone.Location.nearby/2`, [android.m
 The name in the answer is the geocoder's, checked to be letters and short, so it is the one piece of outside text an answer to a weather question can hold.
 The time limits add up to less than the `:wait` of nine seconds: three for the phone and four for the forecast, or 1.5 for each of at most three geocoder requests and four for the forecast.
 `Joseph.QuickAnswers.Words.refusal/2` is the first vote, in code, and it errs towards refusing; the list of 125 labelled requests in `test/support/fixtures/quick_requests.txt` says what it must refuse and should pass.
-`Joseph.QuickAnswers.Classifier.classify/1` is the second: the local model through the GPU queue as a `:check`, asked for one token with its probabilities, and `probability/1` wants "yes" to have `:threshold` (0.99) of the weight of "yes" and "no" together.
+`Joseph.QuickAnswers.Classifier.classify/1` is the second: the local model through the GPU queue as `:quick`, for which correction checks that wait or run are dropped, asked for one token with its probabilities, and `probability/1` wants "yes" to have `:threshold` (0.99) of the weight of "yes" and "no" together.
 A busy queue, a timeout, a model that is down or an answer that is neither word is an unlock.
 `Joseph.QuickAnswers.Model.answer/1` asks the local model or Anthropic's Messages API (`local_body/1`, `anthropic_body/2`), with one instruction (`system/0`) and the request as shown (control characters out, 400 characters at most).
 The model's fixed sentence for declining (`declined/0`), an empty answer, one cut short by the token limit and a refusal are unlocks, and `clean/1` cuts what is shown and read to 320 characters.

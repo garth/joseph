@@ -50,7 +50,7 @@ defmodule Joseph.QuickAnswers.Classifier do
     config = QuickAnswers.config()
     timeout = config[:classifier_timeout]
 
-    case GPU.run(:check, fn -> ask(text, timeout) end, timeout) do
+    case GPU.run(:quick, fn -> ask(text, timeout) end, timeout) do
       {:ok, probability} when is_float(probability) ->
         if probability >= config[:threshold], do: :quick, else: {:unlock, :unsure}
 

@@ -212,7 +212,7 @@ defmodule JosephWeb.DictationQuickTest do
     assert_receive {:classifier, _}, 2000
     assert_receive {:held, model}
     monitor = Process.monitor(model)
-    assert Joseph.Dictation.GPU.status().running == :check
+    assert Joseph.Dictation.GPU.status().running == :quick
 
     Process.unlink(channel.channel_pid)
     leave(channel)

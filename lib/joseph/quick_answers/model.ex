@@ -90,7 +90,7 @@ defmodule Joseph.QuickAnswers.Model do
   defp local(text, config) do
     timeout = config[:answer_timeout]
 
-    case GPU.run(:check, fn -> Checker.complete(local_body(text), timeout) end, timeout) do
+    case GPU.run(:quick, fn -> Checker.complete(local_body(text), timeout) end, timeout) do
       {:ok, content} when is_binary(content) -> {:ok, content}
       {:error, reason} when is_atom(reason) -> {:error, reason}
       _other -> {:error, :engine_failed}
