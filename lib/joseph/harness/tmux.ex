@@ -5,7 +5,16 @@ defmodule Joseph.Harness.Tmux do
   which ends when the agent's process exits.
 
   Configuration, under `config :joseph, Joseph.Harness.Tmux`: `:command`
-  (the tmux binary) and `:socket` (the tmux server's socket name).
+  (the tmux binary), `:socket` (the tmux server's socket name),
+  `:timeout` (how many milliseconds a command may take, 2,000 by default)
+  and `:start_timeout` (the same for the command that starts an agent,
+  10,000 by default).
+
+  Every command has a time limit, since most of them run inside a
+  session's process, and a tmux server that does not answer must not hold
+  that up. One that took too long gives `{:error, :timeout}`, which says
+  nothing about whether tmux did what was asked: a tmux server that was
+  only slow still does it, after the client has gone.
   """
 
   require Logger
@@ -16,7 +25,14 @@ defmodule Joseph.Harness.Tmux do
   # before the Enter that submits it.
   @paste_settle_ms 300
 
+  # The limits on a tmux command. The client has nothing to tidy up, so it
+  # is killed soon after it was asked to end.
+  @timeout_ms 2_000
+  @start_timeout_ms 10_000
+  @kill_after_ms 250
+
   @launcher "launch.sh"
+  @unsent "unsent"
 
   @doc "The tmux session name for a Joseph session."
   def name(%Session{id: id}), do: "joseph-" <> id
@@ -28,12 +44,19 @@ defmodule Joseph.Harness.Tmux do
   tmux's command line can be read by anyone on the machine while it runs,
   and tmux keeps a session's variables for anyone who can reach its
   server. An agent's environment goes in its launcher (`launcher/3`).
+
+  After `{:error, :timeout}` a slow tmux may still make the session, but
+  the launcher has been removed by then, so no agent runs in it and it
+  ends at once.
   """
   def start(%Session{} = session, argv, cwd) do
+    # What was half typed into an agent went with it.
+    File.rm(Path.join([Joseph.Paths.get(:runtime), session.id, @unsent]))
+
     args =
       ["new-session", "-d", "-s", name(session), "-x", "200", "-y", "50", "-c", cwd] ++ argv
 
-    case tmux(args) do
+    case tmux(args, Keyword.get(config(), :start_timeout, @start_timeout_ms)) do
       {:ok, _} ->
         with [_sh, path] <- argv, @launcher <- Path.basename(path) do
           launched(session, path)
@@ -207,7 +230,7 @@ defmodule Joseph.Harness.Tmux do
   """
   def scrub(timeout \\ 5_000) do
     with {:ok, global} <- scrub_table(["-g"], timeout),
-         {:ok, output} <- tmux_within(["list-sessions", "-F", "\#{session_name}"], timeout) do
+         {:ok, output} <- tmux(["list-sessions", "-F", "\#{session_name}"], timeout) do
       output
       |> String.split("\n", trim: true)
       |> Enum.reduce_while({:ok, global}, fn session, {:ok, names} ->
@@ -226,14 +249,14 @@ defmodule Joseph.Harness.Tmux do
   end
 
   defp scrub_table(table, timeout) do
-    with {:ok, output} <- tmux_within(["show-environment" | table], timeout),
+    with {:ok, output} <- tmux(["show-environment" | table], timeout),
          [_ | _] = names <- own_names(output),
          {:ok, _} <-
            names
            |> Enum.map(&(["set-environment"] ++ table ++ ["-u", &1]))
            |> Enum.intersperse([";"])
            |> List.flatten()
-           |> tmux_within(timeout) do
+           |> tmux(timeout) do
       {:ok, names}
     else
       [] -> {:ok, []}
@@ -305,7 +328,7 @@ defmodule Joseph.Harness.Tmux do
   # tmux's own process, or nil when it is not running. Asked for by
   # itself, since a server may have no panes.
   defp server_pid(timeout) do
-    case tmux_within(["display-message", "-p", "\#{pid}"], timeout) do
+    case tmux(["display-message", "-p", "\#{pid}"], timeout) do
       {:ok, output} -> {:ok, output |> String.trim() |> String.to_integer()}
       error -> if probe_result(error) == :gone, do: {:ok, nil}, else: error
     end
@@ -314,7 +337,7 @@ defmodule Joseph.Harness.Tmux do
   defp panes(nil, _timeout), do: {:ok, []}
 
   defp panes(_server, timeout) do
-    case tmux_within(["list-panes", "-a", "-F", "\#{pane_pid} \#{session_name}"], timeout) do
+    case tmux(["list-panes", "-a", "-F", "\#{pane_pid} \#{session_name}"], timeout) do
       {:ok, output} ->
         {:ok,
          for line <- String.split(output, "\n", trim: true) do
@@ -548,21 +571,79 @@ defmodule Joseph.Harness.Tmux do
   @doc """
   Types `text` into the session and presses Enter. The text goes in as one
   paste, so line breaks in it do not submit it early.
+
+  After `{:error, :timeout}` the text may be in the agent's input box, or
+  may get there when tmux catches up. Call this again with the same text,
+  before any other: how far it got is kept in `runtime_dir`, and a paste
+  that tmux did after all is not done twice. An Enter with no answer is
+  pressed again, which does nothing in an empty box, so the caller must
+  know that no dialog is showing, as for any message.
   """
   def submit(%Session{} = session, text, runtime_dir) do
+    result =
+      case unsent(text, runtime_dir) do
+        :enter -> :ok
+        :paste -> with :not_pasted <- pasted(session), do: paste(session, text, runtime_dir)
+        nil -> paste(session, text, runtime_dir)
+      end
+
+    result =
+      with :ok <- result do
+        note_unsent(:enter, text, runtime_dir)
+        Process.sleep(@paste_settle_ms)
+        send_key(session, "Enter")
+      end
+
+    if result != {:error, :timeout}, do: File.rm(Path.join(runtime_dir, @unsent))
+    result
+  end
+
+  @doc """
+  Whether `submit/3` was given `text` and ran out of time after it began
+  to paste it, so that what is in the agent's input box may be that text.
+  """
+  def unsent?(text, runtime_dir), do: unsent(text, runtime_dir) != nil
+
+  defp paste(session, text, runtime_dir) do
     buffer = name(session)
     file = Path.join(runtime_dir, "input")
     File.write!(file, text)
 
     with {:ok, _} <- tmux(["load-buffer", "-b", buffer, file]),
-         {:ok, _} <- tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]),
-         :ok <- Process.sleep(@paste_settle_ms),
-         {:ok, _} <- tmux(["send-keys", "-t", pane(session), "Enter"]) do
+         :ok <- note_unsent(:paste, text, runtime_dir),
+         {:ok, _} <- tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]) do
       :ok
     end
   after
     File.rm(Path.join(runtime_dir, "input"))
   end
+
+  # Whether a paste that got no answer was done after all. It takes the
+  # buffer with it (`-d`), and tmux answers this only after it.
+  defp pasted(session) do
+    case tmux(["show-buffer", "-b", name(session)]) do
+      {:error, {:tmux, "no buffer" <> _}} -> :ok
+      {:error, :timeout} -> {:error, :timeout}
+      _still_there -> :not_pasted
+    end
+  end
+
+  # The step of `submit/3` that is about to be taken, with a digest of the
+  # text it is for, in a file, so that it outlives the server too.
+  defp note_unsent(step, text, runtime_dir),
+    do: File.write!(Path.join(runtime_dir, @unsent), "#{step} #{digest(text)}")
+
+  defp unsent(text, runtime_dir) do
+    digest = digest(text)
+
+    case File.read(Path.join(runtime_dir, @unsent)) do
+      {:ok, "paste " <> ^digest} -> :paste
+      {:ok, "enter " <> ^digest} -> :enter
+      _ -> nil
+    end
+  end
+
+  defp digest(text), do: :sha256 |> :crypto.hash(text) |> Base.encode16(case: :lower)
 
   def send_key(%Session{} = session, key) do
     with {:ok, _} <- tmux(["send-keys", "-t", pane(session), key]), do: :ok
@@ -581,7 +662,11 @@ defmodule Joseph.Harness.Tmux do
   def kill(%Session{} = session) do
     pid = pane_pid(session)
 
-    with :ok <- kill_session(session, 2), do: reap(pid)
+    # A tmux that did not say which process it was leaves nothing to look
+    # for, so the agent cannot be said to have gone.
+    with :ok <- kill_session(session, 2),
+         {:ok, pid} <- pid,
+         do: reap(pid)
   end
 
   defp kill_session(session, tries) do
@@ -602,9 +687,10 @@ defmodule Joseph.Harness.Tmux do
     with {:ok, output} <-
            tmux(["display-message", "-p", "-t", pane(session), "\#{pane_pid}"]),
          {pid, ""} when pid > 1 <- Integer.parse(String.trim(output)) do
-      pid
+      {:ok, pid}
     else
-      _ -> nil
+      {:error, :timeout} -> {:error, :timeout}
+      _ -> {:ok, nil}
     end
   end
 
@@ -755,38 +841,22 @@ defmodule Joseph.Harness.Tmux do
   # The trailing colon makes it a pane target: the session's active pane.
   defp pane(session), do: target(session) <> ":"
 
-  # A tmux command with a time limit that ends the client, not only the
-  # wait (`Joseph.Command`), which also keeps the server's variables from
-  # it.
-  defp tmux_within(args, timeout) do
+  # The time limit ends the client, not only the wait (`Joseph.Command`).
+  # That also keeps the server's own variables from it: a tmux client that
+  # finds no server starts one, which keeps the client's environment for
+  # every session after.
+  defp tmux(args, timeout \\ nil) do
     command = Keyword.get(config(), :command, "tmux")
-    socket = Keyword.get(config(), :socket, "joseph")
+    timeout = timeout || Keyword.get(config(), :timeout, @timeout_ms)
 
-    case Joseph.Command.run(command, ["-L", socket | args],
+    case Joseph.Command.run(command, ["-L", socket() | args],
            timeout: timeout,
+           kill_after: @kill_after_ms,
            stderr_to_stdout: true
          ) do
       {output, 0} -> {:ok, output}
       {output, _status} -> {:error, {:tmux, String.trim(output)}}
       :timeout -> {:error, :timeout}
-    end
-  rescue
-    error in ErlangError -> {:error, {:tmux, error.original}}
-  end
-
-  defp tmux(args) do
-    command = Keyword.get(config(), :command, "tmux")
-    socket = Keyword.get(config(), :socket, "joseph")
-
-    # Without the server's own variables: a tmux client that finds no
-    # server starts one, which keeps the client's environment for every
-    # session after.
-    case System.cmd(command, ["-L", socket | args],
-           stderr_to_stdout: true,
-           env: Joseph.ServerEnv.child()
-         ) do
-      {output, 0} -> {:ok, output}
-      {output, _status} -> {:error, {:tmux, String.trim(output)}}
     end
   rescue
     error in ErlangError -> {:error, {:tmux, error.original}}

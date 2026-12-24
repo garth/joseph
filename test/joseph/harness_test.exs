@@ -1,6 +1,7 @@
 defmodule Joseph.HarnessTest do
   use Joseph.DataCase
 
+  import ExUnit.CaptureLog
   import Joseph.SessionHelpers
 
   alias Joseph.Harness.Fake
@@ -404,6 +405,118 @@ defmodule Joseph.HarnessTest do
       # The restarted process notices, and resumes the agent with the next input.
       assert_receive {:harness, :resume, ^id, "next"}, 1_000
       assert status(session) == "running"
+    end
+  end
+
+  describe "a terminal that does not answer in time" do
+    defp recheck(session) do
+      Kernel.send(GenServer.whereis(Server.via(session.id)), :check_agent)
+      # A call is answered after the message above has been handled.
+      Sessions.pending_permissions(session.id)
+    end
+
+    defp held(session) do
+      for %{type: "input_held", payload: payload} <- Sessions.list_events(session.id),
+          do: payload["reason"]
+    end
+
+    test "keeps a message queued, and gives it to the agent once the terminal answers" do
+      session = idle_session()
+      id = session.id
+      Fake.times_out([:send])
+
+      log =
+        capture_log(fn ->
+          assert {:ok, _} = Sessions.send_input(id, %{body: "hello", sender: "user"})
+          recheck(session)
+        end)
+
+      assert log =~ "did not answer in time"
+      refute log =~ "hello"
+      assert status(session) == "idle"
+      assert held(session) == ["terminal_timeout"]
+      assert [%Input{state: "queued"}] = Sessions.list_inputs(id)
+
+      Fake.times_out([])
+      recheck(session)
+      assert status(session) == "running"
+      assert [%Input{state: "delivered"}] = Sessions.list_inputs(id)
+    end
+
+    test "is not typed into while it cannot even say whether the agent is there" do
+      session = idle_session()
+      id = session.id
+      Fake.exited(:unknown)
+
+      capture_log(fn ->
+        assert {:ok, _} = Sessions.send_input(id, %{body: "hello", sender: "user"})
+      end)
+
+      refute_received {:harness, :send, ^id, _}
+      assert status(session) == "idle"
+
+      Fake.exited(false)
+      recheck(session)
+      assert_received {:harness, :send, ^id, "hello"}
+    end
+
+    test "keeps a message typed into a turn, and one an agent is resumed with" do
+      session = idle_session()
+      id = session.id
+      Fake.mid_turn(true)
+      {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
+
+      Fake.times_out([:interject, :resume])
+
+      capture_log(fn ->
+        {:ok, _} = Sessions.send_input(id, %{body: "one more thing", sender: "user"})
+        assert status(session) == "running"
+
+        Fake.exited(true)
+        Fake.mid_turn(false)
+        :ok = Sessions.signal(id, "turn_ended")
+        assert_received {:harness, :resume, ^id, "one more thing"}
+      end)
+
+      assert status(session) == "idle"
+
+      Fake.times_out([])
+      recheck(session)
+      assert status(session) == "running"
+      assert Enum.all?(Sessions.list_inputs(id), &(&1.state == "delivered"))
+    end
+
+    test "has the agent started again, with its brief" do
+      session = harness_session()
+      id = session.id
+      {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
+      Fake.times_out([:start])
+
+      capture_log(fn -> assert {:ok, %Session{status: "starting"}} = Sessions.start(id) end)
+      assert held(session) == ["terminal_timeout"]
+
+      Fake.times_out([])
+      recheck(session)
+      assert_received {:harness, :start, ^id, "the brief"}
+      assert_received {:harness, :start, ^id, "the brief"}
+      assert status(session) == "running"
+
+      recheck(session)
+      refute_received {:harness, :start, ^id, _}
+    end
+
+    test "is not started again for a task cancelled in the meantime" do
+      session = harness_session()
+      id = session.id
+      {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
+      Fake.times_out([:start])
+      capture_log(fn -> {:ok, _} = Sessions.start(id) end)
+      assert_received {:harness, :start, ^id, "the brief"}
+
+      Fake.times_out([])
+      {:ok, _} = Sessions.cancel(id)
+      recheck(session)
+      refute_received {:harness, :start, ^id, _}
     end
   end
 

@@ -71,6 +71,12 @@ defmodule Joseph.Harness do
   `{:hold, reason}` means, as for `c:interject/2`, that the agent cannot
   take it at this moment: nothing was given to it, the message stays
   queued and the server tries again.
+
+  `{:error, :timeout}` means that the terminal did not answer in time, so
+  the agent may have the message or may still get it. The server tries
+  again here as well, with the same message, and the adapter must not give
+  it to the agent twice. It is the same for `c:interject/2`, and for
+  `c:start/3` and `c:resume/3`, which must leave no agent running then.
   """
   @callback send(Session.t(), input :: String.t()) ::
               :ok | {:hold, reason :: atom()} | {:error, term()}

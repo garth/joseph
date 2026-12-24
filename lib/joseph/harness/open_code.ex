@@ -179,10 +179,15 @@ defmodule Joseph.Harness.OpenCode do
   # next message, so a draft is cleared first. While a dialog is on the
   # screen, or the screen cannot be read, nothing is typed: Enter would
   # answer the dialog. The message is held, and the server tries again.
+  # A draft that is this message, pasted by a try that ran out of time, is
+  # not cleared: `Tmux.submit/3` goes on from there.
   @impl true
   def send(session, input) do
-    case clear_draft(session, @clear_tries) do
-      :ok -> Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+    runtime = Paths.session_dir(:runtime, session.id)
+    tries = if Tmux.unsent?(input, runtime), do: 0, else: @clear_tries
+
+    case clear_draft(session, tries) do
+      :ok -> Tmux.submit(session, input, runtime)
       hold -> hold
     end
   end

@@ -20,6 +20,9 @@ defmodule Joseph.Harness.Fake do
   def fail(operations), do: put(:fail, operations)
   def exited(exited?), do: put(:exited, exited?)
 
+  @doc "Makes the named operations return `{:error, :timeout}`, as a terminal that hangs does."
+  def times_out(operations), do: put(:times_out, operations)
+
   @doc "Makes a launch take `ms` milliseconds."
   def slow_start(ms), do: put(:slow_start, ms)
 
@@ -213,7 +216,11 @@ defmodule Joseph.Harness.Fake do
       Kernel.send(observer, {:harness, operation, session.id, argument})
     end
 
-    if operation in (config()[:fail] || []), do: {:error, :fake_failure}, else: :ok
+    cond do
+      operation in (config()[:times_out] || []) -> {:error, :timeout}
+      operation in (config()[:fail] || []) -> {:error, :fake_failure}
+      true -> :ok
+    end
   end
 
   defp config, do: Application.get_env(:joseph, __MODULE__, [])

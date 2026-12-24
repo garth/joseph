@@ -122,6 +122,8 @@ defmodule Joseph.Sessions.Server do
           permissions: %{},
           # The input last written about as held back, with the reason.
           held: nil,
+          # Whether the agent's start ran out of time and is to be tried again.
+          launch_held: false,
           # The number of the event that recorded the last change of status.
           status_seq: last_status_seq(session_id),
           # When the last event was written, for the check on a stall.
@@ -691,27 +693,42 @@ defmodule Joseph.Sessions.Server do
     session = state.session
     launched? = session.status == "running" or session.native_session_id != nil
 
-    state =
+    presence =
       with true <- session.status in ["starting", "running"] and launched?,
            {:ok, adapter} <- Harness.fetch(session.harness),
-           :exited <- adapter.status(session) do
-        harness_failed(state, :agent_exited)
-      else
-        _ -> state
+           do: adapter.status(session)
+
+    state =
+      case presence do
+        :exited -> harness_failed(state, :agent_exited)
+        # A terminal that did not answer now is not asked for its screen
+        # as well: each question would hold this process up again.
+        :unknown -> state
+        _ -> state |> check_screen() |> check_stall()
       end
 
     state =
       state
-      |> check_screen()
-      |> check_stall()
       |> check_progress()
       |> relay_progress()
       |> check_in_use()
 
     unless Session.closed?(state.session), do: schedule_agent_check()
-    # Input the agent could not take a moment ago is tried again.
-    {:noreply, maybe_deliver(state)}
+
+    cond do
+      presence == :unknown -> {:noreply, state}
+      # A start that ran out of time (`launch/1`) is tried again.
+      state.launch_held -> {:noreply, launch_again(%{state | launch_held: false})}
+      # Input the agent could not take a moment ago is tried again.
+      true -> {:noreply, maybe_deliver(state)}
+    end
   end
+
+  # Not if it was cancelled or launched some other way in the meantime.
+  defp launch_again(%{session: %Session{status: "starting", native_session_id: nil}} = state),
+    do: prepare_and_launch(state)
+
+  defp launch_again(state), do: maybe_deliver(state)
 
   defp schedule_agent_check do
     if interval = Application.get_env(:joseph, :agent_check_interval, 5_000) do
@@ -775,6 +792,9 @@ defmodule Joseph.Sessions.Server do
           {:hold, reason} ->
             note_held(state, input, reason)
 
+          {:error, :timeout} ->
+            note_held(state, input, :terminal_timeout)
+
           {:workspace, reason} ->
             workspace_failed(state, reason)
 
@@ -796,6 +816,9 @@ defmodule Joseph.Sessions.Server do
 
         {:hold, reason} ->
           note_held(state, input, reason)
+
+        {:error, :timeout} ->
+          note_held(state, input, :terminal_timeout)
 
         {:error, reason} ->
           harness_failed(state, reason)
@@ -901,6 +924,13 @@ defmodule Joseph.Sessions.Server do
     do: state
 
   defp note_held(state, input, reason) do
+    if reason == :terminal_timeout do
+      Logger.warning(
+        "The terminal of #{state.session.id} did not answer in time, so input #{input.seq} " <>
+          "stays queued and is tried again"
+      )
+    end
+
     {_event, state} =
       transact(
         state,
@@ -2125,6 +2155,12 @@ defmodule Joseph.Sessions.Server do
 
         state
 
+      # Nothing was started and the brief is still queued, so the next check
+      # on the agent (`check_agent/1`) starts it again.
+      {:error, :timeout} ->
+        state = %{state | launch_held: true}
+        if brief, do: note_held(state, brief, :terminal_timeout), else: state
+
       {:error, reason} ->
         harness_failed(state, reason)
     end
@@ -2155,6 +2191,11 @@ defmodule Joseph.Sessions.Server do
                      input.body,
                      Harness.context(session, delivering: input)
                    )
+
+          # Typing into a terminal that has just not answered would hold
+          # this process up again.
+          :unknown ->
+            {:error, :timeout}
 
           _alive ->
             adapter.send(session, input.body)

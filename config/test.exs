@@ -132,7 +132,8 @@ config :joseph, :usage,
   jq: "/run/jq/bin/jq",
   req_options: [plug: {Req.Test, Joseph.Usage.ClaudeApi}]
 
-config :joseph, Joseph.Harness.Tmux, socket: test_run
+# The time limit is longer than in use, for a machine busy with the tests.
+config :joseph, Joseph.Harness.Tmux, socket: test_run, timeout: 10_000
 
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
