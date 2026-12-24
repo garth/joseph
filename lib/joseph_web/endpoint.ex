@@ -55,7 +55,7 @@ defmodule JosephWeb.Endpoint do
   end
 
   plug Plug.RequestId
-  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
+  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint], log: {__MODULE__, :log_level, []}
 
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],
@@ -66,6 +66,20 @@ defmodule JosephWeb.Endpoint do
   plug Plug.Head
   plug :session
   plug JosephWeb.Router
+
+  @doc """
+  The level a request is logged at, or `false` to leave it out of the log. A
+  login link has its token in the address, and the token works until it is
+  spent, so a request for one is not logged.
+  """
+  def log_level(%{path_info: path}) do
+    # `path_info` has no empty segments, but it is still percent-encoded,
+    # while the router decodes each segment before it matches.
+    case Enum.map(path, &String.downcase(URI.decode(&1))) do
+      ["login", "link" | _] -> false
+      _ -> :info
+    end
+  end
 
   @doc """
   The session cookie's options. When the address browsers use for the app

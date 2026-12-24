@@ -447,11 +447,17 @@ defmodule Joseph.Sessions.CrashBudget do
     end
   rescue
     error ->
-      Logger.error("Could not mark session #{session_id} failed: #{Exception.message(error)}")
+      Logger.error(
+        "Could not mark session #{session_id} failed: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
+
       :error
   catch
     :exit, exit_reason ->
-      Logger.error("Could not mark session #{session_id} failed: #{inspect(exit_reason)}")
+      Logger.error(
+        "Could not mark session #{session_id} failed: #{Joseph.Failure.describe(:exit, exit_reason, __STACKTRACE__)}"
+      )
+
       :error
   end
 
@@ -468,7 +474,7 @@ defmodule Joseph.Sessions.CrashBudget do
                 reason: text,
                 crashes: crashes,
                 seconds: @window_seconds,
-                error: reason && inspect(reason, limit: 20, printable_limit: 500)
+                error: reason && words(reason)
               }
             })
 
@@ -497,14 +503,18 @@ defmodule Joseph.Sessions.CrashBudget do
   defp stop_harness(session) do
     with {:ok, adapter} <- Harness.fetch(session.harness),
          {:error, reason} <- adapter.stop(session) do
-      Logger.warning("Could not stop the agent of #{session.id}: #{inspect(reason)}")
+      Logger.warning("Could not stop the agent of #{session.id}: #{Joseph.Failure.name(reason)}")
     end
   rescue
     error ->
-      Logger.warning("Could not stop the agent of #{session.id}: #{Exception.message(error)}")
+      Logger.warning(
+        "Could not stop the agent of #{session.id}: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
   catch
     :exit, reason ->
-      Logger.warning("Could not stop the agent of #{session.id}: #{inspect(reason)}")
+      Logger.warning(
+        "Could not stop the agent of #{session.id}: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
+      )
   end
 
   defp lose_inputs!(session_id, seq) do
@@ -571,11 +581,14 @@ defmodule Joseph.Sessions.CrashBudget do
 
   defp describe(nil), do: "."
 
-  defp describe({exception, _stacktrace}) when is_exception(exception),
-    do: ". The last crash: " <> Exception.message(exception)
+  # Joseph and the user read this, and a crash's reason can hold the text
+  # of an input, so it is described without it.
+  defp describe(reason), do: ". The last crash: " <> words(reason)
 
-  defp describe(reason),
-    do: ". The last crash: " <> inspect(reason, limit: 5, printable_limit: 200)
+  defp words(reason) do
+    {words, _stacktrace} = Joseph.Failure.crash(reason)
+    words
+  end
 
   defp config(key, default),
     do: Application.get_env(:joseph, __MODULE__, []) |> Keyword.get(key, default)

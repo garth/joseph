@@ -18,15 +18,21 @@ defmodule Joseph.Sessions.Boot do
   def run do
     if start_coordinator?() do
       case Joseph.Coordinator.ensure_started() do
-        {:ok, _session} -> :ok
-        {:error, reason} -> Logger.warning("Joseph's agent not started: #{inspect(reason)}")
+        {:ok, _session} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning("Joseph's agent not started: #{Joseph.Failure.name(reason)}")
       end
     end
 
     backfill_in_use()
   rescue
     # A database that has not been migrated yet should not stop the boot.
-    error -> Logger.warning("Could not start Joseph's agent: #{Exception.message(error)}")
+    error ->
+      Logger.warning(
+        "Could not start Joseph's agent: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
   end
 
   # Sessions that closed before their model and effort were recorded get
@@ -38,9 +44,15 @@ defmodule Joseph.Sessions.Boot do
       count -> Logger.info("Recorded the model and effort of #{count} closed sessions")
     end
   rescue
-    error -> Logger.warning("Could not record models in use: #{Exception.message(error)}")
+    error ->
+      Logger.warning(
+        "Could not record models in use: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
   catch
-    :exit, reason -> Logger.warning("Could not record models in use: #{inspect(reason)}")
+    :exit, reason ->
+      Logger.warning(
+        "Could not record models in use: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
+      )
   end
 
   defp start_coordinator? do

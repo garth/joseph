@@ -877,9 +877,8 @@ defmodule Joseph.MCP.Tools do
 
   def call(_caller, _name, _args), do: {:error, "arguments must be an object"}
 
-  # A token never expires and names its session, so the token of a
-  # conversation that has ended (after a reset, or a failure) still
-  # authenticates. Joseph's tools answer only Joseph's session in use: an
+  # The token of a conversation that has ended (after a reset, or a
+  # failure) works for a few minutes more (`Joseph.MCP`). Joseph's tools answer only Joseph's session in use: an
   # old one must not read the conversations that came after it, start
   # tasks, write the memory or speak to the user.
   defp in_use(%Session{id: id}, :coordinator, _name) do

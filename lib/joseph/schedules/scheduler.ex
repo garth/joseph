@@ -80,7 +80,10 @@ defmodule Joseph.Schedules.Scheduler do
     try do
       run()
     rescue
-      error -> Logger.error("The scheduler failed: " <> Exception.message(error))
+      error ->
+        Logger.error(
+          "The scheduler failed: " <> Joseph.Failure.describe(:error, error, __STACKTRACE__)
+        )
     catch
       # Such as a call that was not answered in time. What was not done is
       # still due at the next tick.

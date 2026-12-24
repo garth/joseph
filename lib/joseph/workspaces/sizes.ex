@@ -88,7 +88,10 @@ defmodule Joseph.Workspaces.Sizes do
     GenServer.call(name, {:refresh, Enum.uniq(paths), Keyword.get(opts, :force, false)})
   catch
     :exit, reason ->
-      Logger.warning("Workspace sizes are not available: #{inspect(reason)}")
+      Logger.warning(
+        "Workspace sizes are not available: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
+      )
+
       MapSet.new()
   end
 

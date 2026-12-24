@@ -37,7 +37,9 @@ defmodule Joseph.Sessions.SupervisionTest do
       crash = Enum.find(Sessions.list_events(poisoned.id), &(&1.type == "crash_loop"))
       assert crash.payload["crashes"] == crashes
       assert crash.payload["seconds"] == seconds
-      assert crash.payload["reason"] =~ "the harness is poisoned"
+      assert crash.payload["reason"] =~ "raised RuntimeError"
+      # An exception's message can quote what the process was given.
+      refute crash.payload["reason"] =~ "the harness is poisoned"
 
       assert %{payload: %{"from" => "running", "to" => "failed", "reason" => "crash_loop"}} =
                List.last(status_changes(poisoned.id))

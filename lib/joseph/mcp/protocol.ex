@@ -2,13 +2,25 @@ defmodule Joseph.MCP.Protocol do
   @moduledoc """
   The MCP protocol layer: JSON-RPC 2.0 messages, one JSON object per line.
 
-  `handle_line/2` takes one line from a client and the session it is acting
-  as (`nil` if it has not presented a valid token) and returns the line to
-  send back, or `nil` when the message needs no answer.
+  `handle_line/2` takes one line from a client and the caller, and returns
+  the line to send back, or `nil` when the message needs no answer. The
+  caller is the session the client acts as, `nil` for one that presented no
+  token, `:refused` for one whose token is not valid, or `:ended` for one
+  whose session is over (`Joseph.MCP.authenticate/1`). A session's token is
+  checked again on each request, since the session can end while its bridge
+  stays connected.
+
+  A request that raises or waits too long is answered with an error, and
+  what is logged of it is the kind of failure and the place
+  (`Joseph.Failure`), without the request.
 
   Only tools are served. Resources and subscriptions are not implemented.
   """
 
+  require Logger
+
+  alias Joseph.Failure
+  alias Joseph.MCP
   alias Joseph.MCP.Tools
   alias Joseph.Sessions.Session
 
@@ -19,16 +31,19 @@ defmodule Joseph.MCP.Protocol do
   @invalid_request -32_600
   @method_not_found -32_601
   @invalid_params -32_602
+  @internal_error -32_603
   @unauthorised -32_001
   @no_decision -32_002
 
-  @spec handle_line(String.t(), Session.t() | nil) :: iodata() | nil
+  @type caller :: Session.t() | nil | :refused | :ended
+
+  @spec handle_line(String.t(), caller()) :: iodata() | nil
   def handle_line(line, caller) do
     case Jason.decode(line) do
       {:ok, %{"jsonrpc" => "2.0", "method" => method, "id" => id} = message}
       when is_binary(method) and (is_binary(id) or is_integer(id)) ->
         params = Map.get(message, "params", %{})
-        method |> request(params, caller) |> encode(id)
+        answer(method, params, caller, id)
 
       # Notifications and responses from the client need no answer.
       {:ok, %{"jsonrpc" => "2.0", "method" => method}} when is_binary(method) ->
@@ -44,6 +59,36 @@ defmodule Joseph.MCP.Protocol do
       {:error, _} ->
         encode({:error, @parse_error, "Parse error"}, nil)
     end
+  end
+
+  defp answer(method, params, caller, id) do
+    method |> request(params, current(caller)) |> encode(id)
+  catch
+    kind, reason ->
+      Logger.error("An MCP request failed: " <> Failure.describe(kind, reason, __STACKTRACE__))
+      method |> failed(Failure.timeout?(kind, reason)) |> encode(id)
+  end
+
+  defp current(%Session{} = session) do
+    case MCP.check(session) do
+      :ok -> session
+      {:error, :ended} -> :ended
+    end
+  end
+
+  defp current(caller), do: caller
+
+  defp failed("tools/call", slow?) do
+    text = failure(slow?) <> " A repeated complete_task or fail_task does no harm."
+    {:ok, tool_result(%{error: text}, true)}
+  end
+
+  defp failed(_method, slow?), do: {:error, @internal_error, failure(slow?)}
+
+  defp failure(slow?) do
+    what = if slow?, do: "The server took too long to answer", else: "The server failed"
+
+    what <> ", so it is not known whether this took effect. Check before you repeat it."
   end
 
   defp request("ping", _params, _caller), do: {:ok, %{}}
@@ -80,7 +125,19 @@ defmodule Joseph.MCP.Protocol do
     end
   end
 
-  defp request(_method, _params, nil) do
+  # The harness of an agent left open goes on running its hooks after the
+  # session is over. They are answered as if the session had declined, and
+  # nothing is recorded, so that they show no error in its terminal.
+  defp request("joseph/signal", _params, :ended), do: {:ok, %{}}
+
+  defp request("joseph/permission", _params, :ended),
+    do: {:error, @no_decision, "No decision: this session has ended"}
+
+  defp request(_method, _params, :ended) do
+    {:error, @unauthorised, "This session has ended, so its token no longer works."}
+  end
+
+  defp request(_method, _params, caller) when caller in [nil, :refused] do
     {:error, @unauthorised,
      "Not authorised. The bridge must be started with a valid JOSEPH_MCP_TOKEN."}
   end

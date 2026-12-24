@@ -12,6 +12,7 @@ These are build notes for people and agents changing the code: what each part do
 The session processes live in `Joseph.Sessions.Tree`, a `rest_for_one` supervisor of the registry, `Joseph.Sessions.TaskSupervisor`, `Joseph.Sessions.CrashBudget`, the `DynamicSupervisor` `Joseph.Sessions.Supervisor` and `Joseph.Sessions.Resumer`, so the open sessions are started again whenever that supervisor restarts.
 Every session process is started through the crash budget (`CrashBudget.session_spec/1`) as a `:temporary` child, and when one crashes the budget starts it again itself, after a pause of 1 second and then 5 (`config :joseph, Joseph.Sessions.CrashBudget, backoff:`; a few milliseconds in tests).
 A session whose process crashes 3 times in 60 seconds is not restarted: a task of the budget's marks it `failed` with a `crash_loop` event and reports it upstream as `task_failed` (see [How a task ends](#how-a-task-ends-josephtasksendings)), and every start of the session is refused (`{:error, :crash_loop}`) while that task runs.
+The reason in the event and the report names the last crash's kind, such as "raised RuntimeError", without the exception's message, which can quote what the process was working on.
 A closed session is never restarted or counted.
 The counts and the mark of the task are in an ETS table that `Joseph.Sessions.Tree` owns, so they outlive a crash of the budget.
 Its moduledoc and the tree's give the restart intensities.

@@ -68,6 +68,10 @@ config :joseph, dev_routes: true
 # an installed service on the same machine.
 config :joseph, Joseph.Harness.Tmux, socket: "joseph-dev"
 
+# Crash reports with the last message and the state, which the installed
+# service leaves out of its log.
+config :joseph, Joseph.CrashLog, full: true
+
 # Do not include metadata nor timestamps in development logs
 config :logger, :default_formatter, format: "[$level] $message\n"
 

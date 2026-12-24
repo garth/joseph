@@ -2397,7 +2397,10 @@ defmodule Joseph.Sessions.Server do
         :ok
 
       {:error, reason} = error ->
-        Logger.warning("A permission prompt could not be answered on screen (#{inspect(reason)})")
+        Logger.warning(
+          "A permission prompt could not be answered on screen (#{Joseph.Failure.name(reason)})"
+        )
+
         error
     end
   end
@@ -2579,7 +2582,9 @@ defmodule Joseph.Sessions.Server do
         {:ok, state}
 
       {:error, reason} ->
-        Logger.warning("Could not stop the agent of #{session.id}: #{inspect(reason)}")
+        Logger.warning(
+          "Could not stop the agent of #{session.id}: #{Joseph.Failure.name(reason)}"
+        )
 
         if session.kind == "coordinator" and Session.closed?(session) do
           {{:error, reason}, state}

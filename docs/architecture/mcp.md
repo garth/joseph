@@ -15,3 +15,20 @@ After a reconnection the bridge sends `notifications/tools/list_changed` and the
 `Joseph.MCP.Connection` traps exits so that an ordinary stop answers the call in hand first.
 `test/joseph/mcp/bridge_test.exs` runs a bridge as a process of its own across a stop and start of the listener.
 `Joseph.CLI` is the `joseph mcp | signal | permission | login` command (`bin/joseph` in development, the packaged `joseph` in a release).
+
+### Requests that fail, and what is logged of them
+
+`Joseph.MCP.Protocol.handle_line/2` catches whatever a request raises, exits with or throws, so a call to a session that does not answer in time ends in an error and the connection lives on.
+A tool call gets a result with `isError`, and any other request gets the error `-32603`. Both say that it is not known whether the request took effect.
+The log gets the kind of failure and the place (`Joseph.Failure.describe/3`), without the request.
+A token that cannot be checked, because the database does not answer for example, closes the connection cleanly, and the bridge connects again.
+The connection's state and messages hold the token and the text of requests, so `Joseph.MCP.Connection.format_status/1` keeps both out of what OTP prints about the process, and `Joseph.CrashLog` leaves them out of any crash report ([operations.md](operations.md#the-log-josephcrashlog)).
+`test/joseph/mcp/connection_test.exs` crashes a connection with a token and with a request in hand and reads the captured log.
+
+### How long a token works
+
+`Joseph.MCP.token/1` signs the session's id, with no date in it. `Joseph.MCP.authenticate/1` reads the session's row and refuses a token whose session is archived, or was completed, failed or cancelled more than ten minutes ago (`@grace`).
+`Joseph.MCP.check/1` reads the row again on every request, so a bridge that stays connected loses its access at the same moment.
+The ten minutes let an agent whose reply was lost repeat its `complete_task`, and let the harness's hook report the end of the turn. `Joseph.MCP.Tools.call/3` refuses the other tools as soon as the session has ended.
+After that a request gets the error `-32001`, except those from the hooks of a harness left open: `joseph signal` is answered with nothing recorded, and `joseph permission` gets no decision, so that neither shows an error in the agent's terminal.
+A connection with a refused token cannot ask for a login link. Only one that presents the empty token, as `joseph login` does, can.

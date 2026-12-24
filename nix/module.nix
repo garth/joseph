@@ -219,6 +219,7 @@ let
   # services.nginx.defaultListen that do not say `ssl = false`, or for
   # each listen address when there are no such lines.
   vhost = config.services.nginx.virtualHosts.${cfg.host};
+  appLocation = vhost.locations."/";
   nginxDefaultListen = config.services.nginx.defaultListen;
   vhostTls =
     if vhost.listen != [ ] then
@@ -1821,6 +1822,24 @@ in
                 proxy_read_timeout 1h;
                 proxy_send_timeout 1h;
               '';
+            };
+            # A login link has its token in the address, and nginx writes the
+            # address of each request to its access log, and to its error log
+            # when the server does not answer. This is the location above, a
+            # host's changes to it included, with both logs off.
+            locations."/login/link/" = {
+              proxyPass = lib.mkDefault appLocation.proxyPass;
+              proxyWebsockets = lib.mkDefault appLocation.proxyWebsockets;
+              recommendedProxySettings = lib.mkDefault appLocation.recommendedProxySettings;
+              basicAuth = lib.mkDefault appLocation.basicAuth;
+              basicAuthFile = lib.mkDefault appLocation.basicAuthFile;
+              extraConfig = lib.mkMerge [
+                (lib.mkDefault appLocation.extraConfig)
+                (lib.mkDefault ''
+                  access_log off;
+                  error_log /dev/null;
+                '')
+              ];
             };
           };
         };
