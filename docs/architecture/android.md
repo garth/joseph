@@ -82,8 +82,10 @@ While a request waits or the cover shows, `dispatchKeyEvent` logs each key under
 Reading aloud in the server's voice, from 0.6.0: the page fetches the speech and hands it over with `play-start`, `play` (a WAV file in Base64) and `play-end`, and `Player.kt` plays it through an `AudioTrack` on a thread of its own, with `USAGE_ASSISTANT` and a transient audio focus that lets music duck.
 It answers `play-piece` as each piece begins, and `speech` with `start`, `done`, `stopped` or `error`; `assets/js/server_voice.js` lists the messages.
 The app plays the sound because the WebView's stops with the page when the screen goes off, and because the app knows whether the phone is locked.
-`Pieces` in `Player.kt` bounds the number and size of the pieces and `Sound` takes only 16-bit mono WAV (`PlayerTest.kt`); the sound is kept in memory only.
+A piece beyond the bounds of `Pieces` in `Player.kt` ends the reading with `error` after the ones before it, and a repeated one is passed over. `Sound` takes only 16-bit mono WAV (`PlayerTest.kt`); the sound is kept in memory only.
 A reading that hears nothing from the page for `WAIT_MS` ends with `error`.
+Android keeps the phone awake while the track plays, and `Player` holds the wake lock `joseph:reading` while it waits for a piece.
+A loss of the audio focus to a call or to music ends a reading with `stopped` (`stopsFor`), in either voice, and one that begins during a call is refused the focus and ends the same way.
 `play-start` passes the same rules as `speak`, below (`mayPlay` in `MainActivity.kt`), and `speak-stop`, the screen going off and a page start stop it too (`stopReading`).
 `dumpsys audio` on an emulator shows the track and the focus while it plays.
 

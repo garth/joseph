@@ -12,9 +12,9 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 ## 24 December 2026: replies read aloud in a voice made on the server
 
-- Joseph's replies and the quick answers at the lock screen are now read in a voice made on the server, the same on every device, and the words no longer go to the phone's or the browser's speech service. It is off until you set `services.joseph.speech.enable = true;`, which adds the unit `joseph-speech` (Piper on the CPU, on `127.0.0.1:8785`). It takes about 1 GB of disk and 350 MB of memory. See [Reading aloud](setup.md#reading-aloud).
+- Joseph's replies and the quick answers at the lock screen are now read in a voice made on the server, the same on every device, and the words no longer go to the phone's or the browser's speech service. It is off until you set `services.joseph.speech.enable = true;`, which adds the unit `joseph-speech` (Piper on the CPU, on `127.0.0.1:8785`). It takes about 1 GB of disk and up to 600 MB of memory. See [Reading aloud](setup.md#reading-aloud).
 - Until you turn it on, a device with read-aloud on reads nothing and says why. To go on hearing the device's own voice, tick **Use this device's own voice when the server's cannot be used** in that device's settings.
-- The Android app must be built and installed again, at version 0.6.0. An older app reads nothing in the server's voice and says that it needs an update.
+- The Android app must be built and installed again, at version 0.6.0. An older app reads nothing in the server's voice and says that it needs an update. Over the lock screen it shows a quick answer without a word about the voice, while 0.6.0 says there when no voice is set up.
 
 ## 24 December 2026: smarter push-to-talk
 

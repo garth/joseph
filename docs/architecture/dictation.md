@@ -142,6 +142,8 @@ The device's own voice (`deviceEngine/1`) is `app` from JosephAndroid 0.4.1 (`AP
 The speaker reaches a voice only through `voices` (`kind`, `speak(item)`, `stop()`), and `voiceFor/1` picks the one for the device from `engine/2`.
 With no voice to read, `whyNot/2` gives the reason and the page says it once.
 `noticeText/2` has the words of every notice, which the `ReadAloud` hook shows in `#read-aloud-notice` for `NOTICE_MS` or until a reading begins.
+Each tab that shows the conversation sees a new reply, so a tab claims it first (`claim` in `assets/js/one_tab.js`), with a Web Lock named after its number and words that it then holds.
+A tab that is reading claims at once, one in sight after `IN_SIGHT_MS` and one out of sight after `OUT_OF_SIGHT_MS`; Web Locks need HTTPS or localhost, and without them, and in the app, nothing is shared.
 The `speaker` queue keeps at most `QUEUE` messages, holds while the microphone is open (the `joseph:dictation` event's `starting` and `listening`) and stops on `#read-aloud-stop`, Escape and the hook's `destroyed`.
 The settings section `#settings-read-aloud` is filled by the `ReadAloudSetting` hook: `#settings-read-aloud-on`, `#settings-read-aloud-device` (the fallback), `#settings-read-aloud-try` and `#settings-read-aloud-state`, which names the voice.
 `assets/test/read_aloud.test.mjs` and `speech_text.test.mjs` test the pure parts and the voice interface in node, `read_aloud_dom.test.mjs` the hooks in Chromium with a fake `speechSynthesis` and a stand-in for the app, and `test/joseph_web/live/read_aloud_test.exs` the markup.
@@ -152,7 +154,14 @@ The settings section `#settings-read-aloud` is filled by the `ReadAloudSetting` 
 It loads every voice at the start and speaks a word with each, so the first request is not slower than the rest.
 Piper pads each sentence with 110 to 260 ms of quiet at both ends, so `trimmed` cuts that to 40 ms before and 60 ms after, and 0.35 s of quiet is put after each sentence.
 Text is escaped so that `[[ ]]`, which Piper reads as phonemes, is read as text.
-It is a program of its own because Piper is GPL-3.0; the script carries that licence and nothing of the server may be imported into it.
+It is a program of its own because Piper is under the GPL, version 3 or later; the script carries that licence, with its text in `nix/speech/COPYING`, and nothing of the server may be imported into it.
+
+Piper makes the sound of a sentence in one go, onnxruntime keeps the memory that takes, and what drives it is the number of sounds and not of letters: a digit or a Chinese character can be ten sounds or more.
+So `parts` splits a sentence into runs of at most `SOUNDS_AT_ONCE` sounds, at a pause where there is one, and a request of more than `MOST_SOUNDS` sounds or `MOST_BYTES` of sound is refused with 413.
+The sizes agree along the way: `MOST_BYTES` is under `Joseph.Speech.most_bytes/0`, which in Base64 is `LONGEST_PIECE` in `Player.kt`.
+espeak-ng is not safe to use from two threads, so `ESPEAK` guards it, and the model is behind a lock of its own.
+A request has `ARRIVE_SECONDS` to arrive and `ANSWER_SECONDS` to be answered; one that spent more than half of that waiting for others gets 503 `busy`, and one whose caller has gone is given up.
+Any program on the machine can reach the port, as with `joseph-voice`, and one that keeps connecting can hold others up; an agent gains nothing by it that running as the server's user does not give it.
 
 `Joseph.Speech.speak/2` asks it, through `Joseph.Speech.Limiter`: 4 pieces at once for the server, 2 for a device, and 120 pieces and 30,000 characters a minute for a device.
 `JosephWeb.SpeechController` serves `POST /speech` to a logged-in device, with the CSRF token in `x-csrf-token` and `{"text": ...}` of at most 1,000 characters.
@@ -165,12 +174,14 @@ The endpoint reads out text the page sends, so it tells a device nothing it does
 `piecesOf` breaks the first chunk of `speechOf` into a first piece of about a sentence, which is quick to make, a second of at most `SECOND_AT_MOST` characters and the rest.
 `serverReader` asks for the first piece alone, then for two at a time and at most `LOOK_AHEAD` beyond the one being heard, so a long reply that is stopped has not all been made; a hidden page asks for all of them, since Android may stop it.
 A failure is tried again after `RETRIES`, and a busy answer after `BUSY_RETRIES`, up to ten seconds, because the pieces of a reading that was just stopped may still be being made.
-A piece that cannot be made ends the reading after the ones before it, with a notice, and with the fallback on the device's own voice reads the rest.
+A piece that cannot be made ends the reading after the ones before it, with a notice (`long` when the service answers 413), and with the fallback on the device's own voice reads the rest.
 `browserPlayer` schedules the pieces in one `AudioContext`, one after the other with no gap.
 Browsers keep that context suspended until the user touches the page, so a tap or a key resumes it while read-aloud is on, a reading held back says so after `BLOCKED_MS` and is given up after `GIVE_UP_MS`.
 On an iPhone it sets `navigator.audioSession.type` to `playback` while it reads, so that the silent switch does not mute a reply, except while `micHeld` in `mic_hold.js` says that the page holds a microphone's stream.
 `appPlayer` sends the pieces to the Android app ([android.md](android.md#the-assistant-gesture-and-reading-aloud)).
-A quick answer over the lock screen goes through `readAnswer` in `read_aloud.js`, a reader beside the speaker's.
+A quick answer over the lock screen goes through `readAnswer` in `read_aloud.js`, a reader beside the speaker's with an `appPlayer` of its own, since a player remembers one reading.
+While it has not ended the speaker's queue waits.
+When read-aloud is on and no voice can read the answer, `assist-state` carries the reason of `whyNot/2` as `silent`, and the cover says so.
 
 Tests: `test/joseph/speech_test.exs` and `test/joseph_web/controllers/speech_controller_test.exs` on the server, with a stand-in for the service from `test/support/speech_helpers.ex`, `assets/test/server_voice.test.mjs` for the reader, the pieces and the WAV parser, `server_voice_dom.test.mjs` for both players in Chromium, and the flake check `speech` (`nix/tests/speech.nix`) for the options and for the service with the real voice.
 
