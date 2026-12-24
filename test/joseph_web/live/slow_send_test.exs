@@ -197,4 +197,41 @@ defmodule JosephWeb.SlowSendTest do
 
     assert [_, _] = sent(joseph, "Yes, merge")
   end
+
+  for page <- [:joseph, :task] do
+    test "an answer to a permission request that gets no answer leaves #{page}'s page as it is",
+         %{conn: conn, task: task} do
+      asking =
+        Task.async(fn ->
+          Sessions.request_permission(task.id, %{tool_name: "Bash", tool_input: %{command: "ls"}})
+        end)
+
+      [request] = wait_for(fn -> Sessions.open_permissions() end)
+      allow = "#allow-#{task.id}-#{request.seq}"
+
+      {:ok, view, _html} =
+        live(conn, if(unquote(page) == :joseph, do: ~p"/", else: ~p"/sessions/#{task.id}"))
+
+      assert has_element?(view, allow)
+
+      while_slow(task, fn ->
+        view |> element(allow) |> render_click()
+        assert has_element?(view, "#flash-error", "did not answer in time")
+      end)
+
+      # The session took the answer once it could, and the page shows it.
+      assert {:ok, %{behavior: "allow"}} = Task.await(asking)
+      assert eventually_gone?(view, allow)
+    end
+  end
+
+  defp eventually_gone?(view, selector),
+    do: wait_for(fn -> if has_element?(view, selector), do: [], else: :gone end) == :gone
+
+  defp wait_for(fun, tries \\ 100) do
+    case fun.() do
+      [] when tries > 0 -> Process.sleep(10) && wait_for(fun, tries - 1)
+      found -> found
+    end
+  end
 end

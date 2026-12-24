@@ -1065,7 +1065,7 @@ defmodule JosephWeb.JosephComponents do
   @doc """
   Answers a permission request from the `allow` and `deny` buttons of
   `permission/1`, on behalf of the logged-in `device`. Returns `:ok` or
-  `{:error, message}`.
+  `{:error, message}`, also when the session gives no answer in time.
   """
   def answer_permission(decision, %{"session" => session_id, "request" => request}, device)
       when decision in ["allow", "deny"] do
@@ -1074,9 +1074,17 @@ defmodule JosephWeb.JosephComponents do
 
     meta = %{sender: "user", device: device.id}
 
-    case Joseph.Sessions.answer_permission(session_id, String.to_integer(request), answer, meta) do
+    request = String.to_integer(request)
+
+    case Joseph.Sessions.answered(fn ->
+           Joseph.Sessions.answer_permission(session_id, request, answer, meta)
+         end) do
       :ok ->
         :ok
+
+      {:error, :unanswered} ->
+        {:error,
+         "The task did not answer in time, so your answer may or may not have gone in. If the request is still here in a moment, answer it again."}
 
       {:error, :not_pending} ->
         {:error, "That request has already been settled."}
