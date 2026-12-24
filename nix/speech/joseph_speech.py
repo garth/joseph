@@ -38,8 +38,17 @@ MAX_BODY = MAX_CHARS * 4
 # How many callers are served at once. The server sends four at most.
 MAX_CONNECTIONS = 16
 
-# The quiet after each sentence. Piper leaves next to none of its own.
-PAUSE_SECONDS = 0.2
+# The quiet after each sentence. Piper leaves some of its own at both ends
+# of a sentence, a different amount each time and up to a quarter of a
+# second, which `trimmed` takes off: it would delay the first sound, and
+# add to the pauses.
+PAUSE_SECONDS = 0.35
+
+# A sample below this is quiet (of 32,767), and how much of the quiet is
+# left before and after the words, so that no soft sound is cut.
+QUIET = 60
+KEEP_BEFORE_SECONDS = 0.04
+KEEP_AFTER_SECONDS = 0.06
 
 
 def plain(text):
@@ -47,6 +56,17 @@ def plain(text):
     which Piper takes as the start of raw phonemes."""
     text = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", text)
     return re.sub(r"\[(?=\[)", "[ ", text).strip()
+
+
+def trimmed(samples, rate):
+    """The 16-bit samples without the quiet at their ends."""
+    import numpy
+
+    loud = numpy.flatnonzero((samples > QUIET) | (samples < -QUIET))
+    if loud.size == 0:
+        return samples[:0]
+    start = max(0, int(loud[0]) - int(rate * KEEP_BEFORE_SECONDS))
+    return samples[start : int(loud[-1]) + 1 + int(rate * KEEP_AFTER_SECONDS)]
 
 
 def wav(sound, rate):
@@ -86,7 +106,8 @@ class Voice:
         """The text read out, as a WAV file, or None if it holds nothing to read."""
         pause = b"\0\0" * int(self.rate * PAUSE_SECONDS)
         with self.lock:
-            sound = b"".join(part.audio_int16_bytes + pause for part in self.piper.synthesize(plain(text)))
+            sentences = [trimmed(part.audio_int16_array, self.rate) for part in self.piper.synthesize(plain(text))]
+        sound = b"".join(samples.tobytes() + pause for samples in sentences if samples.size)
         return wav(sound, self.rate) if sound else None
 
 
@@ -186,12 +207,18 @@ class Server(ThreadingHTTPServer):
 
 
 def self_test():
+    import numpy
+
     assert plain("one\ntwo\x00\x1b[31m") == "one two [31m", plain("one\ntwo\x00\x1b[31m")
     for text in ["[[ a ]]", "[[[a]]]", "x [[[[ y"]:
         assert "[[" not in plain(text), plain(text)
     assert plain(" list[0] ") == "list[0]"
     made = wave.open(io.BytesIO(wav(b"\x01\x00\x02\x00", 22050)))
     assert (made.getnchannels(), made.getsampwidth(), made.getframerate(), made.getnframes()) == (1, 2, 22050, 2)
+    said = numpy.array([5] * 5000 + [-32768, 900] + [-5] * 5000, dtype=numpy.int16)
+    assert trimmed(said, 1000).tolist() == [5] * 40 + [-32768, 900] + [-5] * 60
+    assert trimmed(said[4990:5010], 1000).tolist() == said[4990:5010].tolist()
+    assert trimmed(said[:9], 1000).size == 0
     assert named("a=/x/y=z.onnx") == ("a", "/x/y=z.onnx")
     print("ok")
 

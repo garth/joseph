@@ -68,9 +68,12 @@ export const AT_ONCE = 2
 export const FIRST_AT_LEAST = 25
 export const SECOND_AT_MOST = 160
 
-// How long to wait before asking again after a refusal that may pass, and
-// how long one request may take, in milliseconds.
+// How long to wait before asking again, in milliseconds: after a failure
+// that may pass, and after a refusal because the server is busy. A reading
+// that was just stopped may have two long pieces still being made, and the
+// next reading waits for those. REQUEST_MS is how long one request may take.
 export const RETRIES = [400, 900]
+export const BUSY_RETRIES = [250, 500, 1000, 1500, 2500, 4000]
 export const REQUEST_MS = 20_000
 
 // How long the browser's player stays awake with nothing to play, in
@@ -158,10 +161,13 @@ const wait = (ms, signal) =>
 // Asks the server for the speech of `text`. Resolves to the WAV file's
 // bytes, or to null when the piece has nothing in it to say, such as a
 // picture character alone.
-export async function askSpeech(text, signal, {fetcher = (...args) => fetch(...args), retries = RETRIES} = {}) {
+export async function askSpeech(text, signal, {fetcher = (...args) => fetch(...args), retries = RETRIES, busyRetries = BUSY_RETRIES} = {}) {
   const token = document.querySelector("meta[name='csrf-token']")?.getAttribute("content") ?? ""
-  for (let attempt = 0; ; attempt++) {
+  let failures = 0
+  let refusals = 0
+  for (;;) {
     let reason = "failed"
+    let busy = false
     try {
       const response = await fetcher("/speech", {
         method: "POST",
@@ -177,7 +183,8 @@ export async function askSpeech(text, signal, {fetcher = (...args) => fetch(...a
       if (response.status === 400) return null
       const said = type.includes("json") ? await response.json() : {}
       if (said.error === "off") reason = "off"
-      const passing = response.status === 429 || (response.status >= 500 && reason !== "off")
+      busy = response.status === 429
+      const passing = busy || (response.status >= 500 && reason !== "off")
       if (!passing) throw new SpeechError(reason)
     } catch (error) {
       if (signal.aborted) throw new SpeechError("stopped")
@@ -185,8 +192,9 @@ export async function askSpeech(text, signal, {fetcher = (...args) => fetch(...a
       // The user has waited long enough already.
       if (error.name === "TimeoutError") throw new SpeechError("failed")
     }
-    if (attempt >= retries.length) throw new SpeechError(reason)
-    await wait(retries[attempt], signal)
+    const ms = busy ? busyRetries[refusals++] : retries[failures++]
+    if (ms === undefined) throw new SpeechError(reason)
+    await wait(ms, signal)
   }
 }
 

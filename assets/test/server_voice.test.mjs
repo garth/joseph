@@ -204,7 +204,10 @@ const answer = (status, type, body = "") =>
   new Response(body, {status, headers: {"content-type": type}})
 const refusal = (status, error) => answer(status, "application/json", JSON.stringify({error}))
 
-async function asking(replies, {retries = [1, 1]} = {}) {
+// An answer's body can be read once, so each one is made anew.
+const busy = count => Array.from({length: count}, () => refusal(429, "busy"))
+
+async function asking(replies, {retries = [1, 1], busyRetries = [1, 1, 1, 1]} = {}) {
   globalThis.document = {querySelector: () => ({getAttribute: () => "token"})}
   const requests = []
   const fetcher = async (url, options) => {
@@ -214,7 +217,7 @@ async function asking(replies, {retries = [1, 1]} = {}) {
     return reply
   }
   try {
-    const sound = await askSpeech("Hello.", new AbortController().signal, {fetcher, retries})
+    const sound = await askSpeech("Hello.", new AbortController().signal, {fetcher, retries, busyRetries})
     return {sound, requests}
   } catch (error) {
     return {reason: error.reason, requests}
@@ -239,9 +242,17 @@ test("a refusal that may pass is asked again, and one that will not is not", asy
   assert.ok(got.sound)
   assert.equal(got.requests.length, 3)
 
-  got = await asking([refusal(429, "busy"), refusal(429, "busy"), refusal(503, "failed")])
+  got = await asking([refusal(503, "failed"), refusal(503, "failed"), refusal(503, "failed")])
   assert.equal(got.reason, "failed")
   assert.equal(got.requests.length, 3)
+
+  // A busy server is given longer than one that fails: it may still be
+  // making the pieces of a reading that was stopped.
+  got = await asking([...busy(4), answer(200, "audio/wav", "RIFF")])
+  assert.ok(got.sound)
+  got = await asking(busy(5))
+  assert.equal(got.reason, "failed")
+  assert.equal(got.requests.length, 5)
 
   for (const [reply, reason] of [
     [refusal(503, "off"), "off"],
