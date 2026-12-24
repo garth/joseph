@@ -447,6 +447,9 @@ defmodule Joseph.Tasks.EndingsTest do
 
       assert [%{"needs_attention" => [text]}] = needs_attention(coordinator)
       assert text =~ "has not been able to copy `report.md`"
+      # No second report follows, so this one must not leave it at that.
+      assert text =~ "sends no word of how that ended"
+      assert text =~ "list_artefacts"
       assert owed(task) == ["artefacts"]
 
       readable(path)

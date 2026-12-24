@@ -310,7 +310,8 @@ defmodule Joseph.Tasks.Endings do
   end
 
   # A report that has waited long enough goes without the artefacts that
-  # are still being tried, and says so.
+  # are still being tried, and says so. Nothing follows it, so it says
+  # where to look for what became of them.
   defp send_report(session, %{"type" => type, "payload" => payload}, uncopied) do
     payload =
       if uncopied == [] do
@@ -319,7 +320,9 @@ defmodule Joseph.Tasks.Endings do
         attention(
           payload,
           "The server has not been able to copy #{named(uncopied)} to the artefact store " <>
-            "yet. It is still trying, and keeps the task's files until it stops."
+            "yet. It tries a few times more and then stops, and sends no word of how that " <>
+            "ended: list_artefacts shows each one as a file or directory once it is copied, " <>
+            "and as a note if it was given up."
         )
       end
 
