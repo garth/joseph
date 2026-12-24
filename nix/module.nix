@@ -486,6 +486,10 @@ let
       fi
     done
 
+    # Without a tmux server there is nothing to copy into, but the server
+    # is about to start one with these variables, so they are kept in the
+    # list all the same.
+    remember "''${!copied[@]}" "''${!gone[@]}" || true
     tmux has-session 2>/dev/null || exit 0
     if printf '%s' "$commands" | tmux source-file -; then
       remember "''${!copied[@]}" || true

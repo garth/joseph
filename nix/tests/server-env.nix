@@ -387,6 +387,17 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       ! tmux -L joseph show-environment -g PATH | grep /made/up || fail "tmux was given the unit's PATH"
       tmux -L joseph kill-server
 
+      # A variable that a tmux server started after the script took from the
+      # server goes too, once the unit no longer has it.
+      rm -f "$STATE_DIRECTORY/tmux-environment"
+      copy TAKEN_AWAY=1
+      env -i HOME="$HOME" PATH="$PATH" TMUX_TMPDIR="$TMUX_TMPDIR" TAKEN_AWAY=1 \
+        tmux -L joseph -f /dev/null new-session -d -s check sleep 600
+      has TAKEN_AWAY 1 "from the server that started it"
+      copy
+      hasNot TAKEN_AWAY "which the unit no longer has"
+      tmux -L joseph kill-server
+
       # What agents run starts an Erlang runtime that does not listen,
       # whatever the agent's environment says, and whose cookie, on its
       # command line, is no word anyone knows.
