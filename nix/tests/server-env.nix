@@ -207,6 +207,21 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
     ''
       fail() { echo "$1" >&2; exit 1; }
 
+      # Every variable the pinned systemd gives a service's processes
+      # (systemd.exec(5), "Environment Variables in Spawned Processes") is
+      # the server's own or one agents are meant to have, so a name that
+      # a newer systemd adds is not missed.
+      zcat -f ${pkgs.systemd.man}/share/man/man5/systemd.exec.5* |
+        sed -n '/^\.SH "ENVIRONMENT VARIABLES IN SPAWNED PROCESSES"/,/^\.SH /p' |
+        grep -A1 '^\.PP' | grep '^\\fI\$' | grep -o '\$[A-Z_]*' | tr -d '$' | sort -u > "$TMPDIR/systemd-names"
+      [ "$(wc -l < "$TMPDIR/systemd-names")" -ge 40 ] || fail "systemd.exec(5) names $(wc -l < "$TMPDIR/systemd-names") variables"
+      for name in ${lib.escapeShellArgs serverNames} \
+        PATH LANG USER LOGNAME HOME SHELL XDG_RUNTIME_DIR TMPDIR TERM REMOTE_ADDR REMOTE_PORT SO_COOKIE; do
+        echo "$name"
+      done | sort -u > "$TMPDIR/known-names"
+      unknown=$(comm -23 "$TMPDIR/systemd-names" "$TMPDIR/known-names")
+      [ -z "$unknown" ] || fail "systemd gives the server variables that are not in Joseph.ServerEnv: $(echo $unknown)"
+
       export HOME=$TMPDIR USER=joseph STATE_DIRECTORY=$TMPDIR/state RELEASE_TMP=$TMPDIR/release
       export SEEN=$TMPDIR/seen TMUX_TMPDIR=$TMPDIR
       mkdir -p "$STATE_DIRECTORY"
