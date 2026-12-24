@@ -269,6 +269,9 @@ defmodule Joseph.Secrets.Rules do
   # `?token=abc` stay).
   @query_value "\\A(?=[\\s\\S]*[A-Za-z])(?=[\\s\\S]*[0-9]|[\\s\\S]{16})[#{@query_chars}]{6,}\\z"
 
+  # How a call begins in code (`itemgetter(1)`).
+  @call "[A-Za-z_][\\w.]*\\("
+
   # Cookie attributes, which begin no cookie of their own
   # (`Set-Cookie: SameSite=Lax is required`).
   @cookie_attributes "samesite|path|domain|expires|max-age|secure|httponly|partitioned|priority"
@@ -512,28 +515,20 @@ defmodule Joseph.Secrets.Rules do
           ]
         }
       },
-      %{
-        id: "joseph-query-secret",
-        # A query or path parameter that carries a secret: a signature, a
-        # token, a key, a password, a session or a code (`?sig=`,
-        # `&X-Amz-Signature=`, `?key=`, `;jsessionid=`), whose value looks
-        # like one (`@query_value`). The value is what an address may
-        # hold (`@query_chars`), so whatever follows it, a table's pipe, a
-        # dash or a quotation mark, stays out of it and does not undo the
-        # match; a bracket inside it (`?token=Zx81kQ)pLm2`) does not end
-        # it. After a `;` a call is code (`;key=itemgetter(1)`).
-        regex:
-          "(?:[?&#]|;(?![A-Za-z0-9_-]{1,40}=[A-Za-z_][\\w.]*\\())(?i:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|" <>
-            "x-goog-signature|x-goog-credential|token|access_token|refresh_token|id_token|" <>
-            "auth|key|api_key|apikey|api-key|secret|client_secret|password|passwd|pwd|pw|" <>
-            "pass|code|session|sessionid|session_id|jsessionid|phpsessid|sid|jwt)" <>
-            "=(?<w>[#{@query_chars}]*[#{@query_end}])",
-        keywords: ~w(sig= signature= credential= token= auth= key= secret= password= passwd=
-                     pwd= pw= pass= code= session= sessionid= session_id= sessid= sid= jwt=),
-        secret: ["w"],
-        allow: :empty,
-        require: @query_value
-      },
+      # A query or fragment parameter that carries a secret.
+      parameter("joseph-query-secret", "[?&#]"),
+      # The same after a `;`, in an address's path (`;jsessionid=`), where
+      # a call may be code: `sorted(a;key=itemgetter(1))`. It is a secret
+      # unless it is a call: a bracket opens after a name, closes on its
+      # line with nothing run on to it, and no address comes before it.
+      Map.put(parameter("joseph-path-secret", ";"), :near, %{
+        "w" => [
+          {"\\A(?!#{@call})", ""},
+          {"\\)[A-Za-z0-9]", ""},
+          {"", "://[^\\s\\x00]*\\x00"},
+          {"", "\\x00(?![^()\\n]*\\))"}
+        ]
+      }),
       command(
         "joseph-mysql-password",
         # A password written straight after `-p` in a MySQL or MariaDB
@@ -628,6 +623,31 @@ defmodule Joseph.Secrets.Rules do
         allow: :empty
       }
     ] ++ records()
+  end
+
+  # A parameter after `lead` that carries a secret: a signature, a token,
+  # a key, a password, a session or a code (`?sig=`, `&X-Amz-Signature=`,
+  # `?key=`, `;jsessionid=`), whose value looks like one (`@query_value`).
+  # The value is what an address may hold (`@query_chars`), so whatever
+  # follows it, a table's pipe, a dash or a quotation mark, stays out of
+  # it and does not undo the match; a bracket inside it
+  # (`?token=Zx81kQ)pLm2`) does not end it.
+  defp parameter(id, lead) do
+    %{
+      id: id,
+      regex:
+        lead <>
+          "(?i:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|" <>
+          "x-goog-signature|x-goog-credential|token|access_token|refresh_token|id_token|" <>
+          "auth|key|api_key|apikey|api-key|secret|client_secret|password|passwd|pwd|pw|" <>
+          "pass|code|session|sessionid|session_id|jsessionid|phpsessid|sid|jwt)" <>
+          "=(?<w>[#{@query_chars}]*[#{@query_end}])",
+      keywords: ~w(sig= signature= credential= token= auth= key= secret= password= passwd=
+                   pwd= pw= pass= code= session= sessionid= session_id= sessid= sid= jwt=),
+      secret: ["w"],
+      allow: :empty,
+      require: @query_value
+    }
   end
 
   # A token of `length` characters over two lines, at least four of them

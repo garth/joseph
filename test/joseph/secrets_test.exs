@@ -972,8 +972,26 @@ defmodule Joseph.SecretsTest do
       refute masked =~ "x7Qp9zLm"
       assert masked =~ "nnext line"
 
-      for text <- ["a;key=itemgetter(1)", "sorted(a, b;key=operator.itemgetter1(x))"] do
+      for text <- [
+            "a;key=itemgetter(1)",
+            "sorted(a, b;key=operator.itemgetter1(x))",
+            "sorted(a;key=itemgetter1(0, 1)); done"
+          ] do
         assert mask(text) == text
+      end
+    end
+
+    # Round 3: a bracket after a name in a path parameter made it a call,
+    # and so no secret, though it never closed or stood in an address.
+    test "a path parameter's value with a bracket in it is masked" do
+      for {text, expected} <- [
+            {"https://x/a;session=abc9defgh(ijk", "https://x/a;session=[redacted]"},
+            {"a;session=abc9defgh(ijk and", "a;session=[redacted] and"},
+            {"https://x/a;key=foo9bar(1)zz", "https://x/a;key=[redacted]"},
+            {"a;key=foo9bar(1)zz", "a;key=[redacted]"},
+            {"(https://x/a;session=abc9defgh(ijk)", "(https://x/a;session=[redacted])"}
+          ] do
+        assert mask(text) == expected
       end
     end
 
