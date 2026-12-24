@@ -522,7 +522,15 @@ let
     # Without a tmux server there is nothing to copy into, and the server
     # is about to start one with these variables. One that is there and
     # does not answer (`timeout` gives 124) is another matter.
-    tmux has-session 2>/dev/null || exit 0
+    tmux has-session 2>/dev/null
+    case $? in
+      0) ;;
+      124)
+        echo "joseph: tmux did not answer, so it keeps the variables it had and may still log its commands" >&2
+        exit 1
+        ;;
+      *) exit 0 ;;
+    esac
 
     # tmux logs each command it runs with its arguments, those of a
     # sourced file too, and agents can read the log. So before it is given

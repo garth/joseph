@@ -484,6 +484,22 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       ! logged logged- || fail "tmux was given values while it kept a log"
       hasNot TASK_TOKEN "which was made private while tmux kept its log"
       has STAYS as-it-was "while tmux kept its log"
+
+      # A tmux that does not answer is reported, unlike one that is not
+      # there. It goes on once that is said, since the stand-in for the
+      # release asks it too.
+      pid=$(tmux -L joseph display-message -p '#{pid}')
+      rm -f "$SEEN"
+      kill -STOP "$pid"
+      copy 2> "$HOME/unanswered" &
+      for _ in $(seq 200); do
+        if grep -q "tmux did not answer" "$HOME/unanswered" || [ -e "$SEEN" ]; then break; fi
+        sleep 0.1
+      done
+      kill -CONT "$pid"
+      wait "$!" || fail "the start script failed when tmux did not answer"
+      grep -q "tmux did not answer" "$HOME/unanswered" || fail "nothing was said of a tmux that did not answer"
+      [ -e "$SEEN" ] || fail "the release did not start when tmux did not answer"
       copy
 
       # PATH is not copied: tmux takes it from whoever starts a session.
