@@ -65,9 +65,13 @@ Even while you are away, a device that has the news on screen is not notified: t
 - The server needs to reach the browser makers' push services on the internet.
 - The Android app has notifications of its own, which need no push service: see [Connecting the phone](android.md#connecting-the-phone).
 
-### Keeping the screen awake
+### Keeping the screen on
 
-While Joseph is open and on screen, the web app asks the browser to keep the screen from sleeping (the Screen Wake Lock API). The browser drops the request whenever the page is hidden, so the app asks again when you come back. A browser that lacks the API, or refuses, is left alone with no message. On an iPhone or iPad the installed Home Screen app needs iOS 18.4 or later; before that, Safari honoured the request in a tab but not in the installed app. There is no switch for it.
+Joseph leaves the screen to your device's own timeout unless you ask it otherwise. To keep the screen on, open **Settings** and, under **Screen on this device**, tick **Keep the screen on while Joseph is open**. It is off until you do, on every device, including one that had Joseph before the setting was there. The choice is kept in the browser, so each device has its own, and it takes effect at once.
+
+With it on, the screen stays on only while Joseph is in front. The web app lets go when the page is hidden (another tab, another app, a locked screen) and asks again when you come back. It uses the browser's Screen Wake Lock API, in the Android app as in a browser. A browser without it says so under the setting. A browser can also refuse, or stop, as it may in battery saver or low power mode: the box stays ticked, the line under it says what happened, and Joseph tries again when you next come back to it, or when you untick the box and tick it again. On an iPhone or iPad the installed Home Screen app needs iOS 18.4 or later; before that, Safari honoured the request in a tab but not in the installed app.
+
+With the setting off, a screen that times out does what locking the phone does. On a phone or tablet, a dictation that is recording stops, and what was said up to then goes into the box, unsent. A long dictation with no touch can run past the phone's timeout, so for those, raise the timeout or tick the setting. A push-to-talk button that the app or the page catches works only while Joseph is on screen.
 
 Any browser that supports it offers to install Joseph as an app.
 
