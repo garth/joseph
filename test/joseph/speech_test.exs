@@ -92,6 +92,69 @@ defmodule Joseph.SpeechTest do
     end
   end
 
+  test "words too long to say, and a service taken up with others, are told apart from a failure" do
+    enable_speech()
+
+    for {status, reason} <- [{413, :too_long}, {503, :busy}] do
+      Req.Test.stub(Joseph.Speech.Engine, &Plug.Conn.send_resp(&1, status, "{}"))
+      log = capture_log(fn -> assert Speech.speak("1, 2.", "phone") == {:error, reason} end)
+      refute log =~ "Reading aloud"
+    end
+  end
+
+  test "a redirect is not followed, so the words go to no other address" do
+    enable_speech()
+    test = self()
+
+    Req.Test.stub(Joseph.Speech.Engine, fn conn ->
+      send(test, {:asked, conn.host})
+
+      conn
+      |> Plug.Conn.put_resp_header("location", "http://elsewhere.test/speak")
+      |> Plug.Conn.send_resp(307, "")
+    end)
+
+    capture_log(fn -> assert Speech.speak("Hello.", "phone") == {:error, :failed} end)
+    assert_received {:asked, "speech.test"}
+    refute_received {:asked, _}
+  end
+
+  test "an answer longer than any speech is dropped" do
+    enable_speech()
+    speech_answers(wav(div(Speech.most_bytes(), 2) - 22))
+    assert {:ok, longest} = Speech.speak("Hello.", "phone")
+    assert byte_size(longest) == Speech.most_bytes()
+
+    speech_answers(wav(div(Speech.most_bytes(), 2) - 21))
+    capture_log(fn -> assert Speech.speak("Hello.", "phone") == {:error, :failed} end)
+  end
+
+  test "an answer that goes on coming, a byte at a time, is given up at the time limit" do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listener)
+
+    start_supervised!(
+      {Task,
+       fn ->
+         {:ok, socket} = :gen_tcp.accept(listener)
+         :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\ncontent-length: 100000\r\n\r\nRIFF")
+         trickle(socket)
+       end}
+    )
+
+    enable_speech(url: "http://127.0.0.1:#{port}", timeout: 500, req_options: [])
+
+    capture_log(fn ->
+      task = Task.async(fn -> Speech.speak("Hello.", "phone") end)
+      assert Task.yield(task, 5_000) == {:ok, {:error, :failed}}
+    end)
+  end
+
+  defp trickle(socket) do
+    Process.sleep(50)
+    if :gen_tcp.send(socket, "x") == :ok, do: trickle(socket)
+  end
+
   describe "the limits" do
     setup do
       enable_speech()

@@ -9,8 +9,9 @@ defmodule JosephWeb.SpeechController do
   forgery token, and the browser is told to store nothing.
 
   Otherwise it answers JSON with an `error`: 400 for no words, 413 for more
-  than `Joseph.Speech.max_chars/0`, 429 over the limits
-  (`Joseph.Speech.Limiter`), 503 when the server has no voice or the
+  than `Joseph.Speech.max_chars/0` or for words that take too long to say,
+  429 over the limits (`Joseph.Speech.Limiter`) or while the service is
+  taken up with others, 503 when the server has no voice or the
   service did not answer. The route's requests are left out of the log.
   """
 

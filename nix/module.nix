@@ -1245,7 +1245,7 @@ in
         runs Piper on the CPU, and the web app and the Android app then
         play its sound. Without it nothing is read aloud, unless a device
         has been set to use a voice of its own. Piper is under the GPL,
-        version 3, and the default voice was made from recordings under
+        version 3 or later, and the default voice was made from recordings under
         CC BY-SA 4.0 (see NOTICE)'';
 
       voices = mkOption {
@@ -1284,7 +1284,8 @@ in
           Each is a Piper voice that reads through espeak-ng, as nearly all
           do. The names are letters, digits, `_` and `-`. Each voice has a
           licence of its own: read its `MODEL_CARD` first. All of them are
-          kept in memory, about 350 MB for one of medium quality.
+          kept in memory, up to about 600 MB for one of medium quality once
+          it has read long lists.
         '';
       };
 
@@ -2310,7 +2311,9 @@ in
               "${speechUrl}/health"
             ];
             TimeoutStartSec = 120;
-            # A voice of medium quality takes about 350 MB.
+            # With the default voice, ordinary replies take 250 MB, and the
+            # worst text found takes about 590 MB. What limits it is the length
+            # of the parts the service makes sentences in (SOUNDS_AT_ONCE).
             MemoryMax = "${toString (512 + 512 * lib.length (lib.attrNames speech.voices))}M";
             SystemCallArchitectures = "native";
             CapabilityBoundingSet = "";

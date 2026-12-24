@@ -11,7 +11,9 @@ defmodule Joseph.Speech do
 
   The words go in the body of a request over the loopback. Neither they
   nor the sound are logged, kept or cached here, and only the kind of a
-  failure is written to the log.
+  failure is written to the log. A redirect is not followed, since that
+  would take the words to another address, and an answer of more than
+  `most_bytes/0` is dropped as it comes in.
 
   The settings (`config :joseph, :speech`):
 
@@ -19,7 +21,9 @@ defmodule Joseph.Speech do
     * `:voices`: the names of the voices it has (`JOSEPH_SPEECH_VOICES`)
     * `:voice`: the one that reads until the user chooses another
       (`JOSEPH_SPEECH_VOICE`)
-    * `:timeout`: how long one piece may take, 15 seconds
+    * `:timeout`: how long one piece may take, 15 seconds. The service
+      gives up a little sooner, so that a piece keeps its place in
+      `Joseph.Speech.Limiter` for as long as the service works on it.
 
   Without an address or a voice there is no speech, and the page says so.
   The user's choice is one for the whole server, so that Joseph sounds
@@ -33,6 +37,10 @@ defmodule Joseph.Speech do
 
   # The page sends pieces of 280 characters at most.
   @max_chars 1000
+
+  # A little over the most the service answers (MOST_BYTES), some two
+  # minutes of speech. The Android app takes as much (LONGEST_PIECE).
+  @most_bytes 6_000_000
 
   @type error :: :off | :empty | :too_long | :busy | :failed
 
@@ -82,13 +90,16 @@ defmodule Joseph.Speech do
   @doc "The most characters `speak/2` takes."
   def max_chars, do: @max_chars
 
+  @doc "The most bytes of sound `speak/2` takes from the service."
+  def most_bytes, do: @most_bytes
+
   @doc """
   Reads `text` for the device with the id `device`. Returns `{:ok, wav}`
   or `{:error, reason}`: `:off` without a voice, `:empty` for nothing to
-  say, `:too_long`,
-  `:busy` when the device or the server is over its limits
-  (`Joseph.Speech.Limiter`), and `:failed` when the service did not
-  answer with sound.
+  say, `:too_long` for too many characters or for words the service finds
+  too long to say, `:busy` when the device or the server is over its
+  limits (`Joseph.Speech.Limiter`) or the service is taken up with others,
+  and `:failed` when the service did not answer with sound.
   """
   @spec speak(String.t(), term()) :: {:ok, binary()} | {:error, error()}
   def speak(text, device) when is_binary(text) do
@@ -112,9 +123,15 @@ defmodule Joseph.Speech do
         params: [voice: voice],
         body: text,
         headers: [{"content-type", "text/plain; charset=utf-8"}],
+        # The first is for each silence, the second for the whole answer.
         receive_timeout: config[:timeout],
+        request_timeout: config[:timeout],
         connect_options: [timeout: 2_000],
+        into: &collect/2,
+        compressed: false,
+        raw: true,
         decode_body: false,
+        redirect: false,
         retry: false
       ]
       |> Keyword.merge(config[:req_options])
@@ -123,11 +140,21 @@ defmodule Joseph.Speech do
       {:ok, %Req.Response{status: 200, body: <<"RIFF", _::binary>> = wav}} -> {:ok, wav}
       # Words with nothing to say in them, such as a picture character alone.
       {:ok, %Req.Response{status: 400}} -> {:error, :empty}
+      {:ok, %Req.Response{status: 413}} -> {:error, :too_long}
+      {:ok, %Req.Response{status: 503}} -> {:error, :busy}
       {:ok, %Req.Response{status: status}} -> failed("answered #{status}")
       {:error, _} -> failed("did not answer")
     end
   rescue
     _ -> failed("could not be asked")
+  end
+
+  defp collect({:data, data}, {request, response}) do
+    body = response.body <> data
+
+    if byte_size(body) > @most_bytes,
+      do: {:halt, {request, %{response | body: ""}}},
+      else: {:cont, {request, %{response | body: body}}}
   end
 
   defp failed(what) do

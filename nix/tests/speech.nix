@@ -2,8 +2,10 @@
 # options: the unit and the server's settings are there only when speech is
 # turned on, with or without dictation, and the default voice stays when
 # another is added. The service: with the real voice it answers a WAV file
-# for a piece of text, refuses text that is too long and a voice it does
-# not have, and writes nothing of a request.
+# for a piece of text, reads long lists of numbers within a small part of
+# the memory the unit allows, refuses text that is too long and a voice it
+# does not have, lets go of callers that never finish a request, and writes
+# nothing of a request.
 # Run with `nix build .#checks.<system>.speech`.
 { nixpkgs, pkgs }:
 let
@@ -130,7 +132,8 @@ pkgs.runCommand "joseph-speech-check"
         } >&2; exit 1"
     }
     set -eu
-    python3 -I ${../speech/joseph_speech.py} --self-test
+    python3 -I ${../speech/joseph_speech.py} --self-test 2> self-test.log
+    test ! -s self-test.log
 
     ln -s ${voice.model} voice.onnx
     ln -s ${voice.config} voice.onnx.json
@@ -153,6 +156,35 @@ pkgs.runCommand "joseph-speech-check"
     assert max(samples) > 5000, max(samples)
     '
     done
+
+    # Lists that Piper would make in one go, as one sentence of a minute or
+    # more. The first of each is a piece as the page sends it. A list too
+    # long to say is refused, and one in a script the voice spells out.
+    python3 -I -c '
+    import random, urllib.error, urllib.request
+    random.seed(251)
+    def spoken(text):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:18785/speak?voice=northern_english_male", text.encode()) as answer:
+                return len(answer.read()) / 44100
+        except urllib.error.HTTPError as error:
+            return error.code
+    addresses = ", ".join(".".join(str(random.randint(100, 255)) for _ in range(4)) for _ in range(80))
+    hashes = ", ".join("%07x" % random.getrandbits(28) for _ in range(120))
+    for text in (addresses, hashes, hashes.replace(",", ""), addresses.replace(", ", ",")):
+        seconds = spoken(text[:280])
+        assert 30 < seconds < 125, seconds
+        assert spoken(text[:1000]) == 413
+    assert 20 < spoken("\u1000" * 49) < 125
+    assert spoken("\u1000" * 1000) == 413
+    '
+    # The unit may have 1024 MB with one voice.
+    peak=$(sed -n 's/^VmHWM:\s*\([0-9]*\) kB$/\1/p' /proc/$server/status)
+    echo "the most memory used: $((peak / 1024)) MB"
+    test "$peak" -lt 700000
+
+    # A sound that the voice does not have, which Piper would log.
+    curl -sf -o /dev/null --data-binary 'ඟ' "$speak"
 
     status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
     head -c 1001 /dev/zero | tr '\0' a > long.txt
@@ -189,6 +221,63 @@ pkgs.runCommand "joseph-speech-check"
         s.close()
     time.sleep(0.5)
     assert answered(connect()), "no room after the connections closed"
+    '
+
+    # Sixteen that go on sending a byte at a time are let go too, though no
+    # single wait of theirs is long.
+    python3 -I -c '
+    import socket, threading, time
+    # The places of the callers above may not be free yet: try until held.
+    def placed():
+        while True:
+            s = socket.create_connection(("127.0.0.1", 18785), timeout=5)
+            s.settimeout(0.2)
+            try:
+                s.recv(1)
+            except TimeoutError:
+                return s
+            except OSError:
+                pass
+    def trickle():
+        s = placed()
+        try:
+            for byte in b"POST /speak HTTP/1.1\r\nhost: " + b"x" * 40:
+                s.sendall(bytes([byte]))
+                time.sleep(0.5)
+        except OSError:
+            pass
+    def answered():
+        try:
+            with socket.create_connection(("127.0.0.1", 18785), timeout=5) as s:
+                s.sendall(b"GET /health HTTP/1.1\r\nhost: x\r\n\r\n")
+                return s.recv(100).startswith(b"HTTP/1.1 200")
+        except OSError:
+            return False
+    for _ in range(16):
+        threading.Thread(target=trickle, daemon=True).start()
+    time.sleep(1)
+    assert not answered(), "the sixteen do not hold every place"
+    time.sleep(6)
+    assert answered(), "callers that never finish a request keep the others out"
+    '
+
+    # A caller that goes away is not worked for, and the next one is served.
+    python3 -I -c '
+    import socket, time, urllib.request
+    address = "http://127.0.0.1:18785/speak?voice=northern_english_male"
+    text = b"999999 " * 40
+    began = time.monotonic()
+    urllib.request.urlopen(address, text).read()
+    whole = time.monotonic() - began
+    for _ in range(4):
+        s = socket.create_connection(("127.0.0.1", 18785), timeout=5)
+        s.sendall(b"POST /speak?voice=northern_english_male HTTP/1.1\r\nhost: x\r\ncontent-length: %d\r\n\r\n" % len(text) + text)
+        time.sleep(0.2)
+        s.close()
+    began = time.monotonic()
+    urllib.request.urlopen(address, b"Ready.").read()
+    took = time.monotonic() - began
+    assert took < whole, (took, whole)
     '
 
     # The journal gets the line that says it listens and nothing of a request.
