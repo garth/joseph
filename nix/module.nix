@@ -412,10 +412,9 @@ let
 
   # Agents take their environment from the tmux server, which outlives the
   # service and keeps the environment it was started with. At each start
-  # this copies into it the variables agents get, and removes the ones
-  # copied before that are gone, so sessions started afterwards have what
-  # a new tmux server would give them. Sessions already running keep
-  # theirs.
+  # this copies into it the variables agents get, and removes the others
+  # it holds, so sessions started afterwards have what a new tmux server
+  # would give them. Sessions already running keep theirs.
   #
   # The start script runs it just before it starts the release, with the
   # environment it gives the release: the values and the list of private
@@ -477,7 +476,7 @@ let
 
     identifier='^[A-Za-z_][A-Za-z0-9_]*$'
     commands=
-    declare -A copied=() gone=()
+    declare -A copied=()
     for entry in "''${joseph_unit[@]}"; do
       name="''${entry%%=*}"
       if [[ "$name" =~ $identifier ]] && for_agents "$name"; then
@@ -486,31 +485,34 @@ let
       fi
     done
 
-    # The names copied are kept, without their values, for the next start.
-    # A name leaves the list once tmux has been told that it is gone.
-    names="$STATE_DIRECTORY/tmux-environment"
-    remember() {
-      printf '%s\n' "$@" > "$names.new" && ${pkgs.coreutils}/bin/mv -f "$names.new" "$names"
-    }
-    before=()
-    if [ -r "$names" ]; then mapfile -t before < "$names"; fi
-    # Copied by the script before this one, which kept no list.
-    before+=(CLAUDE_CODE_AUTO_COMPACT_WINDOW)
-    for name in "''${before[@]}"; do
-      if [[ "$name" =~ $identifier ]] && [ -z "''${copied["$name"]-}''${gone["$name"]-}" ]; then
-        gone["$name"]=1
-        commands+="set-environment -g -u -- $name"$'\n'
-      fi
-    done
+    # Earlier versions kept a list here of the names they had copied.
+    if [ -n "''${STATE_DIRECTORY-}" ]; then ${pkgs.coreutils}/bin/rm -f "$STATE_DIRECTORY/tmux-environment"; fi
 
-    # Without a tmux server there is nothing to copy into, but the server
-    # is about to start one with these variables, so they are kept in the
-    # list all the same.
-    remember "''${!copied[@]}" "''${!gone[@]}" || true
+    # Without a tmux server there is nothing to copy into, and the server
+    # is about to start one with these variables.
     tmux has-session 2>/dev/null || exit 0
-    if printf '%s' "$commands" | tmux source-file -; then
-      remember "''${!copied[@]}" || true
+
+    # What tmux holds and agents are not to get any more goes: what an
+    # earlier start copied, what a script of the host's copied, and what
+    # the tmux server took from the server that started it, such as the
+    # numbered git settings Joseph.ServerEnv.child/1 gives it when one of
+    # them is private. Each is named by what tmux holds now, so nothing is
+    # missed for want of a list. A value over several lines can make a
+    # line that looks like a name; such a name is copied or else goes,
+    # which is right whether tmux has it or not.
+    if held=$(tmux show-environment -g 2>/dev/null); then
+      while IFS= read -r line; do
+        name="''${line%%=*}"
+        case "$name" in PATH | PWD | OLDPWD | SHLVL | _ | TMUX | TMUX_PANE) continue ;; esac
+        if [[ "$line" == *=* && "$name" =~ $identifier ]] && [ -z "''${copied["$name"]-}" ]; then
+          commands+="set-environment -g -u -- $name"$'\n'
+        fi
+      done <<< "$held"
     else
+      echo "joseph: tmux did not say what it holds; variables agents are not to get any more stay in it" >&2
+    fi
+
+    if ! printf '%s' "$commands" | tmux source-file -; then
       echo "joseph: tmux did not take the variables for agents; tasks started now get the ones it had" >&2
     fi
   '';

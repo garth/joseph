@@ -2,7 +2,8 @@
 # new install sets: the server starts and answers /health, the pinned
 # harness CLIs and gh are on the system PATH for the service's user to log
 # in with, and a restart copies the variables meant for tasks into a tmux
-# server that is already running, leaving out the server's own. Run with
+# server that is already running, before the release starts, leaving out
+# the server's own and taking away what tasks are not to get. Run with
 # `nix build .#checks.<system>.install` (it needs KVM).
 { self, pkgs }:
 let
@@ -49,12 +50,20 @@ pkgs.testers.runNixOSTest {
     with subtest("a restart copies the variables for tasks into tmux"):
         as_joseph(f"{tmux} new-session -d -s probe sleep 600")
         as_joseph(f"{tmux} set-environment -g TASK_VARIABLE stale")
+        as_joseph(f"{tmux} set-environment -g OLD_HOST_VARIABLE copied-by-a-script-of-the-host")
         machine.succeed("systemctl restart joseph.service")
-        machine.wait_for_unit("joseph.service")
+        # The start script copies the variables before it starts the
+        # release, so they are there once the release answers.
+        machine.wait_until_succeeds("curl -fsS http://127.0.0.1:4000/health | grep -q ok", timeout=180)
         output = as_joseph(f"{tmux} show-environment -g").splitlines()
         for line in ["TASK_VARIABLE=for-tasks", "FILE_VARIABLE=from-the-file", "CLAUDE_CODE_AUTO_COMPACT_WINDOW=233000"]:
             assert line in output, output
         own = ("JOSEPH_", "RELEASE_", "SECRET_KEY_BASE", "SERVER_VARIABLE", "STATE_DIRECTORY", "INVOCATION_ID", "MAINPID", "SYSTEMD_EXEC_PID")
         assert not [line for line in output if line.startswith(own)], output
+        assert not [line for line in output if line.startswith("OLD_HOST_VARIABLE")], output
+        # The start script did the copy, before the release, with the
+        # release's own reading of the EnvironmentFile; nothing does it after.
+        post = machine.succeed("systemctl show joseph.service -p ExecStartPost --value").strip()
+        assert post == "", post
   '';
 }

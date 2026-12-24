@@ -348,7 +348,8 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
 
       # The rest of what agents get, copied into a tmux server that is
       # running, as `copy NAME=value...` with the unit's whole environment.
-      rm -f "$STATE_DIRECTORY/tmux-environment"
+      # The list of names an earlier version kept goes.
+      printf '%s\n' SERVICE_API_TOKEN > "$STATE_DIRECTORY/tmux-environment"
       env -i HOME="$HOME" PATH="$PATH" TMUX_TMPDIR="$TMUX_TMPDIR" tmux -L joseph -f /dev/null new-session -d -s check sleep 600
       server=(${
         lib.escapeShellArgs (
@@ -378,8 +379,7 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
         hasNot "$name" "which is the server's own"
       done
       ! tmux -L joseph show-environment -g | grep made-up || fail "tmux has a value of the server's own"
-      ! grep -xF -e SERVICE_API_TOKEN -e FROM_THE_FILE "$STATE_DIRECTORY/tmux-environment" ||
-        fail "a private name counts as copied"
+      [ ! -e "$STATE_DIRECTORY/tmux-environment" ] || fail "the list of names an earlier version kept is still there"
       # The release is told the same private names as tmux was kept from,
       # and tmux is done before the release starts.
       tr ', ' '\n\n' < "$SEEN.only" | grep -qx FROM_THE_FILE || fail "the release was not told of the file's private name"
@@ -431,13 +431,42 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
 
       # A variable that a tmux server started after the script took from the
       # server goes too, once the unit no longer has it.
-      rm -f "$STATE_DIRECTORY/tmux-environment"
       copy TAKEN_AWAY=1
       env -i HOME="$HOME" PATH="$PATH" TMUX_TMPDIR="$TMUX_TMPDIR" TAKEN_AWAY=1 \
         tmux -L joseph -f /dev/null new-session -d -s check sleep 600
       has TAKEN_AWAY 1 "from the server that started it"
       copy
       hasNot TAKEN_AWAY "which the unit no longer has"
+
+      # At the first start of this version there is no list of what was
+      # copied before, and a script of the host's may have copied names
+      # the unit no longer has, or that are private now. They go all the
+      # same, and so do the server's own names.
+      for entry in OLD_HOST_VAR=1 FROM_THE_FILE=made-up RELEASE_COOKIE=made-up JOSEPH_URL=made-up; do
+        tmux -L joseph set-environment -g "''${entry%%=*}" "''${entry#*=}"
+      done
+      copy FROM_THE_FILE=made-up JOSEPH_SERVER_ONLY_ENV=OTHER,FROM_THE_FILE
+      for name in OLD_HOST_VAR FROM_THE_FILE RELEASE_COOKIE JOSEPH_URL; do
+        hasNot "$name" "which a script before this one copied"
+      done
+      has PWD "$PWD" "which tmux took when it started"
+
+      # A tmux server that the server started with one of git's numbered
+      # settings private has the others, renumbered
+      # (Joseph.ServerEnv.child/1). The next start takes them away, as the
+      # launcher gives an agent its own.
+      tmux -L joseph kill-server
+      env -i HOME="$HOME" PATH="$PATH" TMUX_TMPDIR="$TMUX_TMPDIR" GIT_CONFIG_COUNT=2 \
+        GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0="Review Fixture" \
+        GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=server@example.org \
+        tmux -L joseph -f /dev/null new-session -d -s check sleep 600
+      has GIT_CONFIG_VALUE_0 "Review Fixture" "from the server that started it"
+      env "''${server[@]}" "$gitUnit" ${
+        lib.escapeShellArgs (lib.mapAttrsToList (name: value: "${name}=${value}") gitSystem.joseph.environment)
+      } RELEASE_TMP="$RELEASE_TMP" ${gitSystem.joseph.serviceConfig.ExecStart}
+      for name in COUNT KEY_0 VALUE_0 KEY_1 VALUE_1 KEY_2 VALUE_2; do
+        hasNot "GIT_CONFIG_$name" "with one of git's private"
+      done
       tmux -L joseph kill-server
 
       # What agents run starts an Erlang runtime that does not listen,
