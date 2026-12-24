@@ -74,6 +74,40 @@ defmodule Joseph.Phone.UnlockTest do
       assert %{unlock: false, lock_secure: nil} = Phone.status(device.id)
     end
 
+    test "the same connection key enrolled again keeps it", %{
+      device: device,
+      connection: connection,
+      unlock: key
+    } do
+      :ok = Phone.set_lock(device.id, key, true)
+      {:ok, _key} = Phone.enrol(device, connection, "0.5.0")
+
+      assert {:ok, ^key} = Phone.unlock_key(device.id)
+      assert %{unlock: true, lock_secure: true} = Phone.status(device.id)
+      assert {:error, :missing} = Unlock.check(device.id, "Hello", nil)
+    end
+
+    test "an app that says how the lock stands sends nothing before it has", %{device: device} do
+      {public, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(device, public, "0.5.0")
+
+      assert Unlock.required?(device.id) == :unknown
+      assert Unlock.issue(device.id) == nil
+      assert {:error, :unsaid} = Unlock.check(device.id, "Hello", nil)
+
+      # Android 14 and earlier give no key.
+      :ok = Phone.set_lock(device.id, nil, true)
+      assert :ok = Unlock.check(device.id, "Hello", nil)
+    end
+
+    test "an app from before the unlock key is not waited for", %{device: device} do
+      for version <- ["0.4.0", "nonsense", nil] do
+        {public, _private} = key_pair()
+        {:ok, _key} = Phone.enrol(device, public, version)
+        assert :ok = Unlock.check(device.id, "Hello", nil)
+      end
+    end
+
     test "a revoked device has no unlock key", %{device: device, unlock: key} do
       :ok = Phone.set_lock(device.id, key, true)
       Joseph.Auth.revoke_device(device.id)

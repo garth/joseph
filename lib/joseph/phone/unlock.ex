@@ -67,14 +67,14 @@ defmodule Joseph.Phone.Unlock do
   @doc """
   Whether a send that the gesture makes on `device_id` must come with a
   proof: `true` when its app has given an unlock key, `false` when not,
-  `:unknown` when that could not be read, in which case `check/3`
-  refuses.
+  `:unknown` when that could not be read, or the app has yet to say how
+  the lock stands, in which case `check/3` refuses.
   """
   def required?(device_id) do
     case Phone.unlock_key(device_id) do
       {:ok, nil} -> false
       {:ok, _key} -> true
-      {:error, :unavailable} -> :unknown
+      {:error, _reason} -> :unknown
     end
   end
 
@@ -116,14 +116,15 @@ defmodule Joseph.Phone.Unlock do
   (`required?/1`). Otherwise `{:error, reason}`: `:missing` (no proof
   came), `:stale` (the nonce is not the device's, was used or has
   expired), `:origin` (the address is not this server's), `:signature`,
-  or `:unavailable` (the key could not be read). A nonce is spent by the
+  `:unsaid` (the app was only just enrolled and has yet to say how the
+  lock stands) or `:unavailable` (the key could not be read). A nonce is spent by the
   first check it is offered to, whatever comes of the rest.
   """
   def check(device_id, text, proof, now \\ now()) when is_binary(device_id) and is_binary(text) do
     case Phone.unlock_key(device_id) do
       {:ok, nil} -> :ok
       {:ok, key} -> verify(device_id, key, text, proof, now)
-      {:error, :unavailable} -> {:error, :unavailable}
+      {:error, reason} -> {:error, reason}
     end
   end
 

@@ -162,7 +162,7 @@ The app holds a second Keystore key, `UnlockKey` in `UnlockKey.kt` (alias `josep
 It is made only on Android 15 (API 35) and later: Android's documentation says the setting has faults on 12 to 14 and that an app avoids them by using it only from 15.
 After `ready` on its own connection, on `USER_PRESENT` and when the activity asks (`ConnectionService.tellLock`), the app sends `{"type": "lock", "key", "secure"}`: the public half in Base64 SubjectPublicKeyInfo, left out when it has none, and `KeyguardManager.isDeviceSecure`.
 `Joseph.Phone.set_lock/3` keeps them in `app_keys.unlock_key` and `app_keys.lock_secure`.
-It takes only a P-256 key that is not the connection's own, a message without a key leaves the stored one as it is, and `enrol/3` with a new connection key clears both.
+It takes only a P-256 key that is not the connection's own, a message without a key leaves the stored one as it is, and `enrol/3` with a new connection key clears both, while the same key enrolled again keeps them. Between an enrolment with a new key and the app's first `lock` message, `unlock_key/1` is `{:error, :unsaid}` for an app from 0.5.0 on, which always sends one, and a marked send is refused.
 `Joseph.Phone.unlock_key/1` reads the key of a device that is not revoked.
 The app removes its key when the user disconnects the phone or the server refuses the connection key, and when Android reports it as permanently invalidated (`KeyPermanentlyInvalidatedException`), after which the next `lock` message carries a new one.
 
@@ -174,7 +174,7 @@ The GenServer holds one nonce for each device (32 random bytes in URL-safe Base6
 The signed bytes are `joseph-unlock-v1`, the origin, the nonce and the Base64 of the SHA-256 of the words, joined by line feeds (`Unlock.signed/3`; `UnlockProof.signed` in Kotlin builds the same, and `test/joseph/phone/unlock_test.exs` and `UnlockProofTest.kt` hold one vector).
 The page puts `{nonce, origin, signature}` as JSON in the composer's hidden field `#<id>-assist-mark` (`[data-assist-mark]`, `message[assist]`, drawn only in Joseph's composer) for that one submit, and `"1"` when the server gave no nonce.
 `JosephWeb.DashboardLive`'s `send` calls `Unlock.check/3` for any message whose `assist` is not empty.
-A device with no unlock key passes.
+A device with no unlock key passes, except in the moment after an enrolment described above.
 For any other, the nonce must be the pending one and in time, the origin one of the server's (`JosephWeb.Origins.allowed?/1`) and the signature the unlock key's over the text that arrived.
 A refusal leaves the words in the box, says so in a flash and logs the device and the reason without the words.
 The page keeps the words itself, with a hint, when the app answers `failed` or says nothing within `PROOF_WAIT_MS`.

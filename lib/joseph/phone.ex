@@ -57,6 +57,9 @@ defmodule Joseph.Phone do
 
   @nonce_bytes 32
 
+  # The first version of the app that says how the screen lock stands.
+  @lock_from "0.5.0"
+
   ## Enrolling
 
   @doc """
@@ -73,14 +76,15 @@ defmodule Joseph.Phone do
     with {:ok, point} <- point(public_key),
          true <- on_curve?(point) || {:error, :invalid_key},
          true <- Auth.active_device?(device_id) || {:error, :revoked},
-         false <- taken?(device_id, Base.encode64(@spki_prefix <> point)) do
+         public_key = Base.encode64(@spki_prefix <> point),
+         false <- taken?(device_id, public_key) do
       before = Repo.one(from k in Key, where: k.device_id == ^device_id, select: k.public_key)
 
       key =
         Repo.insert!(
           %Key{
             device_id: device_id,
-            public_key: Base.encode64(@spki_prefix <> point),
+            public_key: public_key,
             app_version: version(app_version)
           },
           # Whether the app is sent notifications is the user's choice and
@@ -90,26 +94,25 @@ defmodule Joseph.Phone do
           # when it connects. When the phone was asked stays, so that a new
           # key is held to the same limits. The key that shows the phone
           # is unlocked goes too, and the new key's holder gives its own
-          # when it connects (`set_lock/3`).
+          # when it connects (`set_lock/3`). The same key enrolled again
+          # is the same app, whose unlock key stays.
           on_conflict:
             {:replace,
              [
                :public_key,
                :app_version,
                :location,
-               :unlock_key,
-               :lock_secure,
                :connected_at,
                :disconnected_at,
                :updated_at
-             ]},
+             ] ++ if(before == public_key, do: [], else: [:unlock_key, :lock_secure])},
           conflict_target: :device_id,
           returning: true
         )
 
       # What waited was for the holder of the key before, if there was
       # one, and is not handed to another.
-      unless before == key.public_key, do: Joseph.Phone.Outbox.clear(device_id)
+      unless before == public_key, do: Joseph.Phone.Outbox.clear(device_id)
 
       changed(device_id, :key_changed)
       {:ok, key}
@@ -305,19 +308,33 @@ defmodule Joseph.Phone do
   @doc """
   The unlock key of the app on `device_id`, as `set_lock/3` recorded it:
   `{:ok, key}`, `{:ok, nil}` when the device has no app or its app gave
-  none, or `{:error, :unavailable}` when it could not be read.
+  none, `{:error, :unsaid}` when its app is one that says how the lock
+  stands (from #{@lock_from}) and has yet to, which it does as it
+  connects, or `{:error, :unavailable}` when it could not be read.
   """
   def unlock_key(device_id) when is_binary(device_id) do
-    {:ok,
-     Repo.one(
-       from k in Key,
-         join: d in Device,
-         on: d.id == k.device_id,
-         where: k.device_id == ^device_id and is_nil(d.revoked_at),
-         select: k.unlock_key
-     )}
+    case Repo.one(
+           from k in Key,
+             join: d in Device,
+             on: d.id == k.device_id,
+             where: k.device_id == ^device_id and is_nil(d.revoked_at)
+         ) do
+      nil -> {:ok, nil}
+      %Key{unlock_key: nil, lock_secure: nil} = key -> unsaid(key.app_version)
+      %Key{unlock_key: unlock_key} -> {:ok, unlock_key}
+    end
   rescue
     _ -> {:error, :unavailable}
+  end
+
+  defp unsaid(app_version) do
+    with version when is_binary(version) <- app_version,
+         {:ok, version} <- Version.parse(version),
+         true <- Version.compare(%{version | pre: []}, @lock_from) != :lt do
+      {:error, :unsaid}
+    else
+      _ -> {:ok, nil}
+    end
   end
 
   @doc """
