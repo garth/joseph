@@ -19,7 +19,9 @@ defmodule Joseph.Artefacts do
       not be able to put any file the server's user can read into it.
 
   Links are never followed, in the path itself or inside a directory that
-  is copied.
+  is copied. Each file is copied from a handle that `Joseph.VerifiedFile`
+  has checked, so a link swapped in after the path was looked at is not
+  followed either.
   """
 
   import Ecto.Query
@@ -165,24 +167,31 @@ defmodule Joseph.Artefacts do
   end
 
   # The directories a task may hand files over from: where it works, and
-  # its files area.
+  # its files area. Each is a trusted base and the names below it, which
+  # may not be links. The task's own directory is one of those names, as
+  # the task could put a link in its place. Only the direct lane's checkout
+  # is trusted as it stands, because the user configured its path.
   defp roots(session) do
     workspace =
       case Workspaces.get(session.workspace_id) do
-        %Workspace{path: path} when is_binary(path) -> path
-        _ -> Workspaces.private_dir(session.id)
+        %Workspace{path: path, lane: "direct"} when is_binary(path) -> {path, []}
+        %Workspace{path: path} when is_binary(path) -> below_parent(path)
+        _ -> below_parent(Workspaces.private_dir(session.id))
       end
 
     %{
       workspace: workspace,
-      files: Path.join(Paths.get(:files), session.id),
+      files: {Paths.get(:files), [session.id]},
       files_url: Files.url(session.id) <> "/"
     }
   end
 
+  defp below_parent(path), do: {Path.dirname(path), [Path.basename(path)]}
+  defp dir({base, above}), do: Path.join([base | above])
+
   defp keep(%{path: path, tries: tries}, roots, folder, taken) do
     case find(path, roots) do
-      {:ok, source, relative, type} ->
+      {:ok, {_base, _segments} = source, relative, type} ->
         target = free(folder <> "/" <> relative, taken)
 
         case try_copy(type, source, target) do
@@ -202,27 +211,27 @@ defmodule Joseph.Artefacts do
   end
 
   # The file or directory `path` means, if it is one the task may hand
-  # over: `{:ok, absolute, relative_to_its_root, :file | :directory}`.
+  # over: `{:ok, {base, segments}, relative_to_its_root, :file | :directory}`.
   defp find(path, roots) do
     candidates =
       case path do
         "http" <> _ ->
           if String.starts_with?(path, roots.files_url) do
             relative = path |> String.replace_prefix(roots.files_url, "") |> URI.decode()
-            [{roots.files, Path.join(roots.files, relative)}]
+            [{roots.files, Path.join(dir(roots.files), relative)}]
           else
             []
           end
 
         _ ->
-          absolute = Path.expand(path, roots.workspace)
+          absolute = Path.expand(path, dir(roots.workspace))
           [{roots.workspace, absolute}, {roots.files, absolute}]
       end
 
-    Enum.find_value(candidates, :error, fn {root, absolute} ->
-      with [_ | _] = segments <- inside(root, Path.expand(absolute)),
-           {:ok, type} <- real(root, segments) do
-        {:ok, Path.join([root | segments]), Path.join(segments), type}
+    Enum.find_value(candidates, :error, fn {{base, above} = root, absolute} ->
+      with [_ | _] = segments <- inside(dir(root), Path.expand(absolute)),
+           {:ok, type} <- real(base, above ++ segments) do
+        {:ok, {base, above ++ segments}, Path.join(segments), type}
       else
         _ -> nil
       end
@@ -276,14 +285,14 @@ defmodule Joseph.Artefacts do
     kind, reason -> {:error, Failure.describe(kind, reason, __STACKTRACE__)}
   end
 
-  defp copy_to(:file, source, target) do
-    with {:ok, _path} <- Vault.copy(:artefacts, target, source),
+  defp copy_to(:file, {base, segments}, target) do
+    with {:ok, _path} <- Vault.copy(:artefacts, target, base, segments),
          do: {:ok, MapSet.new([target])}
   end
 
   defp copy_to(:directory, source, target) do
     # An empty directory is kept too, as a directory.
-    with {:ok, files} <- regular_files(source, ""),
+    with {:ok, files} <- regular_files(dir(source), ""),
          :ok <- copy_each(files, source, target),
          {:ok, path} <- Vault.resolve(:artefacts, target),
          :ok <- File.mkdir_p(path) do
@@ -291,9 +300,9 @@ defmodule Joseph.Artefacts do
     end
   end
 
-  defp copy_each(files, source, target) do
+  defp copy_each(files, {base, segments}, target) do
     Enum.reduce_while(files, :ok, fn file, :ok ->
-      case Vault.copy(:artefacts, target <> "/" <> file, Path.join(source, file)) do
+      case Vault.copy(:artefacts, target <> "/" <> file, base, segments ++ Path.split(file)) do
         {:ok, _path} -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, reason}}
       end

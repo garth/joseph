@@ -187,6 +187,117 @@ defmodule Joseph.ArtefactsTest do
       assert File.ls(Vault.dir(:artefacts)) == {:ok, []}
     end
 
+    # Holds the store while a copy that has looked at its file waits for it,
+    # runs `swap`, and gives what the copy then returned.
+    defp copy_during(task, artefacts, swap) do
+      test = self()
+
+      holder =
+        spawn_link(fn ->
+          Vault.locked(:artefacts, fn ->
+            send(test, :held)
+            receive do: (:release -> :ok)
+          end)
+        end)
+
+      assert_receive :held, 5_000
+      {:ok, _} = Joseph.Sessions.finish(task.id, "completed", %{}, ending(task))
+      session = Sessions.get_session(task.id)
+      copy = Task.async(fn -> Artefacts.copy(session, artefacts, DateTime.utc_now()) end)
+      waits(copy.pid)
+      swap.()
+      send(holder, :release)
+      Task.await(copy, 30_000)
+    end
+
+    defp ending(task) do
+      %{
+        type: "task_completed",
+        sender: "session/#{task.id}",
+        payload: %{outcome: "done"},
+        artefacts: [],
+        before: nil
+      }
+    end
+
+    # Until the process waits for its turn at the store.
+    defp waits(pid, tries \\ 1_000) do
+      {:current_stacktrace, stack} = Process.info(pid, :current_stacktrace)
+
+      unless Enum.any?(stack, fn {module, _, _, _} -> module in [Vault, Vault.Queue] end) and
+               Process.info(pid, :status) == {:status, :waiting} do
+        if tries == 0, do: flunk("the copy never waited for the store")
+        Process.sleep(5)
+        waits(pid, tries - 1)
+      end
+    end
+
+    defp elsewhere do
+      secret = write!(Path.join(System.tmp_dir!(), "joseph-test/elsewhere"), "key", "secret")
+      on_exit(fn -> File.rm_rf!(Path.dirname(secret)) end)
+      secret
+    end
+
+    defp stored do
+      Vault.dir(:artefacts)
+      |> Path.join("**")
+      |> Path.wildcard(match_dot: true)
+      |> Enum.filter(&File.regular?/1)
+      |> Enum.map(&File.read!/1)
+    end
+
+    test "does not follow a link put in a file's place while the copy waits",
+         %{task: task, dir: dir} do
+      secret = elsewhere()
+      path = write!(dir, "report.md", "mine")
+
+      assert {[], [%{"path" => "report.md", "reason" => ":not_opened"}]} =
+               copy_during(task, ["report.md"], fn ->
+                 File.rm!(path)
+                 File.ln_s!(secret, path)
+               end)
+
+      assert stored() == []
+    end
+
+    test "does not follow one put in place of a file or folder of a directory",
+         %{task: task, dir: dir} do
+      secret = elsewhere()
+      write!(dir, "site/a.html", "mine")
+      write!(dir, "site/sub/key", "mine")
+
+      assert {[], [%{"path" => "site"}]} =
+               copy_during(task, ["site"], fn ->
+                 File.rm_rf!(Path.join(dir, "site/sub"))
+                 File.ln_s!(Path.dirname(secret), Path.join(dir, "site/sub"))
+               end)
+
+      refute "secret" in stored()
+    end
+
+    test "does not follow one put in place of the task's own directories",
+         %{task: task, dir: dir} do
+      secret = elsewhere()
+      File.rm_rf!(dir)
+      File.ln_s!(Path.dirname(secret), dir)
+      files = Files.dir(task.id)
+      File.rm_rf!(files)
+      File.ln_s!(Path.dirname(secret), files)
+
+      assert [%Artefact{kind: "note"}, %Artefact{kind: "note"}] =
+               complete(task, ["key", Path.join(files, "key")])
+
+      assert stored() == []
+    end
+
+    test "copies a file that has a second name, as a build's output can", %{task: task, dir: dir} do
+      path = write!(dir, "build/deps/tool", "binary")
+      File.ln!(path, Path.join(dir, "tool"))
+
+      assert [%Artefact{kind: "file"} = artefact] = complete(task, ["tool"])
+      assert File.read!(Artefacts.location(artefact)) == "binary"
+    end
+
     test "leaves out entries that name nothing", %{task: task} do
       assert complete(task, ["", "  ", 7, %{summary: "no path"}, nil]) == []
     end
