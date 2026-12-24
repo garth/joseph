@@ -600,6 +600,12 @@ defmodule Joseph.Auth do
   (`Joseph.Push.Notifier`), oldest first, those since logged out among
   them. There is no limit on their age: a login made just before the
   server was off for days is still news.
+
+  With `among`, only those that one of the devices `among` may have been
+  there for (`there_for/2`) and whose page has not shown them
+  (`logins_seen_seq`), and none when it is empty. The others are for a
+  page to show, as no notification would be sent of them, and loading
+  them every hour would cost more with every login there has been.
   """
   def unalerted_logins do
     Repo.all(
@@ -609,17 +615,50 @@ defmodule Joseph.Auth do
     )
   end
 
+  def unalerted_logins(among) do
+    ids = Enum.to_list(among)
+
+    if ids == [] do
+      []
+    else
+      there =
+        from r in Device,
+          where: r.id in ^ids and r.id != parent_as(:login).id,
+          where: coalesce(r.place_seq, r.login_seq) < parent_as(:login).login_seq,
+          where: is_nil(r.revoked_at) or r.revoked_at > parent_as(:login).inserted_at,
+          where: coalesce(r.logins_seen_seq, 0) < parent_as(:login).login_seq
+
+      Repo.all(
+        from d in Device,
+          as: :login,
+          where: is_nil(d.alerted_at) and not is_nil(d.login_seq),
+          where: exists(there),
+          order_by: [asc: d.login_seq]
+      )
+    end
+  end
+
   @doc """
   The devices that were there for at least one of `logins`: logged in
   before the last of them (`there_for?/2`), and not logged out before the
-  first.
+  first. With `among`, only those of the devices with those ids.
   """
-  def there_for([%Device{} | _] = logins) do
+  def there_for(logins, among \\ nil)
+
+  def there_for([], _among), do: []
+
+  def there_for([%Device{} | _] = logins, among) do
     last = logins |> Enum.map(& &1.login_seq) |> Enum.max()
     first = logins |> Enum.map(& &1.inserted_at) |> Enum.min(DateTime)
+    ids = if among, do: Enum.to_list(among)
+
+    query =
+      if ids,
+        do: from(d in Device, where: d.id in ^ids),
+        else: Device
 
     Repo.all(
-      from d in Device,
+      from d in query,
         where: coalesce(d.place_seq, d.login_seq) < ^last,
         where: is_nil(d.revoked_at) or d.revoked_at > ^first,
         order_by: [asc: d.login_seq]

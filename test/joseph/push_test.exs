@@ -1328,6 +1328,40 @@ defmodule Joseph.PushTest do
       assert eventually(fn -> alerted?(intruder) end)
     end
 
+    # A server whose devices have no notifications has every login it
+    # ever had untold, and pages to show them; the hourly look for logins
+    # to tell loads none of them.
+    test "the look for untold logins loads none that no notification could tell" do
+      for name <- ~w(One Two Three), do: device(name)
+      tasks()
+      test = self()
+
+      :telemetry.attach(
+        "replay-queries",
+        [:joseph, :repo, :query],
+        fn _, _, metadata, _ ->
+          with %{source: "devices", result: {:ok, %{num_rows: rows}}} when rows > 0 <- metadata,
+               do: send(test, {:devices_loaded, rows})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach("replay-queries") end)
+      start_supervised!({Notifier, name: :page_only_notifier, replay: true, alert: tells(test)})
+      assert eventually(fn -> idle?(:page_only_notifier) end)
+      refute_received {:devices_loaded, _}
+
+      # With a device to tell, only what it could be told of: logged in
+      # after it, and not shown on its page.
+      laptop = subscribed("laptop")
+      shown = device("Shown")
+      untold = device("Untold")
+      :ok = Auth.logins_seen(laptop, Enum.map(Auth.unseen_logins(laptop), & &1.id) -- [untold.id])
+      assert Enum.map(Auth.unalerted_logins([laptop.id]), & &1.name) == ["Untold"]
+      assert Auth.unalerted_logins([]) == []
+      assert untold.id in Enum.map(Auth.unalerted_logins(), & &1.id)
+    end
+
     # Such as a user who turns notifications on for the first time, on a
     # device whose pages have shown the logins since.
     test "a login found later is not told to a device whose page has shown it" do

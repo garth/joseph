@@ -138,7 +138,7 @@ defmodule Joseph.Push.Notifier do
   `Joseph.Push.tell/2` by default. `opts[:replay]`, which
   the application's notifier is started with, has it look at once, and
   then every hour, for logins nobody has been told of
-  (`Joseph.Auth.unalerted_logins/0`). `opts[:alert_retries]` is the waits
+  (`Joseph.Auth.unalerted_logins/1`). `opts[:alert_retries]` is the waits
   before the devices that are left are tried again, the last of them
   repeated, and `opts[:alert_for]` is for how long. `opts[:alert_grace]` and `opts[:alert_interval]`
   override the `:grace` and `:interval` of `config :joseph,
@@ -316,7 +316,7 @@ defmodule Joseph.Push.Notifier do
   # or one before it, gathered as if they had just happened.
   def handle_info(:replay, state) do
     Auth.number_logins()
-    logins = Auth.unalerted_logins()
+    logins = Auth.unalerted_logins(Push.reachable())
     Process.send_after(self(), :replay, @replay_every)
     # Those on their way already stay what they are.
     found = for %{id: id} <- logins, id not in known(state), into: state.found, do: id
@@ -588,8 +588,10 @@ defmodule Joseph.Push.Notifier do
   # The devices that were there for one of the logins and that a
   # notification can reach.
   defp reachable(logins) do
-    ids = Push.reachable()
-    logins |> Auth.there_for() |> Enum.filter(&(&1.id in ids))
+    case Push.reachable() |> MapSet.to_list() do
+      [] -> []
+      ids -> Auth.there_for(logins, ids)
+    end
   end
 
   @doc """
