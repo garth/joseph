@@ -72,6 +72,9 @@ defmodule JosephWeb.DictationChannel do
   @frames_per_second 20
   # How long the channel waits for the page to leave after the final text.
   @linger 30_000
+  # How often the device is looked up again, in case the broadcast of its
+  # logout never came.
+  @recheck 30_000
   # The page's account of a stop (log_stop/2): at most this many events,
   # each a short name and a time.
   @trace_max 32
@@ -93,6 +96,7 @@ defmodule JosephWeb.DictationChannel do
          true <- Auth.active_device?(device),
          {:ok, _owner} <- register(device, id) do
       Process.send_after(self(), :too_long, :timer.seconds(Dictation.max_seconds() + 30))
+      check_later()
       wake()
 
       socket =
@@ -344,7 +348,21 @@ defmodule JosephWeb.DictationChannel do
   def handle_info(%Phoenix.Socket.Broadcast{event: "disconnect"}, socket),
     do: fail(socket, "unauthorised")
 
+  def handle_info(:check_device, socket) do
+    if Auth.active_device?(socket.assigns.device) do
+      check_later()
+      {:noreply, socket}
+    else
+      fail(socket, "unauthorised")
+    end
+  end
+
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp check_later do
+    every = Application.get_env(:joseph, __MODULE__, [])[:recheck] || @recheck
+    Process.send_after(self(), :check_device, every)
+  end
 
   defp corrections(%{text: text, changes: changes} = result) do
     %{
