@@ -226,6 +226,35 @@ defmodule JosephWeb.LoginControllerTest do
     assert {"cache-control", "no-store"} in headers
   end
 
+  @tag :logged_out
+  test "and any other error page under the address", %{conn: conn} do
+    path = ~p"/login/link/#{link_token()}"
+    json = put_req_header(conn, "accept", "application/json")
+
+    for {status, request} <- [
+          {400, fn -> get(conn, path <> "?x=%ff") end},
+          {406, fn -> get(json, path) end}
+        ] do
+      {^status, headers, _body} = assert_error_sent(status, request)
+      assert {"referrer-policy", "strict-origin"} in headers
+      assert {"cache-control", "no-store"} in headers
+    end
+
+    # A path with no route is answered without an exception.
+    for conn <- [get(conn, path <> "/more"), put(conn, path)] do
+      assert conn.status == 404
+      assert get_resp_header(conn, "referrer-policy") == ["strict-origin"]
+      assert get_resp_header(conn, "cache-control") == ["no-store"]
+    end
+  end
+
+  @tag :logged_out
+  test "other pages have the usual headers", %{conn: conn} do
+    conn = get(conn, ~p"/login")
+    assert get_resp_header(conn, "referrer-policy") == ["strict-origin-when-cross-origin"]
+    refute get_resp_header(conn, "cache-control") == ["no-store"]
+  end
+
   describe "the QR scanner" do
     # What login_scan.js looks for. It shows the button itself, where there
     # is a camera.

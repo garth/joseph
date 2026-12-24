@@ -57,10 +57,8 @@ defmodule JosephWeb.Endpoint do
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint], log: {__MODULE__, :log_level, []}
 
-  plug Plug.Parsers,
-    parsers: [:urlencoded, :multipart, :json],
-    pass: ["*/*"],
-    json_decoder: Phoenix.json_library()
+  plug :login_link_headers
+  plug :parse
 
   plug Plug.MethodOverride
   plug Plug.Head
@@ -72,13 +70,40 @@ defmodule JosephWeb.Endpoint do
   login link has its token in the address, and the token works until it is
   spent, so a request for one is not logged.
   """
-  def log_level(%{path_info: path}) do
-    # `path_info` has no empty segments, but it is still percent-encoded,
-    # while the router decodes each segment before it matches.
-    case Enum.map(path, &String.downcase(URI.decode(&1))) do
-      ["login", "link" | _] -> false
-      _ -> :info
+  def log_level(conn), do: if(login_link?(conn), do: false, else: :info)
+
+  # `path_info` has no empty segments, but it is still percent-encoded,
+  # while the router decodes each segment before it matches.
+  defp login_link?(%{path_info: path}),
+    do: match?(["login", "link" | _], Enum.map(path, &String.downcase(URI.decode(&1))))
+
+  # A login link's page has the token in its address. The browser may not
+  # store it, nor send the address as the `Referer` of the files the page
+  # loads, which a proxy can log. It is set here, ahead of whatever can
+  # refuse the request, so that each error page under the address has it.
+  defp login_link_headers(conn, _opts) do
+    if login_link?(conn) do
+      merge_resp_headers(conn, [
+        {"cache-control", "no-store"},
+        {"referrer-policy", "strict-origin"}
+      ])
+    else
+      conn
     end
+  end
+
+  @parsers Plug.Parsers.init(
+             parsers: [:urlencoded, :multipart, :json],
+             pass: ["*/*"],
+             json_decoder: Phoenix.json_library()
+           )
+
+  # The error page for a request that cannot be parsed is made from the
+  # response the error carries, or else from one with no headers set yet.
+  defp parse(conn, _opts) do
+    Plug.Parsers.call(conn, @parsers)
+  rescue
+    error -> Plug.Conn.WrapperError.reraise(conn, :error, error, __STACKTRACE__)
   end
 
   @doc """
