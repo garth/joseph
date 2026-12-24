@@ -100,7 +100,7 @@ Two flake checks run the script against a real tmux. `nix/tests/auto-compact-win
 
 The flake checks, each run with `nix build .#checks.x86_64-linux.<name>`; `mix precommit` runs none of them:
 
-- `module`: evaluates the module with stand-in packages and checks the `PATH`, `JOSEPH_CLAUDE_COMMAND`, nginx and the warnings. It runs `nginx -t` on the configuration, with and without the location the setup guide gave before `nginx.enable`, and checks that a host's own Codex stays the one on the system `PATH`.
+- `module`: evaluates the module with stand-in packages and checks the `PATH`, `JOSEPH_CLAUDE_COMMAND`, nginx and the warnings. It runs `nginx -t` on the configuration, with and without the location the setup guide gave before `nginx.enable`, with timeouts on the virtual host and with a location of the host's own beside the app's (which must keep nginx's own timeouts), and checks that a host's own Codex stays the one on the system `PATH`.
 - `auto-compact-window`: `claude.autoCompactWindow` in the service's environment.
 - `server-env`: described above.
 - `subscriptions`: the MQTT options.

@@ -138,10 +138,27 @@ let
       };
     }).environment.etc."nginx/nginx.conf".source;
 
+  # A host's own API location beside the app's, which is to keep nginx's
+  # own timeouts.
+  apiLocation = {
+    services.nginx.virtualHosts."joseph.example".locations."/api/".proxyPass = "http://127.0.0.1:9000";
+  };
+
+  # A host that set the timeouts on the virtual host, as one that followed
+  # an earlier version of this module might.
+  hostTimeouts = {
+    services.nginx.virtualHosts."joseph.example".extraConfig = ''
+      proxy_read_timeout 1h;
+      proxy_send_timeout 1h;
+    '';
+  };
+
   nginxConfs = {
     "nginx.enable alone" = nginxConf { };
     "nginx.enable with the server on ::" = nginxConf { services.joseph.listenAddress = "::"; };
     "nginx.enable with the location the guide used to give" = nginxConf documentedLocation;
+    "nginx.enable with the timeouts on the virtual host" = nginxConf hostTimeouts;
+    "nginx.enable with a location of the host's own beside it" = nginxConf apiLocation;
   };
 
   failures = lib.filter (c: !c.ok) [
@@ -206,7 +223,38 @@ let
         in
         l.proxyPass == "http://127.0.0.1:4000"
         && l.proxyWebsockets
-        && lib.hasInfix "proxy_read_timeout 1h" (vhost tls).extraConfig;
+        && lib.hasInfix "proxy_read_timeout 1h" l.extraConfig;
+    }
+    {
+      # A host's other locations on the virtual host keep their own.
+      name = "nginx's timeouts are the app's location's, not the virtual host's";
+      ok =
+        # The build below checks the host's location in nginx.conf itself.
+        !lib.hasInfix "proxy_read_timeout" (vhost tls).extraConfig;
+    }
+    {
+      name = "a location of the host's own without a read timeout warns";
+      ok = lib.any (lib.hasInfix "sets no proxy_read_timeout") (
+        warnings (
+          lib.recursiveUpdate tls {
+            services.nginx.virtualHosts."joseph.example".locations."/".extraConfig = "client_max_body_size 50m;";
+          }
+        )
+      );
+    }
+    {
+      name = "the location the guide used to give and a host's own timeouts warn of nothing";
+      ok =
+        warnings (lib.recursiveUpdate tls documentedLocation) == [ ]
+        && warnings (lib.recursiveUpdate tls hostTimeouts) == [ ]
+        && warnings (
+          lib.recursiveUpdate tls {
+            services.nginx = {
+              proxyTimeout = "1h";
+              virtualHosts."joseph.example".locations."/".extraConfig = "client_max_body_size 50m;";
+            };
+          }
+        ) == [ ];
     }
     {
       name = "nginx reaches a server on every address over loopback";
@@ -369,6 +417,18 @@ pkgs.runCommand "joseph-module-check" { nativeBuildInputs = [ pkgs.nginx ]; } (
       ${lib.concatStrings (
         lib.mapAttrsToList (name: conf: "accepts ${lib.escapeShellArg name} ${conf}\n") nginxConfs
       )}
+
+      # The host's own location keeps nginx's timeouts: the server block,
+      # less the app's location, sets none, and the app's location sets an
+      # hour.
+      conf=${nginxConf apiLocation}
+      sed -n '/^\s*server {/,$p' "$conf" > server
+      grep -q 'location /api/ {' server || { echo "nginx.conf has no location of the host's own" >&2; exit 1; }
+      if sed '/^\s*location \/ {/,/}/d' server | grep -q _timeout; then
+        echo "a location of the host's own is given the app's timeouts" >&2
+        exit 1
+      fi
+      sed -n '/^\s*location \/ {/,/}/p' server | grep -q 'proxy_read_timeout 1h' || { echo "the app's location has no hour-long timeout" >&2; exit 1; }
 
       [ "$(${bothCodexes}/bin/codex)" = "from the host" ] || {
         echo "the module's Codex takes the place of the host's" >&2

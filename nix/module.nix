@@ -230,6 +230,19 @@ let
     else
       (if vhost.listenAddresses != [ ] then vhost.listenAddresses else config.services.nginx.defaultListenAddresses) != [ ];
 
+  # Whether nginx has a read timeout for the app's location, from that
+  # location, the virtual host or every virtual host, where the host has
+  # changed services.nginx.proxyTimeout from its 60 seconds. The module's
+  # own is the location's, and a host's extraConfig there replaces it.
+  nginxReadTimeout =
+    lib.any (lib.hasInfix "proxy_read_timeout") [
+      (vhost.locations."/".extraConfig or "")
+      vhost.extraConfig
+      config.services.nginx.commonHttpConfig
+      config.services.nginx.appendHttpConfig
+    ]
+    || (config.services.nginx.recommendedProxySettings && config.services.nginx.proxyTimeout != "60s");
+
   # A repository is given as a path, or as a set with a path and a mode.
   repoPath = repo: if builtins.isAttrs repo then repo.path else repo;
   repoMode = repo: if builtins.isAttrs repo then repo.mode else null;
@@ -1741,6 +1754,13 @@ in
             services.nginx.defaultListen lines that all say ssl = false leave the
             virtual host with plain HTTP only.
           ''
+          ++ lib.optional (cfg.nginx.enable && !nginxReadTimeout) ''
+            services.joseph.nginx.enable is on, but the extraConfig of
+            services.nginx.virtualHosts."${cfg.host}".locations."/" takes the place
+            of the module's and sets no proxy_read_timeout. nginx then closes a
+            quiet websocket after a minute, and a terminal left idle drops. Add
+            "proxy_read_timeout 1h;" and "proxy_send_timeout 1h;" to it.
+          ''
           ++ lib.optional (cfg.nginx.enable && !lib.hasPrefix "https://" (toString cfg.url)) ''
             services.joseph.nginx.enable is on, but services.joseph.url is not an
             https:// address. Set it to the address browsers use, such as
@@ -1786,15 +1806,18 @@ in
             locations."/" = {
               proxyPass = lib.mkDefault "http://${upstreamHost}:${toString cfg.port}";
               proxyWebsockets = lib.mkDefault true;
+              # Pages, the terminal and dictation stay connected over
+              # websockets, for as long as a page is open. The timeouts are
+              # this location's alone, so that the host's other locations
+              # on the virtual host keep their own. A host's extraConfig
+              # here takes the place of these lines, since nginx refuses
+              # the same setting twice in one block, and the module warns
+              # when it leaves the read timeout out.
+              extraConfig = lib.mkDefault ''
+                proxy_read_timeout 1h;
+                proxy_send_timeout 1h;
+              '';
             };
-            # Pages, the terminal and dictation stay connected over
-            # websockets, for as long as a page is open. The timeouts are
-            # the virtual host's: nginx refuses the same one twice in one
-            # block, and a location that sets them wins over these.
-            extraConfig = ''
-              proxy_read_timeout 1h;
-              proxy_send_timeout 1h;
-            '';
           };
         };
       })
