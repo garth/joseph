@@ -752,4 +752,66 @@ defmodule Joseph.MessagesTest do
       end
     end
   end
+
+  # Round 3 of the review of PR #241: Joseph's reason for ending a chain
+  # was stored and given to both tasks as Joseph wrote it.
+  describe "a secret in the reason for ending a chain" do
+    test "is masked in the log, the notices, the refusals and the tools", %{joseph: joseph} do
+      policy("limits:\n  chain_hops: 1")
+      a = task(joseph, "a")
+      b = task(joseph, "b")
+      link!(joseph, a, b)
+      first = send!(a, b, "1")
+      send!(a, b, "2", %{reply_to: first.message})
+
+      assert {:ok, ended} =
+               Messages.end_chain(joseph, first.chain, "it printed #{@token} twice")
+
+      assert ended.reason == "it printed [redacted] twice"
+      assert Repo.get(Chain, chain_id(first.chain)).ended_reason == ended.reason
+
+      assert {:error, {:chain_ended, _ref, reason}} =
+               Messages.send_message(Sessions.get_session(a.id), %{
+                 to: b.id,
+                 body: "3",
+                 key: "late",
+                 reply_to: first.message
+               })
+
+      assert reason == ended.reason
+
+      for task <- [joseph, a, b] do
+        refute_token(Enum.map(Sessions.list_events(task.id), & &1.payload))
+        refute_token(Enum.map(Sessions.list_inputs(task.id), & &1.body))
+      end
+
+      for task <- [a, b] do
+        assert inspect(Enum.map(Sessions.list_inputs(task.id), & &1.body)) =~ ended.reason
+        refute_token(Messages.list_peers(Sessions.get_session(task.id)))
+      end
+    end
+
+    test "is masked in what an agent reads of a chain an earlier version ended",
+         %{joseph: joseph} do
+      a = task(joseph, "a")
+      b = task(joseph, "b")
+      link!(joseph, a, b)
+      first = send!(a, b, "1")
+      {:ok, _} = Messages.end_chain(joseph, first.chain, "a loop")
+
+      Chain
+      |> Repo.get(chain_id(first.chain))
+      |> Ecto.Changeset.change(ended_reason: "it printed #{@token}")
+      |> Repo.update!()
+
+      assert [%{chains: [%{ended_reason: "it printed [redacted]"}]}] =
+               Messages.list_peers(Sessions.get_session(a.id))
+
+      assert {:ok, %{reason: "it printed [redacted]"}} =
+               Messages.end_chain(joseph, first.chain, "again")
+    end
+  end
+
+  defp refute_token(term),
+    do: refute(inspect(term, limit: :infinity, printable_limit: :infinity) =~ @token)
 end

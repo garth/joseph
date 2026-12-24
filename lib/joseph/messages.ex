@@ -287,7 +287,7 @@ defmodule Joseph.Messages do
         status: chain.status,
         hops: hops[chain.id] || 0,
         paused_reason: chain.paused_reason,
-        ended_reason: chain.ended_reason
+        ended_reason: ended_reason(chain)
       }
     end
   end
@@ -657,7 +657,7 @@ defmodule Joseph.Messages do
 
       chain.status == "ended" ->
         drop!(message, "cancelled", true)
-        {:error, {:chain_ended, Chain.ref(chain), chain.ended_reason}}
+        {:error, {:chain_ended, Chain.ref(chain), ended_reason(chain)}}
 
       true ->
         release(link, message.id)
@@ -692,7 +692,7 @@ defmodule Joseph.Messages do
         {:error, {:peer_closed, Sessions.get_session(message.to_id).status}}
 
       message.state == "cancelled" ->
-        {:error, {:chain_ended, Chain.ref(chain), chain.ended_reason}}
+        {:error, {:chain_ended, Chain.ref(chain), ended_reason(chain)}}
 
       paused = message.state == "held" && paused_chain(link.id) ->
         sent_event(caller, peer, message, "held", "chain_paused")
@@ -862,7 +862,7 @@ defmodule Joseph.Messages do
         end
 
       if chain && chain.status == "ended",
-        do: Repo.rollback({:chain_ended, Chain.ref(chain), chain.ended_reason})
+        do: Repo.rollback({:chain_ended, Chain.ref(chain), ended_reason(chain)})
 
       chain = chain || Repo.insert!(%Chain{link_id: link.id, status: "active", started_at: now})
 
@@ -1630,7 +1630,7 @@ defmodule Joseph.Messages do
   `{:ok, result}`; a chain already ended is left as it is.
   """
   def end_chain(%Session{kind: "coordinator"} = caller, ref, reason) do
-    reason = blank(reason) || "ended by Joseph"
+    reason = end_reason(reason)
 
     with {:ok, id} <- parse_ref(to_string(ref), "c_") do
       now = DateTime.utc_now()
@@ -1677,7 +1677,7 @@ defmodule Joseph.Messages do
           payload =
             %{
               chain: Chain.ref(chain),
-              reason: chain.ended_reason,
+              reason: ended_reason(chain),
               cancelled: length(held),
               delivered: released.delivered,
               paused: released.paused && Chain.ref(released.paused)
@@ -1697,7 +1697,7 @@ defmodule Joseph.Messages do
                   "chain_ended:#{chain.id}",
                   @server_opening <>
                     " Joseph ended your chain #{Chain.ref(chain)} of messages with " <>
-                    "#{inspect(shown_name(peer))}: #{chain.ended_reason}. Messages in that chain are " <>
+                    "#{inspect(shown_name(peer))}: #{ended_reason(chain)}. Messages in that chain are " <>
                     "now refused. The link stays, so a message you send in a later turn, " <>
                     "without reply_to, starts a new chain." <>
                     if(mine != [],
@@ -2277,7 +2277,7 @@ defmodule Joseph.Messages do
     {state, why} =
       if link.ended_at,
         do: {"undelivered", "your link to that task ended (#{link.ended_reason})"},
-        else: {"cancelled", "Joseph ended its chain #{Chain.ref(chain)} (#{chain.ended_reason})"}
+        else: {"cancelled", "Joseph ended its chain #{Chain.ref(chain)} (#{ended_reason(chain)})"}
 
     sender = Sessions.get_session(message.from_id)
     receiver = Sessions.get_session(message.to_id)
@@ -2352,6 +2352,18 @@ defmodule Joseph.Messages do
   end
 
   defp purpose(_purpose), do: {:error, :no_purpose}
+
+  # Joseph's reason for ending a chain, as it is stored: both tasks read
+  # it, so it is masked first.
+  defp end_reason(reason) when is_binary(reason),
+    do: (reason |> strip_controls() |> Secrets.masked() |> blank()) || "ended by Joseph"
+
+  defp end_reason(_reason), do: "ended by Joseph"
+
+  # Why a chain ended, for an agent to read. It is masked here too, since
+  # a chain ended by an earlier version may hold the reason as Joseph
+  # wrote it.
+  defp ended_reason(%Chain{ended_reason: reason}), do: Secrets.masked_strings(reason)
 
   defp pair(a, b), do: if(a < b, do: {a, b}, else: {b, a})
 
