@@ -491,11 +491,12 @@ defmodule Joseph.Secrets.Rules do
             {@code_likely, [@near_login, "(?m:^)[^A-Za-z0-9\\n]*\\x00[^A-Za-z0-9\\n]*(?m:$)"]},
             {@code_likely, [@near_login, "(?i:code)s?\\b[^\\n]{0,40}\\x00"]},
             # The shape of the codes the server makes, near "login", with
-            # nothing else in the text, before "is the code", or beside
-            # the other words that go with a code.
+            # nothing else in the text, before "is the code", on the line
+            # after "code:", or beside the other words that go with a code.
             {@code_shape, @near_login},
             {@code_shape, "\\A[^A-Za-z0-9]*\\x00[^A-Za-z0-9]*\\z"},
             {@code_shape, @is_code},
+            {@code_shape, @code_above <> "\\x00"},
             {@code_shape, @code_word},
             {@code_shape, @code_handed},
             {@code_shape, @code_used}

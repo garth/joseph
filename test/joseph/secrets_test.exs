@@ -1054,6 +1054,29 @@ defmodule Joseph.SecretsTest do
       end
     end
 
+    # Round 4, finding 3: a code on a line below "code:" was masked only
+    # when "login" stood near it too.
+    test "a login code on a line below its label is masked" do
+      for text <- [
+            "Your code:\n\n    7K3M-QX9Z\n",
+            "Your code is:\n7K3M-QX9Z",
+            "Your verification code:\n\n7K3M-QX9Z\n\nThanks",
+            "Open the page and enter this code:\n\n  7K3M-QX9Z",
+            "**Code:**\n\n`7K3M-QX9Z`"
+          ],
+          shape <- shapes(text) do
+        refute mask(shape) =~ "7K3M-QX9Z", shape
+      end
+
+      for text <- [
+            "Error codes:\n\nTEST-1234\n2025-2026\n",
+            "Part codes:\n\nA100-80GB\n",
+            "The etag of the page:\n\n7K3M-QX9Z\n"
+          ] do
+        assert mask(text) == text
+      end
+    end
+
     # Round 3: the value beside a variable's name had to look like a secret
     # too, so a password of digits, of plain words or with a bracket stayed.
     test "any value beside a variable that names a secret is masked in a pair and a label" do
