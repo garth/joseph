@@ -65,6 +65,62 @@ defmodule Joseph.TerminalTest do
     assert later =~ "hello-42"
   end
 
+  # What is typed goes to tmux as commands, which it would log for any agent
+  # to read, a password at a prompt that does not show it included. The log
+  # can be on when a terminal is opened, if no agent has started since.
+  test "tmux keeps no log of what is typed, in a terminal opened with the log on", %{id: id} do
+    set_limit = ["-L", Tmux.socket(), "set-option", "-s", "message-limit", "1000"]
+    {_, 0} = System.cmd(Tmux.executable(), set_limit)
+    {:ok, _} = Terminal.attach(id, "a")
+    assert :ok = Terminal.input(id, "a", "echo é-$((40 + 2))\r")
+    assert output_with(id, "é-42") =~ "é-42"
+
+    # With the limit at 0 a log that is only hidden reads as empty too.
+    {_, 0} = System.cmd(Tmux.executable(), set_limit)
+
+    assert {logged, 0} =
+             System.cmd(Tmux.executable(), ["-L", Tmux.socket(), "show-messages"],
+               stderr_to_stdout: true
+             )
+
+    # The log is on again, and has nothing from before.
+    assert logged =~ "show-messages"
+    refute logged =~ "send-keys"
+  end
+
+  test "a terminal works when tmux refuses to turn off its message log, with a warning", %{id: id} do
+    # tmux with an option it does not have in place of the real one.
+    wrapper = Path.join(System.tmp_dir!(), "refusing-tmux-#{System.unique_integer([:positive])}")
+    tmux = System.find_executable("tmux")
+
+    File.write!(wrapper, """
+    #!/bin/sh
+    case "$*" in
+      *" -C "*) sed -u s/message-limit/no-such-option/ | "#{tmux}" "$@" ;;
+      *) exec "#{tmux}" "$@" ;;
+    esac
+    """)
+
+    File.chmod!(wrapper, 0o755)
+    config = Application.get_env(:joseph, Tmux)
+    Application.put_env(:joseph, Tmux, Keyword.put(config, :command, wrapper))
+
+    on_exit(fn ->
+      Application.put_env(:joseph, Tmux, config)
+      File.rm(wrapper)
+    end)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _} = Terminal.attach(id, "a")
+        assert :ok = Terminal.input(id, "a", "echo hello-$((40 + 2))\r")
+        assert output_with(id, "hello-42") =~ "hello-42"
+      end)
+
+    assert log =~ "did not turn off its message log"
+    refute log =~ "no-such-option"
+  end
+
   test "the terminal process tags its log lines with the session", %{id: id} do
     {:ok, _} = Terminal.attach(id, "a")
     [{pid, _}] = Registry.lookup(Joseph.Terminal.Registry, id)

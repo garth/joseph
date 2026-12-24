@@ -8,6 +8,7 @@ These are build notes for people and agents changing the code: what each part do
 
 `Joseph.Terminal`: one tmux control-mode client per session, shared by every browser attached to it, with a take-control lock.
 It tells its clients how many are attached (`clients` in the channel's join reply and a `clients` message when that changes), and lets the lock go when they come down to one.
+What a client types goes to tmux as `send-keys` commands, which tmux would log for any agent to read. So the client's first command turns tmux's message log off, before anything can be typed, and a refusal is logged as a warning.
 The session page shows the lock's button only while another window is attached.
 The message box under the terminal sends through `Joseph.Sessions.send_input/2`, so its messages are logged and queued, which typing in the terminal is not; its helper line (`#input-help`) says so.
 `JosephWeb.TerminalChannel` carries it to ghostty-web (vendored in `assets/vendor/ghostty-web`, driven from `assets/js/terminal.js`). ghostty-web 0.4.0 does not report the mouse or pass keys outside ASCII, so the hook does both.
