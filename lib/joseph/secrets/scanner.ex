@@ -637,7 +637,7 @@ defmodule Joseph.Secrets.Scanner do
   defp findings(%Rule{source: :joseph, record: form} = rule, ctx) when form in [:json, :yaml] do
     ctx.text
     |> run(rule.regex, rule.names)
-    |> Enum.reduce({[], 0}, fn values, acc ->
+    |> Enum.reduce({[], :gb_trees.empty()}, fn values, acc ->
       rule.names |> Enum.zip(values) |> Map.new() |> record(rule, ctx, acc)
     end)
     |> elem(0)
@@ -674,15 +674,16 @@ defmodule Joseph.Secrets.Scanner do
   defp query_parameter?(_rule, _groups, _text), do: false
 
   # The value of the record one of whose members a rule found, where its
-  # name is a secret's, and how far the values found reach: a value inside
-  # one already taken adds nothing.
+  # name is a secret's, with the spans the values found so far take (see
+  # `taken?/2`): a value inside one of them adds nothing.
   defp record(%{"nk" => {at, _length}} = groups, %Rule{record: :yaml} = rule, ctx, acc) do
-    {spans, covered} = acc
+    {spans, taken} = acc
     {key, name} = {group(groups, "nk", ctx.text), group(groups, "pn", ctx.text)}
     variable? = matches?(name, ctx.set.variable_name)
 
     with true <- Json.secret_record?(key, name),
-         {value_at, column} when value_at >= covered <- Yaml.value(ctx, at, key, not variable?),
+         {value_at, column} <- Yaml.value(ctx, at, key, not variable?),
+         false <- taken?(value_at, taken),
          %{} = value <- match_at(ctx.text, ctx.set.record_values.yaml, value_at) do
       case yaml_spans(rule, value, column, ctx) do
         [{from, to, _marker} | _] = found ->
@@ -690,7 +691,7 @@ defmodule Joseph.Secrets.Scanner do
 
           if Json.record?(key, name, group(value, "vk", ctx.text), text) and
                (variable? or not count?(text)),
-             do: {found ++ spans, max(covered, to)},
+             do: {found ++ spans, take(taken, found)},
              else: acc
 
         [] ->
@@ -719,10 +720,16 @@ defmodule Joseph.Secrets.Scanner do
     end
   end
 
-  defp record(%{"vk" => _, "at" => {at, _length}} = groups, rule, ctx, {_spans, covered} = acc)
-       when at >= covered do
+  defp record(%{"vk" => _, "at" => {at, _length}} = groups, rule, ctx, {_spans, taken} = acc) do
     value_key = group(groups, "vk", ctx.text)
 
+    if taken?(at, taken), do: acc, else: value_first(rule, ctx, acc, at, value_key)
+  end
+
+  defp record(_groups, _rule, _ctx, acc), do: acc
+
+  # A record whose value comes first: the name among the members after it.
+  defp value_first(rule, ctx, acc, at, value_key) do
     ctx.text
     |> Members.following(at)
     |> Stream.take_while(fn {member, _at} -> member != String.downcase(value_key) end)
@@ -739,18 +746,54 @@ defmodule Joseph.Secrets.Scanner do
     end)
   end
 
-  defp record(_groups, _rule, _ctx, acc), do: acc
-
-  defp json_value(rule, {key, name, value_key}, at, ctx, {spans, covered} = acc) do
-    with true <- at >= covered,
+  defp json_value(rule, {key, name, value_key}, at, ctx, {spans, taken} = acc) do
+    with false <- taken?(at, taken),
          %{} = groups <- match_at(ctx.text, ctx.set.record_values.json, at),
          [_ | _] = found <- joseph_spans(rule, groups, ctx),
          value = Enum.find_value(rule.secret, "", &group(groups, &1, ctx.text)),
          true <- Json.record?(key, name, value_key, value) do
-      {found ++ spans,
-       Enum.reduce(found, covered, fn {_from, to, _marker}, to_ -> max(to, to_) end)}
+      {found ++ spans, take(taken, found)}
     else
       _ -> acc
+    end
+  end
+
+  # The spans the values of records take, as a tree of the spans that do
+  # not overlap, by where each begins, so that whether a byte lies inside
+  # one costs a lookup and not a pass over them all. A record nested in
+  # another may come after it in the text and still hold its own value
+  # before the outer one's, so what counts is whether the byte is inside
+  # a span, not how far the spans reach.
+  defp taken?(at, taken) do
+    case :gb_trees.smaller(at + 1, taken) do
+      {_from, to} -> at < to
+      :none -> false
+    end
+  end
+
+  defp take(taken, found) do
+    Enum.reduce(found, taken, fn {from, to, _marker}, taken -> take(taken, from, to) end)
+  end
+
+  defp take(taken, from, to) do
+    {from, to, taken} =
+      case :gb_trees.smaller(from + 1, taken) do
+        {before, last} when last >= from ->
+          {before, max(to, last), :gb_trees.delete(before, taken)}
+
+        _ ->
+          {from, to, taken}
+      end
+
+    {to, taken} = swallow(taken, from, to)
+    :gb_trees.insert(from, to, taken)
+  end
+
+  # The spans that begin inside `from..to`, merged into it.
+  defp swallow(taken, from, to) do
+    case :gb_trees.larger(from - 1, taken) do
+      {next, last} when next <= to -> swallow(:gb_trees.delete(next, taken), from, max(to, last))
+      _ -> {to, taken}
     end
   end
 

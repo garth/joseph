@@ -967,6 +967,26 @@ defmodule Joseph.SecretsTest do
       end
     end
 
+    # Round 4 of the review of PR #241, finding 1: once the outer record's
+    # value was found, after the records nested in it, theirs were passed
+    # over as lying before how far the values found reached.
+    test "the records nested in a record keep their own values" do
+      for text <- [
+            "- name: db-credentials\n  fields:\n    - name: DB_PASSWORD\n      value: inner1x9\n" <>
+              "    - name: API_KEY\n      value: inner2x9\n  value: outer3x9\n",
+            ~s(got {"name":"db-credentials","fields":[{"name":"DB_PASSWORD","value":"inner1x9"},) <>
+              ~s({"name":"API_KEY","value":"inner2x9"}],"value":"outer3x9"} back),
+            ~s(got {"value":"outer3x9","fields":[{"value":"inner1x9","name":"DB_PASSWORD"},) <>
+              ~s({"value":"inner2x9","name":"API_KEY"}],"name":"db-credentials"} back)
+          ],
+          shape <- shapes(text) do
+        masked = mask(shape)
+
+        for secret <- ~w(inner1x9 inner2x9 outer3x9),
+            do: refute(masked =~ secret, "#{secret} in #{masked}")
+      end
+    end
+
     # R7: any pair of strings whose first is a secret's name in capitals,
     # or a header's, lost its second, and so did a person's label.
     test "a pair of words and a label's text are no name and value" do
