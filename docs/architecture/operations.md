@@ -35,7 +35,7 @@ With `services.joseph.nginx.enable`, nginx has a location for `/login/link/` tha
 
 `Joseph.Auth`: one user, logged-in browsers as devices.
 `joseph login` (a request on the Unix socket with no session token) makes a one-time, five-minute login and shows it as a QR code, an address and a short code.
-The code is typed into the login page, which is how an installed app logs in, since a phone keeps its cookies apart from the browser's.
+The code is typed into the login page, or the QR code scanned from it ([The QR scanner](#the-qr-scanner)), which is how an installed app logs in, since a phone keeps its cookies apart from the browser's.
 The optional password is set in the settings overlay (`JosephWeb.SettingsComponent`), stored as a PBKDF2 hash, and guesses are slowed by `Joseph.Auth.Throttle`, a GenServer that hands out a ticket before each password or code is checked and counts it as wrong until the check succeeds, so guesses sent in parallel cannot get past the limit.
 Waits are timed on the monotonic clock inside the throttle, and the count and the tickets in flight are copied to `:persistent_term`, so a crash of the throttle keeps both; a ticket it does not hold changes nothing.
 A throttle that does not answer in time refuses the try unchecked (`{:error, :unavailable}`, "Try again shortly" from `JosephWeb.Auth.held_off_message/2`), and the caller gives back the ticket it chose.
@@ -62,6 +62,24 @@ The session cookie's options are worked out when the server runs (`JosephWeb.End
 A session's cookie is only sent again when the session changes, so `JosephWeb.Auth.secure_cookie/2`, in the `:browser` pipeline alone, marks the session of a logged-in browser once (`"secure"`) to have it sent again.
 The name stays `_joseph_key`; a `__Host-` name would log every device out.
 `test/joseph_web/secure_cookie_test.exs` changes the endpoint's URL with `config_change/2`.
+
+### The QR scanner
+
+The login page's **Scan QR code** (`#scan-open` in `#scan-offer`) opens `#scan-dialog` (`JosephWeb.LoginHTML.scan_dialog/1`), and `assets/js/login_scan.js` does the rest.
+The QR code is the one `joseph login` has always drawn (`Joseph.Auth.QR`), which holds the whole login link. The web app shows none.
+The button is hidden until `hasCamera` has found a secure page, `getUserMedia`, a `videoinput`, no `Permissions-Policy` against it and, in the Android app, version 0.4.0 or later.
+What a QR code says is untrusted. `parseLogin` takes a link to the page's own origin with exactly `/login/link/` and a 43-character token, or a code exactly as `joseph login` prints it, and refuses everything else. The page never opens an address it has read.
+What it takes is put into a form of its own (`#scan-form`) and posted to `/login/code`, the address a typed code goes to, so the throttle, the five minutes and the single use are the same. A scanned link is sent as its path and token, which `Joseph.Auth` reads as a pasted link.
+The device that logs in this way is therefore recorded as `link`.
+The name `code` is among the parameters Phoenix leaves out of its logs (`filter_parameters` in `config/config.exs`).
+Every page of the `:browser` pipeline sends `Permissions-Policy: camera=()`, and `JosephWeb.LoginController` sends `camera=(self)` with the login page alone, errors included. The editor answers before the router, so `JosephWeb.EditorProxy.Upstream` puts `camera=()` on its pages itself, in place of any `Permissions-Policy` the editor sends, and `JosephWeb.EditorHTML` puts it on the refusals. Firefox does not enforce the header (seen in the version Playwright drives), so there the browser's own question is the only limit.
+The pictures are read by the browser's `BarcodeDetector` where it reads QR codes, and otherwise by `assets/js/qr_decoder.js`, a bundle of its own (40 KB) that the page fetches from this server only when the scanner opens and needs it.
+A detector that has found nothing in eight pictures gets the bundled decoder beside it until it has found something once, since Android's can find nothing without saying why ([android.md](android.md#the-camera)). A detector that breaks, or takes more than two seconds over an answer (`ANSWER_WITHIN`), gives way to the decoder for the rest of the scan. The detector goes on looking while the decoder is fetched. If the fetch fails, it is tried again after 16 more pictures, then 32 and so on, and the scan ends with "The scanner did not load" only when there is no detector left.
+The decoder holds the page while it reads a picture and cannot be stopped part way (its `timeLimit` counts only between tries), so the picture is brought down to as many pixels as 960x540 has, whatever its shape (`PIXELS`). Measured in node on a desktop on 24 December 2026, the slowest picture found, tiled with corner marks of one-pixel modules, took 87 ms at 960x540 and about 120 ms at 720x720, against 260 ms at 1280x720 and over a second at 1280x1280; a phone is slower. In made-up 1280x720 camera pictures with noise, blur, turning and tilt, a login code 180 pixels wide, a quarter of the picture's height, was read in 48 of 48 at 960x540, and one 160 pixels wide in 41 of 48.
+The decoder is `qr` 0.7.2 by Paul Miller (MIT or Apache-2.0), unchanged in `assets/vendor/qr` with its licence. `jsQR` is three times the size and has had no release since 2021, and the ZXing builds are megabytes of WebAssembly.
+The camera is let go (every track stopped) when a code is read, on Cancel, Escape, Back and a press outside the dialog, on `pagehide`, when the page is hidden, and when a camera arrives after any of these.
+Tests: `assets/test/login_scan.test.mjs` covers the parsing, the camera's release and the button in node; `assets/test/login_scan_dom.test.mjs` runs the scanner in Chromium with a film of a real code as its camera, in Firefox with a canvas as the camera, and in WebKit with a made-up stream and video, because Playwright's WebKit for Linux crashes when it plays a canvas's stream. `playwright-core` drives only the Firefox and WebKit builds of its own release, so `dev/screenshots/package.json` has to name the release whose browsers are installed.
+`test/joseph/auth_qr_test.exs` keeps the browser tests' picture (`assets/test/fixtures/login_qr.txt`) equal to what `Joseph.Auth.QR` draws.
 
 ## Notifications and presence: `Joseph.Push`
 

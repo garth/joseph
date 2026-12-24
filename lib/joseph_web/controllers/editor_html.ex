@@ -13,7 +13,7 @@ defmodule JosephWeb.EditorHTML do
   def refused(conn, status, reason) do
     conn
     |> Plug.Conn.put_status(status)
-    |> Phoenix.Controller.put_secure_browser_headers()
+    |> Phoenix.Controller.put_secure_browser_headers(%{"permissions-policy" => "camera=()"})
     |> Phoenix.Controller.put_format("html")
     |> Phoenix.Controller.put_root_layout(html: {JosephWeb.Layouts, :root})
     |> Phoenix.Controller.put_layout(false)

@@ -478,6 +478,95 @@ html:has(.confirm-dialog[open]) { overflow: hidden; }
   .confirm-dialog-icon { border: 1px solid CanvasText; }
 }
 
+/* The QR scanner on the login page (login_scan.js): placed as the
+   confirmation dialog is, in the middle of a wide screen and a sheet from
+   the bottom of a phone. The camera's picture is dark in both themes, and
+   so is the space it goes in while there is none. */
+dialog.scan-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(26rem, calc(100vw - 2rem));
+  height: fit-content;
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1.25rem;
+}
+.scan-view {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: min(20rem, 45dvh);
+  margin-top: 1rem;
+  overflow: hidden;
+  border-radius: var(--glass-radius-s);
+  background-color: #11111b;
+  color: #a6adc8;
+}
+.scan-view > video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scan-dialog[data-mirror] video { transform: scaleX(-1); }
+/* Where to hold the code. The whole picture is read, not only this part. */
+.scan-frame {
+  position: absolute;
+  height: 70%;
+  aspect-ratio: 1;
+  border: 3px solid rgb(255 255 255 / 0.9);
+  border-radius: var(--glass-radius-s);
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.35);
+}
+.scan-off { display: none; }
+.scan-dialog:is([data-state="refused"], [data-state="none"], [data-state="busy"], [data-state="failed"],
+  [data-state="ended"], [data-state="hidden"], [data-state="unloaded"]) {
+  .scan-view > video, .scan-frame { display: none; }
+  .scan-off { display: block; }
+}
+/* Two lines' room, so the dialog does not jump as the words change. */
+.scan-status { min-height: 2.5rem; margin-top: 0.75rem; }
+.scan-dialog:not([data-state="starting"], [data-state="looking"], [data-state="found"]) .scan-status {
+  color: var(--glass-danger);
+}
+.scan-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.scan-dialog-grip { display: none; }
+html:has(.scan-dialog[open]) { overflow: hidden; }
+@media (width < 40rem) {
+  dialog.scan-dialog {
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: calc(100dvh - 1rem);
+    border-radius: var(--glass-radius-l) var(--glass-radius-l) 0 0;
+    padding: 0.625rem max(1.25rem, env(safe-area-inset-right)) calc(1.25rem + env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  }
+  .scan-dialog-grip {
+    display: block;
+    width: 2.5rem;
+    height: 0.3125rem;
+    margin: 0 auto 1rem;
+    border-radius: 999px;
+    background-color: color-mix(in oklab, var(--glass-ink) 22%, transparent);
+  }
+  .scan-actions > .glass-btn { flex: 1 1 0; min-height: 2.75rem; }
+}
+@media (prefers-reduced-motion: no-preference) and (width < 40rem) {
+  dialog.scan-dialog[open] { animation: usage-sheet-rise 240ms var(--glass-ease); }
+}
+@media (forced-colors: active) {
+  .scan-view { border: 1px solid CanvasText; }
+}
+
 /* The colours of topics (Joseph.Topics), numbered as that module numbers
    them: a conversation's first twelve topics take them in this order, so
    neighbours in the list are far apart in hue or lightness. Each keeps at

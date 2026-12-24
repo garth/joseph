@@ -36,6 +36,19 @@
       It shows a QR code to scan with a phone, an address to open in a browser, and a code. All three are one login, which works once, for five minutes.
     </p>
 
+    <%!-- Shown by login_scan.js where the browser has a camera to use. --%>
+    <div id="scan-offer" hidden class="mt-4">
+      <.action
+        id="scan-open"
+        type="button"
+        variant={if(@password?, do: "quiet", else: "primary")}
+        aria-haspopup="dialog"
+        class="w-full"
+      >
+        <.icon name="hero-qr-code" class="size-5" /> Scan QR code
+      </.action>
+    </div>
+
     <.form for={%{}} as={:login} action={~p"/login/code"} id="code-form" class="mt-4 space-y-3">
       <label for="login-code" class="block text-sm font-medium text-ink">Code</label>
       <input
@@ -52,10 +65,12 @@
         class="glass-input font-mono uppercase tracking-widest"
       />
       <p class="text-xs">
-        In the installed app, type the code here. A link opened in the phone's browser logs in the browser, not the app.
+        In the installed app, log in from this page. A link opened in the phone's browser logs in the browser, not the app.
       </p>
       <p :if={@code_error} id="code-error" class="text-sm text-error">{@code_error}</p>
       <.action id="code-submit" type="submit" class="w-full">Log in with the code</.action>
     </.form>
   </div>
+
+  <.scan_dialog />
 </Layouts.auth>

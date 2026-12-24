@@ -157,9 +157,10 @@ class Server(address: String) {
     }
 
     /**
-     * What a page may capture, of the [resources] it asks for: the
-     * microphone, for dictation, and only for the server's own pages.
-     * Nothing else (the camera, protected media, MIDI) is granted.
+     * What a page may capture, of the [resources] it asks for, and only for
+     * the server's own pages: the microphone, for dictation, or the camera
+     * when nothing else is asked for with it, for the login page's QR
+     * scanner. Nothing else (protected media, MIDI) is granted.
      */
     fun capture(pageOrigin: String?, resources: Array<String>): Array<String> {
         val from = try {
@@ -168,6 +169,7 @@ class Server(address: String) {
             null
         }
         if (from != origin) return emptyArray()
+        if (resources.contentEquals(arrayOf(VIDEO_CAPTURE))) return resources
         return resources.filter { it == AUDIO_CAPTURE }.toTypedArray()
     }
 
@@ -204,6 +206,9 @@ class Server(address: String) {
 
         /** `PermissionRequest.RESOURCE_AUDIO_CAPTURE`, spelled out so this file needs no Android. */
         const val AUDIO_CAPTURE = "android.webkit.resource.AUDIO_CAPTURE"
+
+        /** `PermissionRequest.RESOURCE_VIDEO_CAPTURE`, likewise. */
+        const val VIDEO_CAPTURE = "android.webkit.resource.VIDEO_CAPTURE"
 
         /** Added to the browser's name for itself, so the server can tell the app from a browser. */
         fun userAgent(browser: String, version: String): String = "$browser JosephAndroid/$version"
