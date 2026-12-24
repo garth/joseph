@@ -146,6 +146,9 @@ defmodule Joseph.QuickAnswers.Weather do
       else: elsewhere(plain, names)
   end
 
+  @doc "Whether a plain request asks about the wind, so that the answer says it however light it is."
+  def windy?(plain), do: Regex.match?(~r/\bwindy\b/, plain)
+
   defp day(plain) do
     cond do
       Enum.any?(@tomorrow, &Regex.match?(&1, plain)) -> :tomorrow
@@ -199,7 +202,7 @@ defmodule Joseph.QuickAnswers.Weather do
   `opts[:device]` is the device that was spoken to, whose app is asked for
   `:here`. `opts[:now]` is the instant it is asked at, and the day is
   counted from the date at the place then, whenever the forecast was
-  fetched.
+  fetched. With `opts[:wind]` today's wind is said even when it is light.
   """
   def answer(day, place, opts \\ [])
 
@@ -207,34 +210,34 @@ defmodule Joseph.QuickAnswers.Weather do
     now = now(opts)
 
     case Location.nearby(opts[:device], now: now) do
-      {:ok, fix} -> at(day, Map.put(fix, :name, :here), now)
-      {:error, reason} -> without_location(day, reason, now)
+      {:ok, fix} -> at(day, Map.put(fix, :name, :here), opts)
+      {:error, reason} -> without_location(day, reason, opts)
     end
   end
 
   def answer(day, :configured, opts) do
-    with {:ok, place} <- place(), do: at(day, place, now(opts))
+    with {:ok, place} <- place(), do: at(day, place, opts)
   end
 
   def answer(day, {:named, name}, opts) do
-    with {:ok, place} <- Places.find(name), do: at(day, place, now(opts))
+    with {:ok, place} <- Places.find(name), do: at(day, place, opts)
   end
 
   defp now(opts), do: opts[:now] || DateTime.utc_now()
 
-  defp at(day, place, now) do
+  defp at(day, place, opts) do
     with {:ok, forecast} <- forecast(place),
-         {:ok, figures} <- figures(forecast, day, now) do
-      {:ok, sentence(day, place, forecast, figures)}
+         {:ok, figures} <- figures(forecast, day, now(opts)) do
+      {:ok, sentence(day, place, Map.put(forecast, :say_wind, opts[:wind] == true), figures)}
     end
   end
 
-  defp without_location(day, reason, now) do
+  defp without_location(day, reason, opts) do
     why = "I can't tell where you are#{why(reason)}."
 
     case place() do
       {:ok, place} ->
-        with {:ok, sentence} <- at(day, place, now), do: {:ok, why <> " " <> sentence}
+        with {:ok, sentence} <- at(day, place, opts), do: {:ok, why <> " " <> sentence}
 
       {:error, :no_place} ->
         {:ok, why <> " Ask again with the name of a town."}
@@ -449,7 +452,9 @@ defmodule Joseph.QuickAnswers.Weather do
         else: ""
 
     wind =
-      if forecast.wind >= 30, do: " The wind is #{forecast.wind} kilometres an hour.", else: ""
+      if forecast.wind >= 30 or forecast.say_wind,
+        do: " The wind is #{forecast.wind} kilometres an hour.",
+        else: ""
 
     now = "#{@skies[forecast.sky]} and #{forecast.temperature} degrees"
 

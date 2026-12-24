@@ -168,7 +168,7 @@ defmodule Joseph.QuickAnswers do
         {:unlock, :private_place}
 
       {day, place} ->
-        case Weather.answer(day, place, opts) do
+        case Weather.answer(day, place, [wind: Weather.windy?(plain)] ++ opts) do
           {:ok, sentence} -> {:quick, :weather, sentence}
           {:error, reason} -> {:unlock, reason}
         end

@@ -116,6 +116,16 @@ defmodule Joseph.QuickAnswersTest do
       assert query =~ "latitude=53.8"
     end
 
+    test "a question about the wind is told the wind, however light it is" do
+      weather_says()
+      enable_quick(place: "Leeds", latitude: 53.8, longitude: -1.55)
+
+      assert {:quick, :weather, windy} = QuickAnswers.answer("Is it windy in Leeds?")
+      assert windy =~ "The wind is 17 kilometres an hour."
+      assert {:quick, :weather, cold} = QuickAnswers.answer("Is it cold in Leeds?")
+      refute cold =~ "wind"
+    end
+
     test "the weather with no location and no place set says so" do
       assert {:quick, :weather, "I can't tell where you are just now." <> _} =
                QuickAnswers.answer("What's the weather like?")
