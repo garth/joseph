@@ -124,7 +124,7 @@ The lane sorts the final text as Whisper gave it and does not wait for the corre
 The join's reply has `quick: true` when the lane is on.
 
 On the page, the app's `assist` message carries `locked`, and `assistFinished` in `assets/js/assist.js` is given a `quick` function by the hook only when the gesture came over the lock, the join said `quick`, there are words and the app is at least `APP_QUICK_SINCE` (0.5.0), since an older app takes a state it does not know as the end and goes back to the lock screen (`CLOSE` in `Assist.kt`).
-`askQuick` reports `asking`, pushes `quick` with an empty payload and `QUICK_WAIT_MS`, and on `{lane: "quick", answer}` reports `answer` with `speak` from the read-aloud setting; any other reply, an error or a timeout goes to `toUnlock`, the path every locked request took before.
+`askQuick` reports `asking`, pushes `quick` with an empty payload and `QUICK_WAIT_MS`, and on `{lane: "quick", answer}` reports `answer`, with `play: true` when read-aloud is on and the server's voice reads (the page then sends the speech) or `speak: true` when the phone's own does; any other reply, an error or a timeout goes to `toUnlock`, the path every locked request took before.
 A reply that comes after the user unlocked, discarded or made a new gesture is dropped.
 The words stay in the box while the answer shows, so that **Ask Joseph** can send them: `discard`, the app's `screen-off` and a new gesture clear them (`forget`). A `screen-off` that comes while the server still decides keeps the words unsent and drops the answer. When an answer reaches the app after the cover has gone, the app looks at the keyguard and says `unlocked` (`open`) or, if the phone has locked again, `unlock-failed` with `answer: true`, which keeps the words too (`open` in `UnlockProof.kt`). An `unlock-failed` without it, from a PIN cancelled after **Ask Joseph**, changes nothing while an answer shows: it stays on the cover, and its question is still forgotten at the next gesture.
 The hook keeps the dictation's channel open until the answer or the corrections have come, whichever is later (`asking` in `assets/js/dictation.js`).
@@ -137,23 +137,55 @@ The hook keeps the dictation's channel open until the answer or the corrections 
 The `ReadAloud` hook is on `#read-aloud`, which `JosephWeb.ComposerComponents.read_aloud/1` draws above the dashboard's box, and watches `#messages` with a `MutationObserver`.
 A message counts as new when its `messages-<seq>` number is above every one seen so far (`newMessages`, `highestOf`), so a stream reset, a change of topic and the earlier messages loaded read nothing; a change of `data-filter` raises the mark and stops the speaker, with what waited.
 Only Joseph's messages (`:not([data-own])`) are read, from their `.markdown`, through `speechOf` in `assets/js/speech_text.js`, which leaves out `pre`, pictures, addresses (bare ones with a path or a query too) and key-like runs of letters and digits, and cuts the text into pieces of at most `CHUNK` characters at sentence ends.
-`engine/1` answers `app` from JosephAndroid 0.4.1 (`APP_SPEECH_SINCE`), which reads through `speak` messages, `browser` where `speechSynthesis` exists, with a voice from `pickVoice`, and null otherwise.
-The speaker reaches a voice only through `voices` (`kind`, `speak(item)`, `stop()`), and `voiceFor/1` picks the one for the device from `engine/1`.
+`engine/2` says which voice reads: `server` when the page's head has `meta[name=joseph-speech]` (`Joseph.Speech.available?/0`) and the device can play it (JosephAndroid 0.6.0, `APP_PLAY_SINCE`, or a browser with Web Audio), and otherwise null, or the device's own voice if `joseph:read-aloud-device-voice` is `on` in localStorage (off when absent).
+The device's own voice (`deviceEngine/1`) is `app` from JosephAndroid 0.4.1 (`APP_SPEECH_SINCE`), which reads through `speak` messages, or `browser` where `speechSynthesis` exists, with a voice from `pickVoice`.
+The speaker reaches a voice only through `voices` (`kind`, `speak(item)`, `stop()`), and `voiceFor/1` picks the one for the device from `engine/2`.
+With no voice to read, `whyNot/2` gives the reason and the page says it once.
+`noticeText/2` has the words of every notice, which the `ReadAloud` hook shows in `#read-aloud-notice` for `NOTICE_MS` or until a reading begins.
 The `speaker` queue keeps at most `QUEUE` messages, holds while the microphone is open (the `joseph:dictation` event's `starting` and `listening`) and stops on `#read-aloud-stop`, Escape and the hook's `destroyed`.
-The settings section `#settings-read-aloud` is filled by the `ReadAloudSetting` hook: `#settings-read-aloud-on`, `#settings-read-aloud-try` and `#settings-read-aloud-state`, which names the engine and voice.
+The settings section `#settings-read-aloud` is filled by the `ReadAloudSetting` hook: `#settings-read-aloud-on`, `#settings-read-aloud-device` (the fallback), `#settings-read-aloud-try` and `#settings-read-aloud-state`, which names the voice.
 `assets/test/read_aloud.test.mjs` and `speech_text.test.mjs` test the pure parts and the voice interface in node, `read_aloud_dom.test.mjs` the hooks in Chromium with a fake `speechSynthesis` and a stand-in for the app, and `test/joseph_web/live/read_aloud_test.exs` the markup.
 
-#### Where speech made on the server plugs in
+#### The server's voice
 
-Garth chose, on 17 December 2026, to make the speech on the server later, with Piper or Kokoro as a service, so that every device has the same voice and no text leaves his machines. It is a task of its own after #52, with a NixOS service. Today the app's voice is the phone's default engine (Speech Recognition and Synthesis from Google on the Pixel, voice `en-GB-language`), which may send the text to Google, and a browser's voice may too.
-What it needs:
+`joseph-speech` (`nix/speech/joseph_speech.py`, `services.joseph.speech`) runs Piper on the CPU behind `POST /speak?voice=NAME` on loopback: the text is the body and the answer a WAV file, 16-bit mono at the voice's own rate (22,050 Hz for the default).
+It loads every voice at the start and speaks a word with each, so the first request is not slower than the rest.
+Piper pads each sentence with 110 to 260 ms of quiet at both ends, so `trimmed` cuts that to 40 ms before and 60 ms after, and 0.35 s of quiet is put after each sentence.
+Text is escaped so that `[[ ]]`, which Piper reads as phonemes, is read as text.
+It is a program of its own because Piper is GPL-3.0; the script carries that licence and nothing of the server may be imported into it.
 
-- A speech service on loopback, run by the NixOS module as `joseph-whisper` is, with its address in a `JOSEPH_*` variable read in `config/runtime.exs`, and a route or channel of the server's that turns a piece of text into audio for a logged-in device. The pieces are the ones `speechOf` already makes.
-- A third entry in `voices` in `read_aloud.js`, such as `server`, whose `speak(item)` fetches each piece's audio and plays it in order, calling `speaker.ended(item.id)` at the end or on a failure, and whose `stop()` stops playback. `engine/1` answers `server` when the server says it can speak, before `app` and `browser`.
-- In the app, audio played by the page stops with the screen off, which the phone's TextToSpeech does not. The server's voice would need a message such as `play {id, urls}` for the app to play the audio itself (`Speech.kt`, with the same audio focus), answered with `speech` as now.
-- The settings line (`describe/3`) names the server's voice.
+`Joseph.Speech.speak/2` asks it, through `Joseph.Speech.Limiter`: 4 pieces at once for the server, 2 for a device, and 120 pieces and 30,000 characters a minute for a device.
+`JosephWeb.SpeechController` serves `POST /speech` to a logged-in device, with the CSRF token in `x-csrf-token` and `{"text": ...}` of at most 1,000 characters.
+The answer is `audio/wav` with `cache-control: private, no-store`, or JSON with an `error`: `empty` (400), `too_long` (413), `busy` (429), `off` or `failed` (503).
+The route is left out of the request log, since its parameters are the words of the conversation, and only the kind of a failure is logged.
+The endpoint reads out text the page sends, so it tells a device nothing it does not have already.
+`Joseph.Speech.choose/1` keeps the voice chosen in `#settings-voice` (drawn when more than one is installed) as the preference `speech.voice`, one for the whole server; a chosen voice that is no longer installed gives way to the configured one.
 
-Nothing else in the speaker, the hooks or the settings has to change.
+`assets/js/server_voice.js` plays it.
+`piecesOf` breaks the first chunk of `speechOf` into a first piece of about a sentence, which is quick to make, a second of at most `SECOND_AT_MOST` characters and the rest.
+`serverReader` asks for the first piece alone, then for two at a time and at most `LOOK_AHEAD` beyond the one being heard, so a long reply that is stopped has not all been made; a hidden page asks for all of them, since Android may stop it.
+A failure is tried again after `RETRIES`, and a busy answer after `BUSY_RETRIES`, up to ten seconds, because the pieces of a reading that was just stopped may still be being made.
+A piece that cannot be made ends the reading after the ones before it, with a notice, and with the fallback on the device's own voice reads the rest.
+`browserPlayer` schedules the pieces in one `AudioContext`, one after the other with no gap.
+Browsers keep that context suspended until the user touches the page, so a tap or a key resumes it while read-aloud is on, a reading held back says so after `BLOCKED_MS` and is given up after `GIVE_UP_MS`.
+On an iPhone it sets `navigator.audioSession.type` to `playback` while it reads, so that the silent switch does not mute a reply, except while `micHeld` in `mic_hold.js` says that the page holds a microphone's stream.
+`appPlayer` sends the pieces to the Android app ([android.md](android.md#the-assistant-gesture-and-reading-aloud)).
+A quick answer over the lock screen goes through `readAnswer` in `read_aloud.js`, a reader beside the speaker's.
+
+Tests: `test/joseph/speech_test.exs` and `test/joseph_web/controllers/speech_controller_test.exs` on the server, with a stand-in for the service from `test/support/speech_helpers.ex`, `assets/test/server_voice.test.mjs` for the reader, the pieces and the WAV parser, `server_voice_dom.test.mjs` for both players in Chromium, and the flake check `speech` (`nix/tests/speech.nix`) for the options and for the service with the real voice.
+
+Measured on 24 December 2026, on a processor with 8 cores and 16 threads and a load average of about 20.
+A piece took this long to make, by threads:
+
+| Characters | 1 thread | 2 threads | 4 threads |
+| --- | --- | --- | --- |
+| 17 | 0.16 to 0.19 s | 0.10 to 0.11 s | 0.07 to 0.11 s |
+| 99 | 0.48 to 0.53 s | 0.34 to 0.39 s | 0.24 to 0.27 s |
+| 288 | 1.28 to 1.56 s | 0.83 to 1.01 s | 0.67 to 0.71 s |
+
+In Chromium, playback began 119 to 386 ms after a short reply appeared on the page and 274 to 693 ms after a long one, and in the app on an emulator after 283 to 414 ms and 395 to 703 ms.
+The sound is heard about 0.1 s later: the output's own delay and the 40 ms before the first word.
+Memory was 282 to 363 MB with one voice.
 
 ### Live text (phase C, part one)
 

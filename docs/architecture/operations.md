@@ -123,6 +123,7 @@ The flake checks, each run with `nix build .#checks.x86_64-linux.<name>`; `mix p
 - `auto-compact-window`: `claude.autoCompactWindow` in the service's environment.
 - `server-env`: described above.
 - `subscriptions`: the MQTT options.
+- `speech` (`nix/tests/speech.nix`): the `speech` options, and `joseph-speech` with the real voice: that it speaks, what it refuses and that it logs nothing of a request.
 - `harnesses`: builds the pinned CLIs and runs `--version` on each.
 - `install` (`nix/tests/install.nix`): a NixOS VM with only the flake's module and `enable = true`, which must serve `/health`, have the harnesses and `gh` for logins, and copy the variables agents get into tmux at a restart. It needs KVM and takes a few minutes.
 

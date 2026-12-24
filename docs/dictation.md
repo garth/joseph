@@ -111,7 +111,7 @@ On 507 English clips from Smart Turn's own test set, with speech that stopped ju
 
 ### Quick answers at the lock screen
 
-A request spoken at the locked phone normally waits for you to unlock, and then goes to Joseph. With `services.joseph.dictation.quick.enable`, a short request that needs nothing of yours is answered on the lock screen instead, by the server alone, with no unlock and without Joseph. The app shows the answer, and reads it aloud if replies are read aloud on that device. **Done** closes it, and **Ask Joseph** unlocks and sends the question to Joseph as before.
+A request spoken at the locked phone normally waits for you to unlock, and then goes to Joseph. With `services.joseph.dictation.quick.enable`, a short request that needs nothing of yours is answered on the lock screen instead, by the server alone, with no unlock and without Joseph. The app shows the answer, and reads it aloud if replies are [read aloud](using.md#reading-replies-aloud) on that device, in the same voice as they are. **Done** closes it, and **Ask Joseph** unlocks and sends the question to Joseph as before.
 
 The server takes each request through these steps in order, and the first that answers ends it:
 

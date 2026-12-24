@@ -193,7 +193,7 @@ A reason other than the setting is taken with `hold(name)`, which answers the fu
 The lock goes a microtask after the last reason, so that one reason following another keeps it.
 The `Dictation` hook holds `DICTATION` from `setState` while it is `listening` or `transcribing`, which every way of starting and ending a dictation goes through (the microphone, held or tapped, a held key, the app's buttons), and gives it back when it is destroyed.
 `read_aloud.js` holds `READ_ALOUD` while the speaker has something being read (`onSpeaking`), in the app and in a browser alike.
-`assist.js` holds `QUICK_ANSWER` from the question to the server's reply and, when the Android app reads the answer aloud, until the app's `speech` message says that the reading has ended, or for `ANSWER_READ_MS` at the longest. The app reads that answer itself, so `onSpeaking` does not see it.
+`assist.js` holds `QUICK_ANSWER` from the question to the server's reply and, when the answer is read aloud, until the reading has ended, or for `ANSWER_READ_MS` at the longest. That reading is not the speaker's, so `onSpeaking` does not see it.
 The choice is `joseph:keep-screen-on` in `localStorage` (`"1"`, or absent), like the push-to-talk key, and a `storage` event carries it to other tabs.
 `app.js` calls `pageAwake()`, so every page has one controller (`keepAwake`), and the settings section `#screen` (the `KeepScreenOnSetting` hook, `phx-update="ignore"`: the checkbox `#keep-screen-on` and the line `#keep-screen-on-state`) uses the same one.
 The lock is released on `visibilitychange` to hidden and on `pagehide`, and asked for again when the page shows.

@@ -10,6 +10,12 @@ The notes are kept as they were written, so an older one can name a page that ha
 - tmux now keeps no such log. The first start after the update empties the one it has, and running tasks carry on, so the update needs no step. Without the NixOS module the log is emptied when the next task or Joseph's own session starts, or when you open a task's terminal, whichever comes first.
 - If you typed or pasted a password or token into a task's terminal before this update, change it. Change the secret, too, in any variable you made private after agents had been given it: tasks that were already running keep the old value.
 
+## 24 December 2026: replies read aloud in a voice made on the server
+
+- Joseph's replies and the quick answers at the lock screen are now read in a voice made on the server, the same on every device, and the words no longer go to the phone's or the browser's speech service. It is off until you set `services.joseph.speech.enable = true;`, which adds the unit `joseph-speech` (Piper on the CPU, on `127.0.0.1:8785`). It takes about 1 GB of disk and 350 MB of memory. See [Reading aloud](setup.md#reading-aloud).
+- Until you turn it on, a device with read-aloud on reads nothing and says why. To go on hearing the device's own voice, tick **Use this device's own voice when the server's cannot be used** in that device's settings.
+- The Android app must be built and installed again, at version 0.6.0. An older app reads nothing in the server's voice and says that it needs an update.
+
 ## 24 December 2026: smarter push-to-talk
 
 - A turn model can judge the end of speech in a dictation started with the phone's assistant gesture, so that a finished sentence is sent sooner and a pause in the middle of one does not cut it off. It is off until you set `services.joseph.dictation.turn.enable = true;`, which adds the unit `joseph-voice` (Smart Turn v3.2 on the CPU, 8.7 MB, on `127.0.0.1:8784`). Its mode is `shadow` at first: the server logs each verdict and what you did next, and dictations end as they did before. Set `services.joseph.dictation.turn.mode = "on";` once the log lines read well. See [The end of speech](dictation.md#the-end-of-speech).
