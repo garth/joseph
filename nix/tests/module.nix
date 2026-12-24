@@ -18,6 +18,7 @@ let
     };
   claude = fake "claude";
   codex = fake "codex";
+  hostCodex = pkgs.writeShellScriptBin "codex" "echo from the host";
 
   system =
     extra:
@@ -40,6 +41,20 @@ let
         extra
       ];
     }).config;
+
+  # The part of the system PATH where the host's Codex meets the module's,
+  # joined as NixOS joins it. Of two packages with one priority the first
+  # wins, so the host's goes last here.
+  bothCodexes = pkgs.buildEnv {
+    name = "joseph-both-codexes";
+    ignoreCollisions = true;
+    paths =
+      lib.filter (p: p == codex || p == hostCodex)
+        (system {
+          services.joseph.codex.package = codex;
+          environment.systemPackages = lib.mkAfter [ hostCodex ];
+        }).environment.systemPackages;
+  };
 
   service = extra: (system extra).systemd.services.joseph;
   environment = extra: (service extra).environment;
@@ -285,6 +300,11 @@ pkgs.runCommand "joseph-module-check" { nativeBuildInputs = [ pkgs.nginx ]; } (
       ${lib.concatStrings (
         lib.mapAttrsToList (name: conf: "accepts ${lib.escapeShellArg name} ${conf}\n") nginxConfs
       )}
+
+      [ "$(${bothCodexes}/bin/codex)" = "from the host" ] || {
+        echo "the module's Codex takes the place of the host's" >&2
+        exit 1
+      }
       touch $out
     ''
 )

@@ -111,7 +111,7 @@ The service's `PATH` also takes in the user's own profile, so agents find what t
 
 The server runs its own database migrations when it starts, so an update needs no step of its own for them. The service makes the directories in `paths.*` when it starts, if they are missing. The exception is `paths.config`, which it never makes. That folder is optional: until you put an `AGENTS.md` there, the starter policy applies (see [Delegation policy: AGENTS.md](configuration.md#delegation-policy-agentsmd)).
 
-The module puts a `joseph` command on the system `PATH` for `joseph login`, and, unless `installHarnesses = false`, the harness CLIs and `gh` too, so that the server's user logs in to each with the build the server runs.
+The module puts a `joseph` command on the system `PATH` for `joseph login`, and, unless `installHarnesses = false`, the harness CLIs and `gh` too, so that the server's user logs in to each with the build the server runs. Where the host installs one of them itself, the host's stays on the system `PATH`.
 
 The licences of Joseph, Claude Code and Copilot are not free ones. The flake allows them for its own packages, so the host needs no `allowUnfreePredicate` for them. If you build Joseph through `overlays.default` instead, or take Claude Code or Copilot from the host's nixpkgs, allow them yourself with `nixpkgs.config.allowUnfreePredicate`.
 

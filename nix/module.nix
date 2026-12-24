@@ -783,8 +783,10 @@ in
         `opencode.package`) and `gh.package` on the system PATH too, so
         that the user the server runs as can log in to each from a shell
         (`sudo -u joseph -i claude`, `codex login`, `gh auth login`) with
-        the same build the server runs. They are on the PATH of the
-        server and its agents either way.
+        the same build the server runs. They are at a low priority there:
+        a command that the host installs in `environment.systemPackages`
+        itself stays the one on the system PATH. They are on the PATH of
+        the server and its agents either way.
       '';
     };
 
@@ -1544,7 +1546,9 @@ in
             exec ${cfg.package}/bin/joseph "$@"
           '')
         ]
-        ++ lib.optionals cfg.installHarnesses harnessPackages;
+        # For the logins. At a low priority, so that a `codex` or `gh` the
+        # host installs itself stays the one its users get.
+        ++ lib.optionals cfg.installHarnesses (map lib.lowPrio harnessPackages);
 
         systemd.services.joseph = {
           description = "Joseph";
