@@ -1054,6 +1054,60 @@ defmodule Joseph.SecretsTest do
       end
     end
 
+    # Round 4, finding 7: a part's or an error's number shaped like a
+    # login code, a person's words beside a key's name and a value left
+    # out were masked.
+    test "ordinary values near a code or a key's name stay" do
+      for text <- [
+            "Use part 12AB-34CD in the page",
+            "error code 12AB-34CD",
+            "Exit code: 7K3M-QX9Z",
+            "firmware 3A4B-5C6D is in the app",
+            "Order #7K3M-QX9Z expires on Friday",
+            "Error codes:\n\n12AB-34CD\n",
+            ~s({"label":"access_token","value":"Expired"}),
+            ~s({"label":"DB_PASSWORD","value":"Revoked"}),
+            ~s({"name":"api_key","content":"The key for the API"}),
+            ~s({"name":"DB_PASSWORD","content":"The database password"}),
+            ~s({"name":"GITHUB_TOKEN","content":"Token for the GitHub API."}),
+            "- name: DB_PASSWORD\n  content: The database password\n",
+            ~s({"DB_PASSWORD", "..."}),
+            ~s({"name":"DB_PASSWORD","value":"..."}),
+            ~s(["DB_PASSWORD", "…"]),
+            "DB_PASSWORD: ...",
+            "password: …",
+            ~s(password = "..."),
+            "- name: DB_PASSWORD\n  value: ...\n"
+          ],
+          # After a name and a colon the rest of the line is the value, so
+          # "... on" there is no placeholder alone.
+          shape <- shapes(text),
+          not (shape =~ ~r/\ASent / and text =~ ~r/: (\.\.\.|…)\z/) do
+        assert mask(shape) == shape
+      end
+
+      # The same words with a login code, a value or a password in them.
+      for {text, secret} <- [
+            {"Your code is 7K3M-QX9Z for the part", "7K3M-QX9Z"},
+            {"Use code 7K3M-QX9Z in the app", "7K3M-QX9Z"},
+            {"Try 7K3M-QX9Z", "7K3M-QX9Z"},
+            {"code 7K3M-QX9Z", "7K3M-QX9Z"},
+            {"Your code:\n\n7K3M-QX9Z\n", "7K3M-QX9Z"},
+            {~s({"label":"access_token","value":"Summer"}), "Summer"},
+            {~s({"label":"DB_PASSWORD","value":"Expired soon"}), "Expired soon"},
+            {~s({"name":"DB_PASSWORD","content":"my password is hunter"}), "hunter"},
+            {~s({"name":"DB_PASSWORD","content":"The password x7#q"}), "x7#q"},
+            {~s({"name":"DB_PASSWORD","content":"correct horse battery staple"}), "horse"},
+            {"- name: DB_PASSWORD\n  content: my password is hunter\n", "hunter"},
+            {~s({"name":"DB_PASSWORD","value":"...x9"}), "...x9"},
+            {"DB_PASSWORD: ..x9", "..x9"}
+          ],
+          shape <- shapes(text) do
+        refute mask(shape) =~ secret, shape
+        refute rows(shape) =~ secret, shape
+      end
+    end
+
     # Round 4, finding 4: a line's number before it, as a file reader or
     # `grep -n` prints it, hid a record's indentation and stood between
     # its members.

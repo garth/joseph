@@ -136,6 +136,7 @@ defmodule Joseph.Secrets.RuleSet do
       code_line: compile!(Joseph.Secrets.Rules.code_line()),
       article: compile!(Joseph.Secrets.Rules.article_pattern()),
       word_value: compile!(Joseph.Secrets.Rules.word_value()),
+      state_word: compile!(Joseph.Secrets.Rules.state_word()),
       header_value: compile!(Joseph.Secrets.Rules.header_value()),
       option: compile!(Joseph.Secrets.Rules.option_pattern()),
       short_option: compile!(Joseph.Secrets.Rules.short_option_pattern()),

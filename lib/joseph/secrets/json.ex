@@ -50,7 +50,7 @@ defmodule Joseph.Secrets.Json do
   document, and the scanner reads it as text.
   """
 
-  alias Joseph.Secrets.Scanner
+  alias Joseph.Secrets.{RuleSet, Scanner}
   alias Jason.OrderedObject
 
   @marker "[redacted]"
@@ -394,14 +394,62 @@ defmodule Joseph.Secrets.Json do
   # What the names of a record say of the value of its `value_key`, or
   # nil. Under a `label`, or a `content`, the value must look like a
   # secret too, but beside a variable's name
-  # (`Joseph.Secrets.Scanner.labelled_value?/2`).
+  # (`Joseph.Secrets.Scanner.labelled_value?/2`), and it is not a person's
+  # words about it (`described?/2`).
   defp record_kind(names, value_key, value) do
     Enum.find_value(names, fn {kind, member, name} ->
       if (member != "label" and String.downcase(value_key) != "content") or
-           labelled?(kind, name, value),
+           (labelled?(kind, name, value) and not described?(name, value)),
          do: kind
     end)
   end
+
+  # Whether a label's or a content's value is what a person wrote about
+  # the secret, not the secret: one capitalised word that tells its state,
+  # as a page shows it (`Expired`, `Revoked`,
+  # `Joseph.Secrets.Rules.state_word/0`), or words that name it again and
+  # do not say what it is (`The key for the API` beside `api_key`, `The
+  # database password` beside `DB_PASSWORD`). Any other word may be a
+  # password (`HUNTER`, `required`, `Summer`), and so may words that do
+  # not name it (`correct horse battery staple`) or say what it is (`my
+  # password is hunter`). Only letters count, so a word with a digit or a
+  # sign is a secret's (`the password x7#q`).
+  defp described?(_name, value) when not is_binary(value), do: false
+
+  defp described?(name, value) do
+    # A value found in escaped JSON may end with the escape of its break.
+    value = value |> String.trim_trailing("\\") |> String.trim()
+
+    :re.run(value, RuleSet.get().state_word, [{:capture, :none}]) == :match or
+      names_again?(name, value)
+  end
+
+  # The words with which a text says what a secret is.
+  @saying ~w(is was are were be equals reads becomes set)
+
+  # Words of letters, two or more, one of them a part of three letters or
+  # more of the name (`key` and `api` in `api_key`).
+  defp names_again?(name, value) do
+    words = value |> String.trim_trailing(".") |> String.split([" ", "\t"], trim: true)
+
+    with [_, _ | _] <- words,
+         true <- Enum.all?(words, &letters?/1),
+         false <- Enum.any?(words, &(String.downcase(&1) in @saying)) do
+      parts =
+        name
+        |> String.downcase()
+        |> String.split(["_", "-", "."], trim: true)
+        |> Enum.filter(&(byte_size(&1) >= 3))
+
+      Enum.any?(words, &(String.downcase(&1) in parts))
+    else
+      _ -> false
+    end
+  end
+
+  defp letters?(<<>>), do: true
+  defp letters?(<<c, rest::binary>>) when c in ?a..?z or c in ?A..?Z, do: letters?(rest)
+  defp letters?(_), do: false
 
   defp labelled?(kind, _name, value) when kind in [:header, :cookie],
     do: is_binary(value) and not Scanner.header_value?(value)
@@ -435,5 +483,19 @@ defmodule Joseph.Secrets.Json do
 
   defp kept?(value) when value in ["", nil, true, false, [], @marker], do: true
   defp kept?(%OrderedObject{values: []}), do: true
+  defp kept?(value) when is_binary(value), do: left_out?(value)
   defp kept?(_value), do: false
+
+  # Dots or an ellipsis for a value left out (`...`, `…`).
+  defp left_out?(<<".", ".", rest::binary>>), do: dots?(rest)
+  defp left_out?(<<"\u2026", rest::binary>>), do: ellipses?(rest)
+  defp left_out?(_value), do: false
+
+  defp dots?(<<>>), do: true
+  defp dots?(<<".", rest::binary>>), do: dots?(rest)
+  defp dots?(_), do: false
+
+  defp ellipses?(<<>>), do: true
+  defp ellipses?(<<"\u2026", rest::binary>>), do: ellipses?(rest)
+  defp ellipses?(_), do: false
 end

@@ -97,6 +97,21 @@ defmodule Joseph.Secrets.Rules do
   # Any other code, such as one of letters only.
   @code_likely "\\A" <> @no_code
 
+  # What stands straight before the number of a thing that is not a
+  # login, which may have the shape of a code: an error, a part, a
+  # version, an order (`error code 12AB-34CD`, `part 12AB-34CD`,
+  # `firmware 3A4B-5C6D`). Each is a lookbehind put after "code" or after
+  # the code itself, so that the words that would make it one do not
+  # count. They come after what they look behind and after a lookahead for
+  # the rest, so that PCRE tries them only where a code may be found, not
+  # at every byte or every "code".
+  @thing_number "(?<![A-Za-z])(?i:error|status|exit|return|part|product|model|order|firmware|" <>
+                  "version|serial|sku|item|build|revision|batch|lot|invoice|tracking|ticket|" <>
+                  "issue|case|reference|ref)"
+  @not_thing_code "(?<!#{@thing_number}[ \\t]{1,3}(?i:codes?))"
+  @thing_nul "\\x00(?<!#{@thing_number}(?:[ \\t]{1,3}(?i:codes?|numbers?|no\\.?|ids?))?" <>
+               "[ \\t]{0,3}[:#]?[ \\t]{0,3}\\x00)"
+
   # What stands near a code, where the code itself is a NUL (`:near`): the
   # words for a login; "is" or what stands for it, with quotes or Markdown;
   # "code is"; "code:" at the end of the line above; and "is the code".
@@ -105,7 +120,8 @@ defmodule Joseph.Secrets.Rules do
   @code_quote "[\"'`*_\\\\ \\t]*"
   @is "(?:[:=]|\\b(?i:is|was|are)\\b:?)" <> @code_quote
   @code_is "(?i:codes?)" <> @code_quote <> @is
-  @code_above "(?i:codes?)\\b[^\\n]{0,120}:[^A-Za-z0-9\\n]{0,8}\\n[^A-Za-z0-9\\n]{0,8}"
+  @code_above "(?i:codes?)\\b(?=[^\\n]{0,120}:[^A-Za-z0-9\\n]{0,8}\\n)#{@not_thing_code}" <>
+                "[^\\n]{0,120}:[^A-Za-z0-9\\n]{0,8}\\n[^A-Za-z0-9\\n]{0,8}"
   @is_code "\\x00" <>
              @code_quote <>
              "(?i:is|was)[ \\t]+(?i:the|your|my|a|our)[ \\t]+[^\\n.;,]{0,24}?(?i:code)\\b"
@@ -115,11 +131,13 @@ defmodule Joseph.Secrets.Rules do
   # a word for handing it over straight before it ("try X", "here it is:
   # X"), or after it that it expires, where it goes ("on the phone") or
   # where it came from ("from Joseph").
-  @code_word "(?<![A-Za-z])(?i:codes?)(?![A-Za-z]|[ -]?(?i:point))[^\\n]{0,40}\\x00"
+  @code_word "(?<![A-Za-z])(?i:codes?)(?![A-Za-z]|[ -]?(?i:point))(?=[^\\n]{0,40}\\x00)" <>
+               "#{@not_thing_code}[^\\n]{0,40}#{@thing_nul}"
   @code_handed "(?<![A-Za-z])(?i:try|use|type|enter|paste|got|get|sen[dt]|gave|give|says|shows|" <>
                  "(?:here|it|this|that)(?:[ \\t]+it)?(?:[ \\t]+is|['\u2019]s)?)" <>
                  "(?:[ \\t]+(?i:me|you|us|it|this|that))?[ \\t]*:?" <> @code_quote <> "\\x00"
-  @code_used "\\x00[^\\n]{0,60}?(?<![A-Za-z])(?i:expire[sd]?|valid[ \\t]+(?:for|until)|works[ \\t]+once|" <>
+  @code_used "#{@thing_nul}[^\\n]{0,60}?(?<![A-Za-z])" <>
+               "(?i:expire[sd]?|valid[ \\t]+(?:for|until)|works[ \\t]+once|" <>
                "(?:from|for|in|into|to)[ \\t]+joseph|" <>
                "(?:on|in|into)[ \\t]+(?:the|my|your|this|that|an?)[ \\t]+(?:new[ \\t]+|other[ \\t]+)?" <>
                "(?:i?phone|tablet|ipad|laptop|computer|browser|page|app|device))(?![A-Za-z])"
@@ -887,6 +905,15 @@ defmodule Joseph.Secrets.Rules do
       "\\A(?:[A-Za-z]{1,15}|[a-z]+[0-9]{0,2}(?:_(?:[a-z]+[0-9]{0,2}|[0-9]{1,4}))+|" <>
         "(?:[A-Z][a-z]+)+[0-9]{0,2})\\z"
 
+  @doc """
+  A pattern for one capitalised word that tells the state of a secret, as
+  a page shows it under its label (`Expired`, `Revoked`, `Required`).
+  """
+  def state_word,
+    do:
+      "\\A(?=[A-Z][a-z]+\\z)(?i:#{@table_words}|revoked|active|inactive|enabled|disabled|" <>
+        "pending|set|configured|present|ok|saved|stored|copied|changed|reset)\\z"
+
   @doc "A pattern for a value that is itself the name of an HTTP header."
   def header_value,
     do:
@@ -959,7 +986,16 @@ defmodule Joseph.Secrets.Rules do
   """
   def login_code_pattern, do: @code_shape
 
-  @doc "Values a rule with `allow: :empty` leaves alone, whole and in any case."
+  @doc """
+  Values a rule with `allow: :empty` leaves alone, whole and in any case,
+  with dots or an ellipsis for a value left out (`...`, `…`), also before
+  the backslashes of an escape, or where the quotes round it end the value
+  and the rest of the line is taken with it (`"DB_PASSWORD: ...", "PORT":
+  "80"`).
+  """
   def empty_values,
-    do: "\\A(?i:|null|nil|none|true|false|\\[redacted\\]|\\[private key redacted\\])\\z"
+    do:
+      "\\A(?i:|null|nil|none|true|false|(?:\\.{2,}|(?:\u2026)+)" <>
+        "(?:\\\\+|\\\\*[\"'`](?=[\\s,;:)\\]}]|\\z)[\\s\\S]*)?|\\[redacted\\]|" <>
+        "\\[private key redacted\\])\\z"
 end
