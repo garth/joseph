@@ -49,6 +49,8 @@ When editing files from a script, do not build the replacement text with Elixir 
 
 Nix: `flake.nix`, `nix/package.nix` (the release) and `nix/module.nix` (`services.joseph`). After changing dependencies, update the `hash` in `nix/package.nix`. The flake only sees files git knows about. Nix builds the release and the host module, but is not required for developing the Phoenix app.
 
+Everything a new instance of Joseph needs (packages, the harness CLIs and their version pins, services, options and configuration) is defined in this flake and `nix/module.nix`, never only in a host's NixOS configuration such as `/etc/nixos`. A change that adds a dependency or a step on the host adds it to the flake and to [docs/setup.md](docs/setup.md) in the same change. Version pins are in `nix/harnesses/default.nix`. What is truly the host's own (certificates, host names, the network, logins) gets a module option or a warning where it can, and a line in the install guide. `nix build .#checks.x86_64-linux.install` boots a machine from the module alone.
+
 ## Two different AGENTS.md files
 
 - The `AGENTS.md` in the repository root is the Phoenix-generated guidance for coding agents working on this codebase. It is imported below.

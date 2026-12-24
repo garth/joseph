@@ -4,15 +4,19 @@
 # server's start script and the script that updates the tmux server are
 # also run, with a stand-in for the release, since what they do depends on
 # an environment that a systemd `EnvironmentFile` can change after Nix has
-# finished. Run with `nix build .#checks.<system>.server-env`.
+# finished. The start script updates the tmux server before it starts the
+# release, so the stand-in also writes down what tmux holds by then. Run
+# with `nix build .#checks.<system>.server-env`.
 { nixpkgs, pkgs }:
 let
   inherit (nixpkgs) lib;
 
-  # What the start script hands to the release.
+  # What the start script hands to the release, and what tmux holds for
+  # agents when the release starts.
   release = pkgs.writeShellScriptBin "joseph" ''
     printf '%s' "$RELEASE_COOKIE" > "$SEEN"
     printf '%s' "''${JOSEPH_SERVER_ONLY_ENV-}" > "$SEEN.only"
+    ${lib.getExe pkgs.tmux} -L joseph show-environment -g > "$SEEN.tmux" 2>/dev/null || true
   '';
 
   evaluateWith =
@@ -50,11 +54,40 @@ let
 
   evaluate = evaluateWith { };
 
-  # A tmux that writes down the environment it was run with.
+  # A tmux that writes down the environment and the command line it was
+  # run with, each run after a line `--`, to the files the check opens as
+  # descriptors 8 and 9. They need no variable, since a run of tmux may be
+  # given none.
   watchedTmux = pkgs.writeShellScriptBin "tmux" ''
-    env > "$HOME/tmux-env.$$"
+    if { : >&8; } 2>/dev/null; then
+      { echo --; ${pkgs.coreutils}/bin/env; } >&8
+      { echo --; printf '%s\n' "$@"; } >&9
+    fi
     exec ${lib.getExe pkgs.tmux} "$@"
   '';
+
+  # Every name Joseph.ServerEnv keeps from agents, read from its source,
+  # and one for each prefix.
+  serverNames =
+    lib.concatMap
+      (
+        part:
+        lib.filter (word: word != "") (
+          lib.splitString " " (lib.replaceStrings [ "\n" ] [ " " ] (lib.elemAt part 1))
+        )
+      )
+      (
+        lib.filter lib.isList (
+          builtins.split "@(secrets|settings|runtime|unit) ~w[(]([^)]*)[)]" (
+            builtins.readFile ../../lib/joseph/server_env.ex
+          )
+        )
+      )
+    ++ [
+      "JOSEPH_MADE_UP"
+      "PHX_MADE_UP"
+      "RELEASE_MADE_UP"
+    ];
 
   # Every name of the server's own (test/joseph/server_env_test.exs checks
   # that the module's list is Joseph.ServerEnv's), some of the prefixed
@@ -87,17 +120,17 @@ let
 
   # Git exits with an error when a numbered setting is missing.
   gitSystem = evaluate {
-      environment = {
-        GIT_CONFIG_COUNT = "3";
-        GIT_CONFIG_KEY_0 = "user.name";
-        GIT_CONFIG_VALUE_0 = "Server";
-        GIT_CONFIG_KEY_1 = "http.extraHeader";
-        GIT_CONFIG_VALUE_1 = "Authorization: made-up";
-        GIT_CONFIG_KEY_2 = "user.email";
-        GIT_CONFIG_VALUE_2 = "server@example.org";
-      };
-      serverOnlyEnvironment = [ "GIT_CONFIG_VALUE_1" ];
+    environment = {
+      GIT_CONFIG_COUNT = "3";
+      GIT_CONFIG_KEY_0 = "user.name";
+      GIT_CONFIG_VALUE_0 = "Server";
+      GIT_CONFIG_KEY_1 = "http.extraHeader";
+      GIT_CONFIG_VALUE_1 = "Authorization: made-up";
+      GIT_CONFIG_KEY_2 = "user.email";
+      GIT_CONFIG_VALUE_2 = "server@example.org";
     };
+    serverOnlyEnvironment = [ "GIT_CONFIG_VALUE_1" ];
+  };
   git = gitSystem.joseph-editor.environment;
 
   watched = evaluateWith { nixpkgs.overlays = [ (_final: _prev: { tmux = watchedTmux; }) ]; } {
@@ -130,6 +163,13 @@ let
   gitSettings = lib.filterAttrs (name: _value: lib.hasPrefix "GIT_CONFIG_" name) git;
 
   failures = lib.filter (c: !c.ok) [
+    {
+      # systemd reads an EnvironmentFile afresh for each process it starts,
+      # so a script of its own could be told other values and other
+      # private names than the server is.
+      name = "tmux is updated by the start script, not after it";
+      ok = !(system.joseph.serviceConfig ? ExecStartPost);
+    }
     {
       name = "the editor gets the operator's other variables";
       ok = (editor.DOCKER_HOST or null) == "unix:///made/up.sock";
@@ -166,6 +206,21 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
   else
     ''
       fail() { echo "$1" >&2; exit 1; }
+
+      # Every variable the pinned systemd gives a service's processes
+      # (systemd.exec(5), "Environment Variables in Spawned Processes") is
+      # the server's own or one agents are meant to have, so a name that
+      # a newer systemd adds is not missed.
+      zcat -f ${pkgs.systemd.man}/share/man/man5/systemd.exec.5* |
+        sed -n '/^\.SH "ENVIRONMENT VARIABLES IN SPAWNED PROCESSES"/,/^\.SH /p' |
+        grep -A1 '^\.PP' | grep '^\\fI\$' | grep -o '\$[A-Z_]*' | tr -d '$' | sort -u > "$TMPDIR/systemd-names"
+      [ "$(wc -l < "$TMPDIR/systemd-names")" -ge 40 ] || fail "systemd.exec(5) names $(wc -l < "$TMPDIR/systemd-names") variables"
+      for name in ${lib.escapeShellArgs serverNames} \
+        PATH LANG USER LOGNAME HOME SHELL XDG_RUNTIME_DIR TMPDIR TERM REMOTE_ADDR REMOTE_PORT SO_COOKIE; do
+        echo "$name"
+      done | sort -u > "$TMPDIR/known-names"
+      unknown=$(comm -23 "$TMPDIR/systemd-names" "$TMPDIR/known-names")
+      [ -z "$unknown" ] || fail "systemd gives the server variables that are not in Joseph.ServerEnv: $(echo $unknown)"
 
       export HOME=$TMPDIR USER=joseph STATE_DIRECTORY=$TMPDIR/state RELEASE_TMP=$TMPDIR/release
       export SEEN=$TMPDIR/seen TMUX_TMPDIR=$TMPDIR
@@ -251,6 +306,9 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       refused GIT_CONFIG_VALUE_2 "$gitUnit" ${gitSystem.joseph.serviceConfig.ExecStart}
       # Not one the editor has, nor one that is private already.
       env "$gitUnit" RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_1 ${gitSystem.joseph.serviceConfig.ExecStart}
+      # Nor one that only looks like one of git's numbered settings.
+      env "$gitUnit" RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_1_BACKUP ${gitSystem.joseph.serviceConfig.ExecStart} ||
+        fail "the server did not start with a private name that only looks like git's"
       env "$unit" RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_0 ${system.joseph.serviceConfig.ExecStart}
       env "$unit" RELEASE_DISTRIBUTION=none "JOSEPH_SERVER_ONLY_ENV=*" ${system.joseph.serviceConfig.ExecStart}
 
@@ -260,32 +318,177 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       held() { tmux -L joseph show-environment -g "$window" 2>/dev/null || true; }
       tmux -L joseph -f /dev/null new-session -d -s check sleep 600
 
-      env "$unit" "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env "$unit" "$window=250000" ${system.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "$window=250000" ] || fail "tmux was not given the window: $(held)"
-      env "$unit" "$window=250000" "JOSEPH_SERVER_ONLY_ENV=OTHER, $window" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env "$unit" "$window=250000" "JOSEPH_SERVER_ONLY_ENV=OTHER, $window" ${system.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "" ] || fail "tmux was given a window that is the server's alone"
-      env "$unit" "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env "$unit" "$window=250000" ${system.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "$window=250000" ] || fail "tmux was not given the window again: $(held)"
-      env -u "$window" "$unit" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env -u "$window" "$unit" ${system.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "" ] || fail "tmux kept a window the unit no longer has"
       env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${windowOwn.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
-        "$window=250000" ${lib.head windowOwn.joseph.serviceConfig.ExecStartPost}
+        "$window=250000" ${windowOwn.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "" ] || fail "tmux was given a window the option makes the server's alone"
       env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${windowOwn.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
-        "$window=250000" JOSEPH_SERVER_ONLY_ENV=OTHER ${lib.head windowOwn.joseph.serviceConfig.ExecStartPost}
+        "$window=250000" JOSEPH_SERVER_ONLY_ENV=OTHER ${windowOwn.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "" ] || fail "tmux was given a window the option makes the server's alone when a file sets the list"
 
       # tmux's client gets none of the unit's environment but what finds
       # the server.
-      rm -f "$HOME"/tmux-env.*
+      exec 8> "$TMPDIR/tmux-env" 9> "$TMPDIR/tmux-args"
       env FOR_THE_SERVER=made-up ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${watched.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
-        FROM_A_FILE=made-up SECRET_KEY_BASE=made-up "$window=250000" ${lib.head watched.joseph.serviceConfig.ExecStartPost}
+        FROM_A_FILE=made-up SECRET_KEY_BASE=made-up "$window=250000" ${watched.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "$window=250000" ] || fail "the watched tmux was not given the window: $(held)"
-      clients=$(ls "$HOME"/tmux-env.* | wc -l)
+      clients=$(grep -cx -- -- "$TMPDIR/tmux-env")
       [ "$clients" -ge 2 ] || fail "tmux ran $clients times"
-      leaked=$(cat "$HOME"/tmux-env.* | cut -d= -f1 | sort -u | grep -vxE 'HOME|PATH|TMUX_TMPDIR|PWD|SHLVL|_' || true)
+      leaked=$(grep -vx -- -- "$TMPDIR/tmux-env" | cut -d= -f1 | sort -u | grep -vxE 'HOME|PATH|TMUX_TMPDIR|PWD|SHLVL|_' || true)
       [ -z "$leaked" ] || fail "tmux's client was given $(echo $leaked)"
 
+      ! grep -E 'made-up|250000|\\062' "$TMPDIR/tmux-args" ||
+        fail "a value is on tmux's command line"
+
+      # Nor those of HOME, PATH and TMUX_TMPDIR when they are private. The
+      # server's own client then looks for tmux in the folder it would use
+      # without TMUX_TMPDIR, and so does this one.
+      exec 8> "$TMPDIR/tmux-env" 9> "$TMPDIR/tmux-args"
+      env -u TMUX_TMPDIR -i PATH="$PATH" ${lib.getExe pkgs.tmux} -L joseph -f /dev/null new-session -d -s elsewhere sleep 600
+      env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${watched.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
+        JOSEPH_SERVER_ONLY_ENV=HOME,PATH,TMUX_TMPDIR "$window=240000" ${watched.joseph.serviceConfig.ExecStart}
+      grep -qx -- -- "$TMPDIR/tmux-env" || fail "tmux did not run with HOME, PATH and TMUX_TMPDIR private"
+      ! grep -xF -e "HOME=$HOME" -e "PATH=$PATH" -e "TMUX_TMPDIR=$TMUX_TMPDIR" "$TMPDIR/tmux-env" ||
+        fail "tmux's client was given a private HOME, PATH or TMUX_TMPDIR"
+      [ "$(env -u TMUX_TMPDIR -i PATH="$PATH" ${lib.getExe pkgs.tmux} -L joseph show-environment -g "$window")" = "$window=240000" ] ||
+        fail "tmux in the folder the server would use was not updated"
+      [ "$(held)" = "$window=250000" ] || fail "tmux in the private TMUX_TMPDIR was updated: $(held)"
+      env -u TMUX_TMPDIR -i PATH="$PATH" ${lib.getExe pkgs.tmux} -L joseph kill-server
+      exec 8>&- 9>&-
+      tmux -L joseph kill-server
+
+      # The rest of what agents get, copied into a tmux server that is
+      # running, as `copy NAME=value...` with the unit's whole environment.
+      # The list of names an earlier version kept goes.
+      printf '%s\n' SERVICE_API_TOKEN > "$STATE_DIRECTORY/tmux-environment"
+      env -i HOME="$HOME" PATH="$PATH" TMUX_TMPDIR="$TMUX_TMPDIR" tmux -L joseph -f /dev/null new-session -d -s check sleep 600
+      server=(${
+        lib.escapeShellArgs (
+          lib.mapAttrsToList (name: value: "${name}=${toString value}") (removeAttrs server [ "PATH" ])
+        )
+      })
+      # The start script runs the update and then the release, with a
+      # folder for the release that a build can make.
+      copy() { env "''${server[@]}" RELEASE_TMP="$RELEASE_TMP" "$@" ${system.joseph.serviceConfig.ExecStart}; }
+      has() { [ "$(tmux -L joseph show-environment -g "$1" 2>/dev/null)" = "$1=$2" ] || fail "tmux has not $1=$2 $3"; }
+      hasNot() { ! tmux -L joseph show-environment -g "$1" >/dev/null 2>&1 || fail "tmux has $1 $2"; }
+
+      copy
+      has DOCKER_HOST unix:///made/up.sock "from the unit"
+      has LANG C.UTF-8 "from the unit"
+      has "$window" 233000 "from the unit"
+
+      # None of the server's own, whatever set it, and none the operator
+      # has made private, by the option, by the variable or in a file.
+      own=()
+      for name in ${lib.escapeShellArgs serverNames}; do
+        case "$name" in STATE_DIRECTORY | RELEASE_COOKIE) ;; *) own+=("$name=made-up") ;; esac
+      done
+      [ "''${#own[@]}" -ge 45 ] || fail "only ''${#own[@]} names were read from Joseph.ServerEnv"
+      copy "''${own[@]}" RELEASE_COOKIE=made-up FROM_THE_FILE=made-up JOSEPH_SERVER_ONLY_ENV=OTHER,FROM_THE_FILE
+      for name in ${lib.escapeShellArgs (serverNames ++ lib.attrNames own)} FROM_THE_FILE; do
+        hasNot "$name" "which is the server's own"
+      done
+      ! tmux -L joseph show-environment -g | grep made-up || fail "tmux has a value of the server's own"
+      [ ! -e "$STATE_DIRECTORY/tmux-environment" ] || fail "the list of names an earlier version kept is still there"
+      # The release is told the same private names as tmux was kept from,
+      # and tmux is done before the release starts.
+      tr ', ' '\n\n' < "$SEEN.only" | grep -qx FROM_THE_FILE || fail "the release was not told of the file's private name"
+      [ -s "$SEEN.tmux" ] || fail "tmux had nothing for agents when the release started"
+      ! grep -q made-up "$SEEN.tmux" || fail "tmux had a private value when the release started"
+
+      # A name made private after it was copied goes.
+      copy LATER_PRIVATE=1
+      has LATER_PRIVATE 1 "from a file"
+      copy LATER_PRIVATE=1 JOSEPH_SERVER_ONLY_ENV=LATER_PRIVATE
+      hasNot LATER_PRIVATE "though it is private now"
+
+      # Git's numbered settings go together. With one of them private the
+      # launcher gives an agent the others, and tmux none.
+      git=(GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=Server
+        GIT_CONFIG_KEY_1=http.extraHeader GIT_CONFIG_VALUE_1=made-up)
+      copy "''${git[@]}"
+      has GIT_CONFIG_VALUE_1 made-up "with none of git's private"
+      copy "''${git[@]}" JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_1
+      for name in COUNT KEY_0 VALUE_0 KEY_1 VALUE_1; do
+        hasNot "GIT_CONFIG_$name" "with one of git's private"
+      done
+      # A private name that only looks like one of them leaves them be.
+      copy "''${git[@]}" GIT_CONFIG_VALUE_1_BACKUP=made-up JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_1_BACKUP
+      has GIT_CONFIG_VALUE_1 made-up "with a private name that only looks like git's"
+      hasNot GIT_CONFIG_VALUE_1_BACKUP "which is private"
+
+      # An EnvironmentFile overrides Nix for tmux as it does for the server,
+      # and one that changes reaches tmux at the next start. The values
+      # arrive as they are, whatever is in them.
+      copy DOCKER_HOST=unix:///from/the/file.sock TASK_TOKEN=first
+      has DOCKER_HOST unix:///from/the/file.sock "from the file"
+      has TASK_TOKEN first "from the file"
+      # The release starts with tmux updated, so no agent it starts at boot
+      # gets the value before.
+      copy TASK_TOKEN=rotated
+      grep -qx TASK_TOKEN=rotated "$SEEN.tmux" || fail "tmux had not the new value when the release started"
+      odd=$'~/it\'s "odd" $HOME #{pid} ; } \\n \\\n  second line\t# \xc3\xa9'
+      copy TASK_TOKEN="$odd" EMPTY=
+      has EMPTY "" "from the file"
+      tmux -L joseph new-session -d -s odd 'printf %s "$TASK_TOKEN" > "$HOME/odd.new"; mv "$HOME/odd.new" "$HOME/odd"'
+      for _ in $(seq 50); do [ -e "$HOME/odd" ] && break; sleep 0.1; done
+      printf '%s' "$odd" | cmp - "$HOME/odd" || fail "a session was given another value"
+      has DOCKER_HOST unix:///made/up.sock "from the unit again"
+      copy
+      hasNot TASK_TOKEN "which the file no longer sets"
+      hasNot EMPTY "which the file no longer sets"
+
+      # PATH is not copied: tmux takes it from whoever starts a session.
+      copy PATH="$PATH:/made/up"
+      ! tmux -L joseph show-environment -g PATH | grep /made/up || fail "tmux was given the unit's PATH"
+      tmux -L joseph kill-server
+
+      # A variable that a tmux server started after the script took from the
+      # server goes too, once the unit no longer has it.
+      copy TAKEN_AWAY=1
+      env -i HOME="$HOME" PATH="$PATH" TMUX_TMPDIR="$TMUX_TMPDIR" TAKEN_AWAY=1 \
+        tmux -L joseph -f /dev/null new-session -d -s check sleep 600
+      has TAKEN_AWAY 1 "from the server that started it"
+      copy
+      hasNot TAKEN_AWAY "which the unit no longer has"
+
+      # At the first start of this version there is no list of what was
+      # copied before, and a script of the host's may have copied names
+      # the unit no longer has, or that are private now. They go all the
+      # same, and so do the server's own names.
+      for entry in OLD_HOST_VAR=1 FROM_THE_FILE=made-up RELEASE_COOKIE=made-up JOSEPH_URL=made-up; do
+        tmux -L joseph set-environment -g "''${entry%%=*}" "''${entry#*=}"
+      done
+      copy FROM_THE_FILE=made-up JOSEPH_SERVER_ONLY_ENV=OTHER,FROM_THE_FILE
+      for name in OLD_HOST_VAR FROM_THE_FILE RELEASE_COOKIE JOSEPH_URL; do
+        hasNot "$name" "which a script before this one copied"
+      done
+      has PWD "$PWD" "which tmux took when it started"
+
+      # A tmux server that the server started with one of git's numbered
+      # settings private has the others, renumbered
+      # (Joseph.ServerEnv.child/1). The next start takes them away, as the
+      # launcher gives an agent its own.
+      tmux -L joseph kill-server
+      env -i HOME="$HOME" PATH="$PATH" TMUX_TMPDIR="$TMUX_TMPDIR" GIT_CONFIG_COUNT=2 \
+        GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0="Review Fixture" \
+        GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=server@example.org \
+        tmux -L joseph -f /dev/null new-session -d -s check sleep 600
+      has GIT_CONFIG_VALUE_0 "Review Fixture" "from the server that started it"
+      env "''${server[@]}" "$gitUnit" ${
+        lib.escapeShellArgs (lib.mapAttrsToList (name: value: "${name}=${value}") gitSystem.joseph.environment)
+      } RELEASE_TMP="$RELEASE_TMP" ${gitSystem.joseph.serviceConfig.ExecStart}
+      for name in COUNT KEY_0 VALUE_0 KEY_1 VALUE_1 KEY_2 VALUE_2; do
+        hasNot "GIT_CONFIG_$name" "with one of git's private"
+      done
       tmux -L joseph kill-server
 
       # What agents run starts an Erlang runtime that does not listen,

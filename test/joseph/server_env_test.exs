@@ -41,6 +41,10 @@ defmodule Joseph.ServerEnvTest do
     "CREDENTIALS_DIRECTORY" => "/run/credentials/joseph.service",
     "STATE_DIRECTORY" => "/var/lib/joseph",
     "RUNTIME_DIRECTORY" => "/run/joseph",
+    "MAINPIDFDID" => "4242",
+    "MANAGERPIDFDID" => "4243",
+    "LISTEN_PIDFDID" => "4244",
+    "DEBUG_INVOCATION" => "1",
     "MEMORY_PRESSURE_WATCH" => "/sys/fs/cgroup/system.slice/joseph.service/memory.pressure",
     "MEMORY_PRESSURE_WRITE" => "c29tZSBtYWRlLXVwIHRocmVzaG9sZA==",
     "IO_PRESSURE_WATCH" => "/sys/fs/cgroup/system.slice/joseph.service/io.pressure",
@@ -133,6 +137,29 @@ defmodule Joseph.ServerEnvTest do
     test "the secrets, the settings, the release's and the unit's variables are the server's" do
       for name <- Map.keys(@server), do: assert(ServerEnv.own?(name), name)
       for name <- ServerEnv.secrets(), do: assert(ServerEnv.own?(name), name)
+    end
+
+    # Written out from systemd.exec(5) of systemd 262.2, "Environment
+    # Variables in Spawned Processes", and not from this module, so that a
+    # name both lists leave out is found. The rest of that section is for
+    # agents too: PATH, LANG, USER, LOGNAME, HOME, SHELL, XDG_RUNTIME_DIR,
+    # TMPDIR and TERM, and REMOTE_ADDR, REMOTE_PORT and SO_COOKIE, which
+    # only a unit started for one connection is given. The server-env
+    # flake check reads the same section from the pinned systemd.
+    test "every variable systemd gives the server's process of its own is the server's" do
+      systemd = ~w(
+        INVOCATION_ID RUNTIME_DIRECTORY STATE_DIRECTORY CACHE_DIRECTORY LOGS_DIRECTORY
+        CONFIGURATION_DIRECTORY CREDENTIALS_DIRECTORY MAINPID MAINPIDFDID MANAGERPID
+        MANAGERPIDFDID LISTEN_FDS LISTEN_PID LISTEN_PIDFDID LISTEN_FDNAMES NOTIFY_SOCKET
+        WATCHDOG_PID WATCHDOG_USEC SYSTEMD_EXEC_PID LOG_NAMESPACE JOURNAL_STREAM
+        SERVICE_RESULT EXIT_CODE EXIT_STATUS MONITOR_SERVICE_RESULT MONITOR_EXIT_CODE
+        MONITOR_EXIT_STATUS MONITOR_INVOCATION_ID MONITOR_UNIT PIDFILE TRIGGER_UNIT
+        TRIGGER_PATH TRIGGER_TIMER_REALTIME_USEC TRIGGER_TIMER_MONOTONIC_USEC
+        MEMORY_PRESSURE_WATCH MEMORY_PRESSURE_WRITE CPU_PRESSURE_WATCH CPU_PRESSURE_WRITE
+        IO_PRESSURE_WATCH IO_PRESSURE_WRITE FDSTORE DEBUG_INVOCATION
+      )
+
+      assert [] == Enum.reject(systemd, &ServerEnv.own?/1)
     end
 
     test "what a task needs is not" do
@@ -404,6 +431,27 @@ defmodule Joseph.ServerEnvTest do
       hooks = Joseph.Harness.Copilot.git_hooks_env("/h")
       assert {output, 0} = run.(Tmux.launcher(dir, ["env", "-0"], Map.merge(@agent, hooks)))
       assert output |> parse() |> Map.filter(fn {name, _} -> ServerEnv.git?(name) end) == hooks
+    end
+
+    test "it keeps a name that only looks like one of git's settings", %{dir: dir} do
+      put_env(%{"JOSEPH_SERVER_ONLY_ENV" => "GIT_CONFIG_VALUE_0"})
+
+      assert {output, 0} =
+               System.cmd(
+                 "env",
+                 [
+                   "-i",
+                   "PATH=#{System.get_env("PATH")}",
+                   "GIT_CONFIG_VALUE_0=made-up",
+                   "GIT_CONFIG_VALUE_1_BACKUP=for-the-task",
+                   "GIT_CONFIG_KEY_X=for-the-task"
+                 ] ++ Tmux.launcher(dir, ["env", "-0"], @agent)
+               )
+
+      env = parse(output)
+      refute Map.has_key?(env, "GIT_CONFIG_VALUE_0")
+      assert env["GIT_CONFIG_VALUE_1_BACKUP"] == "for-the-task"
+      assert env["GIT_CONFIG_KEY_X"] == "for-the-task"
     end
 
     # The token would stay on disk for the agent's life: the launcher

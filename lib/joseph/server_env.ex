@@ -107,12 +107,14 @@ defmodule Joseph.ServerEnv do
   # trigger, and the exit ones only to ExecStop= and ExecStopPost=, but
   # a later module may start the server so.
   @unit ~w(
-    INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID NOTIFY_SOCKET
-    LISTEN_PID LISTEN_FDS LISTEN_FDNAMES WATCHDOG_PID WATCHDOG_USEC
+    INVOCATION_ID JOURNAL_STREAM LOG_NAMESPACE SYSTEMD_EXEC_PID NOTIFY_SOCKET
+    LISTEN_PID LISTEN_PIDFDID LISTEN_FDS LISTEN_FDNAMES WATCHDOG_PID WATCHDOG_USEC
     CREDENTIALS_DIRECTORY RUNTIME_DIRECTORY STATE_DIRECTORY
     CACHE_DIRECTORY LOGS_DIRECTORY CONFIGURATION_DIRECTORY
     MEMORY_PRESSURE_WATCH MEMORY_PRESSURE_WRITE IO_PRESSURE_WATCH IO_PRESSURE_WRITE
-    FDSTORE PIDFILE MAINPID MANAGERPID
+    CPU_PRESSURE_WATCH CPU_PRESSURE_WRITE
+    FDSTORE PIDFILE MAINPID MAINPIDFDID MANAGERPID MANAGERPIDFDID
+    DEBUG_INVOCATION
     SERVICE_RESULT EXIT_CODE EXIT_STATUS
     MONITOR_SERVICE_RESULT MONITOR_EXIT_CODE MONITOR_EXIT_STATUS
     MONITOR_INVOCATION_ID MONITOR_UNIT
@@ -305,6 +307,15 @@ defmodule Joseph.ServerEnv do
 
     patterns = Enum.join(Enum.map(@prefixes, &(&1 <> "*")) ++ git, "|")
 
+    # The patterns for git's numbered settings take in a name such as
+    # GIT_CONFIG_VALUE_1_BACKUP too, which is not one of them (`git?/1`).
+    not_git =
+      if git == [],
+        do: [],
+        else: [
+          "    (GIT_CONFIG_KEY_|GIT_CONFIG_VALUE_|GIT_CONFIG_KEY_*[!0-9]*|GIT_CONFIG_VALUE_*[!0-9]*) ;;\n"
+        ]
+
     [
       "joseph_own=$(export -p | while IFS= read -r joseph_line; do\n",
       "  joseph_line=${joseph_line#export }\n",
@@ -312,6 +323,7 @@ defmodule Joseph.ServerEnv do
       "  joseph_line=${joseph_line%%=*}\n",
       "  case $joseph_line in\n",
       "    (*[!A-Za-z0-9_]*) ;;\n",
+      not_git,
       "    (#{patterns}) printf '%s\\n' \"$joseph_line\" ;;\n",
       "  esac\n",
       "done)\n",
