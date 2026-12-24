@@ -1,7 +1,7 @@
 defmodule Joseph.DocsTest do
   @moduledoc """
-  Keeps `CLAUDE.md` and the build notes in `docs/architecture/` honest
-  about the code they name. Every module, `Module.function/arity` and
+  Keeps `CLAUDE.md`, the build notes in `docs/architecture/` and the
+  security audit's checklist honest about the code they name. Every module, `Module.function/arity` and
   repository path they put in code formatting must still exist, so a
   rename or a removal fails here until the notes are brought up to date.
 
@@ -12,7 +12,11 @@ defmodule Joseph.DocsTest do
   use ExUnit.Case, async: true
 
   @root Path.expand("../..", __DIR__)
-  @files ["CLAUDE.md" | Path.wildcard(Path.join(@root, "docs/architecture/*.md"))]
+  @files [
+    "CLAUDE.md",
+    ".claude/skills/audit-joseph-security/SKILL.md"
+    | Path.wildcard(Path.join(@root, "docs/architecture/*.md"))
+  ]
 
   # Folders a path in the notes can begin with.
   @path ~r/\A(?:lib|test|assets|config|priv|dev|docs|nix|android|\.github|\.claude)\/[\w.\/-]*[\w]\z/
