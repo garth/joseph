@@ -643,6 +643,29 @@ defmodule Joseph.ServerEnvTest do
       assert File.read!(path) == ""
     end
 
+    # Something put at the launcher's name is not what the server wrote,
+    # and emptying it could erase a file of the user's.
+    test "a launcher that was replaced by a link is not followed when it is emptied",
+         %{session: session, cwd: cwd, dir: dir} do
+      runtime = Path.join(dir, "runtime")
+      File.mkdir_p!(runtime)
+      other = Path.join(dir, "other")
+      File.write!(other, "# someone else's file\n")
+      [_sh, path] = argv = Tmux.launcher(runtime, ["true"], @agent)
+      File.rm!(path)
+      File.ln_s!(other, path)
+      File.chmod!(runtime, 0o500)
+      on_exit(fn -> File.chmod(runtime, 0o700) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Tmux.start(session, argv, cwd) == {:error, :launcher_left}
+        end)
+
+      assert log =~ "delete it by hand"
+      assert File.read!(other) == "# someone else's file\n"
+    end
+
     # A folder that cannot be looked into says nothing of the launcher.
     test "a launcher that cannot be looked for is not taken to have run",
          %{session: session, cwd: cwd, dir: dir} do

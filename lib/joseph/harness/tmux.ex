@@ -79,13 +79,41 @@ defmodule Joseph.Harness.Tmux do
   # the server's key does.
   defp discard(path) do
     with {:error, reason} = error when error not in @no_file <- File.rm(path),
-         {:error, _} <- File.write(path, "", [:raw]) do
+         {:error, _} <- empty(path) do
       Logger.error(
         "Could not remove #{path} (#{inspect(reason)}), which holds a session's token: delete it by hand"
       )
     end
 
     :ok
+  end
+
+  # Empties the launcher at `path` and nothing else. Something may have
+  # been put at its name since it was written: a link is never followed,
+  # and the file opened must be the one looked at, by its device and
+  # inode, before it is cut to nothing. Opening for reading and writing
+  # does not truncate, as opening for writing alone would.
+  defp empty(path) do
+    with {:ok, %File.Stat{type: :regular} = seen} <- File.lstat(path),
+         {:ok, file} <- :file.open(path, [:read, :write, :raw, :binary]) do
+      try do
+        with {:ok, info} <- :file.read_file_info(file),
+             true <- same_file?(seen, File.Stat.from_record(info)) || {:error, :changed},
+             {:ok, 0} <- :file.position(file, 0) do
+          :file.truncate(file)
+        end
+      after
+        :file.close(file)
+      end
+    else
+      {:ok, %File.Stat{type: type}} -> {:error, {:not_a_file, type}}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp same_file?(%File.Stat{} = a, %File.Stat{} = b) do
+    b.type == :regular and a.inode == b.inode and a.major_device == b.major_device and
+      a.minor_device == b.minor_device
   end
 
   defp within?(done?, wait, poll) do
