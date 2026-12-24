@@ -54,6 +54,7 @@ import {checkOrigin} from "./origin_check"
 import {installConfirmDialog} from "./confirm_dialog"
 import {onReload, takeReloaded} from "./stale_page"
 import {installCopyCommand} from "./copy_command"
+import {installLoginScan} from "./login_scan"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 // An old link to one schedule (/schedules#schedule-<id>) opens it in the
@@ -90,6 +91,10 @@ if (confirmDialog) installConfirmDialog(confirmDialog)
 // and the toast that says so (copy_command.js).
 const copyToast = document.getElementById("copy-toast")
 if (copyToast) installCopyCommand(copyToast)
+
+// The login page's "Scan QR code", where there is a camera (login_scan.js).
+const scanDialog = document.getElementById("scan-dialog")
+if (scanDialog) installLoginScan(scanDialog)
 
 // The quote at the top of a reply goes to the message it answers.
 document.addEventListener("click", followReply)

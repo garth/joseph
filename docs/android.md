@@ -4,7 +4,8 @@
 
 - It opens the server it was built for and nothing else. A link to any other site opens in the phone's browser, and so does a link to a task's files (`/files/...`): a page, PDF or video an agent made opens in the browser, which needs its own login to Joseph (see [Log in](using.md#log-in)). The browser keeps that login for 60 days. A file's download link stays in the app and saves the file to Downloads. A `mailto:`, `tel:`, `sms:` or `geo:` link opens in the app that takes it, and an `intent:` link opens the app it names, as it would from Chrome.
 - For the server's host it trusts the certificate authority it was built with and no other, so a server behind a private CA works without adding that CA to the phone.
-- The attach button offers the camera beside the phone's files. The camera takes one photo for each press, and several files can be chosen at once.
+- The login page can scan the QR code from `joseph login` with the phone's camera (**Scan QR code**, from version 0.4.0). Android asks the first time whether Joseph may take pictures, and the app lets only the server's own pages use the camera. A phone without a camera can still install the app.
+- The attach button offers the camera beside the phone's files. The camera takes one photo for each press, and several files can be chosen at once. Android asks for the camera here too if it has not been allowed yet; if you refuse, only the files are offered.
 - Other apps can share files and text to Joseph. They land in the message box of the conversation, or of the session page if that is the page showing, and are sent when you send the message.
 - A file the server offers as a download is saved to the phone's Downloads.
 - When the server cannot be reached, the app says so and offers to try again.
@@ -50,7 +51,7 @@ Install the file with adb, over USB or over the network:
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Open the app. It shows the login page. Run `joseph login` on the server and type the short code into the page, as for an installed web app: the app keeps its own cookies, so a link opened in the phone's browser does not log it in. The password works too, if one is set.
+Open the app. It shows the login page. Run `joseph login` on the server, then press **Scan QR code** and point the phone at the terminal, or type the short code into the page. The app keeps its own cookies, so a link opened in the phone's browser does not log it in. The password works too, if one is set.
 
 The app is then listed under **Settings** as "Joseph app on Android", and logging it out there logs the app out.
 

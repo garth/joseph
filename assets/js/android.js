@@ -75,6 +75,19 @@ const APP = /\bJosephAndroid\//
 // Whether this page is shown by the Android app.
 export const inApp = (agent = navigator.userAgent) => APP.test(agent)
 
+// Whether it is shown by the app of `version` ([0, 3, 0]) or a later one,
+// by the version the app adds to the browser's name for itself
+// (android/app/build.gradle.kts has its versionName).
+export function appSince(version, agent = navigator.userAgent) {
+  const found = /\bJosephAndroid\/(\d+)\.(\d+)\.(\d+)\b/.exec(agent)
+  if (!found) return false
+  const own = found.slice(1).map(Number)
+  for (let i = 0; i < own.length; i++) {
+    if (own[i] !== version[i]) return own[i] > version[i]
+  }
+  return true
+}
+
 // What to do with a share on this page. With a message box here, its
 // files go to that box. On any other page that needs a login (settings,
 // schedules) the app goes to the conversation, whose box takes them. The
