@@ -7,7 +7,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 24 December 2026: tmux keeps no log of values and typing
 
 - The tmux server that agents run in kept a log of its latest commands, 1,000 by default, which any agent could read. It held the variables copied for agents at each start of the service, so one you made private later could still be read there. It also held what was typed or pasted into a task's terminal in the web app, a password at a prompt that does not show it included. Briefs and messages to tasks were not in it, nor were the server's own secrets.
-- tmux now keeps no such log. The first start after the update empties the one it has, and running tasks carry on, so the update needs no step. Without the NixOS module the log is emptied when the next task or Joseph's own session starts.
+- tmux now keeps no such log. The first start after the update empties the one it has, and running tasks carry on, so the update needs no step. Without the NixOS module the log is emptied when the next task or Joseph's own session starts, or when you open a task's terminal, whichever comes first.
 - If you typed or pasted a password or token into a task's terminal before this update, change it. Change the secret, too, in any variable you made private after agents had been given it: tasks that were already running keep the old value.
 
 ## 24 December 2026: keeping the screen on is a setting
