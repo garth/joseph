@@ -192,7 +192,7 @@ defmodule Joseph.Paths do
         uid
 
       _ ->
-        {out, 0} = System.cmd("id", ["-u"])
+        {out, 0} = System.cmd("id", ["-u"], env: Joseph.ServerEnv.child())
         out |> String.trim() |> String.to_integer()
     end
   end

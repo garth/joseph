@@ -69,6 +69,8 @@ config :joseph, :tailnet_nodes, [
 ]
 
 config :joseph, :push_req_options, plug: {Req.Test, Joseph.Push}
+# The tests' push services are not in the DNS (test/support/push_hosts.ex).
+config :joseph, :push_resolver, &Joseph.PushHosts.resolve/1
 
 # Enough work to test with, without slowing every test down.
 config :joseph, :password_iterations, 1_000

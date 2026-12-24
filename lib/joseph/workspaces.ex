@@ -1393,7 +1393,11 @@ defmodule Joseph.Workspaces do
   defp copy_across(from, to) do
     temporary = Path.join(Path.dirname(to), ".#{Path.basename(to)}.#{Ecto.UUID.generate()}.tmp")
 
-    with {_output, 0} <- System.cmd("cp", ["-a", from, temporary], stderr_to_stdout: true),
+    with {_output, 0} <-
+           System.cmd("cp", ["-a", from, temporary],
+             stderr_to_stdout: true,
+             env: Joseph.ServerEnv.child()
+           ),
          :ok <- File.rename(temporary, to) do
       File.rm_rf(from)
       :ok

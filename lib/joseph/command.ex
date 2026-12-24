@@ -159,7 +159,8 @@ defmodule Joseph.Command do
          {pgid, _} when pgid > 1 <- Integer.parse(text) do
       # The shell's own `kill`, which takes a negative ID for a group.
       System.cmd("sh", ["-c", ~s(kill -KILL -- "-$1"), "sh", Integer.to_string(pgid)],
-        stderr_to_stdout: true
+        stderr_to_stdout: true,
+        env: Joseph.ServerEnv.child()
       )
     end
 
@@ -214,7 +215,7 @@ defmodule Joseph.Command do
   # GNU's and uutils' `timeout --version` both name coreutils; busybox's
   # does not know the option.
   defp gnu?(path) do
-    case System.cmd(path, ["--version"], stderr_to_stdout: true) do
+    case System.cmd(path, ["--version"], stderr_to_stdout: true, env: Joseph.ServerEnv.child()) do
       {output, 0} -> output =~ "coreutils"
       _ -> false
     end

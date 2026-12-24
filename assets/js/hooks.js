@@ -5,6 +5,7 @@ import {viewers} from "./viewers"
 import {ListMotion} from "./list_motion.js"
 import {reveal} from "./reply.js"
 import {heldFlag} from "./ptt.js"
+import {loginsSeen} from "./logins_seen.js"
 
 // Keeps a scrolling list at its end as items arrive, unless the reader
 // has scrolled back to look at something. It also stays at its end when
@@ -517,15 +518,21 @@ export const timeZone = () => {
 }
 
 // Tells the server whether this page is on screen, so that it need not
-// send a notification about something the user is looking at.
+// send a notification about something the user is looking at, and when
+// the notice of other devices' logins has been on screen (logins_seen.js).
 export const Visibility = {
   mounted() {
+    const seen = loginsSeen(this)
+
     // The time zone goes with it, because the device may have changed
     // zone since the page connected.
-    this.report = () => this.pushEvent("visibility", {
-      visible: document.visibilityState === "visible",
-      time_zone: timeZone(),
-    })
+    this.report = () => {
+      this.pushEvent("visibility", {
+        visible: document.visibilityState === "visible",
+        time_zone: timeZone(),
+      })
+      seen()
+    }
     document.addEventListener("visibilitychange", this.report)
     this.report()
   },

@@ -4,16 +4,11 @@
 // to the component it is drawn in (its phx-target), through push/2.
 
 import {inApp} from "./android"
+import {subscribeAfresh} from "./push_subscription"
 
 export function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return Promise.resolve(null)
   return navigator.serviceWorker.register("/sw.js").catch(() => null)
-}
-
-function keyBytes(base64url) {
-  const base64 = base64url.replace(/-/g, "+").replace(/_/g, "/")
-  const text = atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4))
-  return Uint8Array.from(text, character => character.charCodeAt(0))
 }
 
 // Why notifications cannot be turned on here, or null when they can.
@@ -45,14 +40,16 @@ export const Notifications = {
     return this.pushEventTo(this.el, event, payload)
   },
 
-  // Tells the page what this browser can do and whether it is subscribed.
+  // Tells the page what this browser can do and whether it is subscribed,
+  // with the subscription, since it is only on once the server has it.
   async report() {
     const problem = obstacle()
     if (problem) return this.push("push_state", {state: problem})
 
     const registration = await registerServiceWorker()
     const subscription = registration && (await registration.pushManager.getSubscription())
-    this.push("push_state", {state: subscription ? "on" : "off"})
+    if (!subscription) return this.push("push_state", {state: "off"})
+    this.push("push_state", {state: "on", subscription: subscription.toJSON()})
   },
 
   async enable(key) {
@@ -62,10 +59,7 @@ export const Notifications = {
 
       const registration = await registerServiceWorker()
       await navigator.serviceWorker.ready
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: keyBytes(key),
-      })
+      const subscription = await subscribeAfresh(registration.pushManager, key)
       this.push("push_subscribed", subscription.toJSON())
     } catch (error) {
       this.push("push_state", {state: "failed", reason: String(error)})

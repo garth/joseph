@@ -1,0 +1,320 @@
+# Check of what the server's unit and the editor's unit are given. The
+# units are evaluated: the editor gets the operator's variables less the
+# server's own, and the server is told the names that are its alone. The
+# server's start script and the script that updates the tmux server are
+# also run, with a stand-in for the release, since what they do depends on
+# an environment that a systemd `EnvironmentFile` can change after Nix has
+# finished. Run with `nix build .#checks.<system>.server-env`.
+{ nixpkgs, pkgs }:
+let
+  inherit (nixpkgs) lib;
+
+  # What the start script hands to the release.
+  release = pkgs.writeShellScriptBin "joseph" ''
+    printf '%s' "$RELEASE_COOKIE" > "$SEEN"
+    printf '%s' "''${JOSEPH_SERVER_ONLY_ENV-}" > "$SEEN.only"
+  '';
+
+  evaluateWith =
+    extra: joseph:
+    (lib.nixosSystem {
+      inherit (pkgs.stdenv.hostPlatform) system;
+      modules = [
+        ../module.nix
+        {
+          services.joseph = {
+            enable = true;
+            package = release;
+            editor.enable = true;
+            editor.package = pkgs.hello;
+            paths = lib.genAttrs [ "scratch" "workspaces" "files" "uploads" "vault" ] (
+              name: "/tmp/joseph-check/${name}"
+            );
+          };
+          boot.loader.grub.enable = false;
+          fileSystems."/" = {
+            device = "none";
+            fsType = "tmpfs";
+          };
+          system.stateVersion = "25.05";
+        }
+        {
+          services.joseph = {
+            paths.database = "/tmp/joseph-check/joseph.db";
+          }
+          // joseph;
+        }
+        extra
+      ];
+    }).config.systemd.services;
+
+  evaluate = evaluateWith { };
+
+  # A tmux that writes down the environment it was run with.
+  watchedTmux = pkgs.writeShellScriptBin "tmux" ''
+    env > "$HOME/tmux-env.$$"
+    exec ${lib.getExe pkgs.tmux} "$@"
+  '';
+
+  # Every name of the server's own (test/joseph/server_env_test.exs checks
+  # that the module's list is Joseph.ServerEnv's), some of the prefixed
+  # ones, and those the operator adds in both of the ways there are.
+  own = {
+    JOSEPH_DEFAULT_TIME_ZONE = "Europe/London";
+    JOSEPH_SERVER_ONLY_ENV = "NAMED_IN_THE_VARIABLE, ALSO_THERE";
+    PHX_MADE_UP = "1";
+    RELEASE_MADE_UP = "1";
+    SECRET_KEY_BASE = "made-up";
+    PORT = "4999";
+    BINDIR = "/made/up";
+    ROOTDIR = "/made/up";
+    CREDENTIALS_DIRECTORY = "/made/up";
+    NOTIFY_SOCKET = "/made/up";
+    SERVICE_API_TOKEN = "made-up";
+    NAMED_IN_THE_VARIABLE = "made-up";
+    ALSO_THERE = "made-up";
+  };
+
+  system = evaluate {
+    environment = own // {
+      DOCKER_HOST = "unix:///made/up.sock";
+    };
+    serverOnlyEnvironment = [ "SERVICE_API_TOKEN" ];
+  };
+
+  editor = system.joseph-editor.environment;
+  server = system.joseph.environment;
+
+  # Git exits with an error when a numbered setting is missing.
+  gitSystem = evaluate {
+      environment = {
+        GIT_CONFIG_COUNT = "3";
+        GIT_CONFIG_KEY_0 = "user.name";
+        GIT_CONFIG_VALUE_0 = "Server";
+        GIT_CONFIG_KEY_1 = "http.extraHeader";
+        GIT_CONFIG_VALUE_1 = "Authorization: made-up";
+        GIT_CONFIG_KEY_2 = "user.email";
+        GIT_CONFIG_VALUE_2 = "server@example.org";
+      };
+      serverOnlyEnvironment = [ "GIT_CONFIG_VALUE_1" ];
+    };
+  git = gitSystem.joseph-editor.environment;
+
+  watched = evaluateWith { nixpkgs.overlays = [ (_final: _prev: { tmux = watchedTmux; }) ]; } {
+    environment.FOR_THE_SERVER = "made-up";
+    serverOnlyEnvironment = [ "FOR_THE_SERVER" ];
+  };
+
+  # The `joseph` command in front of a stand-in for the release's script,
+  # which writes down how it was run.
+  cli = pkgs.runCommand "joseph-cli" { } ''
+    mkdir -p $out/bin
+    cat > $out/bin/joseph-release <<'EOF'
+    #!${pkgs.runtimeShell}
+    printf '%s\n' "$@" > "$HOME/cli-args"
+    env > "$HOME/cli-env"
+    EOF
+    chmod +x $out/bin/joseph-release
+    substitute ${../cli.sh} $out/bin/joseph \
+      --subst-var-by shell ${pkgs.runtimeShell} \
+      --subst-var-by coreutils ${pkgs.coreutils} \
+      --subst-var-by release $out/bin/joseph-release
+    chmod +x $out/bin/joseph
+  '';
+
+  # The auto-compact window made the server's alone by the option.
+  windowOwn = evaluate {
+    serverOnlyEnvironment = [ "CLAUDE_CODE_AUTO_COMPACT_WINDOW" ];
+  };
+
+  gitSettings = lib.filterAttrs (name: _value: lib.hasPrefix "GIT_CONFIG_" name) git;
+
+  failures = lib.filter (c: !c.ok) [
+    {
+      name = "the editor gets the operator's other variables";
+      ok = (editor.DOCKER_HOST or null) == "unix:///made/up.sock";
+    }
+    {
+      name = "the editor gets none of the server's own";
+      ok = lib.intersectLists (lib.attrNames own) (lib.attrNames editor) == [ ];
+    }
+    {
+      name = "the server is told which names are its alone";
+      ok =
+        (server.JOSEPH_SERVER_ONLY_ENV or null) == "SERVICE_API_TOKEN,NAMED_IN_THE_VARIABLE,ALSO_THERE";
+    }
+    {
+      name = "the server still gets them";
+      ok = (server.SERVICE_API_TOKEN or null) == "made-up";
+    }
+    {
+      name = "the editor's git settings stay whole without the private one";
+      ok =
+        gitSettings == {
+          GIT_CONFIG_COUNT = "2";
+          GIT_CONFIG_KEY_0 = "user.name";
+          GIT_CONFIG_VALUE_0 = "Server";
+          GIT_CONFIG_KEY_1 = "user.email";
+          GIT_CONFIG_VALUE_1 = "server@example.org";
+        };
+    }
+  ];
+in
+pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; } (
+  if failures != [ ] then
+    "echo ${lib.escapeShellArg (lib.concatMapStringsSep ", " (c: c.name) failures)} >&2; exit 1"
+  else
+    ''
+      fail() { echo "$1" >&2; exit 1; }
+
+      export HOME=$TMPDIR USER=joseph STATE_DIRECTORY=$TMPDIR/state RELEASE_TMP=$TMPDIR/release
+      export SEEN=$TMPDIR/seen TMUX_TMPDIR=$TMPDIR
+      mkdir -p "$STATE_DIRECTORY"
+
+      # The cookie is on the Erlang runtime's command line, so it is only a
+      # public word when nothing checks it. The release reads
+      # RELEASE_DISTRIBUTION when it starts, and so must this.
+      # The unit's own JOSEPH_SERVER_ONLY_ENV comes first, as systemd gives
+      # it, and what follows stands for an EnvironmentFile.
+      unit=${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${server.JOSEPH_SERVER_ONLY_ENV}"}
+      gitUnit=${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${gitSystem.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"}
+      start() {
+        rm -f "$SEEN"
+        unset=()
+        while [ "$#" -gt 0 ] && [ "''${1#-u}" != "$1" ]; do unset+=("$1"); shift; done
+        env "''${unset[@]}" "$unit" "$@" ${system.joseph.serviceConfig.ExecStart}
+      }
+
+      start RELEASE_DISTRIBUTION=none
+      [ "$(cat "$SEEN")" = none ] || fail "the cookie is a secret with distribution off"
+
+      for on in RELEASE_DISTRIBUTION=sname RELEASE_DISTRIBUTION=name RELEASE_DISTRIBUTION= -uRELEASE_DISTRIBUTION; do
+        start "$on"
+        [ "$(cat "$SEEN")" != none ] || fail "the cookie is public with $on"
+        [ "$(cat "$SEEN")" = "$(cat "$STATE_DIRECTORY/release_cookie")" ] || fail "not the kept cookie with $on"
+        [ "$(cat "$SEEN" | wc -c)" -ge 64 ] || fail "a short cookie with $on"
+      done
+
+      # Flags for the Erlang runtime can turn distribution on whatever
+      # RELEASE_DISTRIBUTION says, and there are several ways to give them.
+      # The cookie is then a secret, but not the kept one, which would stay
+      # of use to whoever read it from the command line after the server
+      # stops: harmless flags are not told from the others.
+      fresh() {
+        cookie="$(cat "$SEEN")"
+        [ "$cookie" != none ] || fail "the cookie is public with $1"
+        [ "$cookie" != "$(cat "$STATE_DIRECTORY/release_cookie")" ] || fail "the kept cookie is given with $1"
+        [ "$(printf '%s' "$cookie" | wc -c)" -ge 64 ] || fail "a short cookie with $1"
+        [ "$cookie" != "''${last-}" ] || fail "the same cookie twice with $1"
+        last=$cookie
+      }
+      for flags in ERL_AFLAGS ERL_FLAGS ERL_ZFLAGS ERL_OTP29_FLAGS ELIXIR_ERL_OPTIONS; do
+        start RELEASE_DISTRIBUTION=none "$flags=+S 2"
+        fresh "$flags"
+        start RELEASE_DISTRIBUTION=none "$flags=-sname joseph"
+        fresh "$flags"
+      done
+      start RELEASE_DISTRIBUTION=none RELEASE_VM_ARGS=/made/up/vm.args
+      fresh RELEASE_VM_ARGS
+
+      # With distribution on, flags change nothing.
+      start RELEASE_DISTRIBUTION=sname "ERL_AFLAGS=+S 2"
+      [ "$(cat "$SEEN")" = "$(cat "$STATE_DIRECTORY/release_cookie")" ] || fail "not the kept cookie with flags and distribution on"
+
+      # An empty one gives no flags, and the others are not flags.
+      start RELEASE_DISTRIBUTION=none ERL_AFLAGS= ERL_CRASH_DUMP=/made/up/dump
+      [ "$(cat "$SEEN")" = none ] || fail "the cookie is a secret without flags"
+
+      # An EnvironmentFile that sets JOSEPH_SERVER_ONLY_ENV replaces the
+      # unit's value, and the names Nix knows are added back to it.
+      only() { tr ', ' '\n\n' < "$SEEN.only" | grep -v '^$' | sort -u | tr '\n' ' '; }
+      start RELEASE_DISTRIBUTION=none
+      [ "$(only)" = "ALSO_THERE NAMED_IN_THE_VARIABLE SERVICE_API_TOKEN " ] || fail "the server's names: $(only)"
+      start RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=FROM_THE_FILE
+      [ "$(only)" = "ALSO_THERE FROM_THE_FILE NAMED_IN_THE_VARIABLE SERVICE_API_TOKEN " ] ||
+        fail "the names Nix knows were lost to the file's: $(only)"
+      start RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=
+      [ "$(only)" = "ALSO_THERE NAMED_IN_THE_VARIABLE SERVICE_API_TOKEN " ] || fail "an empty list from the file: $(only)"
+
+      # A name that only the file makes private, while `environment` gives
+      # it to the editor, stops the server before it starts.
+      refused() {
+        rm -f "$SEEN"
+        if env "$2" RELEASE_DISTRIBUTION=none "JOSEPH_SERVER_ONLY_ENV=$1" "$3" 2>"$TMPDIR/err"; then
+          fail "the server started with $1 private only in the file"
+        fi
+        [ ! -e "$SEEN" ] || fail "the release ran with $1 private only in the file"
+        grep -q "serverOnlyEnvironment" "$TMPDIR/err" || fail "no word of the option with $1"
+      }
+      refused "OTHER, DOCKER_HOST" "$unit" ${system.joseph.serviceConfig.ExecStart}
+      refused GIT_CONFIG_VALUE_0 "$gitUnit" ${gitSystem.joseph.serviceConfig.ExecStart}
+      refused GIT_CONFIG_VALUE_2 "$gitUnit" ${gitSystem.joseph.serviceConfig.ExecStart}
+      # Not one the editor has, nor one that is private already.
+      env "$gitUnit" RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_1 ${gitSystem.joseph.serviceConfig.ExecStart}
+      env "$unit" RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_0 ${system.joseph.serviceConfig.ExecStart}
+      env "$unit" RELEASE_DISTRIBUTION=none "JOSEPH_SERVER_ONLY_ENV=*" ${system.joseph.serviceConfig.ExecStart}
+
+      # The tmux server gets the auto-compact window the unit has now, and
+      # not one the operator has made the server's alone.
+      window=CLAUDE_CODE_AUTO_COMPACT_WINDOW
+      held() { tmux -L joseph show-environment -g "$window" 2>/dev/null || true; }
+      tmux -L joseph -f /dev/null new-session -d -s check sleep 600
+
+      env "$unit" "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "$window=250000" ] || fail "tmux was not given the window: $(held)"
+      env "$unit" "$window=250000" "JOSEPH_SERVER_ONLY_ENV=OTHER, $window" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "" ] || fail "tmux was given a window that is the server's alone"
+      env "$unit" "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "$window=250000" ] || fail "tmux was not given the window again: $(held)"
+      env -u "$window" "$unit" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "" ] || fail "tmux kept a window the unit no longer has"
+      env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${windowOwn.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
+        "$window=250000" ${lib.head windowOwn.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "" ] || fail "tmux was given a window the option makes the server's alone"
+      env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${windowOwn.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
+        "$window=250000" JOSEPH_SERVER_ONLY_ENV=OTHER ${lib.head windowOwn.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "" ] || fail "tmux was given a window the option makes the server's alone when a file sets the list"
+
+      # tmux's client gets none of the unit's environment but what finds
+      # the server.
+      rm -f "$HOME"/tmux-env.*
+      env FOR_THE_SERVER=made-up ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${watched.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
+        FROM_A_FILE=made-up SECRET_KEY_BASE=made-up "$window=250000" ${lib.head watched.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "$window=250000" ] || fail "the watched tmux was not given the window: $(held)"
+      clients=$(ls "$HOME"/tmux-env.* | wc -l)
+      [ "$clients" -ge 2 ] || fail "tmux ran $clients times"
+      leaked=$(cat "$HOME"/tmux-env.* | cut -d= -f1 | sort -u | grep -vxE 'HOME|PATH|TMUX_TMPDIR|PWD|SHLVL|_' || true)
+      [ -z "$leaked" ] || fail "tmux's client was given $(echo $leaked)"
+
+      tmux -L joseph kill-server
+
+      # What agents run starts an Erlang runtime that does not listen,
+      # whatever the agent's environment says, and whose cookie, on its
+      # command line, is no word anyone knows.
+      had() { grep -q "^$1=" "$HOME/cli-env"; }
+      value() { sed -n "s/^$1=//p" "$HOME/cli-env"; }
+      for command in mcp signal permission login phone; do
+        env RELEASE_DISTRIBUTION=sname RELEASE_COOKIE=known "ERL_AFLAGS=-sname x" "ERL_FLAGS=-sname x" \
+          "ERL_ZFLAGS=-sname x" "ERL_OTP29_FLAGS=-sname x" "ELIXIR_ERL_OPTIONS=-sname x" \
+          RELEASE_VM_ARGS=/made/up/vm.args ERL_CRASH_DUMP=/made/up/dump ${cli}/bin/joseph "$command" an-argument
+        [ "$(cat "$HOME/cli-args")" = "$(printf '%s\n' eval 'Joseph.CLI.main()')" ] || fail "joseph $command ran $(cat "$HOME/cli-args")"
+        [ "$(value JOSEPH_CLI_COMMAND)" = "$command" ] || fail "joseph $command was not told its command"
+        [ "$(value JOSEPH_CLI_ARG)" = an-argument ] || fail "joseph $command was not told its argument"
+        [ "$(value RELEASE_DISTRIBUTION)" = none ] || fail "joseph $command has distribution on"
+        for flags in ERL_AFLAGS ERL_FLAGS ERL_ZFLAGS ERL_OTP29_FLAGS ELIXIR_ERL_OPTIONS RELEASE_VM_ARGS; do
+          ! had "$flags" || fail "joseph $command was given $flags"
+        done
+        had ERL_CRASH_DUMP || fail "joseph $command lost a variable that is not a flag"
+        cookie=$(value RELEASE_COOKIE)
+        [ "$cookie" != none ] && [ "$cookie" != known ] || fail "joseph $command has the cookie $cookie"
+        [ "''${#cookie}" -ge 64 ] || fail "joseph $command has a short cookie"
+        [ "$cookie" != "''${last-}" ] || fail "joseph $command has the cookie of the one before"
+        last=$cookie
+      done
+      # Anything else goes to the release as it is.
+      env RELEASE_COOKIE=kept ${cli}/bin/joseph start --an-option
+      [ "$(cat "$HOME/cli-args")" = "$(printf '%s\n' start --an-option)" ] || fail "joseph start ran $(cat "$HOME/cli-args")"
+      [ "$(value RELEASE_COOKIE)" = kept ] || fail "joseph start changed the cookie"
+      touch $out
+    ''
+)

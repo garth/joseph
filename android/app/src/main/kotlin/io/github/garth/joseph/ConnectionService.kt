@@ -275,11 +275,11 @@ class ConnectionService : Service() {
         // the close may never finish.
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(1000, null)
-            main.post { ended(number, code) }
+            main.post { ended(number, code, reason) }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            main.post { ended(number, code) }
+            main.post { ended(number, code, reason) }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -336,18 +336,21 @@ class ConnectionService : Service() {
     }
 
     // The websocket numbered [number] has ended, with the server's close
-    // code if it gave one. A websocket can say so more than once, on
+    // code and reason if it gave them. A websocket can say so more than once, on
     // closing, closed and failure, and only the first is acted on.
-    private fun ended(number: Int, code: Int?) {
+    private fun ended(number: Int, code: Int?, reason: String? = null) {
         if (number != generation) return
         generation++
         socket = null
-        when (Protocol.after(code)) {
-            Protocol.After.FORGET -> {
+        when (val after = Protocol.after(code, reason)) {
+            Protocol.After.LOGGED_OUT_ELSEWHERE, Protocol.After.FORGET -> {
                 Log.i(TAG, "The server refused this app's key, so it is forgotten")
                 identity.forget()
-                // What the server sent is the logged-out device's.
+                // What the server sent is the logged-out device's. The
+                // app says itself that the connection is over, since a
+                // login warning the server had for it went with the device.
                 notices.clear()
+                notices.ended(elsewhere = after == Protocol.After.LOGGED_OUT_ELSEWHERE)
                 Connection.set(Connection.State.OFF)
                 stopSelf()
             }

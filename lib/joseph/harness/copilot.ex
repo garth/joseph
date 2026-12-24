@@ -638,7 +638,11 @@ defmodule Joseph.Harness.Copilot do
   # it after an arrow, or nil.
   defp real_path(path) do
     with exe when is_binary(exe) <- System.find_executable("realpath"),
-         {out, 0} <- System.cmd(exe, ["-m", "--", path], stderr_to_stdout: true) do
+         {out, 0} <-
+           System.cmd(exe, ["-m", "--", path],
+             stderr_to_stdout: true,
+             env: Joseph.ServerEnv.child()
+           ) do
       String.trim_trailing(out, "\n")
     else
       _ -> nil
@@ -882,13 +886,13 @@ defmodule Joseph.Harness.Copilot do
   # worker kept from force pushes runs git with the hooks of
   # `git_hooks/1`.
   defp launch_env(context, instructions_dir, config) do
-    dirs =
-      case System.get_env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS") do
-        value when value in [nil, ""] -> instructions_dir
-        value -> instructions_dir <> "," <> value
-      end
+    name = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS"
+    theirs = if Joseph.ServerEnv.own?(name), do: nil, else: System.get_env(name)
 
-    env = Map.put(context.env, "COPILOT_CUSTOM_INSTRUCTIONS_DIRS", dirs)
+    dirs =
+      if theirs in [nil, ""], do: instructions_dir, else: instructions_dir <> "," <> theirs
+
+    env = Map.put(context.env, name, dirs)
 
     env =
       case Keyword.get(config, :home) do
@@ -1132,35 +1136,15 @@ defmodule Joseph.Harness.Copilot do
   kept, ahead of it, and all of them are written out: the agent's tmux
   server may have been started with another environment, which would
   otherwise supply (or lack) the earlier ones.
+
+  A setting whose variable the operator has made the server's alone is not
+  copied, and the ones after it move up a place
+  (`Joseph.ServerEnv.git_settings/1`).
   """
   def git_hooks_env(dir, env \\ System.get_env()) do
-    count =
-      case Integer.parse(env["GIT_CONFIG_COUNT"] || "") do
-        {n, ""} when n >= 0 -> n
-        _ -> 0
-      end
-
-    # Git refuses a count with a slot missing, so only the slots up to the
-    # first gap are kept.
-    kept =
-      0
-      |> Stream.iterate(&(&1 + 1))
-      |> Stream.take(count)
-      |> Stream.map(&{&1, env["GIT_CONFIG_KEY_#{&1}"], env["GIT_CONFIG_VALUE_#{&1}"]})
-      |> Enum.take_while(fn {_n, key, value} -> is_binary(key) and is_binary(value) end)
-
-    n = length(kept)
-
-    kept
-    |> Enum.flat_map(fn {i, key, value} ->
-      [{"GIT_CONFIG_KEY_#{i}", key}, {"GIT_CONFIG_VALUE_#{i}", value}]
-    end)
-    |> Map.new()
-    |> Map.merge(%{
-      "GIT_CONFIG_COUNT" => Integer.to_string(n + 1),
-      "GIT_CONFIG_KEY_#{n}" => "core.hooksPath",
-      "GIT_CONFIG_VALUE_#{n}" => dir
-    })
+    Joseph.ServerEnv.git_variables(
+      Joseph.ServerEnv.git_settings(env) ++ [{"core.hooksPath", dir}]
+    )
   end
 
   @doc """
