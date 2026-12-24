@@ -278,33 +278,66 @@ defmodule Joseph.Secrets.Scanner do
         view = unescape_breaks(text)
         ctx = %{set: set, text: view, newlines: newlines(view, rules)}
 
-        ctx
-        |> views([
-          literal_breaks(text, view),
-          unemphasise(view, false),
-          unemphasise(view, true)
-        ])
-        |> all_findings(indexes)
+        views =
+          views(ctx, [
+            literal_breaks(text, view),
+            unemphasise(view, false),
+            unemphasise(view, true)
+          ])
+
+        for(ctx <- views, index <- indexes, do: {ctx, index})
+        |> Kernel.++(numbered(ctx, rules, indexes))
+        |> all_findings()
         |> merge()
     end
   end
 
-  # What the rules at `indexes` find in the views of a text, one by one,
-  # or for a large text a few at a time, each in a process of its own.
-  # 1 MB of source takes one and a half seconds of work, and the callers
-  # wait one second for a text.
-  defp all_findings([%{text: text} | _] = views, indexes)
-       when byte_size(text) < @parallel_from do
-    for ctx <- views, index <- indexes, found <- findings(elem(ctx.set.rules, index), ctx) do
-      found
+  # The view of a text whose lines begin with their numbers, as a file is
+  # read by `cat -n` or an agent's tool and searched by `grep -n`, with
+  # the numbers written as spaces, and the rules for records to run over
+  # it. A record's members are found by their indentation, or by what is
+  # between them, and the numbers are in the way of both. Only the record
+  # rules read it: the others find what is on a line however it begins.
+  defp numbered(ctx, rules, indexes) do
+    view = ungutter(ctx.text)
+
+    if view == ctx.text do
+      []
+    else
+      ctx = %{ctx | text: view}
+      for {rule, index} <- Enum.zip(rules, indexes), rule.record != nil, do: {ctx, index}
     end
   end
 
-  defp all_findings(views, indexes) do
-    # The rules are not copied to each process: it reads them itself.
-    views = Enum.map(views, &%{&1 | set: nil})
+  # A line's number, as `cat -n` (`   12\t`), an agent's read tool
+  # (`   12→`), `grep -n` (`12:`, `lib/a.yml-12-`), a compiler or a pager
+  # (`12 |`, `12 │`) and a diff (`12 + `) print it before the line, with
+  # a diff's `+` or a quotation's `>` after it. A number followed by
+  # another after the colon or the dash is a time or a date, and stays. A
+  # diff's `-` stays too: in YAML it may be a list's dash.
+  @gutter ~r/^[ \t]*+(?:[^\s:]{1,200}?[:-])?[0-9]{1,7}(?:\\*+ ?\t|→|[ \t]*[|│][ \t]?|[:-](?![0-9])|[ \t]+(?=[+-][ \t]))(?:[ \t]*[+>](?=[ \t]))?/mu
 
-    for(ctx <- views, index <- indexes, do: {ctx, index})
+  defp ungutter(text) do
+    if Regex.match?(@gutter, text) do
+      Regex.replace(@gutter, text, &String.duplicate(" ", byte_size(&1)))
+    else
+      text
+    end
+  end
+
+  # What the rules find in the views of a text, as `{view, index}` pairs,
+  # one by one, or for a large text a few at a time, each in a process of
+  # its own. 1 MB of source takes one and a half seconds of work, and the
+  # callers wait one second for a text.
+  defp all_findings([{%{text: text}, _index} | _] = pairs)
+       when byte_size(text) < @parallel_from do
+    for {ctx, index} <- pairs, found <- findings(elem(ctx.set.rules, index), ctx), do: found
+  end
+
+  defp all_findings(pairs) do
+    # The rules are not copied to each process: it reads them itself.
+    pairs
+    |> Enum.map(fn {ctx, index} -> {%{ctx | set: nil}, index} end)
     |> side_by_side(fn {ctx, index} ->
       set = RuleSet.get()
       findings(elem(set.rules, index), %{ctx | set: set})
@@ -699,6 +732,7 @@ defmodule Joseph.Secrets.Scanner do
   # `taken?/2`): a value inside one of them adds nothing.
   defp record(%{"nk" => {at, _length}} = groups, %Rule{record: :yaml} = rule, ctx, acc) do
     {key, name} = {group(groups, "nk", ctx.text), group(groups, "pn", ctx.text)}
+
     if Json.secret_record?(key, name) do
       variable? = matches?(name, ctx.set.variable_name)
 

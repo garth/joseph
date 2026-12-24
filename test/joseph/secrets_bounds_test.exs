@@ -132,7 +132,13 @@ defmodule Joseph.SecretsBoundsTest do
         "log: " <>
           fill(
             ~s|{"name":"db-credentials","fields":[#{Enum.join(in_json, ",")}],"value":"outer3x9"}, |
-          )
+          ),
+        # Round 4, finding 4: records with each line's number before it.
+        fill(
+          1,
+          &(number(2 * &1) <>
+              "- name: DB#{&1}_PASSWORD\n" <> number(2 * &1 + 1) <> "  value: hunter2x9\n")
+        )
       ]
 
       for text <- texts do
@@ -202,6 +208,9 @@ defmodule Joseph.SecretsBoundsTest do
 
   # How many large texts are scanned at once, each by four processes.
   defp turns, do: max(div(System.schedulers_online(), 4), 1)
+
+  # A line's number as `cat -n` prints it.
+  defp number(n), do: String.pad_leading("#{n}", 6) <> "\t"
 
   # A text of close to 1 MB that repeats `unit`, or of the units `unit`
   # gives for the numbers from `from` on.

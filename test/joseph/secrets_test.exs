@@ -1054,6 +1054,49 @@ defmodule Joseph.SecretsTest do
       end
     end
 
+    # Round 4, finding 4: a line's number before it, as a file reader or
+    # `grep -n` prints it, hid a record's indentation and stood between
+    # its members.
+    test "a record in line-numbered output is masked" do
+      numbers = [
+        &(String.pad_leading("#{&1}", 6) <> "\t"),
+        &(String.pad_leading("#{&1}", 6) <> "→"),
+        &"#{&1}:",
+        &if(rem(&1, 2) == 0, do: "config/app.yml:#{&1}:", else: "config/app.yml-#{&1}-"),
+        &"#{&1} |",
+        &(String.pad_leading("#{&1}", 3) <> " │ "),
+        &(String.pad_leading("#{&1}", 4) <> " + ")
+      ]
+
+      records = [
+        ["  - name: DB_PASSWORD", "    value: hunter2x9"],
+        ["  - value: hunter2x9", "    name: DB_PASSWORD"],
+        ["  - name: DB_PASSWORD", "    value: |", "      hunter2x9", "  - name: PORT"],
+        ["    {", ~s(      "name": "DB_PASSWORD",), ~s(      "value": "hunter2x9"), "    }"],
+        ["    {", ~s(      "value": "hunter2x9",), ~s(      "name": "DB_PASSWORD"), "    }"]
+      ]
+
+      for number <- numbers,
+          lines <- records,
+          text =
+            lines |> Enum.with_index(2) |> Enum.map_join("\n", fn {l, n} -> number.(n) <> l end),
+          # A YAML record whose value comes first is not read in the
+          # middle of a line of prose, numbered or not.
+          shape <- shapes(text),
+          not (shape =~ ~r/\ASent / and text =~ "- value") do
+        refute mask(shape) =~ "hunter2x9", shape
+        refute rows(shape) =~ "hunter2x9", shape
+      end
+
+      for text <- [
+            "     2\t  - name: PORT\n     3\t    value: 80\n",
+            "12:30  - name: DB_PASSWORD\n12:31    value: lunch\n",
+            "2024-01-02 name: DB_PASSWORD\n2024-01-02 value: rotated\n"
+          ] do
+        assert mask(text) == text
+      end
+    end
+
     # Round 4, finding 6: only 80 characters of an option's name could
     # stand before the secret's word.
     test "a secret after a long option is masked" do
