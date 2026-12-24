@@ -188,16 +188,14 @@ let
     ++ lib.optional (cfg.opencode.enable && cfg.opencode.package != null) cfg.opencode.package
     ++ lib.optional (cfg.gh.package != null) cfg.gh.package;
 
-  # services.joseph.nginx: the proxy's upstream, loopback when the server
-  # listens on every address.
+  # services.joseph.nginx: the proxy's upstream. A server on every address
+  # is reached over the loopback of the same family, since one on `::` may
+  # not take IPv4.
   upstreamHost =
-    if
-      builtins.elem cfg.listenAddress [
-        "0.0.0.0"
-        "::"
-      ]
-    then
+    if cfg.listenAddress == "0.0.0.0" then
       "127.0.0.1"
+    else if cfg.listenAddress == "::" then
+      "[::1]"
     else if lib.hasInfix ":" cfg.listenAddress then
       "[${cfg.listenAddress}]"
     else

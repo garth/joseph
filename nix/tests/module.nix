@@ -112,6 +112,7 @@ let
 
   nginxConfs = {
     "nginx.enable alone" = nginxConf { };
+    "nginx.enable with the server on ::" = nginxConf { services.joseph.listenAddress = "::"; };
     "nginx.enable with the location the guide used to give" = nginxConf documentedLocation;
   };
 
@@ -184,6 +185,12 @@ let
       ok =
         (location (lib.recursiveUpdate tls { services.joseph.listenAddress = "0.0.0.0"; })).proxyPass
         == "http://127.0.0.1:4000";
+    }
+    {
+      name = "nginx reaches a server on every IPv6 address over IPv6";
+      ok =
+        (location (lib.recursiveUpdate tls { services.joseph.listenAddress = "::"; })).proxyPass
+        == "http://[::1]:4000";
     }
     {
       name = "nginx with a certificate and an https url warns of nothing";
