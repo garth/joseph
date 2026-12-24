@@ -117,7 +117,7 @@ defmodule Joseph.Tasks do
           with :ok <- check_peers(caller, peers, occupant, attrs[:peer_purpose]),
                {lines, refused} = link_peers(caller, occupant, peers, attrs[:peer_purpose]),
                {:ok, input} <-
-                 Sessions.send_input(occupant.id, %{
+                 send_brief(occupant.id, %{
                    body: brief <> lines,
                    sender: sender(caller),
                    attachments: attachments
@@ -147,7 +147,7 @@ defmodule Joseph.Tasks do
           with {:ok, task} <- create_in(workspace, session_attrs),
                {lines, refused} = link_peers(caller, task, peers, attrs[:peer_purpose]),
                {:ok, _input} <-
-                 Sessions.send_input(task.id, %{
+                 send_brief(task.id, %{
                    body: brief <> lines,
                    sender: sender(caller),
                    attachments: attachments
@@ -159,6 +159,17 @@ defmodule Joseph.Tasks do
                  do: {:ok, refused_peers(result, refused)}
           end
       end
+    end
+  end
+
+  # A brief has a key, so that one a slow session gave no answer to can be
+  # sent again and is still queued once.
+  defp send_brief(session_id, attrs, tries \\ 3) do
+    attrs = Map.put_new_lazy(attrs, :idempotency_key, fn -> "brief:" <> Ecto.UUID.generate() end)
+
+    case Sessions.send_input(session_id, attrs) do
+      {:error, :unanswered} when tries > 1 -> send_brief(session_id, attrs, tries - 1)
+      result -> result
     end
   end
 

@@ -81,6 +81,13 @@ defmodule Joseph.Schedules.Scheduler do
       run()
     rescue
       error -> Logger.error("The scheduler failed: " <> Exception.message(error))
+    catch
+      # Such as a call that was not answered in time. What was not done is
+      # still due at the next tick.
+      :exit, reason ->
+        Logger.error(
+          "The scheduler failed: " <> Joseph.Failure.describe(:exit, reason, __STACKTRACE__)
+        )
     end
 
     Process.send_after(self(), :tick, tick)
@@ -200,9 +207,19 @@ defmodule Joseph.Schedules.Scheduler do
         # an interval does not drift by the length of a tick.
         from = if late? and schedule.missed != "run-all", do: now, else: state.next_run_at
 
-        case fire(schedule, state.next_run_at) do
-          {:ok, outcome, session_id} -> record(schedule, state, now, from, outcome, session_id)
-          {:error, reason} -> failed(schedule, state, now, from, reason)
+        # A session that gave no answer leaves the firing due, and the
+        # next tick tries it again. The text sent to a session has a key,
+        # so it is queued once however often it is sent.
+        case Sessions.answered(fn -> fire(schedule, state.next_run_at) end) do
+          {:error, :unanswered} ->
+            Logger.warning("Schedule #{schedule.id} got no answer from a session, trying again")
+            nil
+
+          {:ok, outcome, session_id} ->
+            record(schedule, state, now, from, outcome, session_id)
+
+          {:error, reason} ->
+            failed(schedule, state, now, from, reason)
         end
     end
   end
@@ -218,16 +235,7 @@ defmodule Joseph.Schedules.Scheduler do
 
   defp fire(%Schedule{action: "new-session"} = schedule, _due) do
     with {:ok, coordinator} <- Coordinator.ensure_started(),
-         {:ok, result} <-
-           Tasks.delegate(coordinator, %{
-             brief: schedule.prompt,
-             name: schedule.id,
-             harness: schedule.harness,
-             model: schedule.model,
-             effort: schedule.effort,
-             workspace: schedule.workspace,
-             origin: origin(schedule)
-           }) do
+         {:ok, result} <- delegate(schedule, coordinator) do
       case result.decision do
         # Nothing was done: the workspace is busy and the policy says to
         # ask. Joseph did not make the request, so it is told.
@@ -249,10 +257,28 @@ defmodule Joseph.Schedules.Scheduler do
          {:ok, _input} <-
            Sessions.send_input(session.id, %{
              body: body(schedule, session, due),
-             sender: origin(schedule)
+             sender: origin(schedule),
+             idempotency_key: "due:" <> DateTime.to_iso8601(due)
            }) do
       {:ok, "sent", nil}
     end
+  end
+
+  # Firing again after a start with no answer could start a second task, so
+  # that firing fails and Joseph is told why.
+  defp delegate(schedule, coordinator) do
+    attrs = %{
+      brief: schedule.prompt,
+      name: schedule.id,
+      harness: schedule.harness,
+      model: schedule.model,
+      effort: schedule.effort,
+      workspace: schedule.workspace,
+      origin: origin(schedule)
+    }
+
+    with {:error, :unanswered} <- Sessions.answered(fn -> Tasks.delegate(coordinator, attrs) end),
+         do: {:error, :start_unanswered}
   end
 
   defp origin(schedule), do: "schedule/" <> schedule.id
@@ -403,15 +429,18 @@ defmodule Joseph.Schedules.Scheduler do
   end
 
   # Every firing and every firing that was dropped is an event in the
-  # log of Joseph's session, when there is one.
+  # log of Joseph's session, when there is one. A session too slow to answer
+  # writes it when it can, and the firing stands.
   defp note(schedule, type, payload) do
     with %Session{} = coordinator <- Sessions.coordinator(),
          false <- Session.closed?(coordinator) do
-      Sessions.append_event(coordinator.id, %{
-        type: type,
-        sender: origin(schedule),
-        payload: Map.put(payload, :schedule, schedule.id)
-      })
+      Sessions.answered(fn ->
+        Sessions.append_event(coordinator.id, %{
+          type: type,
+          sender: origin(schedule),
+          payload: Map.put(payload, :schedule, schedule.id)
+        })
+      end)
     end
 
     :ok
@@ -421,6 +450,11 @@ defmodule Joseph.Schedules.Scheduler do
   # time has none.
   defp usec(nil), do: nil
   defp usec(%DateTime{microsecond: {value, _precision}} = at), do: %{at | microsecond: {value, 6}}
+
+  defp error(:start_unanswered),
+    do:
+      "the server took too long to answer, so it is not known whether the task was started. " <>
+        "Look for it in the list of tasks before you start it again"
 
   defp error({:no_session, name}), do: "no open session is called #{name}"
   defp error(reason) when is_binary(reason), do: reason

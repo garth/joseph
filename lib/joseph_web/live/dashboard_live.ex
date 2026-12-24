@@ -1988,9 +1988,11 @@ defmodule JosephWeb.DashboardLive do
 
   def handle_event("new_conversation", _params, socket) do
     socket =
-      case Coordinator.restart(%{device: socket.assigns.current_device.id}) do
+      case Sessions.answered(fn ->
+             Coordinator.restart(%{device: socket.assigns.current_device.id})
+           end) do
         {:ok, _session} -> socket
-        {:error, reason} -> put_flash(socket, :error, "Not started: #{inspect(reason)}")
+        {:error, reason} -> put_flash(socket, :error, not_started(reason))
       end
 
     {:noreply, load_coordinator(socket)}
@@ -1998,9 +2000,9 @@ defmodule JosephWeb.DashboardLive do
 
   def handle_event("start_coordinator", _params, socket) do
     socket =
-      case Coordinator.ensure_started() do
+      case Sessions.answered(fn -> Coordinator.ensure_started() end) do
         {:ok, _session} -> socket
-        {:error, reason} -> put_flash(socket, :error, "Not started: #{inspect(reason)}")
+        {:error, reason} -> put_flash(socket, :error, not_started(reason))
       end
 
     {:noreply, load_coordinator(socket)}
@@ -2882,6 +2884,13 @@ defmodule JosephWeb.DashboardLive do
     kept = if is_integer(from), do: Enum.drop_while(shown, &(&1.id < from)), else: []
     if length(kept) > length(latest), do: kept, else: latest
   end
+
+  defp not_started(:unanswered),
+    do:
+      "Joseph's session is slow to answer, so it is not known whether the conversation started. " <>
+        "Wait a moment and reload the page before you try again."
+
+  defp not_started(reason), do: "Not started: #{inspect(reason)}"
 
   defp load_permissions(socket) do
     permissions =

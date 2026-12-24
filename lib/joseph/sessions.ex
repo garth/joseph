@@ -912,17 +912,46 @@ defmodule Joseph.Sessions do
   while it has input its agent may not have read (see `set_status/3`),
   and one that fails or is cancelled with such input reports it upstream
   (`Joseph.Tasks.report_undelivered/4`).
+
+  A session that is slow, or whose process stops in the middle of the
+  call, gives no answer. The input is then looked up by its key, and is
+  returned if the session had queued it. `{:error, :unanswered}` means it
+  is not there, or has no key to find it by. The session may still take
+  it, so send it again only with the same key.
   """
-  def send_input(session_id, attrs),
-    do:
-      call(
-        session_id,
-        {:send_input,
-         attrs
-         |> Joseph.Attachments.prepare()
-         |> Joseph.Topics.prepare()
-         |> Joseph.Replies.prepare()}
-      )
+  def send_input(session_id, attrs) do
+    call(
+      session_id,
+      {:send_input,
+       attrs
+       |> Joseph.Attachments.prepare()
+       |> Joseph.Topics.prepare()
+       |> Joseph.Replies.prepare()}
+    )
+  catch
+    :exit, {_reason, {GenServer, :call, _}} ->
+      case input_with_key(session_id, attrs[:sender], attrs[:idempotency_key]) do
+        %Input{} = input -> {:ok, input}
+        nil -> {:error, :unanswered}
+      end
+  end
+
+  @doc """
+  Runs `fun`, and returns `{:error, :unanswered}` if a session it calls
+  gives no answer in time or stops in the middle of the call. Whether the
+  call took effect is then not known. For callers that must carry on, such
+  as a page or the scheduler.
+  """
+  def answered(fun) when is_function(fun, 0) do
+    fun.()
+  catch
+    :exit, {_reason, {GenServer, :call, _}} -> {:error, :unanswered}
+  end
+
+  defp input_with_key(_session_id, sender, key) when is_nil(sender) or is_nil(key), do: nil
+
+  defp input_with_key(session_id, sender, key),
+    do: Repo.get_by(Input, session_id: session_id, sender: sender, idempotency_key: key)
 
   @doc "Cancels an input that has not been delivered yet."
   def cancel_input(session_id, input_seq, meta \\ %{}) do
@@ -1006,6 +1035,9 @@ defmodule Joseph.Sessions do
     |> then(fn {started, failed} -> {started, Enum.reverse(failed)} end)
   end
 
+  # Tests shorten it.
+  defp call_timeout, do: Application.get_env(:joseph, __MODULE__, [])[:call_timeout] || 5_000
+
   # A process that has just died can still be in the registry for a moment.
   # `:noproc` means the message was never delivered, so trying again is safe.
   # So does a `:normal` stop while the message waited in the mailbox: the
@@ -1014,7 +1046,7 @@ defmodule Joseph.Sessions do
   # never handled. It is sent again to a new process, which reads the
   # session as it is now. Any other exit, a crash or a time-out, is not
   # caught, since the call may have been handled.
-  defp call(session_id, message, timeout \\ 5_000, attempts \\ 5) do
+  defp call(session_id, message, timeout \\ call_timeout(), attempts \\ 5) do
     with {:ok, _pid} <- ensure_started(session_id) do
       try do
         GenServer.call(Server.via(session_id), message, timeout)

@@ -1643,6 +1643,12 @@ defmodule Joseph.MCP.Tools do
   defp message({:git, output}), do: "git failed: #{output}"
   defp message(:already_delivered), do: "the input has already been delivered"
 
+  defp message(:unanswered),
+    do:
+      "The server took too long to answer, so it is not known whether the message was taken, " <>
+        "and it may still arrive. Look with list_tasks or get_task before you repeat this. A " <>
+        "send_to_task repeated with the same idempotency_key is never delivered twice."
+
   defp message({:invalid_transition, from, to}),
     do: "a session that is #{from} cannot become #{to}"
 

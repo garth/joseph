@@ -8,6 +8,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 - A task whose agent went in the middle of a turn while the server was down, as at a reboot or after `tmux kill-server`, now fails when the server starts, and Joseph tells you. Until now it was left idle and nobody was told. Its worktree is kept as for any task that failed, so ask Joseph to start a new task from what is there. A task with a message waiting is resumed with that message, as before.
 - A tmux command now ends after 2 seconds, or after 10 when it starts an agent. When tmux is slower than that, the message stays queued and is tried again every 5 seconds, and the task's page shows **Message waiting** with `terminal_timeout`. Nothing fails because of it.
+- When a task or Joseph's own session does not answer within 5 seconds, a message to it is no longer lost and no longer brings down whatever sent it. A schedule that sends to a session tries again until the session answers, and its text arrives once. A schedule whose new task may or may not have started is recorded as failed, and Joseph is told to look for the task before starting another.
 
 ## 24 December 2026: the flake brings the harnesses, gh and the proxy
 

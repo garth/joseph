@@ -26,6 +26,9 @@ defmodule Joseph.Harness.Fake do
   @doc "Makes a launch take `ms` milliseconds."
   def slow_start(ms), do: put(:slow_start, ms)
 
+  @doc "Makes each `send` take `ms` milliseconds."
+  def slow_send(ms), do: put(:slow_send, ms)
+
   @doc "Makes the adapter one that takes a message in the middle of a turn."
   def mid_turn(mid_turn?), do: put(:mid_turn, mid_turn?)
 
@@ -57,6 +60,8 @@ defmodule Joseph.Harness.Fake do
 
   @impl true
   def send(session, input) do
+    Process.sleep(config()[:slow_send] || 0)
+
     with :ok <- record(:send, session, input) do
       if reason = config()[:hold_send], do: {:hold, reason}, else: :ok
     end
