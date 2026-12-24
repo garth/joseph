@@ -251,6 +251,10 @@ export function noticeText(reason, begun = false) {
       return "Not read aloud: update the Joseph app to hear the server's voice."
     case "none":
       return "Not read aloud: this browser cannot play it."
+    case "long":
+      return begun
+        ? "The rest is not read aloud: a part of this reply takes too long to say."
+        : "Not read aloud: this reply takes too long to say."
     default:
       return begun
         ? "The rest could not be read aloud: the server's voice did not answer."
@@ -276,11 +280,15 @@ let explained = false
 // The answer to a question asked over the lock screen (assist.js), which
 // the app shows and which is no reply in the conversation. Which voice
 // reads it is engine()'s to say. For the server's, `readAnswer` has the app
-// play it, and `ended` is called when it is over however it ended.
+// play it, and `ended` is called when it is over however it ended. Replies
+// that come meanwhile wait until then. The app's player remembers one
+// reading, so the answer has one of its own.
 let answered = null
 
+const answerPlayer = appPlayer()
+
 const answers = serverReader({
-  player: () => (players ??= {app: appPlayer(), browser: null}).app,
+  player: () => answerPlayer,
   ended: () => answerOver(),
   notify: () => {},
   deviceVoice: deviceMayRead,
@@ -289,11 +297,16 @@ const answers = serverReader({
 function answerOver() {
   const ended = answered
   answered = null
-  ended?.()
+  if (!ended) return
+  ended()
+  // Not at once: what ended the answer may be a new gesture, which is
+  // about to open the microphone.
+  setTimeout(() => speaker.next())
 }
 
 export function readAnswer(id, text, ended) {
   stopAnswer()
+  speaker.silence()
   answered = ended
   answers.read({id, chunks: chunks([text])})
 }
@@ -333,7 +346,7 @@ export const speaker = {
   },
 
   next() {
-    if (this.current || this.held || this.queue.length === 0) return
+    if (this.current || this.held || answered || this.queue.length === 0) return
     const voice = voiceFor()
     if (!voice) {
       this.queue = []

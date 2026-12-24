@@ -97,8 +97,11 @@
 //                                       aloud in the phone's own voice, and
 //                                       `play`, from APP_PLAY_SINCE, that
 //                                       the page will send it to be played
-//                                       in the server's), "login" (the page
-//                                       wants a login first), "sent" or
+//                                       in the server's. `silent` is there
+//                                       when read-aloud is on and no voice
+//                                       reads it, and says why, as whyNot()
+//                                       in read_aloud.js does), "login" (the
+//                                       page wants a login first), "sent" or
 //                                       "idle"
 //   app -> page   {type: "assist-stop"} the app's screen was tapped: stop
 //                                       listening
@@ -145,7 +148,7 @@
 
 import {appSince, hasApp, onApp, tellApp} from "./android.js"
 import {PAUSE} from "./pause.js"
-import {engine, readAloudOn, readAnswer, stopAnswer} from "./read_aloud.js"
+import {engine, readAloudOn, readAnswer, stopAnswer, whyNot} from "./read_aloud.js"
 import {screenReason, QUICK_ANSWER} from "./wake_lock.js"
 
 // The first version of the Android app that can be the assistant.
@@ -467,7 +470,10 @@ function askQuick(hook, text, quick) {
     else letScreenGo()
     if (answer === "") return toUnlock(hook, text)
     hook.answered = true
-    report(hook, "answer", answer, voice === "server" ? {speak: false, play: true} : {speak: voice === "app"})
+    const how = voice === "server" ? {speak: false, play: true} : {speak: voice === "app"}
+    // Not read though the user has it on: the app's screen says why.
+    if (readAloudOn() && !voice) how.silent = whyNot()
+    report(hook, "answer", answer, how)
     if (voice === "server") readAnswer(ANSWER_ID, answer, letScreenGo)
   })
 }

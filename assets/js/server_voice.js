@@ -141,7 +141,7 @@ export function readWav(buffer) {
 }
 
 // What went wrong with a request: "off" (the server has no voice now),
-// "failed" or "stopped".
+// "long" (the words take too long to say), "failed" or "stopped".
 class SpeechError extends Error {
   constructor(reason) {
     super(reason)
@@ -183,6 +183,7 @@ export async function askSpeech(text, signal, {fetcher = (...args) => fetch(...a
       if (response.status === 400) return null
       const said = type.includes("json") ? await response.json() : {}
       if (said.error === "off") reason = "off"
+      if (response.status === 413) reason = "long"
       busy = response.status === 429
       const passing = busy || (response.status >= 500 && reason !== "off")
       if (!passing) throw new SpeechError(reason)
@@ -205,7 +206,7 @@ export async function askSpeech(text, signal, {fetcher = (...args) => fetch(...a
 //   ended(id)       called once when the reading `id` has finished, failed
 //                   or been stopped by the app
 //   notify(reason)  something went wrong the user should hear of: "failed",
-//                   "off", "unplayable", "blocked" (the browser holds the
+//                   "off", "long", "unplayable", "blocked" (the browser holds the
 //                   sound back), or "device" (the device's own voice reads
 //                   the rest). `begun` says whether some of it was read.
 //   deviceVoice()   whether the device's own voice may read the rest
@@ -277,7 +278,7 @@ export function serverReader({
         },
         error => {
           mine.out--
-          if (!mine.failure || index < mine.failure.index) mine.failure = {index, reason: error.reason === "off" ? "off" : "failed"}
+          if (!mine.failure || index < mine.failure.index) mine.failure = {index, reason: error.reason ?? "failed"}
         },
       ).then(() => {
         if (run !== mine) return
@@ -487,7 +488,9 @@ const base64 = buffer => {
   return btoa(text)
 }
 
-// Has the Android app play.
+// Has the Android app play. It remembers one reading, so each reader needs
+// a player of its own: a reading that takes another's place in the app is
+// then heard to have ended, from the app's "stopped".
 export function appPlayer() {
   let playing = null
 

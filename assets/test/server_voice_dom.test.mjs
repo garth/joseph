@@ -288,7 +288,7 @@ test("a server that cannot make the speech is said so, and the browser's voice s
   // The middle of a reply: what was made is heard first.
   server.refuse = text => (text.startsWith("Here") ? [413, "too_long"] : null)
   await add(2, LONG)
-  await until(() => /^The rest could not/.test(window.state().notice))
+  await until(() => /^The rest is not read aloud: a part/.test(window.state().notice))
   await until(() => !window.speaker.speaking())
   now = await state()
   assert.deepEqual(now.spoken, [])

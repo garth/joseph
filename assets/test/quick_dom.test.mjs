@@ -312,13 +312,88 @@ test("when the server cannot make the answer's speech the app is told, and the p
   assert.deepEqual(await page.evaluate(() => told("speak")), [])
 })
 
+// A reply that comes to the conversation while the answer is being made.
+test("a reply that comes while the answer is played does not cut it off, and is read after it", {skip}, async t => {
+  const page = await open(t, {version: "0.6.0"})
+  await withVoice(page)
+  // The answer's second piece takes a while.
+  let release
+  const held = new Promise(resolve => (release = resolve))
+  await page.route("**/speech", async route => {
+    if (route.request().postDataJSON().text.startsWith("It has")) await held
+    return route.fulfill({contentType: "audio/wav", body: "RIFF"})
+  })
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "The capital of France is Paris. It has two million people."})
+  await page.waitForFunction(() => told("play").length === 1)
+  await page.evaluate(async () => {
+    const {speaker} = await import("/js/read_aloud.js")
+    window.speaker = speaker
+    speaker.add(["A reply from Joseph."])
+  })
+  await tick(page)
+  assert.deepEqual(await page.evaluate(() => told("play-start").map(m => m.id)), ["quick-answer"])
+  release()
+  await page.waitForFunction(() => told("play-end").length === 1)
+  assert.deepEqual(
+    await page.evaluate(() => told("play").map(m => [m.id, m.index])),
+    [["quick-answer", 0], ["quick-answer", 1]],
+  )
+  await fromApp(page, {type: "speech", id: "quick-answer", state: "done"})
+  await page.waitForFunction(() => told("play-start").length === 2)
+  assert.equal(await page.evaluate(() => told("speak-stop").length), 0)
+
+  // The other way round: the answer takes the place of a reply, and the
+  // app's word that the reply has stopped does not end the answer.
+  await page.waitForFunction(() => told("play-end").length === 2)
+  const reply = await page.evaluate(() => told("play-start").at(-1).id)
+  await page.evaluate(async () => (await import("/js/read_aloud.js")).readAnswer("quick-answer", "Yes. It is so.", () => {}))
+  await fromApp(page, {type: "speech", id: reply, state: "stopped"})
+  await page.waitForFunction(() => told("play-end").length === 3)
+  assert.equal(await page.evaluate(() => speaker.speaking()), false)
+})
+
+test("a reply that waited for the answer is not read into the next gesture's microphone", {skip}, async t => {
+  const page = await open(t, {version: "0.6.0"})
+  await withVoice(page)
+  // The hook by the message box hears of the microphone.
+  await page.evaluate(async () => {
+    const {ReadAloud} = await import("/js/read_aloud.js")
+    const el = document.createElement("div")
+    el.innerHTML = "<p data-read-aloud-notice></p><button data-read-aloud-stop></button>"
+    document.body.append(el)
+    const reader = Object.create(ReadAloud)
+    reader.el = el
+    reader.mounted()
+  })
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await page.waitForFunction(() => told("play-end").length === 1)
+  await page.evaluate(async () => (await import("/js/read_aloud.js")).speaker.add(["A reply from Joseph."]))
+  await fromApp(page, {type: "assist", locked: true})
+  await page.waitForFunction(() => hook.state === "listening")
+  await tick(page)
+  assert.deepEqual(await page.evaluate(() => told("play-start").map(m => m.id)), ["quick-answer"])
+  assert.equal(await page.evaluate(async () => (await import("/js/read_aloud.js")).speaker.queue.length), 1, "it still waits")
+})
+
+test("with no voice on the server the app is told why the answer is not read", {skip}, async t => {
+  const page = await open(t, {version: "0.6.0"})
+  await page.evaluate(() => localStorage.setItem("joseph:read-aloud", "on"))
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  assert.deepEqual((await states(page)).at(-1), {...ANSWERED, speak: false, silent: "off"})
+})
+
 test("an app that cannot play the server's voice shows the answer and stays silent", {skip}, async t => {
   const page = await open(t, {version: "0.5.0"})
   const asked = await withVoice(page)
   await dictate(page, "What's the capital of France?")
   await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
   await tick(page)
-  assert.deepEqual((await states(page)).at(-1), {...ANSWERED, speak: false})
+  // An app this old does not know the reason, and shows none.
+  assert.deepEqual((await states(page)).at(-1), {...ANSWERED, speak: false, silent: "update"})
   assert.deepEqual(await page.evaluate(() => told("play-start")), [])
   assert.deepEqual(asked, [])
 })

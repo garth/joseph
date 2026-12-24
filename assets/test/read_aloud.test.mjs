@@ -128,6 +128,8 @@ test("the server's voice comes first, and the device's own never reads unasked",
 test("a notice says what was not read", () => {
   assert.match(noticeText("failed"), /^Not read aloud/)
   assert.match(noticeText("failed", true), /^The rest could not be read aloud/)
+  assert.match(noticeText("long"), /^Not read aloud: this reply takes too long/)
+  assert.match(noticeText("long", true), /^The rest is not read aloud/)
   assert.match(noticeText("blocked"), /Tap the page/)
   assert.match(noticeText("device"), /this device's own voice/)
 })

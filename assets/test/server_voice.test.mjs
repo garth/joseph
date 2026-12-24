@@ -256,7 +256,7 @@ test("a refusal that may pass is asked again, and one that will not is not", asy
 
   for (const [reply, reason] of [
     [refusal(503, "off"), "off"],
-    [refusal(413, "too_long"), "failed"],
+    [refusal(413, "too_long"), "long"],
     [answer(403, "text/html"), "failed"],
     // The login page, which a logged-out device is sent to.
     [answer(200, "text/html", "<html>"), "failed"],
