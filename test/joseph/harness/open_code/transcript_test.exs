@@ -84,6 +84,28 @@ defmodule Joseph.Harness.OpenCode.TranscriptTest do
     end
   end
 
+  test "a call keeps its arguments as an object, for the masking" do
+    input = %{"name" => "DB_PASS", "value" => "correcthorse"}
+
+    messages = [
+      %{
+        "type" => "assistant",
+        "content" => [
+          %{
+            "type" => "tool",
+            "name" => "env",
+            "state" => %{"status" => "running", "input" => input}
+          }
+        ]
+      }
+    ]
+
+    window = Transcript.window(%{"messages" => messages}, limit: 100)
+    assert [%{kind: "tool_call", arguments: ^input} = call] = window.entries
+    assert [%{text: text}] = Joseph.Transcript.present([call])
+    refute text =~ "correcthorse"
+  end
+
   test "a tool part whose state or error is not an object does not break the reading" do
     tool = fn state ->
       %{

@@ -109,9 +109,6 @@ defmodule Joseph.Harness.OpenCode do
 
   @permissions ~w(auto ask)
 
-  # How many lines from the end of the screen go into a report.
-  @screen_lines 40
-
   # How many times a draft left in the composer is cleared before a
   # message is typed over it.
   @clear_tries 3
@@ -247,40 +244,35 @@ defmodule Joseph.Harness.OpenCode do
 
   @impl true
   def screen(session) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} ->
-        text =
-          screen
-          |> Screen.plain()
-          |> String.split("\n")
-          |> Enum.map(&String.trim_trailing/1)
-          |> Enum.join("\n")
-          |> String.trim("\n")
+    # The text is read with wrapped lines whole, for the masking, and the
+    # state from the rows as they show.
+    with {:ok, screen} <- Tmux.capture(session, escapes: true),
+         {:ok, joined} <- Tmux.capture(session, escapes: true, join: true) do
+      text =
+        joined
+        |> Screen.plain()
+        |> String.split("\n")
+        |> Enum.map(&String.trim_trailing/1)
+        |> Enum.join("\n")
+        |> String.trim("\n")
 
-        {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
-
-      {:error, _reason} ->
-        {:error, :gone}
+      {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
+    else
+      {:error, _reason} -> {:error, :gone}
     end
   end
 
   @impl true
-  def screen_waiting(session) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} -> Screen.waiting(screen)
-      {:error, _reason} -> nil
-    end
-  end
+  def screen_waiting(session), do: Tmux.waiting(session, &Screen.waiting/1)
 
   @impl true
   def screen_tail(session) do
-    case Tmux.capture(session) do
+    case Tmux.capture(session, join: true) do
       {:ok, screen} ->
         screen
         |> String.split("\n")
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.reject(&(String.trim(&1) == ""))
-        |> Enum.take(-@screen_lines)
         |> Enum.join("\n")
 
       _ ->

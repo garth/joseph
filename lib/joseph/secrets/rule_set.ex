@@ -48,7 +48,7 @@ defmodule Joseph.Secrets.RuleSet do
   # limit such as the match limit or the levels of JSON, or the logic,
   # makes every masked copy stale and the history is masked again.
   @sources Enum.map(
-             ~w(rules.ex rule_set.ex rule.ex scanner.ex json.ex ../secrets.ex),
+             ~w(rules.ex rule_set.ex rule.ex scanner.ex json.ex yaml.ex members.ex ../secrets.ex),
              &Path.expand(&1, __DIR__)
            )
   for source <- @sources, do: @external_resource(source)
@@ -125,8 +125,24 @@ defmodule Joseph.Secrets.RuleSet do
       string_name: compile!(Joseph.Secrets.Rules.string_name_pattern()),
       cookie_name: compile!(Joseph.Secrets.Rules.cookie_name_pattern()),
       token_value: compile!(Joseph.Secrets.Rules.token_value()),
+      label_value: compile!(Joseph.Secrets.Rules.label_value()),
+      weak_name: compile!(Joseph.Secrets.Rules.weak_name()),
+      variable_name: compile!(Joseph.Secrets.Rules.variable_name()),
+      record_values:
+        Map.new([:json, :yaml], fn form ->
+          {form, named(bytes!(Joseph.Secrets.Rules.record_value(form)))}
+        end),
+      record_name: named(bytes!(Joseph.Secrets.Rules.record_name())),
+      code_line: compile!(Joseph.Secrets.Rules.code_line()),
+      article: compile!(Joseph.Secrets.Rules.article_pattern()),
+      word_value: compile!(Joseph.Secrets.Rules.word_value()),
+      state_word: compile!(Joseph.Secrets.Rules.state_word()),
+      header_value: compile!(Joseph.Secrets.Rules.header_value()),
       option: compile!(Joseph.Secrets.Rules.option_pattern()),
       short_option: compile!(Joseph.Secrets.Rules.short_option_pattern()),
+      yaml: Joseph.Secrets.Yaml.patterns(),
+      members: Joseph.Secrets.Members.patterns(),
+      scanner: Joseph.Secrets.Scanner.patterns(),
       version: version(fingerprint(raw, definitions))
     }
   end
@@ -134,8 +150,8 @@ defmodule Joseph.Secrets.RuleSet do
   @doc """
   What the version is a hash of: the gitleaks rules as read, Joseph's
   rule definitions, the source of the modules that apply them
-  (`rules.ex`, `rule_set.ex`, `rule.ex`, `scanner.ex`, `json.ex` and
-  `secrets.ex`, so their patterns, limits and logic), and the versions of
+  (`rules.ex`, `rule_set.ex`, `rule.ex`, `scanner.ex`, `json.ex`,
+  `yaml.ex`, `members.ex` and `secrets.ex`, so their patterns, limits and logic), and the versions of
   what they run on: PCRE, the Unicode tables and Jason.
   """
   def fingerprint(raw, definitions) do
@@ -194,8 +210,7 @@ defmodule Joseph.Secrets.RuleSet do
   defp token_end(source, _id), do: String.replace(source, @terminator, @token_end)
 
   defp joseph_rule(definition) do
-    regex = compile!(definition.regex)
-    {:namelist, names} = :re.inspect(regex, :namelist)
+    {regex, names} = named(compile!(definition.regex))
 
     %Rule{
       id: definition.id,
@@ -206,12 +221,28 @@ defmodule Joseph.Secrets.RuleSet do
       extend: definition[:extend],
       require: definition[:require] && compile_each(definition.require),
       reject: definition[:reject] && compile!(definition.reject),
+      near: definition[:near] && compile_near(definition.near),
+      record: definition[:record],
       prose: definition[:prose] && compile!(definition.prose),
       query: definition[:query],
       allow: definition[:allow],
+      gate: definition[:gate] && compile!(definition.gate),
       keywords: Enum.map(definition.keywords, &fold/1),
       marker: definition[:marker] || :plain
     }
+  end
+
+  # A pattern that is run at many places of one text. It reads bytes: each
+  # run of a Unicode pattern checks the whole text first.
+  defp bytes!(source) do
+    {:ok, regex} = :re.compile(source)
+    regex
+  end
+
+  # A pattern with the names of its groups.
+  defp named(regex) do
+    {:namelist, names} = :re.inspect(regex, :namelist)
+    {regex, names}
   end
 
   # An allowlist as gitleaks applies it to a finding, or nil when it can
@@ -247,6 +278,16 @@ defmodule Joseph.Secrets.RuleSet do
   defp compile_each(%{} = by_group), do: Map.new(by_group, fn {k, v} -> {k, compile!(v)} end)
   defp compile_each(source), do: compile!(source)
 
+  defp compile_near(near) do
+    Map.new(near, fn {group, pairs} ->
+      {group,
+       for(
+         {value, around} <- pairs,
+         do: {compile!(value), around |> List.wrap() |> Enum.map(&compile!/1)}
+       )}
+    end)
+  end
+
   defp compile!(source) do
     case :re.compile(source, [:unicode]) do
       {:ok, regex} ->
@@ -257,14 +298,21 @@ defmodule Joseph.Secrets.RuleSet do
     end
   end
 
-  @doc "`text` casefolded, as keywords are matched."
-  def fold(text) do
-    if ascii?(text),
-      do: String.downcase(text, :ascii),
-      else: text |> :string.casefold() |> IO.chardata_to_string()
-  end
+  # The two characters outside ASCII that a pattern takes for an ASCII
+  # letter when it ignores case: the long s and the Kelvin sign.
+  @folds %{"\u017F" => "s", "\u212A" => "k"}
 
-  defp ascii?(text), do: not Regex.match?(~r/[^\x00-\x7F]/, text)
+  @doc """
+  `text` with its ASCII letters in lower case, as keywords, which are all
+  ASCII, are matched. What else a pattern that ignores case reads as an
+  ASCII letter is written as that letter; other characters stay, as
+  folding all of Unicode took a sixth of a second for 1 MB of source.
+  """
+  def fold(text) do
+    text
+    |> String.downcase(:ascii)
+    |> String.replace(Map.keys(@folds), &Map.fetch!(@folds, &1))
+  end
 
   # For each keyword, the other keywords inside it, which are in the text
   # whenever it is.
@@ -274,12 +322,13 @@ defmodule Joseph.Secrets.RuleSet do
     end
   end
 
-  # The keywords that can begin inside another one and run past its end,
-  # which a pass that reports no overlapping matches can miss.
+  # For each keyword, those that can begin inside it and run past its end,
+  # which a pass that reports no overlapping matches can miss once it has
+  # found the first.
   defp prone(keywords) do
-    for b <- keywords,
-        Enum.any?(keywords, fn a -> a != b and overlaps?(a, b) end),
-        do: b
+    for a <- keywords, into: %{} do
+      {a, for(b <- keywords, a != b, overlaps?(a, b), do: b)}
+    end
   end
 
   # Whether a proper end of `a` is a proper beginning of `b`.

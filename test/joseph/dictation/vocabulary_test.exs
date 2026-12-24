@@ -31,6 +31,21 @@ defmodule Joseph.Dictation.VocabularyTest do
            ]
   end
 
+  # First review of PR #241, L7: the glossary's terms went to the models
+  # with no check for secrets.
+  test "an entry with a secret in it is left out of the terms", %{path: path} do
+    File.write!(
+      path,
+      "- vdirsyncer\n- ghp_R8x2Kq9LmZ4vTn7Wp3Ys6Bd1Hf5Jc0Ga2UeQ\n- deploy: password: hunter2\n"
+    )
+
+    assert [%{term: "vdirsyncer"}] = Vocabulary.glossary()
+    terms = Vocabulary.terms() ++ Vocabulary.match_terms()
+    assert "vdirsyncer" in terms
+    refute Enum.any?(terms, &(&1 =~ "ghp_" or &1 =~ "deploy"))
+    assert Vocabulary.aliases() == []
+  end
+
   test "a missing glossary is an empty one" do
     assert Vocabulary.glossary() == []
   end
@@ -164,5 +179,25 @@ defmodule Joseph.Dictation.VocabularyTest do
     terms = Vocabulary.match_terms()
     assert "Android push-to-talk" in terms
     refute "fix_login_flow" in terms
+  end
+
+  # Review of PR #172, finding 11: a task name with a password in plain
+  # words passed the identifier filter and went to the models.
+  test "a task name that holds a secret goes to no model" do
+    looked_at = create_session(%{name: "Mail login password: hunter"})
+    running_session(%{name: "Router admin pwd: swordfish"})
+    running_session(%{name: "Android push-to-talk"})
+
+    context = %{session_id: looked_at.id}
+    prompt = Vocabulary.prompt(context)
+    terms = Vocabulary.terms(context) ++ Vocabulary.match_terms(context)
+
+    assert prompt =~ "Android push-to-talk"
+    assert "Android push-to-talk" in terms
+
+    for text <- [prompt | terms] do
+      refute text =~ "hunter"
+      refute text =~ "swordfish"
+    end
   end
 end

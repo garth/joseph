@@ -47,6 +47,7 @@ defmodule Joseph.Topics.Backfill do
 
   alias Joseph.History.Masks
   alias Joseph.Repo
+  alias Joseph.Secrets
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Session}
   alias Joseph.Topics
@@ -265,7 +266,9 @@ defmodule Joseph.Topics.Backfill do
       %{
         type: "topic_backfill",
         left: left,
-        topics: id |> Topics.list() |> Enum.map(& &1.name),
+        # A name admitted under older rules that today's find a secret in
+        # is left out, so that Joseph neither sees it nor files under it.
+        topics: id |> Topics.list() |> Enum.map(& &1.name) |> Enum.reject(&Secrets.secret?/1),
         messages:
           for e <- Masks.swap(batch) do
             %{seq: e.seq, from: author(e), text: excerpt(e)}

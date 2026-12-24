@@ -697,7 +697,7 @@ Each harness (Claude Code, Codex, GitHub Copilot CLI, Gemini CLI, OpenCode, a lo
 | `turn_failure(data)` | The kind of error and its text, read from what the harness sends when a turn fails (optional) |
 | `waiting_at(data)` | Whether a notification from the harness means the agent waits in its terminal for a person, and at what (optional) |
 | `screen_waiting()` | Whether the agent's screen shows a prompt or dialog that waits for a person, and what kind, for a harness that sends no notification for it (optional) |
-| `screen_tail()` | The last lines on the agent's screen, to go with a report that it is waiting or has stalled (optional) |
+| `screen_tail()` | The agent's screen, whose last lines go with a report that it is waiting or has stalled, once the whole is masked (optional) |
 | `pin_prompt(request)` | Adds to a permission request caught from the screen, as it opens, what the adapter needs later to answer only the prompt a person saw, such as where a link led (optional) |
 | `answer_prompt(request, decision)` | Answers a permission prompt on the agent's screen once someone has decided the request, for a harness whose prompt is caught from the screen (optional) |
 | `signal(event, data)` | Puts a signal of the harness's own into the server's terms (`ready`, `turn_started`, `turn_ended`, `turn_failed`, `notification`), drops it, or has the server pass it again at each check of the agent until the harness has caught up (optional) |

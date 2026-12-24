@@ -20,6 +20,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Policy
   alias Joseph.Preferences
   alias Joseph.Projects
+  alias Joseph.Secrets
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
@@ -530,7 +531,7 @@ defmodule Joseph.Tasks do
     case Harness.screen(task) do
       {:ok, %{text: text} = screen} ->
         {text, _full} =
-          text |> Joseph.Secrets.masked() |> Joseph.Transcript.shorten(@screen_chars)
+          text |> Secrets.masked(rows: true) |> Joseph.Transcript.shorten(@screen_chars)
 
         %{screen: %{text: text, state: screen[:state]}, screen_unavailable: nil}
 
@@ -756,7 +757,9 @@ defmodule Joseph.Tasks do
   the task's own report had, so that the conversation is told once
   however the report and a repeat of the question fall. The question was
   asked before the conversation began, so the report does not say it
-  replaces an earlier one. A task whose upstream is another task still
+  replaces an earlier one, and it is stored text read back into a new
+  context, so it is masked as data (`Joseph.Secrets.mask_data/2`), as
+  `get_task` masks the event. A task whose upstream is another task still
   open is left to that task.
 
   `Joseph.Coordinator` calls it when it creates a conversation. Returns
@@ -770,13 +773,28 @@ defmodule Joseph.Tasks do
         with %Session{} = task <- Sessions.get_session(task.id),
              %{} = event <- Sessions.open_question(task),
              %Session{id: ^coordinator_id} <- upstream(task) do
-          payload = Map.drop(event.payload, ["replaces_open_question", :replaces_open_question])
+          payload =
+            event.payload
+            |> Map.drop(["replaces_open_question", :replaces_open_question])
+            |> masked_payload()
+
           match?({:ok, _input}, report_question(task, event, payload))
         else
           _ -> false
         end
       end)
     end)
+  end
+
+  # A stored payload read back for a new context, masked as data, so
+  # that a member's name says what its value is (`{"password": ...}`);
+  # one that cannot be checked that way has each string masked alone,
+  # which withholds a string it cannot check.
+  defp masked_payload(payload) do
+    case Secrets.mask_data(payload) do
+      {:ok, masked} -> masked
+      _ -> Secrets.masked_strings(payload)
+    end
   end
 
   # The key of the report of the question in `event`, the same whichever
@@ -1172,6 +1190,7 @@ defmodule Joseph.Tasks do
   one report at most.
   """
   def report_no_progress(%Session{} = session, payload, seq) do
+    payload = Map.update(payload, :last_note, nil, &Secrets.masked_strings/1)
     notify_upstream(session, "task_no_progress", payload, "task_no_progress:#{session.id}:#{seq}")
     :ok
   end
@@ -1180,13 +1199,15 @@ defmodule Joseph.Tasks do
   Passes on the routine progress notes of a task whose progress level is
   `all`, in one `task_progress_batch` report. `notes` is a list of maps
   with `:message` and `:at`, oldest first, and `seq` the number of the
-  last note in it.
+  last note in it. The notes are read back from the log, after their
+  turn and maybe after the conversation they were written in has ended,
+  so each message is masked (`Joseph.Secrets`).
   """
   def report_progress_batch(%Session{} = session, notes, seq) do
     notify_upstream(
       session,
       "task_progress_batch",
-      %{notes: notes},
+      %{notes: Secrets.masked_strings(notes)},
       "task_progress_batch:#{session.id}:#{seq}"
     )
 
@@ -1238,6 +1259,12 @@ defmodule Joseph.Tasks do
   Nothing is sent when the session upstream is `except`, the sender who
   cancelled the session and so knows already. Joseph's session has nobody
   upstream of it.
+
+  An input goes back as written only to the session that sent it. Any
+  other input, such as the user's message to the task or one a closed
+  conversation of Joseph's sent before a reset, is stored text that may
+  now reach another context, so its body, sender and key are masked
+  (`Joseph.Secrets`).
   """
   def report_undelivered(session, inputs, reason, except \\ nil)
   def report_undelivered(_session, [], _reason, _except), do: :ok
@@ -1249,14 +1276,17 @@ defmodule Joseph.Tasks do
         reason: reason,
         inputs:
           for input <- inputs do
-            %{
-              seq: input.seq,
+            fields = %{
               sender: input.sender,
               body: input.body,
-              idempotency_key: input.idempotency_key,
-              # `sent` inputs were typed into the session and may have been read.
-              was: input.state
+              idempotency_key: input.idempotency_key
             }
+
+            fields =
+              if input.sender == sender(target), do: fields, else: Secrets.masked_strings(fields)
+
+            # `sent` inputs were typed into the session and may have been read.
+            Map.merge(fields, %{seq: input.seq, was: input.state})
           end
       }
 
@@ -1377,12 +1407,15 @@ defmodule Joseph.Tasks do
   # The report is JSON on one line, and a field with nothing in it (null,
   # or an empty list) is left out: every report adds to the context of the
   # agent upstream for as long as its conversation lasts, and the
-  # indentation and the empty fields told it nothing.
+  # indentation and the empty fields told it nothing. The task's name is
+  # masked as `get_task` masks it: Joseph gave it in an earlier
+  # conversation, perhaps, and a report about an older task goes to a new
+  # one after a reset.
   defp notify(target, session, type, payload, idempotency_key) do
     body =
       Jason.encode!(%{
         type: type,
-        task: %{id: session.id, name: session.name},
+        task: %{id: session.id, name: Secrets.masked_strings(session.name)},
         payload: Map.reject(payload, fn {_key, value} -> value in [nil, []] end)
       })
 

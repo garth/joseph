@@ -228,7 +228,8 @@ defmodule Joseph.Harness.ClaudeCode.Transcript do
       kind: "tool_call",
       at: at,
       tool: name,
-      text: input(block["input"])
+      text: input(block["input"]),
+      arguments: arguments(block["input"])
     })
   end
 
@@ -257,15 +258,13 @@ defmodule Joseph.Harness.ClaudeCode.Transcript do
 
   # A tool's input with one argument to a line, so that a command reads
   # as it was written and not as a JSON string.
-  defp input(%{} = input) do
-    input
-    |> Enum.sort()
-    |> Enum.map_join("\n", fn
-      {key, value} when is_binary(value) -> "#{key}: #{value}"
-      {key, value} -> "#{key}: #{Jason.encode!(value)}"
-    end)
-  end
+  defp input(%{} = input), do: Transcript.arguments(input)
 
   defp input(nil), do: ""
   defp input(other), do: Jason.encode!(other)
+
+  # The arguments as an object, which `Joseph.Transcript.present/2` masks
+  # as data before it makes their lines.
+  defp arguments(%{} = arguments), do: arguments
+  defp arguments(_other), do: nil
 end

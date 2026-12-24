@@ -451,6 +451,28 @@ defmodule Joseph.History.MasksTest do
       assert Masks.sweep() == 0
     end
 
+    test "a copy that fails by turns for a timeout and an error stops at the same limit", %{
+      session: session
+    } do
+      event = say(session, slow_text())
+      copy = fn -> Repo.get_by(Mask, session_id: session.id, seq: event.seq) end
+      fail_as = fn withheld -> Repo.update_all(Mask, set: [withheld: withheld]) end
+
+      assert %{retry: [_]} = Masks.write([event], timeout: 0)
+      assert copy.().withheld == "timeout"
+
+      # An error after a timeout counts on from it, and so does a timeout
+      # after an error, where each used to start the count again at one.
+      fail_as.("error:2")
+      Masks.write([event], timeout: 0)
+      assert copy.().withheld == "timeout:3"
+
+      fail_as.("error:#{Masks.max_tries() - 1}")
+      assert %{retry: []} = Masks.write([event], timeout: 0)
+      assert copy.().withheld == "timeout:#{Masks.max_tries()}"
+      assert Masks.sweep(timeout: 0) == 0
+    end
+
     test "a worker's event whose session could not be read is not left unwritten" do
       {:ok, tries} = Agent.start_link(fn -> 0 end)
 

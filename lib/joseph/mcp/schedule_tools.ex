@@ -511,8 +511,10 @@ defmodule Joseph.MCP.ScheduleTools do
 
   # A schedule that names times on the clock is described in its own
   # zone. One that does not has no zone, and its instants are said in the
-  # user's. Its prompt is masked: an earlier conversation may have written
-  # it, and nothing refuses a secret in a schedule's file. Only
+  # user's. It is masked, its prompt on its own: an earlier conversation
+  # may have written it, nothing refuses a secret in a schedule's file,
+  # and the last outcome can quote the file, such as the name of a
+  # session that is not there. Only
   # get_schedule gives the whole prompt; the other tools give its start,
   # since a list of every prompt in full fills Joseph's context.
   defp describe(%{schedule: %Schedule{} = schedule} = entry, user_zone, prompt) do
@@ -538,6 +540,7 @@ defmodule Joseph.MCP.ScheduleTools do
       problem: entry[:problem]
     }
     |> Map.merge(trigger)
+    |> Secrets.masked_strings()
     |> Map.merge(prompt(Secrets.masked_strings(schedule.prompt), prompt))
     |> without_nulls(prompt)
   end

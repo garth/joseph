@@ -231,9 +231,10 @@ defmodule Joseph.Harness do
   @callback screen_waiting(Session.t()) :: %{kind: String.t(), message: String.t() | nil} | nil
 
   @doc """
-  The last lines on the agent's screen as text, or `nil`. They go with a
-  report that the agent is waiting or has stalled, so that whoever reads
-  it can see the question.
+  The agent's screen as text, with its blank lines left out, or `nil`.
+  Its last lines go with a report that the agent is waiting or has
+  stalled, so that whoever reads it can see the question. The adapter
+  gives the whole screen and `screen_tail/1` cuts it, once it is masked.
   """
   @callback screen_tail(Session.t()) :: String.t() | nil
 
@@ -300,6 +301,9 @@ defmodule Joseph.Harness do
                       waiting_at: 2,
                       screen_waiting: 1,
                       screen_tail: 1
+
+  # How many lines from the end of the screen go into a report.
+  @screen_lines 40
 
   @doc "The adapter registered for a harness name."
   def fetch(nil), do: :error
@@ -595,11 +599,21 @@ defmodule Joseph.Harness do
     end
   end
 
-  @doc "The last lines on the agent's screen, or `nil` when its harness cannot show them."
+  @doc """
+  The last #{@screen_lines} lines on the agent's screen, or `nil` when its harness
+  cannot show them. The whole screen is masked (`Joseph.Secrets`, which
+  withholds a text it cannot check) before it is cut, so that a key or a
+  value whose start is above the cut is still found.
+  """
   def screen_tail(%Session{harness: harness} = session) do
     with {:ok, adapter} <- fetch(harness),
-         true <- exports?(adapter, :screen_tail, 1) do
-      text(adapter.screen_tail(session))
+         true <- exports?(adapter, :screen_tail, 1),
+         screen when is_binary(screen) <- text(adapter.screen_tail(session)) do
+      screen
+      |> Joseph.Secrets.masked(rows: true)
+      |> String.split("\n")
+      |> Enum.take(-@screen_lines)
+      |> Enum.join("\n")
     else
       _ -> nil
     end

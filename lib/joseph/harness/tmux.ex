@@ -674,11 +674,35 @@ defmodule Joseph.Harness.Tmux do
 
   @doc """
   The visible screen as text. With `escapes: true` the text keeps its
-  colours and attributes as control sequences.
+  colours and attributes as control sequences. With `join: true` a line
+  the pane wrapped comes out whole, so that a token longer than the pane
+  is wide is one word for the masking; that is the text an agent reads.
+  A screen read for its state keeps the rows as they show.
   """
   def capture(%Session{} = session, opts \\ []) do
     escapes = if Keyword.get(opts, :escapes, false), do: ["-e"], else: []
-    tmux(["capture-pane", "-p"] ++ escapes ++ ["-t", pane(session)])
+    join = if Keyword.get(opts, :join, false), do: ["-J"], else: []
+    tmux(["capture-pane", "-p"] ++ escapes ++ join ++ ["-t", pane(session)])
+  end
+
+  @doc """
+  What `read`, an adapter's reader of dialogs, makes of the session's
+  screen, or `nil`. The rows as they show say whether a dialog is there;
+  its message is read again with the lines the pane wrapped whole, so that
+  a token over two rows is one word for the masking.
+  """
+  def waiting(%Session{} = session, read) when is_function(read, 1) do
+    with {:ok, screen} <- capture(session, escapes: true),
+         %{kind: kind} = waiting <- read.(screen) do
+      with {:ok, joined} <- capture(session, escapes: true, join: true),
+           %{kind: ^kind, message: message} when is_binary(message) <- read.(joined) do
+        %{waiting | message: message}
+      else
+        _ -> waiting
+      end
+    else
+      _ -> nil
+    end
   end
 
   @doc "Whether the program in the session's pane has asked for pastes to be bracketed."

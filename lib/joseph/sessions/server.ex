@@ -1590,11 +1590,12 @@ defmodule Joseph.Sessions.Server do
   end
 
   # The end of the agent's screen for a report upstream, which reaches
-  # Joseph's context and stays in this log: masked as `read_task_log`
-  # masks the screen (`Joseph.Secrets`, withheld when it cannot be
-  # checked), and only then shortened, so that a cut never leaves part of
-  # a secret the whole would have matched.
-  defp screen_tail(session), do: session |> Harness.screen_tail() |> masked() |> clip()
+  # Joseph's context and stays in this log. `Harness.screen_tail/1` masks
+  # the whole screen as `read_task_log` masks it (`Joseph.Secrets`,
+  # withheld when it cannot be checked), and only then cuts it to its last
+  # lines, and it is shortened only after that, so that no cut leaves part
+  # of a secret the whole would have matched.
+  defp screen_tail(session), do: session |> Harness.screen_tail() |> clip()
 
   defp masked(text) when is_binary(text), do: Joseph.Secrets.masked(text)
   defp masked(other), do: other

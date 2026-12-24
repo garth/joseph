@@ -507,6 +507,21 @@ defmodule Joseph.ScheduleLanesTest do
       assert fire_again("2027-07-01T12:00:00Z") == [{"log", "started"}]
     end
 
+    # Reviews of PR #241, M1 and N1: the report named the task raw.
+    test "names the task there masked", %{coordinator: coordinator, occupant: occupant} do
+      occupant
+      |> Ecto.Changeset.change(name: "by-hand password: swordfish")
+      |> Joseph.Repo.update!()
+
+      policy("delegation:\n  when_busy: ask")
+      {:ok, _} = write("log", "{ type: repo, repo: app, lane: direct }")
+
+      assert fire() == [{"log", "skipped_busy"}]
+
+      assert [%{"payload" => %{"task" => task}}] = reports(coordinator, "schedule_skipped")
+      assert task == %{"id" => occupant.id, "name" => "by-hand password: [redacted]"}
+    end
+
     test "does not hold up a schedule on the branch lane of the same repository" do
       {:ok, _} = write("side", "{ type: repo, repo: app, lane: branch }")
       assert fire() == [{"side", "started"}]

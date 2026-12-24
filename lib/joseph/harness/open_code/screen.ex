@@ -55,10 +55,14 @@ defmodule Joseph.Harness.OpenCode.Screen do
 
     with nil <- composer(lines),
          {title, buttons} <- permission(lines) do
+      # Masked as rows, before they are joined with spaces, so that a
+      # token the dialog broke over two of them is found.
       about =
         lines
         |> Enum.slice((title + 1)..(buttons - 1)//1)
-        |> Enum.map(&dialog_text/1)
+        |> Enum.map_join("\n", &dialog_text/1)
+        |> Joseph.Secrets.masked(rows: true)
+        |> String.split("\n")
         |> Enum.reject(&(&1 == ""))
         |> Enum.join(" ")
 

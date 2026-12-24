@@ -263,6 +263,19 @@ defmodule Joseph.ProgressWatchTest do
       assert report["payload"]["last_note"] == "Started on the importer."
     end
 
+    # Review of PR #172, finding 6: the note went upstream as stored.
+    test "masks the last note it carries", %{coordinator: coordinator} do
+      task = start(coordinator)
+      {:ok, _} = Tasks.report_progress(task, "Logged in.\npassword: hunter2")
+      Process.sleep(60)
+      check(task)
+      Process.sleep(60)
+      check(task)
+
+      assert [report] = reports(coordinator, "task_no_progress")
+      assert report["payload"]["last_note"] == "Logged in.\npassword: [redacted]"
+    end
+
     test "is never sent for a quiet spell that was reported as stalled",
          %{coordinator: coordinator} do
       task = start(coordinator)
@@ -374,6 +387,21 @@ defmodule Joseph.ProgressWatchTest do
       Process.sleep(40)
       check(task)
       assert length(reports(coordinator, "task_progress_batch")) == 2
+    end
+
+    # Review of PR #172, finding 6: the notes went upstream as stored.
+    test "the notes passed on in a batch are masked", %{coordinator: coordinator} do
+      {:ok, "all"} = Preferences.put_progress("all")
+      task = start(coordinator)
+      {:ok, _} = Tasks.report_progress(task, "Logged in.\npassword: hunter2")
+      check(task)
+
+      assert [batch] = reports(coordinator, "task_progress_batch")
+
+      assert [%{"message" => "Logged in.\npassword: [redacted]", "at" => at}] =
+               batch["payload"]["notes"]
+
+      assert is_binary(at)
     end
 
     test "a task's own level comes before the setting", %{coordinator: coordinator} do

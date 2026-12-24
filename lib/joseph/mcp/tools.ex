@@ -45,6 +45,8 @@ defmodule Joseph.MCP.Tools do
 
   # The most events get_task gives, each masked when it is read.
   @max_events 100
+  # get_task gives the state of this many of a task's newest inputs.
+  @max_inputs 100
 
   # How long the masking of one get_task's events may take in all; an
   # event not masked by then is withheld.
@@ -236,7 +238,7 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator, :ops],
       description:
         "Get one task with its most recent events and the state of each message sent " <>
-          "to it. The task gives its harness, model and effort as list_tasks does, and " <>
+          "to it (the newest #{@max_inputs}; earlier_inputs counts the rest). The task gives its harness, model and effort as list_tasks does, and " <>
           "started_at, ended_at and duration_seconds in the same way. Anything in the " <>
           "events that looks like a password, token or key reads as [redacted], though " <>
           "the task was given it as it was written; an event that could not be checked " <>
@@ -940,7 +942,7 @@ defmodule Joseph.MCP.Tools do
         do: min(args["events"], @max_events)
 
     with {:ok, task, events} <- Tasks.get_task(args["task_id"], events: count, caller: caller) do
-      {:ok, task, events, Joseph.Sessions.list_inputs(task.id)}
+      {:ok, task, events, Joseph.Sessions.recent_input_heads(task.id, @max_inputs)}
     end
   end
 
@@ -1173,14 +1175,19 @@ defmodule Joseph.MCP.Tools do
 
   defp opts(args), do: %{reason: args["reason"], idempotency_key: args["idempotency_key"]}
 
-  # The inputs come without their bodies, which the events have. Every
-  # string an event holds is masked as it is read (`masked_events/1`).
-  defp result({:ok, %Session{} = task, events, inputs}) do
+  # The inputs come without their bodies, which the events have, and only
+  # the newest of them, read without their bodies too, so that a status
+  # read of a long task does not load its whole history. Every string an
+  # event holds is masked as it is read (`masked_events/1`).
+  defp result({:ok, %Session{} = task, events, {inputs, total}}) do
     result = %{
       task: task(task),
       events: masked_events(events),
-      inputs: Enum.map(inputs, &(&1 |> input() |> Map.delete(:body) |> Secrets.masked_strings()))
+      inputs: Secrets.masked_strings(inputs)
     }
+
+    earlier = total - length(inputs)
+    result = if earlier > 0, do: Map.put(result, :earlier_inputs, earlier), else: result
 
     # A task Joseph linked to others has its peers and its messages too.
     case Joseph.Messages.for_task(task.id) do
@@ -1219,7 +1226,9 @@ defmodule Joseph.MCP.Tools do
 
   # A reaction quotes the start of the user's message, which an earlier
   # conversation may have written (the reaction names the latest message
-  # the agent was given), so it is masked like the rest of the history.
+  # the agent was given). `Joseph.Reactions` masks the whole message
+  # before it cuts the quote, and the rest is masked here, like the rest
+  # of the history.
   defp result({:ok, %Event{type: "reacted_to_user"} = event}),
     do: {:ok, %{event: %{event(event) | payload: Secrets.masked_strings(event.payload)}}}
 
@@ -1237,8 +1246,12 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, {:widgets, result}}), do: {:ok, result}
   defp result({:ok, {:workspace_icons, result}}), do: {:ok, result}
   defp result({:ok, {:messages, result}}), do: {:ok, result}
-  defp result({:ok, {:topics, result}}), do: {:ok, result}
-  defp result({:ok, {:memory, text}}), do: {:ok, %{result: text}}
+  # Topic names were checked for secrets when they were written, with the
+  # rules as they were then, so they are masked again with today's.
+  defp result({:ok, {:topics, result}}), do: {:ok, Secrets.masked_strings(result)}
+  # A memory file is masked whole as it is read
+  # (`Joseph.MCP.MemoryTools`), and a listing or a refusal is masked here.
+  defp result({:ok, {:memory, text}}), do: {:ok, %{result: Secrets.masked(text)}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
 

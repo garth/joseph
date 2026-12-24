@@ -12,6 +12,9 @@ defmodule Joseph.Transcript do
       `"turn_ended"` and `"compacted"` (the harness replaced the earlier
       conversation with a summary)
     * `:text`, what was said, the tool's input or its result
+    * `:arguments`, on a call whose input is a JSON object, that object
+      as the harness gave it, from which `present/2` makes the text
+      (`arguments/1`) once it is masked as data
     * `:at`, the time as the harness gives it, where it gives one
     * `:tool`, the tool's name, on a call and on its result
     * `:call`, on a result, the number of the entry that made the call
@@ -24,6 +27,8 @@ defmodule Joseph.Transcript do
   Everything in a log is untrusted. It holds tool output, file contents
   and text from the web, so whoever reads it must treat it as data.
   """
+
+  alias Joseph.Secrets
 
   @default_limit 20
   @max_limit 100
@@ -119,17 +124,47 @@ defmodule Joseph.Transcript do
   full) and a text longer than `max_chars` keeps its beginning and its
   end, with a note between them saying how much was left out. Such an
   entry gets `truncated: true` and `chars`, its full length.
+
+  A call's `:arguments` are masked as one JSON document first
+  (`Joseph.Secrets.mask_data/2`), so that a value known to be a secret by
+  its name, or by the record it is in, is found, and only then turned into
+  lines for the text. Every other string in an entry, such as a tool's
+  name, which the harness or an MCP server chose, is masked too.
   """
   def present(entries, max_chars \\ nil) do
     max = chars(max_chars)
 
     Enum.map(entries, fn entry ->
-      text = Joseph.Secrets.masked(entry[:text] || "")
+      {arguments, entry} = Map.pop(entry, :arguments)
+      text = entry |> call_text(arguments) |> Secrets.masked()
+      entry = entry |> Map.delete(:text) |> Secrets.masked_strings()
 
       case shorten(text, max) do
         {short, nil} -> Map.put(entry, :text, short)
         {short, full} -> Map.merge(entry, %{text: short, truncated: true, chars: full})
       end
+    end)
+  end
+
+  defp call_text(_entry, %{} = arguments) do
+    case Secrets.mask_data(arguments) do
+      {:ok, masked} -> arguments(masked)
+      {:error, reason} -> Secrets.withheld(reason, arguments(arguments))
+    end
+  end
+
+  defp call_text(entry, _arguments), do: entry[:text] || ""
+
+  @doc """
+  A tool's arguments with one to a line, so that a command reads as it
+  was written and not as a JSON string.
+  """
+  def arguments(%{} = arguments) do
+    arguments
+    |> Enum.sort()
+    |> Enum.map_join("\n", fn
+      {key, value} when is_binary(value) -> "#{key}: #{value}"
+      {key, value} -> "#{key}: #{Jason.encode!(value)}"
     end)
   end
 
