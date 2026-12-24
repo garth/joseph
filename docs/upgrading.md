@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 24 December 2026: keeping the screen on is a setting
+
+- Joseph no longer keeps the screen on by itself. Until now every page asked the browser to, with no switch. It is now a setting for each device, off by default, devices already in use included: to have it back, tick **Keep the screen on while Joseph is open** under **Screen on this device** in **Settings**. See [Keeping the screen on](using.md#keeping-the-screen-on).
+- The screen still stays on while you dictate, whichever way the setting is.
+- The Android app needs no new build.
+
 ## 24 December 2026: scan the login QR code
 
 - The login page has a **Scan QR code** button on devices with a camera, over HTTPS. It reads the QR code that `joseph login` prints and logs in with it. Typing the code and pasting the link work as before. See [Log in](using.md#log-in).

@@ -43,6 +43,18 @@ defmodule JosephWeb.SettingsPanelTest do
     assert has?(view, "#progress-off input[checked]")
   end
 
+  # The choice is kept in the browser, so the server draws the box unticked
+  # and leaves the section to its hook (assets/js/wake_lock.js).
+  test "keeping the screen on is offered for this device, unticked", %{conn: conn} do
+    view = open_settings(conn)
+
+    assert has?(view, "#screen[phx-hook='KeepScreenOnSetting'][phx-update='ignore']")
+    assert has?(view, "#screen label", "Keep the screen on while Joseph is open")
+    assert has?(view, "#keep-screen-on[type='checkbox'][aria-describedby='keep-screen-on-state']")
+    refute has?(view, "#keep-screen-on[checked]")
+    assert has?(view, "#keep-screen-on-state[role='status']")
+  end
+
   test "the days an archived task's files are kept are shown and saved", %{conn: conn} do
     # Tests configure 0 days when nothing is chosen.
     view = open_settings(conn)
