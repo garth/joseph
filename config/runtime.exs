@@ -438,7 +438,9 @@ if config_env() != :test do
   # spoken at a locked phone. services.joseph.dictation.quick sets these.
   # It is off unless JOSEPH_QUICK is 1. The addresses of the outside
   # services are fixed in the code and are no setting, so that none can
-  # send the key or the place anywhere else.
+  # send the key or a place anywhere else. The place is optional: the
+  # weather is for where the phone is, and for this one when the phone
+  # cannot say.
   quick_number = fn name, low, high ->
     with value when is_binary(value) <- System.get_env(name),
          {number, ""} when number >= low and number <= high <- Float.parse(value) do

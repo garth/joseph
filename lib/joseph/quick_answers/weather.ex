@@ -1,22 +1,38 @@
 defmodule Joseph.QuickAnswers.Weather do
   @moduledoc """
-  The quick lane's weather: today's and tomorrow's, for the one place the
-  settings name, from Open-Meteo.
+  The quick lane's weather: today's and tomorrow's, from Open-Meteo.
+
+  It is the weather where the phone is, unless the question names a place:
+
+    * With no place named, the app of the phone that was spoken to is
+      asked where it is (`Joseph.Phone.Location.nearby/2`), and only then.
+      It answers to about a kilometre. The answer says "where you are",
+      because no name is looked up for it and the coordinates are never
+      said.
+    * A town or city named in the question is looked up by its name
+      (`Joseph.QuickAnswers.Places`). The place in the settings, if one is
+      set, is known without that.
+    * A place only the user would know ("at home", "at Mum's") is not
+      answered here, and waits for the unlock.
+    * When the phone gives no location, the answer says so, and goes on
+      with the weather at the place in the settings if one is set.
 
   The request that goes out holds the place's coordinates, rounded to two
   decimal places (about a kilometre), and the names of the figures
   wanted. It holds nothing else: no key, no account, nothing of the
   request's words, nothing that says who asks. The reply is never shown
-  to a model. Its figures are checked to be numbers in a sane range and
-  the sentence is put together here, so nothing a weather service sends
-  can put words in the answer.
+  to a model, and neither is the location. The figures are checked to be
+  numbers in a sane range and the sentence is put together here, so
+  nothing the forecast says can put words in the answer.
 
-  A question about the weather anywhere else is not answered here, and
-  the word list sends it to the unlock flow. Forecasts are kept for
-  fifteen minutes, so pressing the button again asks nobody.
+  Forecasts for named places are kept for fifteen minutes, so pressing the
+  button again asks nobody. One for where the phone is is not kept, since
+  what it is kept under would say where the phone was.
   """
 
+  alias Joseph.Phone.Location
   alias Joseph.QuickAnswers
+  alias Joseph.QuickAnswers.Places
 
   @service "https://api.open-meteo.com/v1/forecast"
   @table __MODULE__
@@ -110,39 +126,134 @@ defmodule Joseph.QuickAnswers.Weather do
     99 => "thunderstorms with hail"
   }
 
-  @doc """
-  Which day a plain request (`Joseph.QuickAnswers.Phrase`) asks the
-  weather of, `:today` or `:tomorrow`, or `:none` when it is not a
-  question about the weather that this module answers. A request that
-  names the configured place ("… in Leeds") counts. One that names any
-  other place does not.
-  """
-  def asks(plain) when is_binary(plain) do
-    plain = without_place(plain)
+  # Ways to say "where I am".
+  @here ~r/ (?:(?:around |round |near |over )?here|where i am|(?:near|around) me|(?:in|for) my (?:area|location))(?= |$)/
 
+  # What may follow the place in a question: "in Leeds tomorrow".
+  @trailing "(?: (?:right now|now|today|tomorrow|outside|currently|at the moment|later|tonight|this afternoon|this evening))*"
+
+  @doc """
+  What a plain request (`Joseph.QuickAnswers.Phrase`) asks of the
+  weather: `{day, place}`, with `:today` or `:tomorrow` and `:here`,
+  `:configured` or `{:named, name}`; `:private` when it asks for the
+  weather at a place only the user would know; or `:none` when it is not
+  a question about the weather that this module answers. `names` are the
+  names the server knows, which no place that is looked up may have.
+  """
+  def asks(plain, names \\ []) when is_binary(plain) do
+    if day = day(String.replace(plain, @here, "", global: false)),
+      do: {day, :here},
+      else: elsewhere(plain, names)
+  end
+
+  defp day(plain) do
     cond do
       Enum.any?(@tomorrow, &Regex.match?(&1, plain)) -> :tomorrow
       Enum.any?(@current, &Regex.match?(&1, plain)) -> :today
-      true -> :none
+      true -> nil
+    end
+  end
+
+  # Every "in", "for" or the like may be the one before the place
+  # ("the forecast for tomorrow in Leeds"), so each is tried.
+  defp elsewhere(plain, names) do
+    found =
+      for {before, word, said, rest} <- places_in(plain),
+          day = day(before <> rest),
+          do: {day, vet(word, said, names)}
+
+    Enum.find(found, &match?({_day, place} when place not in [:private, :none], &1)) ||
+      if(Enum.any?(found, &match?({_day, :private}, &1)), do: :private, else: :none)
+  end
+
+  defp places_in(plain) do
+    for [{start, length}, {at, size}] <-
+          Regex.scan(~r/ (in|for|at|near|around)(?= )/, plain, return: :index) do
+      from = start + length
+      tail = binary_part(plain, from, byte_size(plain) - from)
+      [_, said, rest] = Regex.run(~r/\A (.*?)(#{@trailing})\z/u, tail)
+      {binary_part(plain, 0, start), binary_part(plain, at, size), said, rest}
+    end
+  end
+
+  # "At" goes with a place of one's own ("at Sarah's", "at Heathrow"), and
+  # a town is something one is in.
+  defp vet(word, said, names) do
+    cond do
+      configured?(said) ->
+        :configured
+
+      word == "at" ->
+        :private
+
+      true ->
+        with {:ok, name} <- Places.vet(said, names), do: {:named, name}
     end
   end
 
   @doc """
-  The weather for `day` at the configured place, as a sentence:
-  `{:ok, sentence}`, or `{:error, reason}` (`:no_place`, `:timeout`,
-  `:service_down`, `:service_failed` or `:bad_answer`). `now` is the
-  instant it is asked at, and the day is counted from the date at the
-  place then, whenever the forecast was fetched.
+  The weather for `day` at `place` (as `asks/2` gives it), as a sentence:
+  `{:ok, sentence}`, or `{:error, reason}` (`:no_such_place`, `:no_place`,
+  `:timeout`, `:service_down`, `:service_failed` or `:bad_answer`).
+
+  `opts[:device]` is the device that was spoken to, whose app is asked for
+  `:here`. `opts[:now]` is the instant it is asked at, and the day is
+  counted from the date at the place then, whenever the forecast was
+  fetched.
   """
-  def answer(day, now \\ DateTime.utc_now()) when day in [:today, :tomorrow] do
-    with {:ok, place} <- place(),
-         {:ok, forecast} <- forecast(place),
-         {:ok, figures} <- figures(forecast, day, now) do
-      sentence(day, place, forecast, figures)
+  def answer(day, place, opts \\ [])
+
+  def answer(day, :here, opts) do
+    now = now(opts)
+
+    case Location.nearby(opts[:device], now: now) do
+      {:ok, fix} -> at(day, Map.put(fix, :name, :here), now)
+      {:error, reason} -> without_location(day, reason, now)
     end
   end
 
-  @doc "The configured place, `{:ok, %{name:, latitude:, longitude:}}`, or `{:error, :no_place}`."
+  def answer(day, :configured, opts) do
+    with {:ok, place} <- place(), do: at(day, place, now(opts))
+  end
+
+  def answer(day, {:named, name}, opts) do
+    with {:ok, place} <- Places.find(name), do: at(day, place, now(opts))
+  end
+
+  defp now(opts), do: opts[:now] || DateTime.utc_now()
+
+  defp at(day, place, now) do
+    with {:ok, forecast} <- forecast(place),
+         {:ok, figures} <- figures(forecast, day, now) do
+      {:ok, sentence(day, place, forecast, figures)}
+    end
+  end
+
+  defp without_location(day, reason, now) do
+    why = "I can't tell where you are#{why(reason)}."
+
+    case place() do
+      {:ok, place} ->
+        with {:ok, sentence} <- at(day, place, now), do: {:ok, why <> " " <> sentence}
+
+      {:error, :no_place} ->
+        {:ok, why <> " Ask again with the name of a town."}
+    end
+  end
+
+  defp why(:off), do: ", because location is off in the Joseph app's settings"
+  defp why({:phone, "off"}), do: why(:off)
+
+  defp why({:phone, reason}) when reason in ["permission", "background"],
+    do: ", because Android doesn't let the Joseph app read the location"
+
+  defp why({:phone, "disabled"}), do: ", because location is switched off on the phone"
+  defp why(_reason), do: " just now"
+
+  @doc """
+  The place in the settings, which need not have one:
+  `{:ok, %{name:, latitude:, longitude:}}`, or `{:error, :no_place}`.
+  """
   def place do
     config = QuickAnswers.config()
 
@@ -181,20 +292,15 @@ defmodule Joseph.QuickAnswers.Weather do
     :ok
   end
 
-  defp without_place(plain) do
+  defp configured?(said) do
     case place() do
-      {:ok, %{name: name}} ->
-        said =
-          name |> String.downcase() |> String.replace(~r/[^\p{L}\p{N}]+/u, " ") |> String.trim()
-
-        if said == "",
-          do: plain,
-          else: String.replace(plain, ~r/ (?:in|for|at) #{Regex.escape(said)}(?= |$)/u, "")
-
-      _ ->
-        plain
+      {:ok, %{name: name}} -> said != "" and QuickAnswers.Phrase.plain(name) == said
+      _ -> false
     end
   end
+
+  # One for where the phone is is not kept.
+  defp forecast(%{name: :here} = place), do: fetch(place)
 
   defp forecast(place) do
     key = {place.latitude, place.longitude}
@@ -206,6 +312,7 @@ defmodule Joseph.QuickAnswers.Weather do
 
       _ ->
         with {:ok, forecast} <- fetch(place) do
+          forget_old(now)
           keep(key, {now, forecast})
           {:ok, forecast}
         end
@@ -219,6 +326,11 @@ defmodule Joseph.QuickAnswers.Weather do
     else
       _ -> nil
     end
+  end
+
+  defp forget_old(now) do
+    if :ets.whereis(@table) != :undefined,
+      do: :ets.select_delete(@table, [{{:_, {:"$1", :_}}, [{:<, :"$1", now - @keep_ms}], [true]}])
   end
 
   defp keep(key, entry) do
@@ -339,14 +451,20 @@ defmodule Joseph.QuickAnswers.Weather do
     wind =
       if forecast.wind >= 30, do: " The wind is #{forecast.wind} kilometres an hour.", else: ""
 
-    {:ok,
-     "In #{place.name} it's #{@skies[forecast.sky]} and #{forecast.temperature} degrees#{feels}.#{wind} " <>
-       "Today has a high of #{today.high} and a low of #{today.low}#{rain(today.chance)}."}
+    now = "#{@skies[forecast.sky]} and #{forecast.temperature} degrees"
+
+    now =
+      if place.name == :here,
+        do: "It's #{now} where you are#{feels}.",
+        else: "In #{place.name} it's #{now}#{feels}."
+
+    "#{now}#{wind} Today has a high of #{today.high} and a low of #{today.low}#{rain(today.chance)}."
   end
 
   defp sentence(:tomorrow, place, _forecast, tomorrow) do
-    {:ok,
-     "Tomorrow in #{place.name}: #{@days[tomorrow.sky]}, with a high of #{tomorrow.high} and a low of #{tomorrow.low}#{rain(tomorrow.chance)}."}
+    where = if place.name == :here, do: "where you are", else: "in #{place.name}"
+
+    "Tomorrow #{where}: #{@days[tomorrow.sky]}, with a high of #{tomorrow.high} and a low of #{tomorrow.low}#{rain(tomorrow.chance)}."
   end
 
   defp rain(nil), do: ""

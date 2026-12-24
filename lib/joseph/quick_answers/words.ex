@@ -107,6 +107,19 @@ defmodule Joseph.QuickAnswers.Words do
     end
   end
 
+  @doc """
+  Whether any of `words` is one the list refuses for what it is about (a
+  person, the user's things, a change, earlier talk or the present), or
+  together they hold one of `names`.
+  """
+  def listed?(words, names) when is_list(words) do
+    bare = Enum.map(words, &String.replace_suffix(&1, "'s", ""))
+    refused = @people ++ @managed ++ @changes ++ @earlier ++ @fresh ++ @pointing
+
+    any?(words, refused) or any?(bare, refused) or phrase?(Enum.join(words, " "), names) or
+      phrase?(Enum.join(bare, " "), names)
+  end
+
   defp any?(words, list), do: Enum.any?(words, &(&1 in list))
 
   # Whether any of the phrases is in the text as whole words.

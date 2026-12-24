@@ -101,7 +101,11 @@ Keep it so: a new step that reads anything of the user's, or gives a model a too
 `Joseph.QuickAnswers.Phrase.plain/1` makes a request plain for the parsers and the word list.
 `Joseph.QuickAnswers.Compute.answer/3` answers only a request it parses whole, so its answer is a function of the request and the clock.
 `Joseph.QuickAnswers.Limiter.allow?/0` counts everything after that, word-list refusals too, since a refusal tells a guesser whether a word is one of the server's names; `reset/0` is for tests.
-`Joseph.QuickAnswers.Weather.asks/1` takes only a question about the weather with no place in it, and `answer/1` builds its sentence from numbers it has checked against a range, so no text from Open-Meteo reaches the answer; `query/1` is the whole of what is sent.
+`Joseph.QuickAnswers.Weather.asks/2` says what a weather question is about: where the phone is, the configured place, a town by name, or something private, which waits for the unlock; `answer/3` builds its sentence from numbers it has checked against a range, and `query/1` is the whole of what the forecast service is sent.
+Only the first kind asks the phone (`Joseph.Phone.Location.nearby/2`, [android.md](android.md)), and that forecast is not cached.
+`Joseph.QuickAnswers.Places` is for the town: `vet/2` decides in code whether the words can be a place name, and refuses private ones, before `find/1` sends the name to the geocoder as a query parameter of a fixed address.
+The name in the answer is the geocoder's, checked to be letters and short, so it is the one piece of outside text an answer to a weather question can hold.
+The time limits add up to less than the `:wait` of nine seconds: three for the phone and four for the forecast, or 1.5 for each of at most three geocoder requests and four for the forecast.
 `Joseph.QuickAnswers.Words.refusal/2` is the first vote, in code, and it errs towards refusing; the list of 125 labelled requests in `test/support/fixtures/quick_requests.txt` says what it must refuse and should pass.
 `Joseph.QuickAnswers.Classifier.classify/1` is the second: the local model through the GPU queue as a `:check`, asked for one token with its probabilities, and `probability/1` wants "yes" to have `:threshold` (0.99) of the weight of "yes" and "no" together.
 A busy queue, a timeout, a model that is down or an answer that is neither word is an unlock.

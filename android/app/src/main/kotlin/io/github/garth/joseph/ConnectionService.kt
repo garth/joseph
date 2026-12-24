@@ -17,6 +17,7 @@ import android.net.Network
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -49,7 +50,8 @@ import java.util.concurrent.TimeUnit
  * tells the server where adb is reached on the phone ([AdbFinder]): when
  * it connects, when the network changes, when the phone is unlocked, and
  * when the server asks. And when the user has let it, it answers the
- * server's request for where the phone is ([Locator], [Where]). It also
+ * server's request for where the phone is ([Locator], [Where]), or about
+ * where, for a weather question ([Nearby]). It also
  * tells the server how the screen lock stands, with the public half of
  * the key that works only while the phone is unlocked ([UnlockKey]), so
  * that the server can ask for proof of an unlock ([UnlockProof]).
@@ -72,6 +74,7 @@ class ConnectionService : Service() {
     private lateinit var adb: AdbFinder
     private lateinit var where: Where
     private lateinit var locator: Locator
+    private lateinit var nearby: Nearby
     private val unlockKey = UnlockKey()
 
     /** Making the unlock key can take a second, so it is done on a thread of its own. */
@@ -154,6 +157,7 @@ class ConnectionService : Service() {
         adb = AdbFinder(this)
         where = Where(this, notices)
         locator = Locator(where, where, System::currentTimeMillis)
+        nearby = Nearby(where, leave, System::currentTimeMillis)
         registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), Context.RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.connection_channel), NotificationManager.IMPORTANCE_LOW).apply {
@@ -203,6 +207,7 @@ class ConnectionService : Service() {
         keys.shutdownNow()
         // Android stops looking for where the phone is, and nobody is answered.
         locator.stop()
+        nearby.off()
         main.removeCallbacks(retry)
         generation++
         socket?.close(1000, null)
@@ -267,6 +272,7 @@ class ConnectionService : Service() {
                         when (message.what) {
                             "adb" -> tellAdb(always = true)
                             "location" -> message.id?.let { locator.ask(it, Asker(number)) }
+                            "weather" -> message.id?.let { nearby.ask(it, Asker(number)) }
                         }
                     }
                 }
@@ -314,7 +320,10 @@ class ConnectionService : Service() {
     // is, so that it need not ask a phone that would answer "off". Turned
     // off, a fix that is being found is given up first.
     private fun tellWhere() {
-        if (!where.allowed) locator.off()
+        if (!where.allowed) {
+            locator.off()
+            nearby.off()
+        }
         if (Connection.state == Connection.State.CONNECTED) socket?.send(Protocol.state(where.allowed))
     }
 
@@ -436,6 +445,13 @@ class ConnectionService : Service() {
     }
 
     companion object {
+        /**
+         * Whether the assistant gesture has the app open over the lock
+         * screen, which `MainActivity` says and [Nearby] asks. They run
+         * in one process, on its main thread.
+         */
+        val leave = Nearby.Leave(SystemClock::elapsedRealtime)
+
         private const val TAG = "JosephConnection"
         private const val CHANNEL = "connection"
         private const val NOTIFICATION = 1

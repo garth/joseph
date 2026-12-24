@@ -108,15 +108,21 @@ defmodule Joseph.QuickAnswersTest do
       local_model(1.0)
       weather_says()
 
-      assert {:quick, :weather, "In Leeds it's overcast" <> _} =
+      assert {:quick, :weather,
+              "I can't tell where you are just now. In Leeds it's overcast" <> _} =
                QuickAnswers.answer("What's the weather like?")
 
       assert [query] = sent()
       assert query =~ "latitude=53.8"
     end
 
-    test "the weather with no place set, or with the service down, is an unlock" do
-      assert QuickAnswers.answer("What's the weather like?") == {:unlock, :no_place}
+    test "the weather with no location and no place set says so" do
+      assert {:quick, :weather, "I can't tell where you are just now." <> _} =
+               QuickAnswers.answer("What's the weather like?")
+    end
+
+    test "the weather at a private place, or with the service down, is an unlock" do
+      assert QuickAnswers.answer("What's the weather like at home?") == {:unlock, :private_place}
 
       enable_quick(place: "Leeds", latitude: 53.8, longitude: -1.55)
       outside(fn conn, _ -> Plug.Conn.send_resp(conn, 500, "") end)

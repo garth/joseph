@@ -841,6 +841,30 @@ defmodule JosephWeb.AppSocketTest do
   describe "where the phone is" do
     alias Joseph.Phone.Location
 
+    test "for a weather question the app is asked about where it is", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      client = tell(client, %{type: "state", location: true})
+      wait_until(fn -> Phone.status(device.id).location end)
+
+      asking = Task.async(fn -> Location.nearby(device.id) end)
+      assert {%{"type" => "ask", "what" => "weather", "id" => id}, client} = message(client)
+
+      tell(client, %{
+        type: "location",
+        id: id,
+        latitude: 51.51,
+        longitude: -0.13,
+        time: System.system_time(:millisecond)
+      })
+
+      assert {:ok, %{latitude: 51.51, longitude: -0.13}} = Task.await(asking)
+    end
+
     test "the app says whether Joseph may ask, and answers when it is asked", %{
       port: port,
       phone: device,

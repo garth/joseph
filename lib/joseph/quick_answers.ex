@@ -15,8 +15,8 @@ defmodule Joseph.QuickAnswers do
        date, worked out in code (`:sum`, `:conversion`, `:time`, `:date`).
     2. `Joseph.QuickAnswers.Limiter`: no more than ten of what follows in
        ten minutes.
-    3. `Joseph.QuickAnswers.Weather`: the weather at the configured place
-       (`:weather`).
+    3. `Joseph.QuickAnswers.Weather`: the weather where the phone is, or in
+       a town the request names (`:weather`).
     4. `Joseph.QuickAnswers.Words`: the word list, in code, which refuses
        anything about a person, the user's things, something to be done,
        something said earlier, something that changes from day to day, or
@@ -37,6 +37,12 @@ defmodule Joseph.QuickAnswers do
   names, used only to refuse, and the time zone a browser last reported,
   for the clock.
 
+  For a question about the weather that names no place, it also asks the
+  app of the phone that was spoken to where it is, to about a kilometre
+  (`Joseph.Phone.Location.nearby/2`). That goes to the weather service and
+  to nothing else: no model is given it, the answer does not say it, and
+  it is neither kept nor logged.
+
   Nothing of a request or an answer is logged: the log line has the lane,
   the kind or reason and the time taken.
 
@@ -49,9 +55,11 @@ defmodule Joseph.QuickAnswers do
     * `:answers`: `"local"` (the local model) or `"anthropic"`;
     * `:model` and `:key_file`: Anthropic's model and the file with the
       API key;
-    * `:place`, `:latitude`, `:longitude`: where the weather is asked for;
+    * `:place`, `:latitude`, `:longitude`: the place whose weather is
+      given when the phone does not say where it is. They may be left out;
     * `:threshold` (0.99), `:classifier_timeout`, `:answer_timeout`,
-      `:weather_timeout`, `:limit` and `:window_ms`;
+      `:location_timeout`, `:geocoder_timeout`, `:weather_timeout`,
+      `:limit` and `:window_ms`;
     * `:wait` (9000): the milliseconds the dictation channel gives the
       whole of an answer before it tells the page to ask for the unlock;
     * `:req_options`: merged into the requests to the outside services,
@@ -86,6 +94,8 @@ defmodule Joseph.QuickAnswers do
       threshold: 0.99,
       classifier_timeout: 2500,
       answer_timeout: 8000,
+      location_timeout: 3000,
+      geocoder_timeout: 1500,
       weather_timeout: 4000,
       limit: 10,
       window_ms: 600_000,
@@ -101,15 +111,16 @@ defmodule Joseph.QuickAnswers do
 
   @doc """
   The quick answer to `text`, one dictation's words, or the reason it
-  waits for an unlock. `opts[:now]` is the instant it was asked, for
-  tests.
+  waits for an unlock. `opts[:device]` is the id of the device that was
+  spoken to, whose app is asked where it is when the weather is wanted.
+  `opts[:now]` is the instant it was asked, for tests.
   """
   def answer(text, opts \\ []) when is_binary(text) do
     started = System.monotonic_time(:millisecond)
 
     result =
       try do
-        decide(text, opts[:now] || DateTime.utc_now())
+        decide(text, Keyword.put_new_lazy(opts, :now, &DateTime.utc_now/0))
       rescue
         _ -> {:unlock, :error}
       catch
@@ -126,43 +137,48 @@ defmodule Joseph.QuickAnswers do
     result
   end
 
-  defp decide(text, now) do
+  defp decide(text, opts) do
     plain = Phrase.plain(text)
 
     cond do
       not enabled?() -> {:unlock, :off}
       plain == "" -> {:unlock, :empty}
       length(Phrase.words(plain)) > Words.max_words() -> {:unlock, :long}
-      true -> computed(text, plain, now)
+      true -> computed(text, plain, opts)
     end
   end
 
-  defp computed(text, plain, now) do
+  defp computed(text, plain, opts) do
     {zone, _source} = Zone.of_user()
 
-    case Compute.answer(plain, now, zone) do
+    case Compute.answer(plain, opts[:now], zone) do
       {:ok, kind, sentence} -> {:quick, kind, sentence}
-      :none -> if Limiter.allow?(), do: asked(text, plain), else: {:unlock, :rate}
+      :none -> if Limiter.allow?(), do: asked(text, plain, opts), else: {:unlock, :rate}
     end
   end
 
-  defp asked(text, plain) do
-    case Weather.asks(plain) do
-      :none ->
-        general(text, plain)
+  defp asked(text, plain, opts) do
+    names = Names.list()
 
-      day ->
-        case Weather.answer(day) do
+    case Weather.asks(plain, names) do
+      :none ->
+        general(text, plain, names)
+
+      :private ->
+        {:unlock, :private_place}
+
+      {day, place} ->
+        case Weather.answer(day, place, opts) do
           {:ok, sentence} -> {:quick, :weather, sentence}
           {:error, reason} -> {:unlock, reason}
         end
     end
   end
 
-  defp general(text, plain) do
+  defp general(text, plain, names) do
     shown = shown(text)
 
-    with nil <- Words.refusal(plain, Names.list()),
+    with nil <- Words.refusal(plain, names),
          :quick <- Classifier.classify(shown),
          {:ok, answer} <- Model.answer(shown) do
       {:quick, :answer, answer}

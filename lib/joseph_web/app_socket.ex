@@ -62,6 +62,14 @@ defmodule JosephWeb.AppSocket do
                        "time": <milliseconds>, "provider": "fused"}
                       or {"type": "location", "id": "...", "error": "off"}
 
+  For the weather, asked of the locked phone, the server asks for a rougher
+  answer. The app gives it only just after the assistant gesture, to two
+  decimal places, and with no accuracy or provider:
+
+      server -> app   {"type": "ask", "what": "weather", "id": "..."}
+      app -> server   {"type": "location", "id": "...", "latitude": 51.5,
+                       "longitude": -0.13, "time": <milliseconds>}
+
   The app says how the phone's screen lock stands when it connects: the
   public half of a key that Android lets it sign with only while the
   phone is unlocked, in Base64 as the connection's key is, and whether

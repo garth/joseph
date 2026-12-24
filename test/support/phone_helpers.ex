@@ -50,4 +50,47 @@ defmodule Joseph.PhoneHelpers do
     {:ok, device, _token} = Joseph.Auth.redeem_login_link(token, name)
     device
   end
+
+  @doc """
+  A process that stands for the connection of the app that `key` is for,
+  and answers when it is asked where it is for the weather
+  (`Joseph.Phone.Location.nearby/2`): with `answer`, a map as the app
+  sends it, or not at all when it is `:silent`. The test is sent `{:app,
+  pid}` and, for each question, `{:asked_for_weather, pid}`.
+  """
+  def weather_app(key, answer) do
+    test = self()
+
+    pid =
+      spawn(fn ->
+        Phoenix.PubSub.subscribe(Joseph.PubSub, Joseph.Phone.device_topic(key.device_id))
+        Joseph.Phone.connected(key)
+        send(test, {:connected, self()})
+        send(test, {:app, self()})
+        weather_answers(key.device_id, answer, test)
+      end)
+
+    ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :kill) end)
+
+    receive do
+      {:connected, ^pid} -> pid
+    after
+      1000 -> raise "the app did not connect"
+    end
+  end
+
+  defp weather_answers(device_id, answer, test) do
+    receive do
+      {:phone, :ask, "weather", id} ->
+        send(test, {:asked_for_weather, self()})
+
+        if answer != :silent,
+          do: Joseph.Phone.Location.answered(device_id, Map.put(answer, "id", id))
+
+      _other ->
+        :ok
+    end
+
+    weather_answers(device_id, answer, test)
+  end
 end

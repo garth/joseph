@@ -920,7 +920,7 @@ in
             Answer a short request spoken at the locked phone (the
             assistant gesture) on the lock screen, without an unlock and
             without Joseph: a sum, a conversion, the time, the date, the
-            weather at `place`, or a question of general knowledge.
+            weather, or a question of general knowledge.
             Everything else waits for an unlock as before. The lane has
             no tools and reads no conversation, task, file or memory.
             General questions are sorted by the local correction model
@@ -965,9 +965,9 @@ in
             default = null;
             example = "Leeds";
             description = ''
-              The place the weather is for, as it is said in the answer.
-              With no place there is no weather answer. The name is not
-              sent anywhere.
+              Optional: the place the weather is for when the phone
+              cannot say where it is, as it is said in the answer. The
+              name is not sent anywhere.
             '';
           };
           latitude = mkOption {

@@ -1039,6 +1039,7 @@ class MainActivity : ComponentActivity() {
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (keyguard.isKeyguardLocked) {
             overLock = true
+            ConnectionService.leave.given()
             deviceLocked = keyguard.isDeviceLocked
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -1162,6 +1163,7 @@ class MainActivity : ComponentActivity() {
     // app no longer shows over the lock screen.
     private fun leaveLock() {
         overLock = false
+        ConnectionService.leave.over()
         deviceLocked = false
         setShowWhenLocked(false)
         setTurnScreenOn(false)

@@ -81,6 +81,8 @@ After that the section says "On". If it says Android does not allow it, or only 
 
 Joseph asks one phone only: the one whose app was connected first. If you have connected the app on more than one device, the others say which one that is. To move it, disconnect the first in its app.
 
+The same switch lets the server ask for the weather's sake. When you ask the locked phone about the weather with the assistant gesture and name no town, the app gives about where it is, to a kilometre or so. That shows no notification, and [The weather](dictation.md#the-weather) says why and what is sent.
+
 Each time Joseph reads the location, the phone shows a notification, "Joseph read this phone's location", one for each read, and from the second in an hour it says how many there were. It is one fix on request. The server asks the phone at most once a minute and six times an hour, and the phone itself gives its location at most every half minute and twelve times an hour, so asking cannot be turned into a track. **Stop letting Joseph ask** turns it off again, at once even for a request that is waiting, and so does disconnecting the phone.
 
 What is kept: the server keeps no record of where the phone was. Joseph's log records that it asked and how accurate the answer was, never the place, and the times of the last hour's requests are kept to hold the limits. The place itself is in what Joseph has read, though. It goes to the model Joseph runs on, it stays in Joseph's transcript on the server like the rest of that conversation, and what Joseph then says about it stays in the conversation's history like any other message. Joseph is told to say where you are in words and not to repeat the coordinates unless you ask for them.
