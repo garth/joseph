@@ -543,6 +543,7 @@ class MainActivity : ComponentActivity() {
                     player.stop()
                     speech.speak(Assist.ANSWER_ID, Speech.pieces(listOf(text)))
                 }
+                if (Assist.silent(state, message)) answerSilent(Assist.ANSWER_ID, R.string.assist_answer_no_voice)
             }
             "unlock" -> {
                 page = reply
@@ -1209,9 +1210,9 @@ class MainActivity : ComponentActivity() {
 
     // The page and its notice are covered, so the cover itself says that
     // the answer it shows will not be heard.
-    private fun answerSilent(id: String) {
+    private fun answerSilent(id: String, why: Int = R.string.assist_answer_silent) {
         if (id != Assist.ANSWER_ID || covering != Assist.Cover.ANSWER) return
-        val note = getString(R.string.assist_answer_silent)
+        val note = getString(why)
         if (!coverWords.text.endsWith(note)) coverWords.text = "${coverWords.text}\n\n$note"
     }
 

@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.PowerManager
 import android.util.Base64
 import android.util.Log
 import org.json.JSONObject
@@ -28,7 +29,10 @@ import java.util.concurrent.TimeUnit
  * The sound stays in memory and is never written to a file.
  *
  * It holds the audio focus as Speech does, so music goes quieter while it
- * reads. What the server could not make comes with `play-end` as text, if
+ * reads. It stops when something else takes the focus for itself, such as a
+ * phone call or music the user starts, and does not begin during a call.
+ * Android keeps the phone awake while sound plays, and a wake lock does so
+ * between two pieces, when the page has the next one to fetch. What the server could not make comes with `play-end` as text, if
  * the user lets the phone's own voice read it, and goes to `speakRest`
  * once the pieces have been heard.
  *
@@ -47,10 +51,12 @@ class Player(
         .setUsage(AudioAttributes.USAGE_ASSISTANT)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(attributes)
+        .setOnAudioFocusChangeListener({ change -> if (stopsFor(change)) stop() }, main)
         .build()
-    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val power = context.getSystemService(PowerManager::class.java)
 
     /** Begins a reading for the page's `id`, in place of anything being played. */
     fun start(id: String) {
@@ -58,10 +64,18 @@ class Player(
         current = Reading(id).also { it.start() }
     }
 
-    /** The next piece of a reading, which is dropped if that reading is over. */
+    /**
+     * The next piece of a reading, which is dropped if that reading is over.
+     * One that is too much ends the reading with "error" once the pieces
+     * before it have been heard, so that no part goes missing unsaid.
+     */
     fun play(id: String, index: Int, base64: String) {
         val reading = current?.takeIf { it.id == id } ?: return
-        if (!reading.pieces.takes(index, base64.length)) return
+        when (reading.pieces.takes(index, base64.length)) {
+            Taken.YES -> {}
+            Taken.REPEATED -> return
+            Taken.TOO_MUCH -> return reading.queue.put(TooMuch)
+        }
         val sound = try {
             Sound.of(Base64.decode(base64, Base64.DEFAULT))
         } catch (_: IllegalArgumentException) {
@@ -108,6 +122,8 @@ class Player(
         @Volatile
         private var halted = false
         private var track: AudioTrack? = null
+        private val awake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "joseph:reading")
+            .apply { setReferenceCounted(false) }
 
         /** Silences the track at once. The thread, which may be writing to it, then gives it up. */
         fun halt() {
@@ -131,6 +147,7 @@ class Player(
                 Log.w(LOG, "playing failed: ${failure.javaClass.simpleName}")
                 main.post { finished(this, "error") }
             } finally {
+                awake.release()
                 synchronized(this) {
                     track?.release()
                     track = null
@@ -142,9 +159,15 @@ class Player(
             var rate = 0
             var frames = 0L
             while (!halted) {
+                // Each piece renews it, and it lapses by itself.
+                awake.acquire(WAIT_MS + AWAKE_AFTER_MS)
                 when (val item = queue.poll(WAIT_MS, TimeUnit.MILLISECONDS)) {
                     // The page has gone quiet: Android may have stopped it, or the server does not answer.
                     null -> return word("error")
+                    is TooMuch -> {
+                        if (track != null) drain(frames, rate)
+                        return word("error")
+                    }
                     is End -> {
                         if (track != null) drain(frames, rate)
                         if (halted) return
@@ -155,7 +178,7 @@ class Player(
                         val sound = item.sound
                         if (track == null) {
                             rate = sound.rate
-                            open(rate)
+                            if (!open(rate)) return word("stopped")
                             main.post { if (current === this) tell(Speech.state(id, "start")) }
                         }
                         // Every piece of one voice has the same rate.
@@ -168,7 +191,8 @@ class Player(
             }
         }
 
-        private fun open(rate: Int) {
+        /** Starts the track, and answers whether Android let it have the audio focus, which it does not during a call. */
+        private fun open(rate: Int): Boolean {
             val format = AudioFormat.Builder()
                 .setSampleRate(rate)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -186,10 +210,11 @@ class Player(
             made.setStartThresholdInFrames(maxOf(1, rate * START_MS / 1_000))
             synchronized(this) {
                 track = made
-                if (halted) return
-                audio.requestAudioFocus(focus)
+                if (halted) return false
+                if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
                 made.play()
             }
+            return true
         }
 
         /** Writes a piece, and answers whether the reading goes on. */
@@ -226,6 +251,10 @@ class Player(
     private sealed interface Item
     private class Piece(val index: Int, val sound: Sound) : Item
     private class End(val rest: List<String>) : Item
+    private data object TooMuch : Item
+
+    /** What becomes of a piece: taken, passed over because it or a later one came before, or beyond the bounds. */
+    enum class Taken { YES, REPEATED, TOO_MUCH }
 
     /** Which pieces of a reading are taken: in order, and within bounds on their number and size. */
     class Pieces {
@@ -234,12 +263,13 @@ class Player(
         private var size = 0L
 
         /** Whether to take the piece at `index`, of so many Base64 characters. An index may be skipped, never repeated. */
-        fun takes(index: Int, length: Int): Boolean {
-            if (index <= last || length > LONGEST_PIECE || count >= MOST_PIECES || size + length > MOST_WAITING) return false
+        fun takes(index: Int, length: Int): Taken {
+            if (index <= last) return Taken.REPEATED
+            if (length > LONGEST_PIECE || count >= MOST_PIECES || size + length > MOST_WAITING) return Taken.TOO_MUCH
             last = index
             count += 1
             size += length
-            return true
+            return Taken.YES
         }
     }
 
@@ -286,12 +316,27 @@ class Player(
         /** How long a reading waits for its next piece. The page asks again for a while before it gives up. */
         const val WAIT_MS = 30_000L
 
+        /** How long the wake lock outlasts the wait, for the last of the sound. */
+        private const val AWAKE_AFTER_MS = 5_000L
+
+        /**
+         * Whether a change of the audio focus ends a reading: something else
+         * has it for good (music) or for a while (a call). A sound that only
+         * wants others quieter, such as a direction, does not.
+         */
+        fun stopsFor(change: Int): Boolean =
+            change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+
         private const val BUFFER_MS = 400
         private const val START_MS = 40
         private const val WRITE_BYTES = 4_096
 
-        /** The longest piece in Base64 characters: over a minute of sound. */
-        const val LONGEST_PIECE = 4_000_000
+        /**
+         * The longest piece in Base64 characters: two minutes of sound. It
+         * is the most Joseph.Speech takes from the speech service, which
+         * makes a little less (MOST_BYTES in joseph_speech.py).
+         */
+        const val LONGEST_PIECE = 8_000_000
 
         /** The most pieces of one reading, as Speech has. */
         const val MOST_PIECES = Speech.MOST_CHUNKS

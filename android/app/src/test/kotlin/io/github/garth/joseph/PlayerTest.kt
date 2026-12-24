@@ -1,5 +1,7 @@
 package io.github.garth.joseph
 
+import android.media.AudioManager
+import io.github.garth.joseph.Player.Taken
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -63,24 +65,38 @@ class PlayerTest {
     @Test
     fun piecesAreTakenInOrderAndOnce() {
         val pieces = Player.Pieces()
-        assertTrue(pieces.takes(0, 10))
-        assertFalse(pieces.takes(0, 10))
+        assertEquals(Taken.YES, pieces.takes(0, 10))
+        assertEquals(Taken.REPEATED, pieces.takes(0, 10))
         // A piece with nothing to say never comes.
-        assertTrue(pieces.takes(2, 10))
-        assertFalse(pieces.takes(1, 10))
-        assertFalse(pieces.takes(-1, 10))
+        assertEquals(Taken.YES, pieces.takes(2, 10))
+        assertEquals(Taken.REPEATED, pieces.takes(1, 10))
+        assertEquals(Taken.REPEATED, pieces.takes(-1, 10))
     }
 
     @Test
-    fun aReadingHasBounds() {
-        assertFalse(Player.Pieces().takes(0, Player.LONGEST_PIECE + 1))
+    fun aPieceBeyondTheBoundsIsTooMuchAndNotPassedOver() {
+        assertEquals(Taken.TOO_MUCH, Player.Pieces().takes(0, Player.LONGEST_PIECE + 1))
         val many = Player.Pieces()
-        repeat(Player.MOST_PIECES) { assertTrue(many.takes(it, 1)) }
-        assertFalse(many.takes(Player.MOST_PIECES, 1))
+        repeat(Player.MOST_PIECES) { assertEquals(Taken.YES, many.takes(it, 1)) }
+        assertEquals(Taken.TOO_MUCH, many.takes(Player.MOST_PIECES, 1))
         val heavy = Player.Pieces()
         val fit = (Player.MOST_WAITING / Player.LONGEST_PIECE).toInt()
-        repeat(fit) { assertTrue(heavy.takes(it, Player.LONGEST_PIECE)) }
-        assertFalse(heavy.takes(fit, Player.LONGEST_PIECE))
+        repeat(fit) { assertEquals(Taken.YES, heavy.takes(it, Player.LONGEST_PIECE)) }
+        assertEquals(Taken.TOO_MUCH, heavy.takes(fit, Player.LONGEST_PIECE))
+    }
+
+    @Test
+    fun theLongestThatTheServerPassesOnIsTaken() {
+        // Joseph.Speech.most_bytes/0, in Base64.
+        assertEquals(Taken.YES, Player.Pieces().takes(0, (6_000_000 + 2) / 3 * 4))
+    }
+
+    @Test
+    fun aCallOrMusicEndsAReadingAndADirectionDoesNot() {
+        assertTrue(Player.stopsFor(AudioManager.AUDIOFOCUS_LOSS))
+        assertTrue(Player.stopsFor(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT))
+        assertFalse(Player.stopsFor(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK))
+        assertFalse(Player.stopsFor(AudioManager.AUDIOFOCUS_GAIN))
     }
 
     @Test

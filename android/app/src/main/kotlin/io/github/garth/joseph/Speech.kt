@@ -46,6 +46,7 @@ class Speech(private val context: Context, private val tell: (JSONObject) -> Uni
         .build()
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(attributes)
+        .setOnAudioFocusChangeListener { change -> if (Player.stopsFor(change)) stop() }
         .build()
 
     /** Reads `chunks` for the page's `id`, in place of anything being read. */
@@ -62,7 +63,8 @@ class Speech(private val context: Context, private val tell: (JSONObject) -> Uni
         if (ready != true || chunks.isEmpty()) return tell(state(id, "error"))
         current?.let { tell(state(it, "stopped")) }
         current = id
-        audio.requestAudioFocus(focus)
+        // Refused during a call.
+        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return stop()
         tts.setAudioAttributes(attributes)
         val queued = queue(chunks) { chunk, index ->
             val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD

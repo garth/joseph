@@ -247,6 +247,14 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         fun textOf(message: org.json.JSONObject): String? =
             if (message.isNull("text")) null else message.optString("text").ifEmpty { null }
 
+        /**
+         * Whether an answer is not read though the user has read-aloud on:
+         * the page then gives the reason as `silent`. In an app that can
+         * play the server's voice the only one is that there is no voice.
+         */
+        fun silent(state: String, message: org.json.JSONObject): Boolean =
+            state == "answer" && !message.isNull("silent")
+
         fun coverOf(state: String): Cover = when (state) {
             "listening" -> Cover.LISTENING
             "transcribing" -> Cover.WRITING

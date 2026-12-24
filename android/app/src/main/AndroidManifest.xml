@@ -10,6 +10,9 @@
 
     <!-- A buzz when the assistant gesture's dictation starts listening. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Keeps the phone awake between the pieces of a reply it reads aloud
+         with the screen off (Player.kt). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- The app's own connection to the server, which a foreground
          service keeps open while the app is closed (ConnectionService). It

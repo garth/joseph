@@ -134,6 +134,16 @@ class AssistTest {
     }
 
     @Test
+    fun anAnswerThatNoVoiceReadsSaysSo() {
+        fun message(silent: Any?) = org.json.JSONObject().put("text", "144.").also { if (silent != null) it.put("silent", silent) }
+        assertTrue(Assist.silent("answer", message("off")))
+        // Read-aloud is off, or a voice reads it.
+        assertFalse(Assist.silent("answer", message(null)))
+        assertFalse(Assist.silent("answer", message(org.json.JSONObject.NULL)))
+        assertFalse(Assist.silent("asking", message("off")))
+    }
+
+    @Test
     fun aDraftsWordsAreNeverShown() {
         assertEquals(Cover.DRAFT, assist.cover("draft", "secret draft"))
         assertNull(assist.words)
