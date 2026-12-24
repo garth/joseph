@@ -15,8 +15,8 @@ let
     printf '%s' "''${JOSEPH_SERVER_ONLY_ENV-}" > "$SEEN.only"
   '';
 
-  evaluate =
-    joseph:
+  evaluateWith =
+    extra: joseph:
     (lib.nixosSystem {
       inherit (pkgs.stdenv.hostPlatform) system;
       modules = [
@@ -44,8 +44,17 @@ let
           }
           // joseph;
         }
+        extra
       ];
     }).config.systemd.services;
+
+  evaluate = evaluateWith { };
+
+  # A tmux that writes down the environment it was run with.
+  watchedTmux = pkgs.writeShellScriptBin "tmux" ''
+    env > "$HOME/tmux-env.$$"
+    exec ${lib.getExe pkgs.tmux} "$@"
+  '';
 
   # Every name of the server's own (test/joseph/server_env_test.exs checks
   # that the module's list is Joseph.ServerEnv's), some of the prefixed
@@ -90,6 +99,11 @@ let
       serverOnlyEnvironment = [ "GIT_CONFIG_VALUE_1" ];
     };
   git = gitSystem.joseph-editor.environment;
+
+  watched = evaluateWith { nixpkgs.overlays = [ (_final: _prev: { tmux = watchedTmux; }) ]; } {
+    environment.FOR_THE_SERVER = "made-up";
+    serverOnlyEnvironment = [ "FOR_THE_SERVER" ];
+  };
 
   # The auto-compact window made the server's alone by the option.
   windowOwn = evaluate {
@@ -243,6 +257,17 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${windowOwn.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
         "$window=250000" JOSEPH_SERVER_ONLY_ENV=OTHER ${lib.head windowOwn.joseph.serviceConfig.ExecStartPost}
       [ "$(held)" = "" ] || fail "tmux was given a window the option makes the server's alone when a file sets the list"
+
+      # tmux's client gets none of the unit's environment but what finds
+      # the server.
+      rm -f "$HOME"/tmux-env.*
+      env FOR_THE_SERVER=made-up ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${watched.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
+        FROM_A_FILE=made-up SECRET_KEY_BASE=made-up "$window=250000" ${lib.head watched.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "$window=250000" ] || fail "the watched tmux was not given the window: $(held)"
+      clients=$(ls "$HOME"/tmux-env.* | wc -l)
+      [ "$clients" -ge 2 ] || fail "tmux ran $clients times"
+      leaked=$(cat "$HOME"/tmux-env.* | cut -d= -f1 | sort -u | grep -vxE 'HOME|PATH|TMUX_TMPDIR|PWD|SHLVL|_' || true)
+      [ -z "$leaked" ] || fail "tmux's client was given $(echo $leaked)"
 
       tmux -L joseph kill-server
       touch $out

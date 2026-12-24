@@ -1479,9 +1479,14 @@ in
             # taken away). Sessions already running keep theirs.
             ExecStartPost = [
               (pkgs.writeShellScript "joseph-tmux-auto-compact-window" ''
-                tmux=${lib.getExe pkgs.tmux}
+                # tmux's client gets only what it needs to find the server:
+                # the unit's environment holds the server's secrets, an
+                # EnvironmentFile's too.
+                keep=(HOME="''${HOME-}" PATH="''${PATH-}")
+                if [ -n "''${TMUX_TMPDIR+x}" ]; then keep+=(TMUX_TMPDIR="$TMUX_TMPDIR"); fi
+                tmux() { env -i "''${keep[@]}" ${lib.getExe pkgs.tmux} -L joseph "$@"; }
                 name=CLAUDE_CODE_AUTO_COMPACT_WINDOW
-                "$tmux" -L joseph has-session 2>/dev/null || exit 0
+                tmux has-session 2>/dev/null || exit 0
                 # One the operator has made the server's alone is no
                 # agent's to have (Joseph.ServerEnv.server_only/0), whether
                 # Nix knows the name or an EnvironmentFile adds it.
@@ -1491,9 +1496,9 @@ in
                   if [ "$own" = "$name" ]; then unset "$name"; fi
                 done
                 if [ -n "''${!name+x}" ]; then
-                  "$tmux" -L joseph set-environment -g "$name" "''${!name}" || true
+                  tmux set-environment -g "$name" "''${!name}" || true
                 else
-                  "$tmux" -L joseph set-environment -g -u "$name" || true
+                  tmux set-environment -g -u "$name" || true
                 fi
               '')
             ];

@@ -85,6 +85,6 @@ Retake them after a change to the pages they show.
 ## Nix
 
 Nix: `flake.nix`, `nix/package.nix` (the release) and `nix/module.nix` (`services.joseph`).
-`nix/tests/auto-compact-window.nix` is the flake check for `claude.autoCompactWindow` (`nix build .#checks.x86_64-linux.auto-compact-window`); the option reaches agents through the service environment and the `ExecStartPost` that copies it into the tmux server.
+`nix/tests/auto-compact-window.nix` is the flake check for `claude.autoCompactWindow` (`nix build .#checks.x86_64-linux.auto-compact-window`); the option reaches agents through the service environment and the `ExecStartPost` that copies it into the tmux server. That script runs tmux with only `HOME`, `PATH` and `TMUX_TMPDIR`, so the client never holds the unit's secrets. `nix/tests/server-env.nix` (`.#checks.x86_64-linux.server-env`) runs it with a tmux that records its environment, and runs the start script with a stand-in for the release: the cookie it picks, the private names it adds back to an `EnvironmentFile`'s `JOSEPH_SERVER_ONLY_ENV`, and the names it refuses.
 After changing dependencies, update the `hash` in `nix/package.nix`.
 The flake only sees files git knows about.
