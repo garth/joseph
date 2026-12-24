@@ -308,7 +308,8 @@ defmodule JosephWeb.ComposerComponents do
   @doc """
   The "Stop reading" button over the conversation's box, shown while a
   reply is read aloud (`assets/js/read_aloud.js`, whose `ReadAloud` hook
-  watches `#messages` from here).
+  watches `#messages` from here), and the notice that a reply could not
+  be read.
   """
   def read_aloud(assigns) do
     ~H"""
@@ -318,8 +319,15 @@ defmodule JosephWeb.ComposerComponents do
       phx-update="ignore"
       data-messages="messages"
       hidden
-      class="flex basis-full justify-center"
+      class="flex basis-full flex-wrap justify-center gap-2"
     >
+      <p
+        id="read-aloud-notice"
+        data-read-aloud-notice
+        role="status"
+        class="text-center text-xs text-ink-muted empty:hidden"
+      >
+      </p>
       <button
         type="button"
         id="read-aloud-stop"

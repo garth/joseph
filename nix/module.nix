@@ -320,6 +320,19 @@ let
     ps.onnxruntime
   ]);
 
+  speech = cfg.speech;
+  speechPython = import ./speech/python.nix { inherit pkgs; };
+  speechUrl = "http://127.0.0.1:${toString speech.port}";
+  # Piper looks for a voice's configuration beside its model.
+  voiceFile =
+    name: voice:
+    "${
+      pkgs.linkFarm "joseph-speech-${name}" {
+        "voice.onnx" = voice.model;
+        "voice.onnx.json" = voice.config;
+      }
+    }/voice.onnx";
+
   # A whisper-server, and a request after it starts that compiles the
   # shaders before the first dictation needs them.
   whisperServer = package: model: port: extraArgs: {
@@ -1222,6 +1235,75 @@ in
           `copilot.blockForcePush`). A worker set on getting round them can;
           protect the branches on the remote as well.
         '';
+      };
+    };
+
+    speech = {
+      enable = mkEnableOption ''
+        reading Joseph's replies aloud in a voice made on this machine. It
+        adds the unit `joseph-speech`, a small service on 127.0.0.1 that
+        runs Piper on the CPU, and the web app and the Android app then
+        play its sound. Without it nothing is read aloud, unless a device
+        has been set to use a voice of its own. Piper is under the GPL,
+        version 3, and the default voice was made from recordings under
+        CC BY-SA 4.0 (see NOTICE)'';
+
+      voices = mkOption {
+        type = types.attrsOf (
+          types.submodule {
+            options = {
+              model = mkOption {
+                type = types.path;
+                description = "The voice's ONNX file.";
+              };
+              config = mkOption {
+                type = types.path;
+                description = "The voice's configuration, the `.onnx.json` that comes with it.";
+              };
+            };
+          }
+        );
+        default = { };
+        defaultText = lib.literalMD "`northern_english_male`, which stays when others are added";
+        example = lib.literalExpression ''
+          {
+            alba = {
+              model = pkgs.fetchurl {
+                url = "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9/en/en_GB/alba/medium/en_GB-alba-medium.onnx";
+                hash = "sha256-...";
+              };
+              config = pkgs.fetchurl {
+                url = "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9/en/en_GB/alba/medium/en_GB-alba-medium.onnx.json";
+                hash = "sha256-...";
+              };
+            };
+          }
+        '';
+        description = ''
+          The voices that can be chosen in the web app's settings, by name.
+          Each is a Piper voice that reads through espeak-ng, as nearly all
+          do. The names are letters, digits, `_` and `-`. Each voice has a
+          licence of its own: read its `MODEL_CARD` first. All of them are
+          kept in memory, about 350 MB for one of medium quality.
+        '';
+      };
+
+      voice = mkOption {
+        type = types.str;
+        default = "northern_english_male";
+        description = "The voice that reads until another is chosen in the web app's settings.";
+      };
+
+      port = mkOption {
+        type = types.port;
+        default = 8785;
+        description = "The port `joseph-speech` listens on, on 127.0.0.1.";
+      };
+
+      threads = mkOption {
+        type = types.ints.positive;
+        default = 4;
+        description = "CPU threads each voice uses while it makes speech.";
       };
     };
 
@@ -2154,6 +2236,92 @@ in
             Type = "oneshot";
             ExecStart = "${pkgs.systemd}/bin/systemctl try-restart joseph-editor.service";
           };
+        };
+      })
+
+      (mkIf speech.enable {
+        assertions = [
+          {
+            assertion = speech.voices ? ${speech.voice};
+            message = "services.joseph.speech.voice is ${speech.voice}, which is not one of services.joseph.speech.voices.";
+          }
+          {
+            assertion = lib.all (name: builtins.match "[A-Za-z0-9_-]+" name != null) (
+              lib.attrNames speech.voices
+            );
+            message = "The names in services.joseph.speech.voices may hold letters, digits, _ and - only.";
+          }
+        ];
+
+        # The recordings are OpenSLR's SLR83, CC BY-SA 4.0 (NOTICE).
+        services.joseph.speech.voices.northern_english_male =
+          let
+            file =
+              ending: hash:
+              pkgs.fetchurl {
+                name = "en_GB-northern_english_male-medium${ending}";
+                url = "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9/en/en_GB/northern_english_male/medium/en_GB-northern_english_male-medium${ending}";
+                inherit hash;
+              };
+          in
+          {
+            model = lib.mkDefault (file ".onnx" "sha256-QRmdVXdsFCwVHgGM93vqgMpfAbe4NPgc14HfW3Ub8vs=");
+            config = lib.mkDefault (file ".onnx.json" "sha256-AVnUgWCSOOR+MRFEltAEuG17SdH5WoGt+25f91jZkBM=");
+          };
+
+        # Reading aloud: Piper on the CPU. It needs no GPU, no network
+        # beyond the loopback and no files but its voices, and it logs
+        # nothing of what it is sent.
+        systemd.services.joseph-speech = {
+          description = "Joseph: speech for reading aloud (Piper)";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig = engine "joseph-speech" // {
+            SupplementaryGroups = [ ];
+            PrivateDevices = true;
+            DeviceAllow = [ ];
+            ExecStart = utils.escapeSystemdExecArgs (
+              [
+                "${speechPython}/bin/python3"
+                "-I"
+                "${./speech/joseph_speech.py}"
+                "--port"
+                (toString speech.port)
+                "--threads"
+                (toString speech.threads)
+              ]
+              ++ lib.concatLists (
+                lib.mapAttrsToList (name: voice: [
+                  "--voice"
+                  "${name}=${voiceFile name voice}"
+                ]) speech.voices
+              )
+            );
+            ExecStartPost = utils.escapeSystemdExecArgs [
+              "${pkgs.curl}/bin/curl"
+              "-sf"
+              "-o"
+              "/dev/null"
+              "--retry"
+              "60"
+              "--retry-connrefused"
+              "--retry-delay"
+              "1"
+              "${speechUrl}/health"
+            ];
+            TimeoutStartSec = 120;
+            # A voice of medium quality takes about 350 MB.
+            MemoryMax = "${toString (512 + 512 * lib.length (lib.attrNames speech.voices))}M";
+            SystemCallArchitectures = "native";
+            CapabilityBoundingSet = "";
+          };
+        };
+
+        # The server finds the voices here.
+        systemd.services.joseph.environment = {
+          JOSEPH_SPEECH_URL = speechUrl;
+          JOSEPH_SPEECH_VOICES = lib.concatStringsSep "," (lib.attrNames speech.voices);
+          JOSEPH_SPEECH_VOICE = speech.voice;
         };
       })
 

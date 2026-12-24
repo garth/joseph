@@ -37,6 +37,7 @@ defmodule JosephWeb.SettingsComponent do
   alias Joseph.Preferences
   alias Joseph.Push
   alias Joseph.Sessions
+  alias Joseph.Speech
   alias JosephWeb.OverlayFeed
 
   @id "settings-menu"
@@ -156,6 +157,7 @@ defmodule JosephWeb.SettingsComponent do
     |> load()
     |> load_agents()
     |> assign_progress()
+    |> assign_voice()
     |> assign_archive()
     |> assign(:memory_on, Joseph.Memory.enabled?())
   end
@@ -622,11 +624,14 @@ defmodule JosephWeb.SettingsComponent do
         </section>
 
         <%!-- Kept in this browser too, by the ReadAloudSetting hook
-             (assets/js/read_aloud.js), which says which voice reads. --%>
+             (assets/js/read_aloud.js), which says which voice reads.
+             LiveView goes on updating data-voice, though it ignores what
+             is inside. --%>
         <section
           id="settings-read-aloud"
           phx-hook="ReadAloudSetting"
           phx-update="ignore"
+          data-voice={@voice && Speech.label(@voice)}
           class="glass-solid settings-card p-5"
         >
           <h2 class="text-sm font-bold">Read replies aloud on this device</h2>
@@ -641,6 +646,20 @@ defmodule JosephWeb.SettingsComponent do
               class="checkbox checkbox-sm"
             /> Read replies aloud
           </label>
+          <label class="mt-3 flex items-start gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              id="settings-read-aloud-device"
+              data-read-aloud-device
+              class="checkbox checkbox-sm mt-0.5"
+            />
+            <span>
+              Use this device's own voice when the server's cannot be used
+              <span class="block font-normal text-ink-muted">
+                The device's voice may send the words to the company that makes it, such as Google.
+              </span>
+            </span>
+          </label>
           <div class="mt-3 flex flex-wrap items-center gap-3">
             <.action id="settings-read-aloud-try" type="button" data-read-aloud-try>
               <.icon name="hero-speaker-wave" class="size-4" /> Hear the voice
@@ -653,6 +672,30 @@ defmodule JosephWeb.SettingsComponent do
             class="mt-2 text-sm text-ink-muted"
           >
           </p>
+        </section>
+
+        <section
+          :if={length(@voices) > 1}
+          id="settings-voice"
+          class="glass-solid settings-card p-5"
+        >
+          <h2 class="text-sm font-bold">Joseph's voice</h2>
+          <p class="mt-1 text-sm text-ink-muted">
+            The voice that reads replies aloud, on every device.
+          </p>
+          <.form
+            for={@voice_form}
+            id="settings-voice-form"
+            phx-change="voice_save"
+            phx-submit="voice_save"
+            phx-target={@myself}
+            class="mt-3"
+          >
+            <label for="settings-voice-name" class="block text-sm font-medium">Voice</label>
+            <select id="settings-voice-name" name={@voice_form[:name].name} class={field_class()}>
+              {Phoenix.HTML.Form.options_for_select(@voices, @voice_form[:name].value)}
+            </select>
+          </.form>
         </section>
 
         <%!-- Drawn in the Android app alone, from 0.4.1: the
@@ -951,6 +994,18 @@ defmodule JosephWeb.SettingsComponent do
   end
 
   defp settings_event("progress_save", _params, socket), do: {:noreply, socket}
+
+  defp settings_event("voice_save", %{"voice" => %{"name" => name}}, socket) do
+    socket =
+      case Speech.choose(name) do
+        {:ok, name} -> say(socket, :info, "Joseph now reads in the voice #{Speech.label(name)}.")
+        {:error, :unknown} -> say(socket, :error, "That voice is not installed.")
+      end
+
+    {:noreply, assign_voice(socket)}
+  end
+
+  defp settings_event("voice_save", _params, socket), do: {:noreply, socket}
 
   defp settings_event("archive_save", %{"archive" => %{"days" => days}}, socket) do
     socket =
@@ -1435,6 +1490,16 @@ defmodule JosephWeb.SettingsComponent do
 
   defp assign_progress(socket) do
     assign(socket, :progress_form, to_form(%{"level" => Preferences.progress()}, as: :progress))
+  end
+
+  defp assign_voice(socket) do
+    voice = Speech.voice()
+
+    assign(socket,
+      voice: voice,
+      voice_form: to_form(%{"name" => voice}, as: :voice),
+      voices: Enum.map(Speech.voices(), &{Speech.label(&1), &1})
+    )
   end
 
   defp progress_choices do

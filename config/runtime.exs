@@ -454,6 +454,14 @@ if config_env() != :test do
 
   config :joseph, :dictation, dictation
 
+  # Reading aloud (Joseph.Speech): joseph-speech's address, the names of its
+  # voices with commas between them, and the one that reads until another
+  # is chosen in the settings.
+  config :joseph, :speech,
+    url: System.get_env("JOSEPH_SPEECH_URL"),
+    voices: String.split(System.get_env("JOSEPH_SPEECH_VOICES") || "", ",", trim: true),
+    voice: System.get_env("JOSEPH_SPEECH_VOICE")
+
   # The quick lane (Joseph.QuickAnswers): short answers to a request
   # spoken at a locked phone. services.joseph.dictation.quick sets these.
   # It is off unless JOSEPH_QUICK is 1. The addresses of the outside

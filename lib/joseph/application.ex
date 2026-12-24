@@ -54,6 +54,8 @@ defmodule Joseph.Application do
       Joseph.Dictation.GPU,
       # The quick lane's rate limit and its kept forecasts.
       Joseph.QuickAnswers.Limiter,
+      # How much speech a device may ask for, and how much is made at once.
+      Joseph.Speech.Limiter,
       Joseph.ServerStatus,
       # The workspaces' sizes on disk, measured on request for the
       # workspaces overlay.
