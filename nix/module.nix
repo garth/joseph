@@ -384,9 +384,15 @@ let
   # being taken as a pattern.
   serverOnlyBaked = lib.concatStringsSep "," serverOnly;
   editorNames = lib.optionals cfg.editor.enable (lib.attrNames editorEnvironment);
-  editorGit = lib.any (name: lib.hasPrefix "GIT_CONFIG_" name) editorNames;
+  editorGit = lib.any (name: builtins.match gitSlot name != null) editorNames;
+  # One of git's numbered settings, as Joseph.ServerEnv.git?/1 has it, for
+  # Nix and for bash's =~. A shell pattern such as GIT_CONFIG_VALUE_[0-9]*
+  # would take in GIT_CONFIG_VALUE_1_BACKUP too.
+  gitSlot = "GIT_CONFIG_(COUNT|(KEY|VALUE)_[0-9]+)";
+  gitSlotRegex = lib.escapeShellArg "^${gitSlot}$";
   serverOnlyUnion = ''
     baked=${lib.escapeShellArg serverOnlyBaked}
+    git_slot=${gitSlotRegex}
     added="''${JOSEPH_SERVER_ONLY_ENV-}"
     set -f
     for own_name in ''${added//,/ }; do
@@ -394,9 +400,8 @@ let
       case "$own_name" in
         ${lib.concatMapStringsSep " | " lib.escapeShellArg (editorNames ++ [ " " ])})
           given=yes ;;
-        GIT_CONFIG_COUNT | GIT_CONFIG_KEY_[0-9]* | GIT_CONFIG_VALUE_[0-9]*)
-          given=${if editorGit then "yes" else "no"} ;;
-        *) given=no ;;
+        *)
+          if [[ "$own_name" =~ $git_slot ]]; then given=${if editorGit then "yes" else "no"}; else given=no; fi ;;
       esac
       if [ "''${refuse-}" = yes ] && [ "$given" = yes ]; then
         echo "joseph: JOSEPH_SERVER_ONLY_ENV in an EnvironmentFile names $own_name, which services.joseph.environment gives the editor's terminal too. Add $own_name to services.joseph.serverOnlyEnvironment." >&2
@@ -455,18 +460,19 @@ let
       ${pkgs.coreutils}/bin/timeout 10 ${pkgs.coreutils}/bin/env -i "''${keep[@]}" ${lib.getExe pkgs.tmux} -L joseph "$@"
     }
 
-    case "$private" in
-      *,GIT_CONFIG_COUNT,* | *,GIT_CONFIG_KEY_[0-9]* | *,GIT_CONFIG_VALUE_[0-9]*) private_git=yes ;;
-      *) private_git=no ;;
-    esac
+    git_slot=${gitSlotRegex}
+    private_git=no
+    IFS=, read -ra private_names <<< "$private"
+    for name in "''${private_names[@]}"; do
+      if [[ "$name" =~ $git_slot ]]; then private_git=yes; fi
+    done
     for_agents() {
       case "$1" in
         ${lib.concatMapStringsSep " | " (prefix: "${prefix}*") serverOwnPrefixes}) return 1 ;;
         ${lib.concatStringsSep " | " serverOwnNames}) return 1 ;;
         PATH | PWD | OLDPWD | SHLVL | _ | TMUX | TMUX_PANE) return 1 ;;
-        GIT_CONFIG_COUNT | GIT_CONFIG_KEY_[0-9]* | GIT_CONFIG_VALUE_[0-9]*)
-          [ "$private_git" = no ] || return 1 ;;
       esac
+      if [[ "$1" =~ $git_slot ]] && [ "$private_git" = yes ]; then return 1; fi
       case "$private" in *",$1,"*) return 1 ;; esac
     }
     octal() {

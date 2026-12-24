@@ -306,6 +306,15 @@ defmodule Joseph.ServerEnv do
 
     patterns = Enum.join(Enum.map(@prefixes, &(&1 <> "*")) ++ git, "|")
 
+    # The patterns for git's numbered settings take in a name such as
+    # GIT_CONFIG_VALUE_1_BACKUP too, which is not one of them (`git?/1`).
+    not_git =
+      if git == [],
+        do: [],
+        else: [
+          "    (GIT_CONFIG_KEY_|GIT_CONFIG_VALUE_|GIT_CONFIG_KEY_*[!0-9]*|GIT_CONFIG_VALUE_*[!0-9]*) ;;\n"
+        ]
+
     [
       "joseph_own=$(export -p | while IFS= read -r joseph_line; do\n",
       "  joseph_line=${joseph_line#export }\n",
@@ -313,6 +322,7 @@ defmodule Joseph.ServerEnv do
       "  joseph_line=${joseph_line%%=*}\n",
       "  case $joseph_line in\n",
       "    (*[!A-Za-z0-9_]*) ;;\n",
+      not_git,
       "    (#{patterns}) printf '%s\\n' \"$joseph_line\" ;;\n",
       "  esac\n",
       "done)\n",

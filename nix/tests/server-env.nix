@@ -291,6 +291,9 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       refused GIT_CONFIG_VALUE_2 "$gitUnit" ${gitSystem.joseph.serviceConfig.ExecStart}
       # Not one the editor has, nor one that is private already.
       env "$gitUnit" RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_1 ${gitSystem.joseph.serviceConfig.ExecStart}
+      # Nor one that only looks like one of git's numbered settings.
+      env "$gitUnit" RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_1_BACKUP ${gitSystem.joseph.serviceConfig.ExecStart} ||
+        fail "the server did not start with a private name that only looks like git's"
       env "$unit" RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_0 ${system.joseph.serviceConfig.ExecStart}
       env "$unit" RELEASE_DISTRIBUTION=none "JOSEPH_SERVER_ONLY_ENV=*" ${system.joseph.serviceConfig.ExecStart}
 
@@ -402,6 +405,10 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       for name in COUNT KEY_0 VALUE_0 KEY_1 VALUE_1; do
         hasNot "GIT_CONFIG_$name" "with one of git's private"
       done
+      # A private name that only looks like one of them leaves them be.
+      copy "''${git[@]}" GIT_CONFIG_VALUE_1_BACKUP=made-up JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_1_BACKUP
+      has GIT_CONFIG_VALUE_1 made-up "with a private name that only looks like git's"
+      hasNot GIT_CONFIG_VALUE_1_BACKUP "which is private"
 
       # An EnvironmentFile overrides Nix for tmux as it does for the server,
       # and one that changes reaches tmux at the next start. The values

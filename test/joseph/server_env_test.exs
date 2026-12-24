@@ -410,6 +410,27 @@ defmodule Joseph.ServerEnvTest do
       assert output |> parse() |> Map.filter(fn {name, _} -> ServerEnv.git?(name) end) == hooks
     end
 
+    test "it keeps a name that only looks like one of git's settings", %{dir: dir} do
+      put_env(%{"JOSEPH_SERVER_ONLY_ENV" => "GIT_CONFIG_VALUE_0"})
+
+      assert {output, 0} =
+               System.cmd(
+                 "env",
+                 [
+                   "-i",
+                   "PATH=#{System.get_env("PATH")}",
+                   "GIT_CONFIG_VALUE_0=made-up",
+                   "GIT_CONFIG_VALUE_1_BACKUP=for-the-task",
+                   "GIT_CONFIG_KEY_X=for-the-task"
+                 ] ++ Tmux.launcher(dir, ["env", "-0"], @agent)
+               )
+
+      env = parse(output)
+      refute Map.has_key?(env, "GIT_CONFIG_VALUE_0")
+      assert env["GIT_CONFIG_VALUE_1_BACKUP"] == "for-the-task"
+      assert env["GIT_CONFIG_KEY_X"] == "for-the-task"
+    end
+
     # The token would stay on disk for the agent's life: the launcher
     # runs nothing when it cannot remove itself.
     test "it runs nothing when it cannot remove itself", %{dir: dir} do
