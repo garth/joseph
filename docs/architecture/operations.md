@@ -30,8 +30,8 @@ Production logs at `:info`. At `:debug` Ecto prints each query with its paramete
 A login link has its token in its address, so `JosephWeb.Endpoint.log_level/1`, the `log:` of `Plug.Telemetry`, leaves requests for `/login/link/` out of the log, however the address is encoded.
 The router's line of parameters, shown at `:debug`, leaves out the login code (`filter_parameters` in `config/config.exs`).
 The page that a login link opens sends `Referrer-Policy: strict-origin`, because its address would otherwise be the `Referer` of every file it loads, which nginx's default log format prints, and `Cache-Control: no-store`, so that the browser does not keep it.
-The router's `:login_link` pipeline sets both before the action runs, so an error page under that address has them too. An error in the pipelines themselves, such as a database that does not answer when the device is looked up, has only the headers the endpoint sets.
-With `services.joseph.nginx.enable`, nginx has a location for `/login/link/` that is a copy of the app's own, a host's changes to it included, with the access log and the error log off. nginx writes to every `error_log` a location names, so one in the host's `extraConfig` for `/` is left out of the copy.
+The endpoint sets both ahead of the parsers and the router (`login_link_headers`), so every error page under that address has them too. Phoenix makes the page for a request that cannot be parsed from the response the error carries, so the endpoint wraps such an error with one that has the headers.
+With `services.joseph.nginx.enable`, nginx has a location for `/login/link/` that is a copy of the app's own, a host's changes to it included, with the access log and the error log off. nginx writes to every `error_log` a location names, so one in the host's `extraConfig` for `/` is left out of the copy. The module reads that text a word at a time, as nginx does, so a comment or a quoted value that mentions `error_log` stays and takes nothing with it.
 
 ## Login and devices: `Joseph.Auth`
 

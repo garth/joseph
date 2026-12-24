@@ -220,12 +220,41 @@ let
   # each listen address when there are no such lines.
   vhost = config.services.nginx.virtualHosts.${cfg.host};
   appLocation = vhost.locations."/";
-  # nginx's lines without the `error_log` ones.
+  # nginx's settings without the `error_log` ones. The text is read a word
+  # at a time, as nginx reads it: the name in a comment or a value is not
+  # the setting, and a `;` in quotes does not end one.
   withoutErrorLog =
     text:
-    lib.concatStrings (
-      lib.filter lib.isString (builtins.split "(^|[[:space:]])error_log[[:space:]][^;]*;" text)
-    );
+    let
+      comment = "#[^\n]*";
+      quoted = "\"([^\"\\]|\\.)*\"|'([^'\\]|\\.)*'";
+      variable = "[$][{][^}]*[}]";
+      bare = "(${variable}|\\.|[^[:space:];{}\"'#\\])(${variable}|\\.|[^[:space:];{}\\])*";
+      parts = builtins.split "(${comment}|${quoted}|${bare}|[;{}])" text;
+      # `begins` is whether a setting's name comes next, and `dropping`
+      # whether this is part of an `error_log`.
+      step =
+        state: part:
+        let
+          word = if lib.isString part then part else lib.head part;
+          kept = state // {
+            text = state.text + word;
+          };
+        in
+        if state.dropping then
+          state // { dropping = lib.isString part || word != ";"; }
+        else if lib.isString part || lib.hasPrefix "#" word then
+          kept
+        else if state.begins && lib.elem word [ "error_log" "\"error_log\"" "'error_log'" ] then
+          state // { dropping = true; }
+        else
+          kept // { begins = lib.elem word [ ";" "{" "}" ]; };
+    in
+    (lib.foldl' step {
+      text = "";
+      begins = true;
+      dropping = false;
+    } parts).text;
   nginxDefaultListen = config.services.nginx.defaultListen;
   vhostTls =
     if vhost.listen != [ ] then
