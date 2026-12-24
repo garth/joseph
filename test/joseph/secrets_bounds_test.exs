@@ -232,6 +232,29 @@ defmodule Joseph.SecretsBoundsTest do
       end
     end
 
+    # Round 3 of the review of PR #241: each indented line of a YAML block
+    # could be read in as many ways as it has spaces, so a block of eight
+    # lines under `value: |` or `content: |` withheld the whole text.
+    test "a YAML block of indented lines is read, and left as it is" do
+      block = fn head, width, count ->
+        head <> String.duplicate(String.duplicate(" ", width) <> "echo hello there\n", count)
+      end
+
+      for width <- [2, 4, 12, 40],
+          count <- [8, 20, 25, 500],
+          head <- [
+            "value: |\n",
+            "- name: GREETING\n  value: |\n",
+            "write_files:\n- path: /etc/motd\n  content: |\n"
+          ],
+          text = block.(head, width, count),
+          text <- [text, "```yaml\n" <> text <> "```\n", Jason.encode!(%{outcome: text})] do
+        {micros, result} = :timer.tc(fn -> Scanner.mask(text) end)
+        assert result == {:ok, text}, "#{width} spaces, #{count} lines: #{inspect(head)}"
+        assert micros < 100_000, "#{inspect(head)} took #{micros} µs"
+      end
+    end
+
     test "never raises on random text, and grows by no more than its markers" do
       :rand.seed(:exsss, {1, 2, 3})
 
