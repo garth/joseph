@@ -1800,7 +1800,7 @@ defmodule JosephWeb.DashboardLive do
 
       # Words the phone's assistant gesture is sending go only with proof
       # that the phone is unlocked, where its app can give one.
-      reason = gesture_refusal(message["assist"], text, socket.assigns.current_device.id) ->
+      reason = gesture_refusal(message["assist"], text, socket) ->
         Logger.warning(
           "Assistant gesture: a send from device #{socket.assigns.current_device.id} " <>
             "was refused (#{reason})"
@@ -2022,26 +2022,36 @@ defmodule JosephWeb.DashboardLive do
   # The mark a send of the assistant gesture carries (assets/js/assist.js):
   # "1", or the proof the app gave as JSON. Anything else in the field
   # counts as a mark with no proof. A send with no mark is the user's own.
-  # Returns why the send is refused, or nil.
-  defp gesture_refusal(mark, text, device_id) when is_binary(mark) and mark != "" do
+  # Returns why the send is refused, or nil. The proof is of the words
+  # alone, so files do not go with them; the page holds such a send back
+  # itself.
+  defp gesture_refusal(mark, text, socket) when is_binary(mark) and mark != "" do
     proof =
       case Jason.decode(mark) do
         {:ok, %{} = proof} -> proof
         _ -> nil
       end
 
-    case Joseph.Phone.Unlock.check(device_id, text, proof) do
-      :ok -> nil
+    device_id = socket.assigns.current_device.id
+
+    with false <- AttachmentUploads.pending?(socket),
+         :ok <- Joseph.Phone.Unlock.check(device_id, text, proof) do
+      nil
+    else
+      true -> :files
       {:error, reason} -> reason
     end
   end
 
-  defp gesture_refusal(_mark, _text, _device_id), do: nil
+  defp gesture_refusal(_mark, _text, _socket), do: nil
 
   # The phone may well have shown it was unlocked, only after the server
   # had let go of the nonce: five minutes on, or at a restart.
   defp not_sent(:stale),
     do: "Not sent: that took too long. Your words are still in the box, so you can send them."
+
+  defp not_sent(:files),
+    do: "Not sent: files are attached. Send them with your words from the box."
 
   defp not_sent(_reason),
     do: "Not sent: the phone did not show that it was unlocked. Your words are still in the box."

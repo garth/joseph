@@ -173,7 +173,7 @@ The GenServer holds one nonce for each device (32 random bytes in URL-safe Base6
 `UnlockProof.asked` takes only a nonce of 16 to 128 URL-safe Base64 letters.
 The signed bytes are `joseph-unlock-v1`, the origin, the nonce and the Base64 of the SHA-256 of the words, joined by line feeds (`Unlock.signed/3`; `UnlockProof.signed` in Kotlin builds the same, and `test/joseph/phone/unlock_test.exs` and `UnlockProofTest.kt` hold one vector).
 The page puts `{nonce, origin, signature}` as JSON in the composer's hidden field `#<id>-assist-mark` (`[data-assist-mark]`, `message[assist]`, drawn only in Joseph's composer) for that one submit, and `"1"` when the server gave no nonce.
-`JosephWeb.DashboardLive`'s `send` calls `Unlock.check/3` for any message whose `assist` is not empty.
+`JosephWeb.DashboardLive`'s `send` calls `Unlock.check/3` for any message whose `assist` is not empty, and refuses one while files are attached, which the signature does not cover.
 A device with no unlock key passes, except in the moment after an enrolment described above.
 For any other, the nonce must be the pending one and in time, the origin one of the server's (`JosephWeb.Origins.allowed?/1`) and the signature the unlock key's over the text that arrived.
 A refusal leaves the words in the box, says so in a flash and logs the device and the reason without the words.

@@ -8,6 +8,7 @@ defmodule JosephWeb.DashboardAssistSendTest do
   use JosephWeb.ConnCase
 
   import ExUnit.CaptureLog
+  import Joseph.AttachmentFixtures
   import Joseph.PhoneHelpers
   import Joseph.SessionHelpers
   import Phoenix.LiveViewTest
@@ -92,6 +93,27 @@ defmodule JosephWeb.DashboardAssistSendTest do
       refute_push_event view, "composer:clear", %{}, 50
       assert log =~ "was refused (missing)"
       refute log =~ "secret"
+    end
+
+    test "sends nothing while a file is attached, which the proof does not cover", %{
+      conn: conn,
+      device: device,
+      session: session,
+      private: private
+    } do
+      clear_uploads_on_exit()
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view
+      |> file_input("#attach-form", :attachments, [
+        %{name: "notes.txt", content: "Notes", type: "text/plain"}
+      ])
+      |> render_upload("notes.txt")
+
+      nonce = Unlock.issue(device.id)
+      html = send_marked(view, "With a file", unlock_proof(private, nonce, "With a file"))
+      assert html =~ "files are attached"
+      refute Enum.any?(texts(session), &(&1 =~ "With a file"))
     end
 
     test "says a proof came too late when it did, as after a restart of the server", %{
