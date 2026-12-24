@@ -467,6 +467,13 @@ defmodule JosephWeb.SettingsComponent do
             {adb_text(@phone.adb)}
             <.clock id="phone-adb-time" at={@phone.adb.at} />
           </p>
+          <p
+            :if={@phone_view in [:connected, :waiting] && @phone && lock_text(@phone)}
+            id="phone-lock"
+            class="mt-1 text-sm text-ink-muted"
+          >
+            {lock_text(@phone)}
+          </p>
           <div
             :if={@phone_view in [:connected, :waiting] && @phone_location}
             id="phone-location"
@@ -1470,6 +1477,26 @@ defmodule JosephWeb.SettingsComponent do
     do:
       "adb is reached at #{Joseph.Phone.Adb.target(adb)}, by Wireless debugging, " <>
         "as the phone said at"
+
+  # What the app said of the phone's screen lock, for the assistant
+  # gesture (`Joseph.Phone.Unlock`). An app from before it said anything
+  # gets no line.
+  defp lock_text(%{lock_secure: false}),
+    do:
+      "This phone has no screen lock with a PIN, a pattern or a password, so the " <>
+        "assistant gesture sends what it hears without an unlock."
+
+  defp lock_text(%{unlock: true}),
+    do:
+      "Words the assistant gesture hears over the lock screen are sent only once " <>
+        "Android confirms to the server that the phone is unlocked."
+
+  defp lock_text(%{lock_secure: true}),
+    do:
+      "This phone cannot confirm an unlock to the server, which needs Android 15, " <>
+        "so for the assistant gesture the app's own word is taken."
+
+  defp lock_text(_status), do: nil
 
   defp phone_time(:connected, %{connected_at: at}), do: at
   defp phone_time(:waiting, %{connected_at: at}), do: at

@@ -37,7 +37,10 @@ defmodule JosephWeb.DictationChannel do
       server -> page  "limit"  the dictation has reached its longest: the
                                server transcribes what it has and takes no
                                more audio
-      server -> page  "final"  %{text: text}
+      server -> page  "final"  %{text: text}, with `proof`, a nonce, for
+                               a dictation of the assistant gesture on a
+                               phone that can show it is unlocked (see
+                               below)
       page -> server  "quick"  after "final", for a request spoken at a
                                locked phone: may it be answered without
                                an unlock? Answered %{lane: "quick",
@@ -85,6 +88,14 @@ defmodule JosephWeb.DictationChannel do
   place. The reply is the answer, or `%{lane: "unlock"}` for everything
   the lane refuses, cannot do or does not finish in nine seconds, with no
   reason given. The exchange is kept nowhere.
+
+  Proof of unlock: a page that joins with `assist: true` says the phone's
+  assistant gesture started the dictation. If the device's app has given
+  an unlock key, the final text then carries `proof`, a nonce from
+  `Joseph.Phone.Unlock.issue/1`, which the app signs once the phone is
+  unlocked and the page sends with the words. A page that leaves `assist`
+  out gets no nonce, and a send it then marks as the gesture's is
+  refused.
 
   The audio is kept in this process's memory and dropped when it ends.
   Nothing here writes it to disk or logs the words.
@@ -158,7 +169,10 @@ defmodule JosephWeb.DictationChannel do
           turn: nil,
           turns: 0,
           final: nil,
-          quick: nil
+          quick: nil,
+          # Whether the page says the phone's assistant gesture started
+          # this dictation.
+          assist?: params["assist"] == true
         )
 
       {:ok,
@@ -398,7 +412,7 @@ defmodule JosephWeb.DictationChannel do
     case result do
       {:ok, text} ->
         correcting = text != "" and Correction.enabled?()
-        push(socket, "final", %{text: text, correcting: correcting})
+        push(socket, "final", final(socket, text, correcting))
         socket = assign(socket, final: text)
         # The device may start its next dictation while this one is
         # corrected.
@@ -497,6 +511,18 @@ defmodule JosephWeb.DictationChannel do
   # A newer dictation of the same device has started.
   def handle_info(:replaced, socket), do: fail(socket, "replaced")
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # The gesture's words are sent to Joseph only with proof that the phone
+  # is unlocked, when the device's app can give it: the nonce to sign goes
+  # with the text (`Joseph.Phone.Unlock`).
+  defp final(%{assigns: %{assist?: true, device: device}}, text, correcting) when text != "" do
+    case Joseph.Phone.Unlock.issue(device) do
+      nil -> %{text: text, correcting: correcting}
+      nonce -> %{text: text, correcting: correcting, proof: nonce}
+    end
+  end
+
+  defp final(_socket, text, correcting), do: %{text: text, correcting: correcting}
 
   defp corrections(%{text: text, changes: changes} = result) do
     %{

@@ -206,6 +206,12 @@ class MainActivity : ComponentActivity() {
     }
     private var presentWatched = false
 
+    /** Whether Android wanted the user to authenticate when the gesture came over the lock screen. */
+    private var deviceLocked = false
+
+    /** The key that shows the server the phone is unlocked. */
+    private val unlockKey = UnlockKey()
+
     /** When read-aloud may read with the phone locked. */
     private val lockedReading = LockedReading()
 
@@ -508,6 +514,10 @@ class MainActivity : ComponentActivity() {
                 page = reply
                 unlock()
             }
+            "unlock-proof" -> {
+                page = reply
+                proveUnlock(message)
+            }
             "speak" -> {
                 page = reply
                 val id = Speech.safeId(message.optString("id")) ?: return
@@ -642,6 +652,7 @@ class MainActivity : ComponentActivity() {
         ask(R.string.connection_stop, R.string.connection_stop_yes) {
             ConnectionService.stop(this)
             identity.forget()
+            unlockKey.forget()
             // What the server sent was for the connection that is going.
             Notices(this).clear()
             tellConnection()
@@ -1025,8 +1036,10 @@ class MainActivity : ComponentActivity() {
         if (!trusted) return
         stopAnswer()
         assist.requested()
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard.isKeyguardLocked) {
             overLock = true
+            deviceLocked = keyguard.isDeviceLocked
             setShowWhenLocked(true)
             setTurnScreenOn(true)
             if (!presentWatched) {
@@ -1066,10 +1079,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // The page is told whether the gesture came over the lock screen: only
-    // then does it ask the server for a quick answer before an unlock.
+    // The page is told whether the gesture came to a locked phone: only
+    // then does it ask the server for a quick answer before an unlock. A
+    // lock screen that a swipe dismisses is not a locked phone.
     private fun offerAssist() {
-        if (assist.waiting()) page?.postMessage(JSONObject().put("type", "assist").put("locked", overLock).toString())
+        if (!assist.waiting()) return
+        val locked = UnlockProof.locked(overLock, deviceLocked)
+        page?.postMessage(JSONObject().put("type", "assist").put("locked", locked).toString())
     }
 
     // A quick answer being read aloud stops when the user is done with it
@@ -1082,7 +1098,10 @@ class MainActivity : ComponentActivity() {
 
     // The page has words to send, and asks for the phone to be unlocked
     // first. It is told "open" if it already was, "locked" once the user
-    // has unlocked it, and "unlock-failed" if they did not.
+    // has unlocked it, and "unlock-failed" if they did not. A lock screen
+    // that goes without the user authenticating (a swipe, or a trusted
+    // place or watch holding the phone open) counts as "open": Android
+    // dismisses it at once, and that shows nothing of who holds the phone.
     private fun unlock() {
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (!keyguard.isKeyguardLocked) {
@@ -1090,12 +1109,13 @@ class MainActivity : ComponentActivity() {
             tellPage(JSONObject().put("type", "unlocked").put("was", "open"))
             return
         }
+        val authenticates = keyguard.isDeviceLocked
         keyguard.requestDismissKeyguard(
             this,
             object : KeyguardManager.KeyguardDismissCallback() {
                 override fun onDismissSucceeded() {
                     leaveLock()
-                    tellPage(JSONObject().put("type", "unlocked").put("was", "locked"))
+                    tellPage(JSONObject().put("type", "unlocked").put("was", UnlockProof.was(authenticates)))
                 }
 
                 override fun onDismissCancelled() = tellPage(JSONObject().put("type", "unlock-failed"))
@@ -1103,6 +1123,35 @@ class MainActivity : ComponentActivity() {
                 override fun onDismissError() = tellPage(JSONObject().put("type", "unlock-failed"))
             },
         )
+    }
+
+    // A page is about to send words the gesture heard, and asks for the
+    // signature that shows the server the phone is unlocked. Android lets
+    // the key sign only while it is, and the app does not ask it to while
+    // Android says the phone is locked. The Keystore can hear of an
+    // unlock a moment late, so a refusal is tried once more. The signing
+    // can take a moment in the phone's secure chip, so it has a thread of
+    // its own.
+    private fun proveUnlock(message: JSONObject) {
+        val asked = UnlockProof.asked(message) ?: return
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard.isDeviceLocked) return tellPage(UnlockProof.failed(asked.id))
+        val bytes = UnlockProof.signed(server.origin, asked.nonce, asked.text)
+        Thread {
+            val signature = unlockKey.sign(bytes) ?: run {
+                Thread.sleep(UnlockProof.RETRY_MS)
+                if (keyguard.isDeviceLocked) null else unlockKey.sign(bytes)
+            }
+            runOnUiThread {
+                if (signature == null) {
+                    // The key may be gone or be a new one. The connection tells the server which it is.
+                    ConnectionService.tellState(this)
+                    tellPage(UnlockProof.failed(asked.id))
+                } else {
+                    tellPage(UnlockProof.answer(asked.id, server.origin, signature))
+                }
+            }
+        }.start()
     }
 
     private fun tellPage(message: JSONObject) {
@@ -1113,6 +1162,7 @@ class MainActivity : ComponentActivity() {
     // app no longer shows over the lock screen.
     private fun leaveLock() {
         overLock = false
+        deviceLocked = false
         setShowWhenLocked(false)
         setTurnScreenOn(false)
         cover.visibility = View.GONE

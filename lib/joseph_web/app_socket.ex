@@ -62,6 +62,15 @@ defmodule JosephWeb.AppSocket do
                        "time": <milliseconds>, "provider": "fused"}
                       or {"type": "location", "id": "...", "error": "off"}
 
+  The app says how the phone's screen lock stands when it connects: the
+  public half of a key that Android lets it sign with only while the
+  phone is unlocked, in Base64 as the connection's key is, and whether
+  the phone has a lock that asks for a PIN, a pattern or a password
+  (`Joseph.Phone.set_lock/3`, `Joseph.Phone.Unlock`). An app that has no
+  such key leaves `key` out:
+
+      app -> server   {"type": "lock", "key": "<Base64>", "secure": true}
+
   After `ready` the server sends a websocket ping every `ping` seconds.
   The phone's processor sleeps between them and an arriving packet wakes
   it, so the keep-alive is the server's, and the app runs no timer to stay
@@ -144,7 +153,9 @@ defmodule JosephWeb.AppSocket do
       # The numbers of what this connection has sent from the outbox.
       sent: MapSet.new(),
       # When this connection's last report of where adb is was looked at.
-      adb_at: nil
+      adb_at: nil,
+      # What the app last said of the screen lock on this connection.
+      lock: nil
     }
 
     case Phone.waiting(setting(:max_waiting, @max_waiting)) do
@@ -192,6 +203,27 @@ defmodule JosephWeb.AppSocket do
       {:ok, %{"type" => "location"} = answer} ->
         Joseph.Phone.Location.answered(state.key.device_id, answer)
         {:ok, state}
+
+      # What the app says of the phone's screen lock: the key it can sign
+      # with only while the phone is unlocked, and whether there is a
+      # secure lock at all. The same said again changes nothing.
+      {:ok, %{"type" => "lock"} = lock} ->
+        said = {lock["key"], lock["secure"]}
+
+        if said != state.lock do
+          case Phone.set_lock(state.key.device_id, lock["key"], lock["secure"]) do
+            :ok ->
+              :ok
+
+            {:error, reason} ->
+              Logger.warning(
+                "App socket: the unlock key of device #{state.key.device_id} was not taken " <>
+                  "(#{reason})"
+              )
+          end
+        end
+
+        {:ok, %{state | lock: said}}
 
       # Where adb is reached on the phone. A report that is not taken is
       # dropped without a word to the app, which can do nothing about it,

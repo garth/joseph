@@ -666,9 +666,14 @@ export const Dictation = {
 
     token.then(key => {
       if (!current()) return
+      // The server is told when the assistant gesture started this
+      // dictation: its words then come with a nonce for the app to sign
+      // once the phone is unlocked (assist.js).
+      const assist = Boolean(this.assisting)
       const channel = userSocket().channel(`dictation:${newId()}`, () => ({
         token: key,
         session: this.el.dataset.session || null,
+        assist,
       }))
       this.channel = channel
       const dictation = {channel}
@@ -873,7 +878,7 @@ export const Dictation = {
     this.later("final", 45000 + seconds * 1000, () => this.failed("timeout"))
   },
 
-  finished(dictation, {text, correcting}) {
+  finished(dictation, {text, correcting, proof}) {
     const box = this.box()
     text = (text || "").trim()
     if (box && text) {
@@ -904,7 +909,9 @@ export const Dictation = {
     this.pause = null
     this.abandon()
     this.setState("idle")
-    if (assisting) assistFinished(this, {text, wasEmpty: assisting.wasEmpty, limited: assisting.limited, faint, quick})
+    if (assisting) {
+      assistFinished(this, {text, wasEmpty: assisting.wasEmpty, limited: assisting.limited, faint, quick, proof})
+    }
     // The channel was kept and nothing was asked on it.
     if (quick && !dictation.asking && this.correcting !== dictation) dictation.channel.leave()
   },

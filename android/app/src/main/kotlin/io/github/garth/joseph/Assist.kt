@@ -16,8 +16,8 @@ package io.github.garth.joseph
  * with a screen of its own, which says how the dictation stands from the
  * page's `assist-state` messages ([cover]) and offers what can be done.
  *
- * The page is told with `assist` whether the gesture came over the lock
- * screen. If it did, and the server answers quick questions, the page asks
+ * The page is told with `assist` whether the gesture came over a lock
+ * screen that asks the user to authenticate ([UnlockProof.locked]). If it did, and the server answers quick questions, the page asks
  * the server about the words before it asks for an unlock: the cover says
  * so ([Cover.ASKING]), and then shows the answer ([Cover.ANSWER]), which
  * is read aloud if the page says to ([reads]). Nothing of the conversation

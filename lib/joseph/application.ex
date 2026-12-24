@@ -43,6 +43,9 @@ defmodule Joseph.Application do
       {DynamicSupervisor, name: Joseph.Terminal.Supervisor, strategy: :one_for_one},
       # The Android apps that have their own connection open (Joseph.Phone).
       {Registry, keys: :duplicate, name: Joseph.Phone.Registry},
+      # The nonces for showing that a phone was unlocked when its
+      # assistant gesture sent a message.
+      Joseph.Phone.Unlock,
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
       # The quick guesses at the topics of the user's messages.

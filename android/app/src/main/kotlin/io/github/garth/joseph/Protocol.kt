@@ -137,6 +137,18 @@ object Protocol {
         }
     }
 
+    /**
+     * How the phone's screen lock stands: whether it has one that asks
+     * for a PIN, a pattern or a password ([secure]), and the public half
+     * of the key that works only while the phone is unlocked ([key],
+     * from [UnlockKey]), left out when the app has none.
+     */
+    fun lock(key: ByteArray?, secure: Boolean): String {
+        val message = JSONObject().put("type", "lock").put("secure", secure)
+        if (key != null) message.put("key", Base64.getEncoder().encodeToString(key))
+        return message.toString()
+    }
+
     /** Whether the user has let Joseph ask where the phone is. */
     fun state(location: Boolean): String =
         JSONObject().put("type", "state").put("location", location).toString()

@@ -23,6 +23,24 @@ defmodule Joseph.PhoneHelpers do
     |> Base.encode64()
   end
 
+  @doc """
+  What the page sends with the words of an assistant gesture when the
+  app has shown the phone is unlocked (`Joseph.Phone.Unlock`): the nonce,
+  the address and the unlock key's signature over them and `text`, as
+  JSON.
+  """
+  def unlock_proof(private, nonce, text, origin \\ origin()) do
+    signature =
+      :ecdsa
+      |> :crypto.sign(:sha256, Joseph.Phone.Unlock.signed(origin, nonce, text), [
+        private,
+        :secp256r1
+      ])
+      |> Base.encode64()
+
+    Jason.encode!(%{nonce: nonce, origin: origin, signature: signature})
+  end
+
   @doc "The address the app reaches the server at, as the app has it."
   def origin, do: JosephWeb.Endpoint.url()
 

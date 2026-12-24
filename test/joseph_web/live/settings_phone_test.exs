@@ -316,6 +316,28 @@ defmodule JosephWeb.SettingsPhoneTest do
     refute has?(view, "#device-#{device.id}-adb")
   end
 
+  test "what the app said of the screen lock is shown", %{conn: conn, device: device} do
+    {public, _private} = key_pair()
+    {:ok, _key} = Phone.enrol(device, public)
+
+    view = open_settings(conn)
+    says(view, "phone_state", %{"state" => "on", "device" => device.id})
+    refute has?(view, "#phone-lock")
+
+    :ok = Phone.set_lock(device.id, nil, true)
+    render(view)
+    assert has?(view, "#phone-lock", "cannot confirm an unlock")
+
+    {unlock, _private} = key_pair()
+    :ok = Phone.set_lock(device.id, unlock, true)
+    render(view)
+    assert has?(view, "#phone-lock", "only once Android confirms")
+
+    :ok = Phone.set_lock(device.id, nil, false)
+    render(view)
+    assert has?(view, "#phone-lock", "no screen lock")
+  end
+
   describe "letting Joseph ask where the phone is" do
     setup %{device: device} do
       {public, _private} = key_pair()

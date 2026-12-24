@@ -88,10 +88,21 @@ defmodule Joseph.Phone do
           # Nor does the server go on believing that a new key's holder
           # lets Joseph ask where the phone is: the app says so itself
           # when it connects. When the phone was asked stays, so that a new
-          # key is held to the same limits.
+          # key is held to the same limits. The key that shows the phone
+          # is unlocked goes too, and the new key's holder gives its own
+          # when it connects (`set_lock/3`).
           on_conflict:
             {:replace,
-             [:public_key, :app_version, :location, :connected_at, :disconnected_at, :updated_at]},
+             [
+               :public_key,
+               :app_version,
+               :location,
+               :unlock_key,
+               :lock_secure,
+               :connected_at,
+               :disconnected_at,
+               :updated_at
+             ]},
           conflict_target: :device_id,
           returning: true
         )
@@ -244,6 +255,80 @@ defmodule Joseph.Phone do
     _ -> false
   end
 
+  ## The screen lock
+
+  @doc """
+  Records what the app on `device_id` says of the phone's screen lock,
+  over its own connection: `unlock_key`, the public half of a key that
+  Android lets the app sign with only while the phone is unlocked, in the
+  form `enrol/3` takes, and `secure`, whether the phone has a lock that
+  asks for a PIN, a pattern or a password. Either may be `nil`, which
+  leaves what is recorded as it is: an app cannot take its unlock key
+  away again, so nothing that speaks for the app can switch the check in
+  `Joseph.Phone.Unlock` off. A new connection key does (`enrol/3`).
+
+  Returns `:ok`, `{:error, :invalid_key}` for a key that is no P-256 key
+  or is the connection's own, or `{:error, :not_enrolled}`.
+  """
+  def set_lock(device_id, unlock_key, secure) when is_binary(device_id) do
+    with {:ok, unlock_key} <- lock_key(unlock_key),
+         %Key{} = key <- Repo.one(from k in Key, where: k.device_id == ^device_id),
+         # The connection's key signs while the phone is locked, so it is
+         # no proof of an unlock.
+         false <- unlock_key != nil and unlock_key == key.public_key do
+      set =
+        [unlock_key: unlock_key, lock_secure: if(is_boolean(secure), do: secure)]
+        |> Enum.reject(fn {_field, value} -> is_nil(value) end)
+        |> Enum.reject(fn {field, value} -> Map.fetch!(key, field) == value end)
+
+      if set != [] do
+        Repo.update_all(from(k in Key, where: k.device_id == ^device_id), set: set)
+        changed(device_id)
+      end
+
+      :ok
+    else
+      nil -> {:error, :not_enrolled}
+      true -> {:error, :invalid_key}
+      error -> error
+    end
+  end
+
+  defp lock_key(nil), do: {:ok, nil}
+
+  defp lock_key(key) do
+    with {:ok, point} <- point(key),
+         true <- on_curve?(point) || {:error, :invalid_key},
+         do: {:ok, Base.encode64(@spki_prefix <> point)}
+  end
+
+  @doc """
+  The unlock key of the app on `device_id`, as `set_lock/3` recorded it:
+  `{:ok, key}`, `{:ok, nil}` when the device has no app or its app gave
+  none, or `{:error, :unavailable}` when it could not be read.
+  """
+  def unlock_key(device_id) when is_binary(device_id) do
+    {:ok,
+     Repo.one(
+       from k in Key,
+         join: d in Device,
+         on: d.id == k.device_id,
+         where: k.device_id == ^device_id and is_nil(d.revoked_at),
+         select: k.unlock_key
+     )}
+  rescue
+    _ -> {:error, :unavailable}
+  end
+
+  @doc """
+  Whether `signature`, an ECDSA signature with SHA-256 in DER, is
+  `public_key`'s over `message`. The key is one that `enrol/3` or
+  `set_lock/3` stored.
+  """
+  def signed_by?(public_key, message, signature)
+      when is_binary(public_key) and is_binary(message) and is_binary(signature),
+      do: valid?(%Key{public_key: public_key}, message, signature)
+
   @doc """
   Whether `key` is still the key of its device, and the device can still
   log in: `true`, `false`, or `:unknown` when it could not be read. An
@@ -368,7 +453,12 @@ defmodule Joseph.Phone do
       enrolled_at: key.inserted_at,
       connected_at: key.connected_at,
       disconnected_at: key.disconnected_at,
-      app_version: key.app_version
+      app_version: key.app_version,
+      # Whether a send that the assistant gesture makes must show that
+      # the phone was unlocked, and whether the phone has a secure lock,
+      # which is `nil` until the app has said.
+      unlock: key.unlock_key != nil,
+      lock_secure: key.lock_secure
     }
   end
 

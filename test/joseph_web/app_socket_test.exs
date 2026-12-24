@@ -716,6 +716,46 @@ defmodule JosephWeb.AppSocketTest do
     end
   end
 
+  describe "the screen lock" do
+    test "the app's unlock key and what it says of the lock are kept", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      {unlock, _private} = key_pair()
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      client = tell(client, %{type: "lock", key: unlock, secure: true})
+      wait_until(fn -> match?(%{unlock: true, lock_secure: true}, Phone.status(device.id)) end)
+      assert {:ok, ^unlock} = Phone.unlock_key(device.id)
+
+      # A later word with no key changes the lock and leaves the key.
+      tell(client, %{type: "lock", secure: false})
+      wait_until(fn -> match?(%{unlock: true, lock_secure: false}, Phone.status(device.id)) end)
+    end
+
+    test "a key that is none, or the connection's own, is not taken, and the key is not logged",
+         %{port: port, phone: device, pair: {public, _private} = pair} do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      log =
+        capture_log(fn ->
+          client = tell(client, %{type: "lock", key: "bm90IGEga2V5", secure: true})
+          client = tell(client, %{type: "lock", key: public, secure: true})
+          # The connection goes on.
+          tell(client, %{type: "adb", port: nil})
+          wait_until(fn -> match?(%{adb: %{port: nil}}, Phone.status(device.id)) end)
+        end)
+
+      assert {:ok, nil} = Phone.unlock_key(device.id)
+      assert log =~ "the unlock key of device #{device.id} was not taken (invalid_key)"
+      refute log =~ "bm90IGEga2V5"
+      refute log =~ public
+    end
+  end
+
   describe "the adb address" do
     alias Joseph.Phone.Adb
 
