@@ -20,16 +20,18 @@ The session and terminal processes set `Logger.metadata(session_id: ...)` in `in
 
 A crash report prints the process's last message and its state, and the reason of a call that timed out prints the whole call. In this server those can hold a session's token, an `Authorization` header or the text of a request.
 `Joseph.CrashLog` is a primary `:logger` filter, installed first when the application starts, that rewrites every such report before Elixir's translator prints it. It keeps what crashed, the kind of failure and the stacktrace, with arities in place of arguments, and leaves out messages, states, reasons and exception messages. Its moduledoc lists the reports it covers.
+When a supervisor could not start, the line follows its reason down to the child that failed (`Joseph.Failure.name/1`), such as `:shutdown: Joseph.MCP.Server did not start: Joseph.MCP.Listener did not start: {:mcp_socket, …, :enoent}`, where `…` stands for what was left out.
 A report it cannot rewrite is replaced by a line that says it was withheld.
-It does not touch a line that the code writes itself, so a caught error is described with `Joseph.Failure.describe/3` (or `Joseph.Failure.name/1` for its kind alone), never with `inspect/1` or `Exception.message/1`.
+It does not touch a line that the code writes itself, so a caught error is described with `Joseph.Failure.describe/3` (or `Joseph.Failure.name/1` for its kind alone), never with `inspect/1` or `Exception.message/1`. `test/joseph/failure_test.exs` reads the code and fails on a `Logger` call that does.
 Development keeps the full reports (`config :joseph, Joseph.CrashLog, full: true` in `config/dev.exs`).
 Production logs at `:info`. At `:debug` Ecto prints each query with its parameters, which hold the text of events, so do not run the service at that level.
 `test/joseph/crash_log_test.exs` crashes each kind of process, a request to a real Bandit listener among them, and checks the captured log.
 
 A login link has its token in its address, so `JosephWeb.Endpoint.log_level/1`, the `log:` of `Plug.Telemetry`, leaves requests for `/login/link/` out of the log, however the address is encoded.
 The router's line of parameters, shown at `:debug`, leaves out the login code (`filter_parameters` in `config/config.exs`).
-The page that a login link opens sends `Referrer-Policy: strict-origin`, because its address would otherwise be the `Referer` of every file it loads, which nginx's default log format prints.
-With `services.joseph.nginx.enable`, nginx has a location for `/login/link/` that is a copy of the app's own, a host's changes to it included, with the access log and the error log off.
+The page that a login link opens sends `Referrer-Policy: strict-origin`, because its address would otherwise be the `Referer` of every file it loads, which nginx's default log format prints, and `Cache-Control: no-store`, so that the browser does not keep it.
+The router's `:login_link` pipeline sets both before the action runs, so an error page under that address has them too. An error in the pipelines themselves, such as a database that does not answer when the device is looked up, has only the headers the endpoint sets.
+With `services.joseph.nginx.enable`, nginx has a location for `/login/link/` that is a copy of the app's own, a host's changes to it included, with the access log and the error log off. nginx writes to every `error_log` a location names, so one in the host's `extraConfig` for `/` is left out of the copy.
 
 ## Login and devices: `Joseph.Auth`
 

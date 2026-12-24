@@ -21,9 +21,16 @@ After a reconnection the bridge sends `notifications/tools/list_changed` and the
 `Joseph.MCP.Protocol.handle_line/2` catches whatever a request raises, exits with or throws, so a call to a session that does not answer in time ends in an error and the connection lives on.
 A tool call gets a result with `isError`, and any other request gets the error `-32603`. Both say that it is not known whether the request took effect.
 The log gets the kind of failure and the place (`Joseph.Failure.describe/3`), without the request.
-A token that cannot be checked, because the database does not answer for example, closes the connection cleanly, and the bridge connects again.
+A token that cannot be checked as a bridge connects, because the database does not answer for example, closes the connection cleanly, and the bridge connects again. On a connection that is open, the check comes before the work, so the answer says that the call was not made and can be repeated.
 The connection's state and messages hold the token and the text of requests, so `Joseph.MCP.Connection.format_status/1` keeps both out of what OTP prints about the process, and `Joseph.CrashLog` leaves them out of any crash report ([operations.md](operations.md#the-log-josephcrashlog)).
 `test/joseph/mcp/connection_test.exs` crashes a connection with a token and with a request in hand and reads the captured log.
+
+### Messages shown in a refusal
+
+A `complete_task` that finds input the agent may not have read is refused with that input in the answer.
+`Joseph.MCP.Protocol.serve/3` sends the answer and then calls `Joseph.Sessions.refusal_sent/3`, which marks the inputs as delivered. When the answer could not be sent, or the call timed out before there was one, they stay unread and the next `complete_task` gets them again.
+"Sent" means written to the bridge's socket. The server cannot see whether the harness was still waiting for the bridge.
+`Joseph.MCP.Protocol.handle_line/2` only returns the answer, so a test that needs the messages marked uses `serve/3`, or `shown/2` of `Joseph.SessionHelpers`.
 
 ### How long a token works
 
@@ -31,4 +38,5 @@ The connection's state and messages hold the token and the text of requests, so 
 `Joseph.MCP.check/1` reads the row again on every request, so a bridge that stays connected loses its access at the same moment.
 The ten minutes let an agent whose reply was lost repeat its `complete_task`, and let the harness's hook report the end of the turn. `Joseph.MCP.Tools.call/3` refuses the other tools as soon as the session has ended.
 After that a request gets the error `-32001`, except those from the hooks of a harness left open: `joseph signal` is answered with nothing recorded, and `joseph permission` gets no decision, so that neither shows an error in the agent's terminal.
+The signal of a turn's end does one thing more. A last turn can go on for longer than ten minutes after `complete_task`, and its end is what stops the agent, so `Joseph.MCP.authenticate/1` gives `{:error, {:ended, session_id}}` for a session that is closed and not archived, and `turn_ended` or `turn_failed` from it calls `Joseph.Sessions.last_turn_ended/1`, which stops that session's own agent and nothing else.
 A connection with a refused token cannot ask for a login link. Only one that presents the empty token, as `joseph login` does, can.

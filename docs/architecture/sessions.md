@@ -38,11 +38,14 @@ A task is therefore never `completed`, `failed` or `cancelled` with nothing to s
 It runs at once, in the process that closed the task.
 What is left after a timeout, a crash or a restart is done by a repeated `complete_task` or `fail_task`, or by `Joseph.Tasks.Endings.Watch`, which looks when the server starts and every 30 seconds (`config :joseph, :endings_watch`; `nil` in tests, which call `Endings.check/1`).
 Every step can be repeated.
-The artefact rows, their `artefacts_stored` event and their crossing off are one transaction in the task's own process (`Joseph.Sessions.artefacts_stored/2`), and a second copy of the files is written over the first.
+The artefact rows, their `artefacts_stored` event and their crossing off are one transaction in the task's own process (`Joseph.Sessions.artefacts_stored/2`), and a second copy of the files is written over the first. That transaction writes nothing when what is owed is no longer what it was when the copying began.
 A report has an idempotency key, and `Joseph.Tasks` first looks for that key in every session's queue, so a reset of Joseph's conversation between two attempts does not lead to a second report.
 One process at a time settles a session, under a `:global` lock.
-Artefacts that cannot be stored do not hold back the report: it goes without them and they are tried again.
-Archive clean-up leaves the files of a session alone while its artefacts are owed (`Endings.awaiting_artefacts/0`).
+`Joseph.Artefacts.copy/3` returns the rows of what it copied and, apart from them, what it could not copy, with the number of tries and the reason. The rows are recorded at once and the rest stays owed.
+A failed copy is tried at each check, five times in all (`@copy_tries`), and the log says so each time. The report waits for it until five minutes after the task ended (`@report_wait`), then goes with a line under `needs_attention` that the copy is still being tried.
+An artefact that is given up becomes a `note`, is listed under `not_copied` in the `artefacts_stored` event, and is named under `needs_attention` if the report has not gone.
+Artefacts that were copied but cannot be recorded do not hold back the report.
+Archive clean-up and the clean-up of scratch areas leave the files of a session alone while its artefacts are owed (`Endings.awaiting_artefacts/0`).
 Failures the server reports for a task (a harness that has gone, a workspace that cannot be made, a crash loop) and cancelled tasks go through the same row.
 A repeated `complete_task` for a task that has completed answers as the first would have, and one for a task that ended some other way is refused.
 `test/joseph/tasks/endings_test.exs` breaks each step in turn with a trigger in the database.
