@@ -20,6 +20,14 @@ defmodule Joseph.Secrets.Members do
 
   @scalar ~r/\G[^\s"'`,{}\[\]()\\]{0,200}/
 
+  alias Joseph.Secrets.{RuleSet, Scanner}
+
+  @doc """
+  The patterns this module runs, compiled for `Joseph.Secrets.RuleSet`: a
+  pattern written in a module is compiled again at every run.
+  """
+  def patterns, do: %{member: Scanner.compiled(@member), scalar: Scanner.compiled(@scalar)}
+
   @doc """
   The members after the value that begins at the byte `at` of `text`, as
   `{key, at}` with the key in lower case and the byte its value begins
@@ -27,12 +35,14 @@ defmodule Joseph.Secrets.Members do
   """
   def following(text, at) do
     limit = at + @bytes
-    Stream.unfold(at, &member(text, &1, limit))
+    re = RuleSet.get().members
+    Stream.unfold(at, &member(text, &1, limit, re))
   end
 
-  defp member(text, at, limit) do
-    with finish when is_integer(finish) <- skip(text, at, limit),
-         [_ | _] = captures <- Regex.run(@member, text, offset: finish, return: :index) do
+  defp member(text, at, limit, re) do
+    with finish when is_integer(finish) <- skip(text, at, limit, re),
+         {:match, captures} <-
+           :re.run(text, re.member, [{:offset, finish}, {:capture, :all, :index}]) do
       [{from, length} | names] = captures
       {name_at, name_length} = List.last(names)
       key = text |> binary_part(name_at, name_length) |> String.downcase()
@@ -44,7 +54,7 @@ defmodule Joseph.Secrets.Members do
 
   # The byte after the value that begins at `at`, or nil when it does not
   # end before `limit`.
-  defp skip(text, at, limit) when at < limit and at < byte_size(text) do
+  defp skip(text, at, limit, re) when at < limit and at < byte_size(text) do
     slashes = slashes(text, at, 0)
 
     case byte(text, at + slashes) do
@@ -55,12 +65,14 @@ defmodule Joseph.Secrets.Members do
         nested(text, at + slashes, 0, limit)
 
       _ ->
-        [{^at, length}] = Regex.run(@scalar, text, offset: at, return: :index)
+        {:match, [{^at, length}]} =
+          :re.run(text, re.scalar, [{:offset, at}, {:capture, :first, :index}])
+
         if length > 0, do: called(text, at + length, limit)
     end
   end
 
-  defp skip(_text, _at, _limit), do: nil
+  defp skip(_text, _at, _limit, _re), do: nil
 
   # A call's arguments, or a struct's fields, after its name.
   defp called(text, at, limit) do

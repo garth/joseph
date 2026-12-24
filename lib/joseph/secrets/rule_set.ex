@@ -139,6 +139,9 @@ defmodule Joseph.Secrets.RuleSet do
       header_value: compile!(Joseph.Secrets.Rules.header_value()),
       option: compile!(Joseph.Secrets.Rules.option_pattern()),
       short_option: compile!(Joseph.Secrets.Rules.short_option_pattern()),
+      yaml: Joseph.Secrets.Yaml.patterns(),
+      members: Joseph.Secrets.Members.patterns(),
+      scanner: Joseph.Secrets.Scanner.patterns(),
       version: version(fingerprint(raw, definitions))
     }
   end

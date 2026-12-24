@@ -38,6 +38,26 @@ defmodule Joseph.Secrets.Yaml do
 
   @values ~w(value val content)
 
+  @patterns %{
+    line: @line,
+    quoted_key: @quoted_key,
+    opened: @opened,
+    removed: ~r/\A-(?:-|[ \t]{2,})/,
+    margin: ~r/\A[ \t\\+>|-]*\z/,
+    item: ~r/-[ \t]+\S*\z/,
+    blank: ~r/\A[\s\\+>|]*\z/,
+    skip: ~r/\A(?:[\s\\+>|]*\z|[ \t\\+>|]*#)/,
+    indent: ~r/\A(?:[ \t\\]|[+>|](?=[ \t+>|-]))*/
+  }
+
+  @doc """
+  The patterns this module runs, compiled for `Joseph.Secrets.RuleSet`,
+  which keeps them in the scanner's `ctx.set.yaml`. A pattern written in
+  a module is compiled again at every run, and these run at every line
+  near a record's name.
+  """
+  def patterns, do: Map.new(@patterns, fn {name, regex} -> {name, Scanner.compiled(regex)} end)
+
   @doc """
   The members that may hold the value of the record whose name's member
   is at the byte `at` and is called `key` (`value`, `val`, `content`), as
@@ -49,24 +69,26 @@ defmodule Joseph.Secrets.Yaml do
   value ends the mapping: its own mapping may have lost its indentation.
   """
   def values(%{text: text} = ctx, at, key, strict) do
+    re = ctx.set.yaml
     from = Scanner.line_start(ctx, at)
     before = binary_part(text, from, at - from)
-    removed? = String.match?(before, ~r/\A-(?:-|[ \t]{2,})/)
+    removed? = matches?(re.removed, before)
 
     state = %{
       ctx: ctx,
+      re: re,
       key: String.downcase(key),
       strict: strict,
       removed?: removed?,
-      column: if(margin?(mark(before, removed?)), do: at - from)
+      column: if(margin?(re, mark(before, removed?)), do: at - from)
     }
 
     Enum.reverse(down(state, Scanner.line_end(ctx, at), @lines, [])) ++
       Enum.reverse(up(state, from, before))
   end
 
-  defp margin?(before),
-    do: byte_size(before) <= @line_bytes and String.match?(before, ~r/\A[ \t\\+>|-]*\z/)
+  defp margin?(re, before),
+    do: byte_size(before) <= @line_bytes and matches?(re.margin, before)
 
   @doc """
   The block under the line that holds the byte `at`: the lines that are
@@ -75,7 +97,7 @@ defmodule Joseph.Secrets.Yaml do
   """
   def block(%{text: text} = ctx, at, column) do
     from = Scanner.line_start(ctx, at)
-    removed? = text |> binary_part(from, at - from) |> String.match?(~r/\A-(?:-|[ \t]{2,})/)
+    removed? = matches?(ctx.set.yaml.removed, binary_part(text, from, at - from))
     block(ctx, Scanner.line_end(ctx, at), column, removed?, nil)
   end
 
@@ -86,10 +108,10 @@ defmodule Joseph.Secrets.Yaml do
     from = newline + 1
     to = Scanner.line_end(ctx, from)
     line = text |> binary_part(from, to - from) |> mark(removed?)
-    indent = indent(line)
+    indent = indent(ctx.set.yaml, line)
 
     cond do
-      blank?(line) ->
+      blank?(ctx.set.yaml, line) ->
         block(ctx, to, column, removed?, span)
 
       indent > column ->
@@ -154,7 +176,7 @@ defmodule Joseph.Secrets.Yaml do
   # A name after a list item's dash is the first member of its mapping.
   # The values found are kept in `found`, the nearest first.
   defp up(state, from, before) do
-    if state.column == nil or String.match?(mark(before, state.removed?), ~r/-[ \t]+\S*\z/),
+    if state.column == nil or matches?(state.re.item, mark(before, state.removed?)),
       do: [],
       else: up(state, from, @lines, [])
   end
@@ -205,9 +227,11 @@ defmodule Joseph.Secrets.Yaml do
   defp opened(state, from, to) do
     from = max(from, to - @opened_bytes)
 
-    case Regex.scan(@opened, binary_part(state.ctx.text, from, to - from), return: :index) do
-      [] -> []
-      found -> [{from + (found |> List.last() |> hd() |> elem(0)), state.column}]
+    text = binary_part(state.ctx.text, from, to - from)
+
+    case :re.run(text, state.re.opened, [:global, {:capture, :first, :index}]) do
+      {:match, found} -> [{from + (found |> List.last() |> hd() |> elem(0)), state.column}]
+      :nomatch -> []
     end
   end
 
@@ -217,28 +241,53 @@ defmodule Joseph.Secrets.Yaml do
     line =
       state.ctx.text |> binary_part(from, min(to - from, @line_bytes)) |> mark(state.removed?)
 
-    if blank?(line) or String.match?(line, ~r/\A[ \t\\+>|]*#/) do
+    re = state.re
+
+    if matches?(re.skip, line) do
       :skip
     else
-      parts = Regex.named_captures(@quoted_key, line) || Regex.named_captures(@line, line)
-      %{"in" => indent, "dash" => dash, "key" => key, "rest" => rest} = parts
+      [{0, indent}, {_, dash}, key, {rest, _}] = quoted_key(re, line) || parts(re.line, line)
 
       %{
-        indent: byte_size(indent),
-        dash: dash != "",
-        column: byte_size(indent) + byte_size(dash),
-        key: if(key != "", do: String.downcase(key)),
-        empty?: blank?(rest)
+        indent: indent,
+        dash: dash != 0,
+        column: indent + dash,
+        key: key(line, key),
+        empty?: rest < 0 or blank?(re, binary_part(line, rest, byte_size(line) - rest))
       }
     end
   end
 
-  defp blank?(line), do: String.match?(line, ~r/\A[\s\\+>|]*\z/)
+  # A key in quotes, on a line that has one.
+  defp quoted_key(re, line) do
+    if :binary.match(line, ["\"", "'"]) != :nomatch, do: parts(re.quoted_key, line)
+  end
 
-  defp indent(line) do
-    [{0, length}] = Regex.run(~r/\A(?:[ \t\\]|[+>|](?=[ \t+>|-]))*/, line, return: :index)
+  # Where the indentation, the dashes, the key and the rest of a line are.
+  defp parts(pattern, line) do
+    case :re.run(line, pattern, [{:capture, ~w(in dash key rest), :index}]) do
+      {:match, parts} -> parts
+      :nomatch -> nil
+    end
+  end
+
+  defp key(line, {at, length}) when at >= 0, do: downcase(binary_part(line, at, length))
+  defp key(_line, _unmatched), do: nil
+
+  # A key's letters are all ASCII.
+  defp downcase(key),
+    do: for(<<c <- key>>, into: "", do: <<if(c in ?A..?Z, do: c + 32, else: c)>>)
+
+  defp blank?(re, line), do: matches?(re.blank, line)
+
+  defp indent(re, line) do
+    {:match, [{0, length}]} = :re.run(line, re.indent, [{:capture, :first, :index}])
     length
   end
+
+  # The patterns are run as `:re` runs them: `Regex` checks the version of
+  # each one before each run.
+  defp matches?(pattern, text), do: :re.run(text, pattern, [{:capture, :none}]) == :match
 
   # The `-` that marks a diff's removed line, as a space.
   defp mark("-" <> rest, true), do: " " <> rest

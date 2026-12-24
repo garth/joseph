@@ -115,6 +115,34 @@ defmodule Joseph.SecretsBoundsTest do
       end
     end
 
+    # Fourth review of PR #241, finding 5: close to 1 MB of dense YAML
+    # records took about a second, and records nested in records more.
+    test "so is close to 1 MB of name/value records in YAML or JSON, nested or not" do
+      inner =
+        for i <- 1..20, into: "", do: "    - name: DB#{i}_PASSWORD\n      value: inner#{i}x9\n"
+
+      in_json = for i <- 1..20, do: ~s|{"name":"DB#{i}_PASSWORD","value":"inner#{i}x9"}|
+
+      texts = [
+        fill("- name: DB_PASSWORD\n  value: hunter2x9\n"),
+        fill("- name: API_KEY\n  content: ''\n  value: hunter2x9\n"),
+        fill(1, &"- name: DB#{&1}_PASSWORD\n  value: hunter2x9\n"),
+        fill("- name: db-credentials\n  fields:\n" <> inner <> "  value: outer3x9\n"),
+        "log: " <> fill(1, &~s|{"name":"DB#{&1}_PASSWORD","value":"hunter2x9"}, |),
+        "log: " <>
+          fill(
+            ~s|{"name":"db-credentials","fields":[#{Enum.join(in_json, ",")}],"value":"outer3x9"}, |
+          )
+      ]
+
+      for text <- texts do
+        assert byte_size(text) in 900_000..Secrets.max_bytes()
+        assert {:ok, masked} = Secrets.mask(text)
+        assert masked =~ "[redacted]"
+        refute masked =~ ~r/hunter2x9|inner[0-9]+x9|outer3x9/
+      end
+    end
+
     test "a large document is masked as a small one is" do
       items = [
         %{"name" => "DB_PASSWORD", "value" => "zebra9quartz2"},
@@ -174,6 +202,23 @@ defmodule Joseph.SecretsBoundsTest do
 
   # How many large texts are scanned at once, each by four processes.
   defp turns, do: max(div(System.schedulers_online(), 4), 1)
+
+  # A text of close to 1 MB that repeats `unit`, or of the units `unit`
+  # gives for the numbers from `from` on.
+  defp fill(unit) when is_binary(unit),
+    do: String.duplicate(unit, div(Secrets.max_bytes() - 10, byte_size(unit)))
+
+  defp fill(from, unit) do
+    from
+    |> Stream.iterate(&(&1 + 1))
+    |> Stream.map(unit)
+    |> Stream.transform(0, fn part, size ->
+      if size + byte_size(part) > Secrets.max_bytes() - 10,
+        do: {:halt, size},
+        else: {[part], size + byte_size(part)}
+    end)
+    |> Enum.join()
+  end
 
   defp source do
     "lib/**/*.ex"

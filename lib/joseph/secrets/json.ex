@@ -336,7 +336,7 @@ defmodule Joseph.Secrets.Json do
 
   @doc "Whether `name`, in the member `key`, names something whose value may be a secret."
   def secret_record?(key, name),
-    do: record_name?(String.downcase(key), name) and paired_kind(name) != nil
+    do: record_name?(String.downcase(key), name) and cached_kind(name) != nil
 
   @doc """
   Whether a name/value record found in a text that is no document holds a
@@ -353,7 +353,7 @@ defmodule Joseph.Secrets.Json do
     member = String.downcase(name_key)
 
     with true <- record_name?(member, name),
-         kind when kind != nil <- paired_kind(name),
+         kind when kind != nil <- cached_kind(name),
          kind when kind != nil <- record_kind([{kind, member, name}], value_key, value) do
       secret?(kind, value)
     else
@@ -385,7 +385,7 @@ defmodule Joseph.Secrets.Json do
           is_binary(name),
           member = String.downcase(member),
           record_name?(member, name),
-          kind = cached({:paired, name}, fn -> paired_kind(name) end),
+          kind = cached_kind(name),
           do: {kind, member, name}
 
     Enum.sort_by(names, fn {kind, _, _} -> Enum.find_index(@kinds, &(&1 == kind)) end)
@@ -414,6 +414,9 @@ defmodule Joseph.Secrets.Json do
     do: not String.match?(value, ~r/\s/)
 
   defp record_name?(member, _value), do: member in @record_names
+
+  # A text repeats the names of its records as a document does.
+  defp cached_kind(name), do: cached({:paired, name}, fn -> paired_kind(name) end)
 
   defp paired_kind(name) do
     case kind(name) do

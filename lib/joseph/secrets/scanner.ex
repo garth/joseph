@@ -40,8 +40,29 @@ defmodule Joseph.Secrets.Scanner do
   # twice.
   @block_indicator ~r/\A[|>][-+0-9]*[ \t\\]*(?:#.*)?\z/
 
+  # A count or a flag (`3`).
+  @count ~r/\A[0-9]{1,3}(?=[\s\\"'}]|\z)/
+
   @doc "The two markers a finding is replaced by."
   def markers, do: [@marker, @key_marker]
+
+  @doc """
+  The patterns run for each record, compiled for `Joseph.Secrets.RuleSet`,
+  which keeps them in `ctx.set.scanner`.
+  """
+  def patterns, do: %{block_indicator: compiled(@block_indicator), count: compiled(@count)}
+
+  @doc """
+  `regex` compiled for `:re.run/3`. A pattern written in a module is kept
+  in a form that has to be compiled again at each run, and `Regex` checks
+  a pattern's version before each run, which together cost more than the
+  run itself for a short line. So a pattern run at every line near a
+  record is compiled once, kept with the rule set and run by `:re`.
+  """
+  def compiled(%Regex{} = regex) do
+    {:ok, pattern} = :re.compile(Regex.source(regex), Regex.opts(regex))
+    pattern
+  end
 
   @doc """
   `text` with every finding replaced, as `{:ok, masked}`, or `{:error,
@@ -637,7 +658,7 @@ defmodule Joseph.Secrets.Scanner do
   defp findings(%Rule{source: :joseph, record: form} = rule, ctx) when form in [:json, :yaml] do
     ctx.text
     |> run(rule.regex, rule.names)
-    |> Enum.reduce({[], :gb_trees.empty()}, fn values, acc ->
+    |> Enum.reduce({[], {:gb_trees.empty(), 0}}, fn values, acc ->
       rule.names |> Enum.zip(values) |> Map.new() |> record(rule, ctx, acc)
     end)
     |> elem(0)
@@ -678,9 +699,9 @@ defmodule Joseph.Secrets.Scanner do
   # `taken?/2`): a value inside one of them adds nothing.
   defp record(%{"nk" => {at, _length}} = groups, %Rule{record: :yaml} = rule, ctx, acc) do
     {key, name} = {group(groups, "nk", ctx.text), group(groups, "pn", ctx.text)}
-    variable? = matches?(name, ctx.set.variable_name)
-
     if Json.secret_record?(key, name) do
+      variable? = matches?(name, ctx.set.variable_name)
+
       ctx
       |> Yaml.values(at, key, not variable?)
       |> Enum.reduce(acc, &yaml_value(rule, {key, name, variable?}, &1, ctx, &2))
@@ -747,19 +768,28 @@ defmodule Joseph.Secrets.Scanner do
 
   # The spans the values of records take, as a tree of the spans that do
   # not overlap, by where each begins, so that whether a byte lies inside
-  # one costs a lookup and not a pass over them all. A record nested in
-  # another may come after it in the text and still hold its own value
-  # before the outer one's, so what counts is whether the byte is inside
-  # a span, not how far the spans reach.
-  defp taken?(at, taken) do
-    case :gb_trees.smaller(at + 1, taken) do
+  # one costs a lookup and not a pass over them all, and how far they
+  # reach, past which nothing is taken. A record nested in another may
+  # come after it in the text and still hold its own value before the
+  # outer one's, so what counts is whether the byte is inside a span.
+  defp taken?(at, {_tree, covered}) when at >= covered, do: false
+
+  defp taken?(at, {tree, _covered}) do
+    case :gb_trees.smaller(at + 1, tree) do
       {_from, to} -> at < to
       :none -> false
     end
   end
 
   defp take(taken, found) do
-    Enum.reduce(found, taken, fn {from, to, _marker}, taken -> take(taken, from, to) end)
+    Enum.reduce(found, taken, fn {from, to, _marker}, {tree, covered} ->
+      tree =
+        if from >= covered,
+          do: :gb_trees.enter(from, to, tree),
+          else: take(tree, from, to)
+
+      {tree, max(covered, to)}
+    end)
   end
 
   defp take(taken, from, to) do
@@ -790,7 +820,7 @@ defmodule Joseph.Secrets.Scanner do
          [{from, to, _marker} | _] = found <- yaml_spans(rule, value, column, ctx),
          text = binary_part(ctx.text, from, to - from),
          true <- Json.record?(key, name, group(value, "vk", ctx.text), text),
-         true <- variable? or not count?(text) do
+         true <- variable? or not count?(ctx, text) do
       {found ++ spans, take(taken, found)}
     else
       _ -> acc
@@ -802,7 +832,9 @@ defmodule Joseph.Secrets.Scanner do
   defp yaml_spans(rule, groups, column, ctx) do
     line = group(groups, "l", ctx.text)
 
-    if line == nil or Regex.match?(@block_indicator, String.trim(line)) do
+    if line == nil or
+         :re.run(String.trim(line), ctx.set.scanner.block_indicator, [{:capture, :none}]) ==
+           :match do
       {at, _length} = groups["vk"]
 
       case {joseph_spans(rule, groups, ctx), Yaml.block(ctx, at, column)} do
@@ -816,7 +848,8 @@ defmodule Joseph.Secrets.Scanner do
 
   # A count or a flag (`3`), which is no password beside a name that may
   # be a thing's own (`name: secret`).
-  defp count?(value), do: String.match?(value, ~r/\A[0-9]{1,3}(?=[\s\\"'}]|\z)/)
+  defp count?(ctx, value),
+    do: :re.run(value, ctx.set.scanner.count, [{:capture, :none}]) == :match
 
   # What `pattern` matches at the byte `at`, as the span of each group.
   defp match_at(text, {regex, names}, at) do
