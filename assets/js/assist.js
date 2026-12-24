@@ -103,8 +103,12 @@
 //                                       user has just unlocked it. "open"
 //                                       also answers an "answer" that came
 //                                       once the phone was unlocked
-//   app -> page   {type: "unlock-failed"}
-//                                       the user did not unlock
+//   app -> page   {type: "unlock-failed", answer}
+//                                       the user did not unlock. `answer`
+//                                       is true when it is about an
+//                                       "answer" that came to a phone
+//                                       locked again meanwhile, which the
+//                                       app does not show
 //   page -> app   {type: "unlock-proof", id, nonce, text}
 //                                       sign the server's nonce and the
 //                                       words about to be sent, to show
@@ -273,11 +277,14 @@ function install() {
       else if (hook.answered) discard(hook)
     }
   })
-  onApp("unlock-failed", () => {
+  onApp("unlock-failed", ({answer}) => {
     for (const hook of hooks) {
-      // The app also says so of an answer that came to a phone which was
-      // unlocked meanwhile and has locked again.
-      if (hook.waiting !== "unlock" && !hook.answered) continue
+      // With an answer on the app's screen, a cancelled unlock ("Ask
+      // Joseph") changes nothing: the answer stays there and its question
+      // is still answered. Only an answer the app could not show, because
+      // the phone was unlocked meanwhile and has locked again, leaves the
+      // question waiting.
+      if (hook.waiting !== "unlock" && !(hook.answered && answer === true)) continue
       hook.answered = false
       hook.waiting = "unlock-again"
       report(hook, "kept")

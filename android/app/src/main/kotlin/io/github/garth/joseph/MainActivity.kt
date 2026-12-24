@@ -1120,9 +1120,9 @@ class MainActivity : ComponentActivity() {
                     tellPage(JSONObject().put("type", "unlocked").put("was", UnlockProof.was(authenticates)))
                 }
 
-                override fun onDismissCancelled() = tellPage(JSONObject().put("type", "unlock-failed"))
+                override fun onDismissCancelled() = tellPage(UnlockProof.cancelled())
 
-                override fun onDismissError() = tellPage(JSONObject().put("type", "unlock-failed"))
+                override fun onDismissError() = tellPage(UnlockProof.cancelled())
             },
         )
     }

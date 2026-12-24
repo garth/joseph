@@ -98,10 +98,16 @@ object UnlockProof {
      * What the page is told of a phone that has nothing to dismiss: `open`
      * only when the lock screen is not up ([keyguardLocked]). The phone
      * can lock again while the page waits, without the app hearing of it.
+     * An answer that comes then is not shown, and `answer` tells the page
+     * so. An unlock the user cancelled says nothing of an answer, since
+     * one that is on the screen stays there.
      */
     fun open(keyguardLocked: Boolean): JSONObject =
-        if (keyguardLocked) JSONObject().put("type", "unlock-failed")
+        if (keyguardLocked) JSONObject().put("type", "unlock-failed").put("answer", true)
         else JSONObject().put("type", "unlocked").put("was", "open")
+
+    /** What the page is told when the user did not unlock the phone. */
+    fun cancelled(): JSONObject = JSONObject().put("type", "unlock-failed")
 
     /**
      * Whether the page is told that the gesture came to a locked phone,

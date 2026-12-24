@@ -329,11 +329,37 @@ test("an answer that comes to a phone locked again is not a reason to send", {sk
   await dictate(page, "What's the capital of France?")
   await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
   await tick(page)
-  await fromApp(page, {type: "unlock-failed"})
+  await fromApp(page, {type: "unlock-failed", answer: true})
   assert.equal((await states(page)).at(-1).state, "kept")
   assert.equal(await page.evaluate(() => submits), 0)
   // The question was not answered as far as the user saw, so it stays.
   await fromApp(page, {type: "screen-off"})
+  assert.equal(await page.evaluate(() => box()), "What's the capital of France?")
+})
+
+test("a PIN cancelled after Ask Joseph leaves the answer, and its question joins no later one", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  const before = await states(page)
+  await fromApp(page, {type: "unlock-failed"})
+  // The app keeps the answer on its screen, so it is told nothing new.
+  assert.deepEqual(await states(page), before)
+  assert.equal(await page.evaluate(() => submits), 0)
+  await dictate(page, "And of Spain?")
+  assert.equal(await page.evaluate(() => box()), "And of Spain?")
+  assert.equal(await page.evaluate(() => submits), 0)
+})
+
+test("Ask Joseph still sends the question after a PIN cancelled once", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  await fromApp(page, {type: "unlock-failed"})
+  await fromApp(page, {type: "unlocked", was: "locked"})
+  assert.equal(await page.evaluate(() => submits), 1)
   assert.equal(await page.evaluate(() => box()), "What's the capital of France?")
 })
 

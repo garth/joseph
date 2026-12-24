@@ -177,6 +177,16 @@ class UnlockProofTest {
         val again = UnlockProof.open(keyguardLocked = true)
         assertEquals("unlock-failed", again.getString("type"))
         assertFalse(again.has("was"))
+        // The answer was not shown, so its question waits.
+        assertTrue(again.getBoolean("answer"))
+    }
+
+    // An answer on the screen stays when the user cancels the PIN, so the page must not take its question back.
+    @Test
+    fun aCancelledUnlockSaysNothingOfAnAnswer() {
+        val cancelled = UnlockProof.cancelled()
+        assertEquals("unlock-failed", cancelled.getString("type"))
+        assertFalse(cancelled.has("answer"))
     }
 
     @Test
