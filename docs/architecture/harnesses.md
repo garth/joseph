@@ -18,7 +18,7 @@ Agents run in Claude Code's `auto` permission mode.
 Every agent but Joseph is launched with `--disallowedTools AskUserQuestion,EnterPlanMode,ExitPlanMode` and a `PreToolUse` hook that refuses those tools, so a worker cannot sit at a dialog nobody sees and has to ask through `request_input`.
 A `PermissionRequest` hook runs `joseph permission`, which holds any prompt that does appear until `Joseph.Sessions.answer_permission/4` decides it.
 An adapter's `status/1` is `:unknown` when the check itself failed (`Tmux.presence/1` tells "no such session" or "no server" from any other failure of `has-session`), and the server never takes that as an agent gone.
-Every tmux command goes through `Joseph.Command.run/3` with a limit of 2 seconds (10 for the one that starts an agent; `:timeout` and `:start_timeout` under `config :joseph, Joseph.Harness.Tmux`), and one that ran out gives `{:error, :timeout}`. It says nothing about whether tmux did what was asked: a tmux server that was stopped and goes on still pastes and presses Enter for clients that have gone (tried with tmux 3.8). So nothing is repeated before the server knows what became of the first try. The next two sections say how.
+Every tmux command goes through `Joseph.Command.run/3` with a limit of 2 seconds (10 for the one that starts an agent; `:timeout` and `:start_timeout` under `config :joseph, Joseph.Harness.Tmux`), and one that ran out gives `{:error, :timeout}`. It says nothing about whether tmux did what was asked: a tmux server that was stopped and goes on still pastes and presses Enter for clients that have gone (tried with tmux 3.8). The next two sections say what the server does then.
 Tests use `Joseph.Harness.Fake` (`Fake.exited(:unknown)` for a failed check); tests tagged `:tmux` need tmux installed.
 Each run of the tests has a temporary folder and a tmux server of its own, named `joseph-test-<pid>` after the operating system's process (`config/test.exs`), so two runs at once on one machine share no files, and both are removed when the run ends.
 
@@ -32,20 +32,17 @@ The launcher takes the claim by renaming it before it exports or runs anything, 
 
 A session is never killed because its name was taken. `Tmux.status/1` gives `:exited` for one whose last start was given up, so nothing is typed into a shell that is about to end.
 After a restart of the server, `Tmux.last_launch/1` reads the claim. An agent that ran is taken over by its ID, and the input it was given is marked delivered (`resume_launch/1` and `hand_over/2` in `Joseph.Sessions.Server`), both for a first launch and for one that resumes an agent.
-On a machine where every `new-session` takes longer than 10 seconds and is made only after that, no agent starts: the session goes on trying and does not fail. A session of that name that something else made is held for in the same way.
+An agent with no claim at all, started by a server that wrote none, is taken over too when the restart falls in the middle of its start. Nothing says what it was given, so the oldest waiting input is held as one that may have arrived.
+On a machine where every `new-session` takes longer than 10 seconds and is made only after that, no agent starts: the session goes on trying and does not fail, and says so after two minutes ([sessions.md](sessions.md#a-message-that-waits)). A session of that name that something else made is held for in the same way.
 
 ### A message that gets no answer
 
-`Tmux.submit/4` writes the step it is at, with a digest of the text and its number of characters and line breaks, to `unsent` in the runtime folder. The next call reads the screen through the adapter's `Screen.box/1`, which gives `:dialog`, `:empty` or `{:text, text}`, before it presses anything:
+`Tmux.submit/4` reads the screen first, through the adapter's `Screen.state`, and types only at an empty prompt. For a draft or a dialog it answers `{:hold, state}` and types nothing.
+A paste or an Enter that got no answer gives `:unsure`. The text may be in the box, may get there when tmux catches up, or may have been sent, and the screen cannot tell these apart. So the server never repeats an Enter, clears a box or compares the screen with its own text.
+`:ok` means that tmux took the paste and the Enter. A failure before the paste is an error, and the input is tried again.
 
-- The box holds exactly the text the server pasted: Enter is pressed. An agent that folds a long paste shows a placeholder, which counts when its line or character count fits.
-- The box is empty and Enter was pressed: after 30 seconds (`:blank_after`) the message counts as sent. `submit/4` answers `:already`, and the server marks the input delivered (`sent_before`) without expecting a turn to begin.
-- The box is empty and Enter was never pressed: the text is pasted again and looked for before Enter.
-- Anything else, such as a dialog, a draft or a screen that cannot be read: nothing is pressed, and the input is held (`{:hold, reason}`).
-
-A cancelled input whose text may be in the box is taken out with the harness's `retract/2`, or before the next text goes in when that is not possible at once; until it is out, nothing else is typed. When Enter was pressed on it, it cannot be cancelled any more.
-What this costs: a text the box does not show recognisably, such as a tall one in Codex that has scrolled, is held until someone clears or sends it in the terminal. A message also counts as sent when a person emptied the box by hand after an Enter with no answer.
-What remains: reading the screen and pressing a key are two tmux commands a few milliseconds apart, so a dialog that opens between them still gets the key. The first Enter, 300 ms after a paste that was answered, is pressed without a second look.
+What the session's process then does is in [sessions.md](sessions.md#a-message-nobody-knows-the-fate-of).
+What remains: reading the screen and typing are separate tmux commands. A dialog that opens after the screen was read gets the paste and the Enter, and a word that someone types in that moment goes with the message.
 
 `test/joseph/harness/tmux_timeout_test.exs` and `test/joseph/slow_terminal_test.exs` try each of these against a real tmux that hangs before or after it does a command (`Joseph.SlowTmux`) or is stopped with `kill -STOP`, with a stand-in for the agent (`Joseph.StandInAgent`).
 
@@ -188,8 +185,8 @@ Joseph's agent is launched with `OPENCODE_DISABLE_CLAUDE_CODE=1`, so it reads no
 
 ### Messages and the screen
 
-`send/2` first clears a draft from the composer (`C-u`, up to three times), since OpenCode can put a failed turn's text back there and it would go at the head of the next message, then types the message and presses Enter (`Joseph.Harness.Tmux.submit/4`). A draft that is a message of its own with no answer yet is left for `submit/4` (`Tmux.unsent?/1`). While a dialog is on the screen, or the screen cannot be read, it types nothing and answers `{:hold, reason}`: Enter would answer the dialog. The session server takes that from `send/2` as it does from `interject/2`, writing one `input_held` event and trying again at each `:check_agent`.
-`interject/2` types a message mid-turn only while the composer is on the screen and empty, and otherwise holds it.
+`send/2` and `interject/2` both go through `Joseph.Harness.Tmux.submit/4`, which types only while the composer is on the screen and empty (its hint text counts as empty) and otherwise answers `{:hold, reason}`. The session server writes one `input_held` event and tries again at each `:check_agent`.
+OpenCode can put a failed turn's text back in the composer. It is left there, since it cannot be told from a person's draft, and the next message waits until someone clears it.
 `Joseph.Harness.OpenCode.Screen` reads `capture-pane -e`: the composer is the lines that begin with `┃` above a border of `╹▀▀▀`, the last of them the footer (agent, model and variant, separated by " · "), and only the columns inside the border count, since a sidebar may be drawn beside it. Both are anchored to the screen's real bottom: OpenCode leaves the last row blank, and only that one blank row is passed over. Above it must come the status line, the border and the footer, with the composer's `┃` rows running unbroken up from the footer; or a dialog's last row (the folder) and its buttons ("Allow once"), both with the bar, with the "△ Permission required" title found going up through the same unbroken block of `┃` rows. Text in the conversation that looks like a composer or a dialog, however it is followed, is drawn above these rows and is not taken for either. The stand-in in `open_code_test.exs` draws a fixture down to the pane's bottom row (`put_screen/2`), as OpenCode does.
 `Screen.state/1` gives `:prompt`, `:draft` or `:dialog`, and `Screen.waiting/1` reports the "Permission required" dialog as `approval_prompt`, which `screen_waiting/1` passes to the session server's check.
 The screen fixtures are in `test/support/fixtures/open_code/`.
