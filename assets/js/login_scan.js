@@ -133,14 +133,32 @@ async function ownDetector(Detector) {
 // say of every picture that there is no code in it, as a WebView's does. So
 // until the detector has found something, the decoder looks as well once
 // EMPTY pictures have had nothing.
+//
+// The decoder is fetched while the detector goes on looking. If it cannot
+// be had, the detector is still there, so the scan goes on and the fetch is
+// tried again after twice as many pictures. Only when there is no detector
+// left does the failure end the scan.
 export async function openReader({Detector, load, doc = globalThis.document}) {
   let readQR = null
   let canvas = null
+  let loading = null
   let empty = 0
+  let patience = EMPTY
   let proven = false
 
+  const fetchDecoder = () =>
+    (loading ??= load().then(
+      read => (readQR = read),
+      error => {
+        loading = null
+        empty = 0
+        patience *= 2
+        throw error
+      },
+    ))
+
   const bundled = async video => {
-    readQR ??= await load()
+    if (!readQR) await fetchDecoder()
     const scale = Math.min(1, LONGEST / Math.max(video.videoWidth, video.videoHeight))
     canvas ??= doc.createElement("canvas")
     const width = Math.round(video.videoWidth * scale)
@@ -154,7 +172,7 @@ export async function openReader({Detector, load, doc = globalThis.document}) {
   }
 
   let own = await ownDetector(Detector)
-  if (!own) readQR = await load()
+  if (!own) await fetchDecoder()
 
   return async video => {
     // No picture has come from the camera yet.
@@ -163,7 +181,11 @@ export async function openReader({Detector, load, doc = globalThis.document}) {
       try {
         const texts = (await own.detect(video)).map(found => found.rawValue)
         if (texts.length > 0) proven = true
-        if (proven || ++empty <= EMPTY) return texts
+        if (proven || ++empty <= patience) return texts
+        if (!readQR) {
+          fetchDecoder().catch(() => {})
+          return texts
+        }
       } catch (_error) {
         own = null
       }
@@ -253,7 +275,7 @@ export function scanner({video, openCamera, openReader, judge, show, found, hidd
       try {
         texts = await read(video)
       } catch (_error) {
-        // Only a decoder fetched late can fail here.
+        // Only a decoder fetched late, with no detector left, fails here.
         if (!over()) give("unloaded")
         return
       }

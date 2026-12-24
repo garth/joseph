@@ -257,9 +257,53 @@ test("a detector that never finds anything gets the bundled decoder's help", asy
   })
   for (let i = 0; i < 8; i++) assert.deepEqual(await read(picture), [])
   assert.equal(loads, 0)
+  // The ninth has it fetched, and does not wait for it.
+  assert.deepEqual(await read(picture), [])
+  await settle()
   assert.deepEqual(await read(picture), ["text"])
   assert.deepEqual(await read(picture), ["text"])
   assert.equal(loads, 1)
+})
+
+test("a decoder that cannot be fetched does not stop a detector that works", async () => {
+  let loads = 0
+  let looks = 0
+  const {scan, states, found, tick} = setUp({
+    video: {...picture, play: async () => {}},
+    openReader: () =>
+      openReader({
+        Detector: detector({detect: async () => (++looks === 30 ? [{rawValue: "good"}] : [])}),
+        load: async () => {
+          loads++
+          throw new Error("offline")
+        },
+      }),
+  })
+  await scan.start()
+  await settle()
+  for (let i = 0; i < 30; i++) await tick()
+  assert.deepEqual(states, ["starting", "looking", "found"])
+  assert.deepEqual(found, [["the login", false]])
+  // After 8 pictures and 16 more, and not at each one.
+  assert.equal(loads, 2)
+})
+
+test("a decoder that is slow to come does not hold up the detector", {timeout: 5000}, async () => {
+  let looks = 0
+  const read = await openReader({
+    Detector: detector({detect: async () => (++looks === 12 ? [{rawValue: "a"}] : [])}),
+    load: () => new Promise(() => {}),
+  })
+  for (let i = 0; i < 11; i++) assert.deepEqual(await read(picture), [])
+  assert.deepEqual(await read(picture), ["a"])
+})
+
+test("with no detector left, a decoder that cannot be fetched is an error", async () => {
+  const read = await openReader({
+    Detector: detector({detect: async () => { throw new Error("no Play services") }}),
+    load: async () => { throw new Error("offline") },
+  })
+  await assert.rejects(read(picture), /offline/)
 })
 
 test("a detector that has found something is left to it", async () => {
