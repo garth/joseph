@@ -53,19 +53,11 @@ defmodule JosephWeb.Router do
     get "/socket", AppSocketController, :connect
   end
 
-  # The page of a login link has the token in its address. The browser may
-  # not store it, nor send the address as the `Referer` of the files the
-  # page loads, which a proxy can log. It is set before the action runs, so
-  # that an error page under the address has it too.
-  pipeline :login_link do
-    plug :put_secure_browser_headers, %{
-      "cache-control" => "no-store",
-      "referrer-policy" => "strict-origin"
-    }
-  end
-
+  # The page of a login link has the token in its address. The endpoint
+  # sets the headers that keep it from being stored or sent on
+  # (JosephWeb.Endpoint), which `put_secure_browser_headers` leaves alone.
   scope "/login/link", JosephWeb do
-    pipe_through [:browser, :login_link, :redirect_if_logged_in]
+    pipe_through [:browser, :redirect_if_logged_in]
 
     get "/:token", LoginController, :link
     post "/", LoginController, :redeem

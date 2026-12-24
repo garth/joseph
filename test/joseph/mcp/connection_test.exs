@@ -194,7 +194,7 @@ defmodule Joseph.MCP.ConnectionTest do
         assert text =~ "nothing has changed"
         refute text =~ "not known"
 
-        assert %{"error" => %{"code" => -32_603, "message" => message}} =
+        assert %{"error" => %{"code" => -32_004, "message" => message}} =
                  request(socket, "tools/list")
 
         assert message =~ "nothing has changed"
@@ -207,6 +207,27 @@ defmodule Joseph.MCP.ConnectionTest do
 
     assert %{"result" => %{"isError" => false}} =
              call_tool(socket, "report_progress", %{message: "half way"})
+  end
+
+  test "so does one that cannot be checked as the bridge connects, until it can be",
+       %{worker: worker, path: path} do
+    {socket, pid} = connect(path)
+
+    capture_log(fn ->
+      Repo.query!("ALTER TABLE sessions RENAME TO sessions_away")
+      hello(socket, MCP.token(worker.id))
+
+      assert %{"error" => %{"code" => -32_004, "message" => message}} =
+               request(socket, "tools/list")
+
+      assert message =~ "nothing has changed"
+      Repo.query!("ALTER TABLE sessions_away RENAME TO sessions")
+    end)
+
+    assert %{"result" => %{"isError" => false}} =
+             call_tool(socket, "report_progress", %{message: "half way"})
+
+    assert Process.alive?(pid)
   end
 
   describe "a completion refused for a message the agent has not read" do

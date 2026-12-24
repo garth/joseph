@@ -3,6 +3,7 @@ defmodule Joseph.RepliesTest do
   # of it, what Joseph's agent is given, and the topics it goes under.
   use Joseph.DataCase
 
+  import Joseph.AttachmentFixtures, only: [clear_uploads_on_exit: 0]
   import Joseph.SessionHelpers, only: [stop_sessions_on_exit: 0]
 
   alias Joseph.Coordinator
@@ -15,6 +16,7 @@ defmodule Joseph.RepliesTest do
   setup do
     Fake.observe()
     stop_sessions_on_exit()
+    clear_uploads_on_exit()
     on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
     {:ok, session} = Coordinator.ensure_started()
     :ok = Sessions.signal(session.id, "ready")

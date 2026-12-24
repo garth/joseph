@@ -131,6 +131,27 @@ defmodule JosephWeb.DictationLiveTest do
     assert has_element?(view, "#input-form > #input-dictation-panel[hidden]")
   end
 
+  describe "keeping the screen on, in the settings" do
+    test "says the screen stays on during dictation either way, where it is set up", %{
+      conn: conn
+    } do
+      {:ok, view, _html} = live(conn, ~p"/?settings=1")
+      render(view)
+
+      assert found?(view, "settings", "#screen")
+      refute found?(view, "settings", "#keep-screen-on-dictation")
+
+      enable_dictation()
+      {:ok, view, _html} = live(conn, ~p"/?settings=1")
+      render(view)
+
+      assert found?(view, "settings", "#screen p#keep-screen-on-dictation[data-keep-on-note]")
+
+      assert JosephWeb.OverlayHelpers.text(view, "settings", "#keep-screen-on-dictation") =~
+               "Either way, the screen stays on while you dictate."
+    end
+  end
+
   describe "push-to-talk in the settings" do
     # The key is kept in the browser, so the PushToTalkSetting hook fills
     # the section (assets/js/ptt.js, tested in assets/test/ptt.test.mjs).

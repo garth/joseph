@@ -262,6 +262,32 @@ let
         && lib.hasInfix "access_log off;" changed.extraConfig;
     }
     {
+      # Only the setting goes, and nothing is taken for it that is not one.
+      name = "nginx's login link location loses no setting but error_log";
+      ok =
+        let
+          links =
+            extraConfig:
+            (loginLinks (
+              lib.recursiveUpdate tls {
+                services.nginx.virtualHosts."joseph.example".locations."/" = { inherit extraConfig; };
+              }
+            )).extraConfig;
+          keeps = kept: extraConfig: lib.all (setting: lib.hasInfix setting (links extraConfig)) kept;
+          drops = gone: extraConfig: !lib.hasInfix gone (links extraConfig);
+        in
+        keeps [ "deny all;" "allow 192.0.2.4;" ] "# no error_log here\ndeny all;\nallow 192.0.2.4;\n"
+        && keeps [ "deny all;" ] "allow 192.0.2.4; # was: allow all; error_log /x\ndeny all;\n"
+        && keeps [ "auth_basic \"x\";" ] "# error_log /var/log/x\nauth_basic \"x\";\n"
+        && keeps [ "\"a; error_log b;\"" "deny all;" ] "add_header X-A \"a; error_log b;\";\ndeny all;\n"
+        && keeps [ "/a#b;" "\${uri};" "deny all;" ] "set $a /a#b; set $b \${uri};\nerror_log /x;\ndeny all;\n"
+        && keeps [ "deny all;" ] "deny all;error_log /gone;"
+        && drops "/gone" "deny all;error_log /gone;"
+        && keeps [ "deny all;" ] "error_log \"/gone;away\" warn;\ndeny all;\n"
+        && drops "away" "error_log \"/gone;away\" warn;\ndeny all;\n"
+        && drops "/gone" "error_log\n  /gone\n  warn;\ndeny all;\n";
+    }
+    {
       # A host's other locations on the virtual host keep their own.
       name = "nginx's timeouts are the app's location's, not the virtual host's";
       ok =

@@ -30,8 +30,9 @@ defmodule Joseph.Tasks.Endings do
   A task's report waits here while there is nobody to send it to.
 
   An artefact that could not be copied is tried again at every check, up
-  to #{@copy_tries} times in all, and its task's files stay meanwhile. The
-  report waits for that, #{div(@report_wait, 60)} minutes at most, so that it can say what became of
+  to #{@copy_tries} times in all, and its task's files stay meanwhile. A
+  repeated `complete_task` tries again too, but tries in quick succession
+  count as one. The report waits for that, #{div(@report_wait, 60)} minutes at most, so that it can say what became of
   the artefact. One that is given up is recorded as a `note`, with the
   reason in the `artefacts_stored` event, and the report names it under
   what needs attention.
@@ -59,7 +60,7 @@ defmodule Joseph.Tasks.Endings do
   def record!(%Session{} = session, owed) do
     owed =
       %{}
-      |> put("artefacts", owed[:artefacts])
+      |> put("artefacts", owed[:artefacts] && Enum.map(owed[:artefacts], &named_by_task/1))
       |> put("report", report(owed[:report]))
       |> put("inputs", inputs(session, owed[:lost], owed[:except]))
 
@@ -69,6 +70,13 @@ defmodule Joseph.Tasks.Endings do
 
   defp put(owed, _key, nothing) when nothing in [nil, []], do: owed
   defp put(owed, key, value), do: Map.put(owed, key, value)
+
+  # Only what the task has to say of an artefact. The rest of an entry,
+  # such as its tries, is the server's own.
+  defp named_by_task(%{} = artefact),
+    do: Map.take(artefact, [:path, :summary, "path", "summary"])
+
+  defp named_by_task(artefact), do: artefact
 
   defp report(nil), do: nil
   defp report({type, payload}), do: %{"type" => type, "payload" => payload}
@@ -302,7 +310,8 @@ defmodule Joseph.Tasks.Endings do
   end
 
   # A report that has waited long enough goes without the artefacts that
-  # are still being tried, and says so.
+  # are still being tried, and says so. Nothing follows it, so it says
+  # where to look for what became of them.
   defp send_report(session, %{"type" => type, "payload" => payload}, uncopied) do
     payload =
       if uncopied == [] do
@@ -311,7 +320,9 @@ defmodule Joseph.Tasks.Endings do
         attention(
           payload,
           "The server has not been able to copy #{named(uncopied)} to the artefact store " <>
-            "yet. It is still trying, and keeps the task's files until it stops."
+            "yet. It tries a few times more and then stops, and sends no word of how that " <>
+            "ended: list_artefacts shows each one as a file or directory once it is copied, " <>
+            "and as a note if it was given up."
         )
       end
 

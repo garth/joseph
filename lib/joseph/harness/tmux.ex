@@ -39,7 +39,9 @@ defmodule Joseph.Harness.Tmux do
   def name(%Session{id: id}), do: "joseph-" <> id
 
   @doc """
-  Starts `argv` in a new detached tmux session, in directory `cwd`.
+  Starts `argv` in a new detached tmux session, in directory `cwd`, then
+  turns off the tmux server's message log (`no_message_log/0`). The agent
+  runs whether or not tmux takes that setting.
 
   Nothing is passed in tmux's own environment options: what goes on
   tmux's command line can be read by anyone on the machine while it runs,
@@ -90,6 +92,7 @@ defmodule Joseph.Harness.Tmux do
         discard(launcher)
         error
     end
+    |> without_message_log()
   end
 
   # What became of a start that tmux did not answer, or refused because
@@ -996,6 +999,33 @@ defmodule Joseph.Harness.Tmux do
   def control_args(%Session{} = session) do
     ["-L", Keyword.get(config(), :socket, "joseph"), "-C", "attach", "-t", target(session)]
   end
+
+  @doc """
+  The tmux command that turns off the server's message log. tmux logs
+  every command it runs, arguments and all, and shows the log to anyone
+  who can reach its server. What the user types in a task's terminal goes
+  to tmux as such commands. With a limit of 0 it keeps none, and drops
+  those it has with the next command.
+  """
+  def no_message_log, do: ["set-option", "-s", "message-limit", "0"]
+
+  # Turns the log off once a session has started. That is a command of its
+  # own, since tmux drops the rest of a line when a command in it fails,
+  # and it comes after `new-session`, which may be what starts the tmux
+  # server: before that there is none to set it on.
+  defp without_message_log(:ok) do
+    with {:error, _} = error <- tmux(no_message_log()),
+         # An agent that ended at once can take the tmux server with it.
+         true <- probe_result(error) != :gone do
+      Logger.warning(
+        "tmux did not turn off its message log, so agents may be able to read what is typed in a task's terminal"
+      )
+    end
+
+    :ok
+  end
+
+  defp without_message_log(error), do: error
 
   @doc "The name of the server's tmux socket, as `tmux -L` takes it."
   def socket, do: Keyword.get(config(), :socket, "joseph")

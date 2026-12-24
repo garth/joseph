@@ -19,12 +19,25 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 - Logging a device out closes its open terminals and any dictation at once, and stops a file it is being sent. A terminal now needs a logged-in device as well as its token. A task page that was open during the update cannot open its terminal with the token it holds; it reloads by itself when it connects to the new server, and gets another.
 - A task that completes, fails or is cancelled is recorded in one step with what is still to be done: its artefacts, its report and any answers it owes. Whatever a timeout or a restart interrupts is finished when the server starts, or within 30 seconds or so. A repeated `complete_task` finishes what is missing and reports nothing twice. Tasks that lost their report before this update are not repaired.
-- An artefact that cannot be copied into the vault is tried five times, about 30 seconds apart, and the task's files are kept until then. The task's report can therefore come up to five minutes late. If the copy fails for good, the report says so.
+- An artefact that cannot be copied into the vault is tried five times, about 30 seconds apart, and the task's files are kept until then. The task's report can therefore come up to five minutes late. If the copy has failed for good by then, the report says so. If it is still being tried, the report says that, and Joseph can see later in the list of artefacts whether it succeeded. A directory that cannot be copied whole is not stored in part.
+- A link that takes the place of a file, or of a folder above it, while an artefact is being copied is no longer followed. A task's own folder that is itself a link is refused too.
 - A message that reaches a task as it finishes stays unread until the refused `complete_task` that carries it has been answered, so a slow server no longer loses it.
 - An agent's token stops working ten minutes after its session ends, and at once when the session is archived. An agent left open in a terminal after that is told that its session has ended. An agent whose last turn goes on for longer is still stopped when that turn ends. Running tasks keep their tokens.
 - Crash reports in the journal are shorter. They name what crashed, the kind of failure and the place, and leave out messages, states and the text of exceptions. The reason given for a task that crashed three times names the kind of the last crash only.
-- Requests for login links are no longer logged. If you set nginx up yourself and do not use `nginx.enable`, its access log still has their addresses: add the `/login/link/` location from [Behind a reverse proxy](setup.md#behind-a-reverse-proxy). With `nginx.enable` there is nothing to do.
+- Requests for login links are no longer logged. If you set nginx up yourself and do not use `nginx.enable`, its access log still has their addresses: add the `/login/link/` location from [Behind a reverse proxy](setup.md#behind-a-reverse-proxy). With `nginx.enable` there is nothing to do. Every error page at a login link's address now tells the browser not to store it, and not to send the address on.
 - The update adds a table, `task_endings`, and an index on `inputs`, which the server creates when it starts.
+
+## 24 December 2026: tmux keeps no log of values and typing
+
+- The tmux server that agents run in kept a log of its latest commands, 1,000 by default, which any agent could read. It held the variables copied for agents at each start of the service, so one you made private later could still be read there. It also held what was typed or pasted into a task's terminal in the web app, a password at a prompt that does not show it included. Briefs and messages to tasks were not in it, nor were the server's own secrets.
+- tmux now keeps no such log. The first start after the update empties the one it has, and running tasks carry on, so the update needs no step. Without the NixOS module the log is emptied when the next task or Joseph's own session starts, or when you open a task's terminal, whichever comes first.
+- If you typed or pasted a password or token into a task's terminal before this update, change it. Change the secret, too, in any variable you made private after agents had been given it: tasks that were already running keep the old value.
+
+## 24 December 2026: keeping the screen on is a setting
+
+- Joseph no longer keeps the screen on by itself. Until now every page asked the browser to, with no switch. It is now a setting for each device, off by default, devices already in use included: to have it back, tick **Keep the screen on while Joseph is open** under **Screen on this device** in **Settings**. See [Keeping the screen on](using.md#keeping-the-screen-on).
+- The screen still stays on while you dictate, whichever way the setting is.
+- The Android app needs no new build.
 
 ## 24 December 2026: scan the login QR code
 

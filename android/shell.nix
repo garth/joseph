@@ -7,6 +7,12 @@
 #
 # Entering the shell accepts the Android SDK licence on your behalf
 # (https://developer.android.com/studio/terms).
+#
+# `nix-shell --arg emulator true` adds the emulator and a system image, about
+# 5 GB more, to try the app without a phone.
+{
+  emulator ? false,
+}:
 let
   locked = (builtins.fromJSON (builtins.readFile ../flake.lock)).nodes.nixpkgs.locked;
 
@@ -32,9 +38,11 @@ let
     (pkgs.androidenv.composeAndroidPackages {
       platformVersions = [ platform ];
       buildToolsVersions = [ buildTools ];
-      includeEmulator = false;
+      includeEmulator = emulator;
       includeNDK = false;
-      includeSystemImages = false;
+      includeSystemImages = emulator;
+      systemImageTypes = [ "google_apis" ];
+      abiVersions = [ "x86_64" ];
     }).androidsdk;
 
   root = "${sdk}/libexec/android-sdk";

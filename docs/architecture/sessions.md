@@ -59,7 +59,9 @@ The artefact rows, their `artefacts_stored` event and their crossing off are one
 A report has an idempotency key, and `Joseph.Tasks` first looks for that key in every session's queue, so a reset of Joseph's conversation between two attempts does not lead to a second report.
 One process at a time settles a session, under a `:global` lock.
 `Joseph.Artefacts.copy/3` returns the rows of what it copied and, apart from them, what it could not copy, with the number of tries and the reason. The rows are recorded at once and the rest stays owed.
-A failed copy is tried at each check, five times in all (`@copy_tries`), and the log says so each time. The report waits for it until five minutes after the task ended (`@report_wait`), then goes with a line under `needs_attention` that the copy is still being tried.
+A failed copy is tried at each check, five times in all (`@copy_tries`), and the log says so each time. A try within 20 seconds of the last one counted is not counted (`@tries_apart`), so an agent that repeats `complete_task` quickly does not use them up. The number of tries is the server's own: of what the agent sends for an artefact, only `path` and `summary` are kept.
+The report waits for the copy until five minutes after the task ended (`@report_wait`), then goes with a line under `needs_attention` that the copy is still being tried and that `list_artefacts` shows how it ended. No second report follows.
+A directory is stored whole or not at all: what a failed try copied of it is deleted.
 An artefact that is given up becomes a `note`, is listed under `not_copied` in the `artefacts_stored` event, and is named under `needs_attention` if the report has not gone.
 Artefacts that were copied but cannot be recorded do not hold back the report.
 Archive clean-up and the clean-up of scratch areas leave the files of a session alone while its artefacts are owed (`Endings.awaiting_artefacts/0`).

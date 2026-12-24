@@ -83,14 +83,21 @@ defmodule Joseph.VaultTest do
       File.write!(source, "findings")
       on_exit(fn -> File.rm(source) end)
 
-      assert {:ok, path} = Vault.copy(:artefacts, "2026-12-08/task/report.txt", source)
+      assert {:ok, path} =
+               Vault.copy(
+                 :artefacts,
+                 "2026-12-08/task/report.txt",
+                 Path.dirname(source),
+                 [Path.basename(source)]
+               )
+
       assert File.read!(path) == "findings"
       assert File.ls!(Path.dirname(path)) == ["report.txt"]
     end
 
     test "a copy that fails leaves nothing behind" do
       assert {:error, {:file, path, :enoent}} =
-               Vault.copy(:artefacts, "task/report.txt", "/nonexistent/report.txt")
+               Vault.copy(:artefacts, "task/report.txt", "/nonexistent", ["report.txt"])
 
       assert File.ls!(Path.dirname(path)) == []
     end

@@ -7,8 +7,10 @@ defmodule Joseph.MCP.Protocol do
   one that presented no token, `:refused` for one whose token is not valid,
   or, for one whose token has stopped working (`Joseph.MCP.authenticate/1`),
   `{:ended, session_id}` while its session is not archived and `:ended`
-  once it is. A session's token is checked again on each request, since the
-  session can end while its bridge stays connected.
+  once it is. It is `:unchecked` while the token cannot be checked, which
+  is answered so that the client knows nothing was done. A session's token
+  is checked again on each request, since the session can end while its
+  bridge stays connected.
 
   A `complete_task` refused for messages the agent may not have read is
   answered with the messages. They count as read once that answer has been
@@ -39,8 +41,16 @@ defmodule Joseph.MCP.Protocol do
   @internal_error -32_603
   @unauthorised -32_001
   @no_decision -32_002
+  # -32_003 is the bridge's own, for a server it cannot reach.
+  @not_checked -32_004
 
-  @type caller :: Session.t() | nil | :refused | :ended | {:ended, String.t()}
+  @doc """
+  The code of the error that says a session's token could not be checked,
+  so that nothing was done and the same request can be made again.
+  """
+  def not_checked, do: @not_checked
+
+  @type caller :: Session.t() | nil | :refused | :unchecked | :ended | {:ended, String.t()}
 
   @doc """
   Handles one line and gives the answer, if the message needs one, to
@@ -132,13 +142,14 @@ defmodule Joseph.MCP.Protocol do
       :unchecked
   end
 
+  defp current(:unchecked), do: :unchecked
   defp current(caller), do: {:ok, caller}
 
   @unchecked "The server could not check this session's token just now, so this call was " <>
                "not made and nothing has changed. Make the same call again."
 
   defp unchecked("tools/call"), do: {:ok, tool_result(%{error: @unchecked}, true)}
-  defp unchecked(_method), do: {:error, @internal_error, @unchecked}
+  defp unchecked(_method), do: {:error, @not_checked, @unchecked}
 
   defp failed("tools/call", slow?) do
     text = failure(slow?) <> " A repeated complete_task or fail_task does no harm."

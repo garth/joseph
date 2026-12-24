@@ -4,8 +4,8 @@ defmodule Joseph.Tasks.Ending do
   (`Joseph.Tasks.Endings`). `owed` has a key for each thing left:
 
     * `"artefacts"`: the artefacts to store, as the task named them, or
-      those left after a failed copy, each with its `"tries"` and the
-      `"reason"` of the last one (`Joseph.Artefacts.copy/3`)
+      those left after a failed copy, each with its `"tries"`, the time the
+      last one was `"tried_at"` and its `"reason"` (`Joseph.Artefacts.copy/3`)
     * `"report"`: `"type"` and `"payload"` of the report to send upstream
     * `"inputs"`: `"lost"`, the inputs its agent never read, each with its
       `"seq"` and the state it `"was"` in, `"reason"`, the status the
