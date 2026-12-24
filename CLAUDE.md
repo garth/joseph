@@ -114,8 +114,9 @@ Each kind of fact has one home, and the others link to it. Write a fact in its h
 | What changes at an update | [docs/upgrading.md](docs/upgrading.md), dated, newest first |
 | How the code works: modules, DOM ids, test helpers, what was checked by hand | `docs/architecture/`, below, and the moduledocs |
 | Rules and hazards for agents | this file |
+| How to audit a change, or the code, for security | `.claude/skills/audit-joseph-security/SKILL.md` |
 
-When a feature changes how Joseph is installed, configured or used, update the guide it belongs in and the relevant section of `docs/design-spec.md` in the same change, and add a dated note to `docs/upgrading.md` when an update needs a step or changes behaviour. When you change code that an architecture file describes, change that file too. `test/joseph/docs_test.exs` fails when this file or an architecture file names a module, a function or a file that no longer exists. [docs/README.md](docs/README.md) lists every document.
+When a feature changes how Joseph is installed, configured or used, update the guide it belongs in and the relevant section of `docs/design-spec.md` in the same change, and add a dated note to `docs/upgrading.md` when an update needs a step or changes behaviour. When you change code that an architecture file describes, change that file too. `test/joseph/docs_test.exs` fails when this file, an architecture file or the security audit's skill names a module, a function or a file that no longer exists. [docs/README.md](docs/README.md) lists every document.
 
 The architecture files, with the modules each one covers:
 
