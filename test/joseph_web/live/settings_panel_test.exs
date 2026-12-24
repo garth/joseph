@@ -43,6 +43,18 @@ defmodule JosephWeb.SettingsPanelTest do
     assert has?(view, "#progress-off input[checked]")
   end
 
+  # The choice is kept in the browser, so the server draws the box unticked
+  # and leaves the section to its hook (assets/js/wake_lock.js).
+  test "keeping the screen on is offered for this device, unticked", %{conn: conn} do
+    view = open_settings(conn)
+
+    assert has?(view, "#screen[phx-hook='KeepScreenOnSetting'][phx-update='ignore']")
+    assert has?(view, "#screen label", "Keep the screen on while Joseph is open")
+    assert has?(view, "#keep-screen-on[type='checkbox'][aria-describedby='keep-screen-on-state']")
+    refute has?(view, "#keep-screen-on[checked]")
+    assert has?(view, "#keep-screen-on-state[role='status']")
+  end
+
   test "the days an archived task's files are kept are shown and saved", %{conn: conn} do
     # Tests configure 0 days when nothing is chosen.
     view = open_settings(conn)
@@ -379,6 +391,53 @@ defmodule JosephWeb.SettingsPanelTest do
     send_event(view, "push_unsubscribed")
     refute Joseph.Push.subscribed?(device)
     assert has?(view, "#push-enable")
+  end
+
+  test "a browser is on only when the server has its subscription", %{
+    conn: conn,
+    device: device
+  } do
+    {_conn, other} = log_in(build_conn())
+    {public, _private} = Joseph.Push.Message.generate_key()
+
+    subscription = fn endpoint ->
+      %{
+        "endpoint" => endpoint,
+        "keys" => %{
+          "p256dh" => Joseph.Push.Message.b64(public),
+          "auth" => Joseph.Push.Message.b64(:crypto.strong_rand_bytes(16))
+        }
+      }
+    end
+
+    # Another device holds this address, with other keys.
+    :ok = Joseph.Push.subscribe(other, subscription.("https://push.example/held"))
+    view = open_settings(conn)
+
+    send_event(view, "push_state", %{
+      state: "on",
+      subscription: subscription.("https://push.example/held")
+    })
+
+    assert has?(view, "#push-state", "none arrive here")
+    assert has?(view, "#push-enable")
+    refute has?(view, "#push-test")
+    refute Joseph.Push.subscribed?(device)
+
+    # An older page says "on" alone, which is believed only of a device
+    # that has one.
+    send_event(view, "push_state", %{state: "on"})
+    assert has?(view, "#push-enable")
+
+    # One the server had lost is recorded again.
+    send_event(view, "push_state", %{
+      state: "on",
+      subscription: subscription.("https://push.example/own")
+    })
+
+    assert has?(view, "#push-test")
+    refute has?(view, "#push-enable")
+    assert Joseph.Push.subscribed?(device)
   end
 
   test "lists the logged-in browsers and logs another one out", %{conn: conn, device: device} do

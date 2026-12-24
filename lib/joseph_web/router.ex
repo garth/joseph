@@ -12,7 +12,9 @@ defmodule JosephWeb.Router do
     plug :fetch_live_flash
     plug :put_root_layout, html: {JosephWeb.Layouts, :root}
     plug :protect_from_forgery
-    plug :put_secure_browser_headers
+    # No page may use the camera but the login page, which says so itself
+    # (JosephWeb.LoginController) for its QR scanner.
+    plug :put_secure_browser_headers, %{"permissions-policy" => "camera=()"}
     plug :fetch_device
     plug :secure_cookie
   end

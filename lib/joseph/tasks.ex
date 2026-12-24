@@ -16,9 +16,11 @@ defmodule Joseph.Tasks do
   alias Joseph.Artefacts
   alias Joseph.Attachments
   alias Joseph.Harness
+  alias Joseph.Messages
   alias Joseph.Policy
   alias Joseph.Preferences
   alias Joseph.Projects
+  alias Joseph.Secrets
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
@@ -96,6 +98,9 @@ defmodule Joseph.Tasks do
          :ok <- Harness.check(settings.harness, settings.model, settings.effort),
          :ok <- check_progress(attrs[:progress]),
          spec = attrs[:workspace] || %{type: policy.default_workspace},
+         peers = List.wrap(attrs[:peers]),
+         :ok <-
+           check_peers(caller, peers, peer_target(spec, policy, attrs), attrs[:peer_purpose]),
          {:ok, workspace} <-
            Workspaces.create(spec,
              name: attrs[:name],
@@ -106,14 +111,18 @@ defmodule Joseph.Tasks do
 
       case decide(policy, occupant, asked(attrs)) do
         {:join, rule} ->
-          with {:ok, input} <-
+          # The peers are checked again against the task the start joins,
+          # whose own links count.
+          with :ok <- check_peers(caller, peers, occupant, attrs[:peer_purpose]),
+               {lines, refused} = link_peers(caller, occupant, peers, attrs[:peer_purpose]),
+               {:ok, input} <-
                  Sessions.send_input(occupant.id, %{
-                   body: brief,
+                   body: brief <> lines,
                    sender: sender(caller),
                    attachments: attachments
                  }),
                {:ok, result} <- decided(caller, occupant, policy, "joined", rule) do
-            {:ok, Map.put(result, :input, input)}
+            {:ok, result |> Map.put(:input, input) |> refused_peers(refused)}
           end
 
         {:ask, rule} ->
@@ -135,18 +144,80 @@ defmodule Joseph.Tasks do
           }
 
           with {:ok, task} <- create_in(workspace, session_attrs),
+               {lines, refused} = link_peers(caller, task, peers, attrs[:peer_purpose]),
                {:ok, _input} <-
                  Sessions.send_input(task.id, %{
-                   body: brief,
+                   body: brief <> lines,
                    sender: sender(caller),
                    attachments: attachments
                  }) do
             :ok = Dispatcher.dispatch()
-            started_or_queued(caller, Sessions.get_session(task.id), policy, rule)
+
+            with {:ok, result} <-
+                   started_or_queued(caller, Sessions.get_session(task.id), policy, rule),
+                 do: {:ok, refused_peers(result, refused)}
           end
       end
     end
   end
+
+  # What the peers are checked against before anything is made: the task
+  # in the named workspace the start would go to, whose own links count
+  # and which a peer may be linked to already, when the policy would have
+  # the start join it, or else the new task. A start that does join checks
+  # again against the task it joins, which is the one that counts if the
+  # policy's answer has changed in between.
+  defp peer_target(spec, policy, attrs) do
+    with %Workspace{} = workspace <- Workspaces.existing(spec),
+         %Session{} = occupant <- Workspaces.active_session(workspace),
+         {:join, _rule} <- decide(policy, occupant, asked(attrs)) do
+      occupant
+    else
+      _none -> spec
+    end
+  end
+
+  # A refusal of the peers `start_task` named says so, so that Joseph is
+  # told which peer and which rule, and that no task was started.
+  defp check_peers(caller, peers, target, purpose) do
+    case Messages.check_peers(caller, peers, target, purpose) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:peers, reason}}
+    end
+  end
+
+  # Links a task to the peers `start_task` named, which were checked
+  # before the task was made, and gives the lines its brief ends with,
+  # with the peers that were refused all the same (by a link made in
+  # between). Each refusal is written in Joseph's log, and the result of
+  # `start_task` lists them.
+  defp link_peers(_caller, _task, [], _purpose), do: {"", []}
+
+  defp link_peers(caller, task, peers, purpose) do
+    {links, refused} =
+      Enum.reduce(Enum.uniq(peers), {[], []}, fn peer, {links, refused} ->
+        case Messages.link(caller, task.id, peer, purpose, brief: task.id) do
+          {:ok, link} ->
+            {[link | links], refused}
+
+          {:error, reason} ->
+            why = Joseph.MCP.MessageTools.message(reason)
+
+            Sessions.append_event(caller.id, %{
+              type: "peer_link_refused",
+              sender: "server",
+              payload: %{task_id: task.id, peer: to_string(peer), reason: why}
+            })
+
+            {links, [%{peer: to_string(peer), reason: why} | refused]}
+        end
+      end)
+
+    {Messages.brief_lines(task, Enum.reverse(links)), Enum.reverse(refused)}
+  end
+
+  defp refused_peers(result, []), do: result
+  defp refused_peers(result, refused), do: Map.put(result, :peers_refused, refused)
 
   defp check_progress(nil), do: :ok
 
@@ -460,7 +531,7 @@ defmodule Joseph.Tasks do
     case Harness.screen(task) do
       {:ok, %{text: text} = screen} ->
         {text, _full} =
-          text |> Joseph.Secrets.masked() |> Joseph.Transcript.shorten(@screen_chars)
+          text |> Secrets.masked(rows: true) |> Joseph.Transcript.shorten(@screen_chars)
 
         %{screen: %{text: text, state: screen[:state]}, screen_unavailable: nil}
 
@@ -641,19 +712,132 @@ defmodule Joseph.Tasks do
   Puts the calling session into `waiting_input` and passes the question
   upstream. Only Joseph contacts the user, so the question goes to
   the session that started the task, or to Joseph if there is none.
+
+  A question stays open until something answers it and the task goes
+  back to `running` (`Sessions.open_question/1`). Asked again while it is
+  open, the same question writes nothing: an agent that did more work
+  after asking sometimes repeats it before its turn ends (issue #226). A
+  different question asked while one is open is recorded with
+  `replaces_open_question: true`, and the report carries the same mark,
+  so that Joseph can tell the user it replaces the earlier one.
+  `Sessions.ask/3` makes the check and the record in one step in the
+  session's process.
+
+  The report has an idempotency key made from the question's event, and
+  a repeat sends it again with that key to whoever is upstream now. The
+  session that has it already takes nothing new, and one that never got
+  it, because the report failed or Joseph's conversation was reset since,
+  gets it then. A report that cannot be queued is tried again a few
+  times, upstream looked up afresh each time, and then logged: a new
+  conversation of Joseph's is told of every question still open
+  (`report_open_questions/1`), so the task need not ask again.
+
+  The question and its report are made under a lock of the task's own,
+  so that the reports of two questions asked at once go upstream in the
+  order the questions were recorded: Joseph never has a replaced question
+  after the one that replaced it.
+
+  The call succeeds once the question is recorded, whether or not a
+  report could be queued.
   """
   def request_input(%Session{} = caller, question) do
-    with {:ok, session} <- Sessions.set_status(caller.id, "waiting_input", meta(caller)),
-         {:ok, _event} <-
-           Sessions.append_event(caller.id, %{
-             type: "input_requested",
-             sender: sender(caller),
-             payload: %{question: question}
-           }) do
-      notify_upstream(session, "input_requested", %{question: question}, nil)
-      {:ok, session}
+    with_question_lock(caller.id, fn ->
+      with {:ok, session, event, _asked_or_open} <-
+             Sessions.ask(caller.id, question, meta(caller)) do
+        report_question(session, event, event.payload)
+        {:ok, session}
+      end
+    end)
+  end
+
+  @doc """
+  Tells `coordinator`, a conversation of Joseph's that has just started,
+  of every task that waits for an answer to a question (`request_input`)
+  and reports to it: an `input_requested` report for each, with the key
+  the task's own report had, so that the conversation is told once
+  however the report and a repeat of the question fall. The question was
+  asked before the conversation began, so the report does not say it
+  replaces an earlier one, and it is stored text read back into a new
+  context, so it is masked as data (`Joseph.Secrets.mask_data/2`), as
+  `get_task` masks the event. A task whose upstream is another task still
+  open is left to that task.
+
+  `Joseph.Coordinator` calls it when it creates a conversation. Returns
+  the number of reports queued.
+  """
+  def report_open_questions(%Session{kind: "coordinator", id: coordinator_id}) do
+    [kinds: @task_kinds, status: "waiting_input"]
+    |> Sessions.list_sessions()
+    |> Enum.count(fn task ->
+      with_question_lock(task.id, fn ->
+        with %Session{} = task <- Sessions.get_session(task.id),
+             %{} = event <- Sessions.open_question(task),
+             %Session{id: ^coordinator_id} <- upstream(task) do
+          payload =
+            event.payload
+            |> Map.drop(["replaces_open_question", :replaces_open_question])
+            |> masked_payload()
+
+          match?({:ok, _input}, report_question(task, event, payload))
+        else
+          _ -> false
+        end
+      end)
+    end)
+  end
+
+  # A stored payload read back for a new context, masked as data, so
+  # that a member's name says what its value is (`{"password": ...}`);
+  # one that cannot be checked that way has each string masked alone,
+  # which withholds a string it cannot check.
+  defp masked_payload(payload) do
+    case Secrets.mask_data(payload) do
+      {:ok, masked} -> masked
+      _ -> Secrets.masked_strings(payload)
     end
   end
+
+  # The key of the report of the question in `event`, the same whichever
+  # way the report goes.
+  defp question_key(session, event), do: "input_requested:#{session.id}:#{event.seq}"
+
+  @report_tries 3
+
+  defp report_question(session, event, payload, tries \\ @report_tries) do
+    case notify_upstream(session, "input_requested", payload, question_key(session, event)) do
+      {:error, reason} when tries > 1 ->
+        Logger.info(
+          "The question of #{session.id} was not queued, trying again: #{inspect(reason)}"
+        )
+
+        Process.sleep(report_retry_ms())
+        report_question(session, event, payload, tries - 1)
+
+      {:error, reason} = error ->
+        Logger.warning(
+          "The question of #{session.id} was not queued: #{inspect(reason)}. " <>
+            "Joseph's next conversation is told of it."
+        )
+
+        error
+
+      other ->
+        other
+    end
+  catch
+    :exit, reason ->
+      Logger.warning("The question of #{session.id} was not queued: #{inspect(reason)}")
+      {:error, {:exit, reason}}
+  end
+
+  defp report_retry_ms,
+    do: Application.get_env(:joseph, __MODULE__, [])[:report_retry_ms] || 100
+
+  # Serialises the questions of one task and their reports. The lock is a
+  # `:global` one on this node only, taken by the calling process, never
+  # by a session's process, and nothing that holds it takes it again.
+  defp with_question_lock(task_id, fun),
+    do: :global.trans({{__MODULE__, :question, task_id}, self()}, fun, [node()], :infinity)
 
   @doc """
   Finishes the calling session with a summary of the same shape for every
@@ -733,6 +917,7 @@ defmodule Joseph.Tasks do
           payload =
             summary
             |> Map.put(:pr_url, pr_url)
+            |> Map.put(:messages, Joseph.Messages.summary(caller.id))
             |> flag(at_risk)
             |> suggest(workspace, suggestions)
 
@@ -936,7 +1121,8 @@ defmodule Joseph.Tasks do
   end
 
   def fail_task(%Session{} = caller, reason) do
-    finish(caller, "failed", "task_failed", %{reason: reason}, [])
+    payload = %{reason: reason, messages: Joseph.Messages.summary(caller.id)}
+    finish(caller, "failed", "task_failed", payload, [])
   end
 
   @doc """
@@ -1004,6 +1190,7 @@ defmodule Joseph.Tasks do
   one report at most.
   """
   def report_no_progress(%Session{} = session, payload, seq) do
+    payload = Map.update(payload, :last_note, nil, &Secrets.masked_strings/1)
     notify_upstream(session, "task_no_progress", payload, "task_no_progress:#{session.id}:#{seq}")
     :ok
   end
@@ -1012,13 +1199,15 @@ defmodule Joseph.Tasks do
   Passes on the routine progress notes of a task whose progress level is
   `all`, in one `task_progress_batch` report. `notes` is a list of maps
   with `:message` and `:at`, oldest first, and `seq` the number of the
-  last note in it.
+  last note in it. The notes are read back from the log, after their
+  turn and maybe after the conversation they were written in has ended,
+  so each message is masked (`Joseph.Secrets`).
   """
   def report_progress_batch(%Session{} = session, notes, seq) do
     notify_upstream(
       session,
       "task_progress_batch",
-      %{notes: notes},
+      %{notes: Secrets.masked_strings(notes)},
       "task_progress_batch:#{session.id}:#{seq}"
     )
 
@@ -1070,6 +1259,12 @@ defmodule Joseph.Tasks do
   Nothing is sent when the session upstream is `except`, the sender who
   cancelled the session and so knows already. Joseph's session has nobody
   upstream of it.
+
+  An input goes back as written only to the session that sent it. Any
+  other input, such as the user's message to the task or one a closed
+  conversation of Joseph's sent before a reset, is stored text that may
+  now reach another context, so its body, sender and key are masked
+  (`Joseph.Secrets`).
   """
   def report_undelivered(session, inputs, reason, except \\ nil)
   def report_undelivered(_session, [], _reason, _except), do: :ok
@@ -1081,14 +1276,17 @@ defmodule Joseph.Tasks do
         reason: reason,
         inputs:
           for input <- inputs do
-            %{
-              seq: input.seq,
+            fields = %{
               sender: input.sender,
               body: input.body,
-              idempotency_key: input.idempotency_key,
-              # `sent` inputs were typed into the session and may have been read.
-              was: input.state
+              idempotency_key: input.idempotency_key
             }
+
+            fields =
+              if input.sender == sender(target), do: fields, else: Secrets.masked_strings(fields)
+
+            # `sent` inputs were typed into the session and may have been read.
+            Map.merge(fields, %{seq: input.seq, was: input.state})
           end
       }
 
@@ -1096,7 +1294,32 @@ defmodule Joseph.Tasks do
       notify(target, session, "input_undelivered", payload, "undelivered:#{session.id}:#{seqs}")
     end
 
+    # The peers whose messages were among them are told as well. Their
+    # messages are marked undelivered here and now. This often runs in the
+    # session's own process, and a peer closing at the same moment could be
+    # calling it, so the notices go from a process of their own; the watch
+    # sends any that a restart lost (`Joseph.Messages.check/1`).
+    Joseph.Messages.mark_undelivered(session, inputs)
+
+    Task.Supervisor.start_child(Joseph.Messages.TaskSupervisor, fn ->
+      Joseph.Messages.report_undelivered(session.id, reason)
+    end)
+
     :ok
+  end
+
+  @doc """
+  Sends Joseph a report about `session` of a kind that is for Joseph
+  whoever started the task: those of `Joseph.Messages`, such as
+  `chain_paused` and `peer_no_reply`, which only Joseph can act on.
+  Returns what `Joseph.Sessions.send_input/2` returns, or
+  `{:error, :no_joseph}`.
+  """
+  def report_to_joseph(%Session{} = session, type, payload, key) do
+    case coordinator_other_than(session) do
+      %Session{} = joseph -> notify(joseph, session, type, payload, key)
+      nil -> {:error, :no_joseph}
+    end
   end
 
   defp finish(caller, status, type, payload, artefacts, batch \\ []) do
@@ -1184,12 +1407,15 @@ defmodule Joseph.Tasks do
   # The report is JSON on one line, and a field with nothing in it (null,
   # or an empty list) is left out: every report adds to the context of the
   # agent upstream for as long as its conversation lasts, and the
-  # indentation and the empty fields told it nothing.
+  # indentation and the empty fields told it nothing. The task's name is
+  # masked as `get_task` masks it: Joseph gave it in an earlier
+  # conversation, perhaps, and a report about an older task goes to a new
+  # one after a reset.
   defp notify(target, session, type, payload, idempotency_key) do
     body =
       Jason.encode!(%{
         type: type,
-        task: %{id: session.id, name: session.name},
+        task: %{id: session.id, name: Secrets.masked_strings(session.name)},
         payload: Map.reject(payload, fn {_key, value} -> value in [nil, []] end)
       })
 

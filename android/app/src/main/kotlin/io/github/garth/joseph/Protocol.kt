@@ -27,6 +27,9 @@ object Protocol {
      */
     const val REFUSED = 4001
 
+    /** The reason given with [REFUSED] when another device logged this one out. */
+    const val LOGGED_OUT_ELSEWHERE = "logged out elsewhere"
+
     /** What a signature is made over begins with this, on both sides. */
     private const val DOMAIN = "joseph-app-auth-v1"
 
@@ -219,13 +222,23 @@ object Protocol {
 
     /** What the app does when its connection has ended. */
     enum class After {
-        /** The server refused the key: forget it and stop. */
+        /** Another device logged this one out: forget the key, stop and warn the user. */
+        LOGGED_OUT_ELSEWHERE,
+
+        /** The server refused the key for another reason, or did not say: forget it and stop. */
         FORGET,
 
         /** Anything else, a network that went or a server that restarted: try again. */
         RETRY,
     }
 
-    /** [code] is the websocket's close code, or null when it ended without one. */
-    fun after(code: Int?): After = if (code == REFUSED) After.FORGET else After.RETRY
+    /**
+     * [code] is the websocket's close code, or null when it ended without
+     * one, and [reason] the server's words with it.
+     */
+    fun after(code: Int?, reason: String? = null): After = when {
+        code != REFUSED -> After.RETRY
+        reason == LOGGED_OUT_ELSEWHERE -> After.LOGGED_OUT_ELSEWHERE
+        else -> After.FORGET
+    }
 }

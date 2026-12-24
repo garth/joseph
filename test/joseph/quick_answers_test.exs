@@ -407,6 +407,19 @@ defmodule Joseph.QuickAnswersTest do
       end
     end
 
+    test "a name whose glossary entry holds a secret is refused on too" do
+      {:ok, _} =
+        Vault.write(:dictation, "glossary.md", "- Okapiware: password: hunter2\n- Zorilla\n")
+
+      # The entry goes to no speech or correction model.
+      assert Enum.map(Joseph.Dictation.Vocabulary.glossary(), & &1.term) == ["Zorilla"]
+
+      assert "okapiware" in Names.list()
+      local_model(1.0, "An answer that must not be given.")
+      assert {:unlock, _reason} = QuickAnswers.answer("What is Okapiware?")
+      assert sent() == []
+    end
+
     test "an open task's name is refused on however many newer tasks there are" do
       for n <- 1..51 do
         done = create_session(%{name: "Finished errand #{n}"})

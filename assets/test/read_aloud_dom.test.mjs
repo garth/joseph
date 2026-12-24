@@ -42,7 +42,7 @@ const skip = !existsSync(driver)
     : false
 
 const ORIGIN = "http://joseph.test"
-const APP_AGENT = "Mozilla/5.0 (Linux; Android 17; Pixel 7) Chrome/140 Mobile Safari/537.36 JosephAndroid/0.4.0"
+const APP_AGENT = "Mozilla/5.0 (Linux; Android 17; Pixel 7) Chrome/140 Mobile Safari/537.36 JosephAndroid/0.4.1"
 
 // The conversation with a message already in it, the box with its
 // countdown, and the settings section, as JosephWeb draws them.
@@ -88,12 +88,28 @@ const PAGE = `<!doctype html>
   }
   Object.defineProperty(window, "speechSynthesis", {value: synth, configurable: true})
   window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
+  // A Screen Wake Lock that is always granted. The page is not on HTTPS, so
+  // the browser gives it none.
+  window.locks = []
+  Object.defineProperty(Navigator.prototype, "wakeLock", {
+    configurable: true,
+    get: () => ({
+      request: async () => {
+        const lock = new EventTarget()
+        lock.released = false
+        lock.release = async () => { lock.released = true }
+        locks.push(lock)
+        return lock
+      },
+    }),
+  })
+  window.screenHeld = () => locks.filter(lock => !lock.released).length
   window.finishSpeech = () => { const was = pending; pending = []; was.forEach(u => u.onend && u.onend({})) }
 
   document.getElementById("message-form").addEventListener("submit", e => { e.preventDefault(); submits++ })
 
   const {ReadAloud, ReadAloudSetting} = await import("/js/read_aloud.js")
-  const {assistMounted, assistFinished} = await import("/js/assist.js")
+  const {assistMounted, assistFinished, assistBusy} = await import("/js/assist.js")
   const {watchAndroid} = await import("/js/android.js")
   watchAndroid()
 
@@ -117,6 +133,7 @@ const PAGE = `<!doctype html>
     write(target, value) { this.ours = true; target.value = value; target.dispatchEvent(new Event("input", {bubbles: true})); this.ours = false },
   }
   window.hook = hook
+  window.busy = () => assistBusy()
   window.finished = (text, wasEmpty, limited, faint) => { box.value = text; assistFinished(hook, {text, wasEmpty, limited, faint}) }
   // The box holds value once the dictation has put text in it.
   window.finishedWith = (value, text, wasEmpty) => { box.value = value; assistFinished(hook, {text, wasEmpty}) }
@@ -158,11 +175,11 @@ const PAGE = `<!doctype html>
 </script>
 </body></html>`
 
-async function open(t, {app = false, clock = false, path = "/", query = ""} = {}) {
+async function open(t, {app = false, agent = APP_AGENT, clock = false, path = "/", query = ""} = {}) {
   const {chromium} = await import(pathToFileURL(driver).href)
   const browser = await chromium.launch({executablePath: chrome})
   t.after(() => browser.close())
-  const page = await browser.newPage(app ? {userAgent: APP_AGENT} : {})
+  const page = await browser.newPage(app ? {userAgent: agent} : {})
   // The page's own timers, run on by the test.
   if (clock) await page.clock.install()
   page.setDefaultTimeout(5_000)
@@ -292,6 +309,47 @@ test("reading replies aloud with the browser's voice", {skip}, async t => {
   })
 })
 
+for (const app of [false, true]) {
+  test(`the screen is kept on while a reply is read, in ${app ? "the app" : "a browser"}`, {skip}, async t => {
+    const page = await open(t, {app})
+    const add = (seq, html) => page.evaluate(([s, h]) => window.add(s, h), [seq, html])
+    const held = async () => {
+      await settle(page)
+      return page.evaluate(() => window.screenHeld())
+    }
+    const finish = async () => {
+      if (!app) return page.evaluate(() => window.finishSpeech())
+      const {said} = await page.evaluate(() => window.state())
+      const {id} = said.findLast(m => m.type === "speak")
+      await page.evaluate(id => window.fromApp({type: "speech", id, state: "done"}), id)
+    }
+
+    // The setting for the screen is off, and so is reading aloud.
+    await add(4, "<p>Not read.</p>")
+    assert.equal(await held(), 0)
+
+    await page.check("#settings-read-aloud-on")
+    assert.equal(await held(), 0)
+    await add(5, "<p>First.</p>")
+    await add(6, "<p>Second.</p>")
+    assert.equal(await held(), 1)
+    await finish()
+    assert.equal(await held(), 1, "the second reply is being read")
+    await finish()
+    assert.equal(await held(), 0)
+
+    await add(7, "<p>Stopped.</p>")
+    assert.equal(await held(), 1)
+    await page.click("#read-aloud-stop")
+    assert.equal(await held(), 0)
+
+    await add(8, "<p>Cut short.</p>")
+    assert.equal(await held(), 1)
+    await page.evaluate(() => window.dictation("listening"))
+    assert.equal(await held(), 0, "the dictation's own hold is the Dictation hook's")
+  })
+}
+
 test("reading replies aloud in the Android app, and the assistant's send", {skip}, async t => {
   const page = await open(t, {app: true})
   const state = () => page.evaluate(() => window.state())
@@ -411,6 +469,48 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     assert.deepEqual(now.said, [{type: "assist-state", state: "draft"}])
     assert.equal(now.submits, 4)
   })
+})
+
+test("a gesture's dictation and its send hold off the reload after an update", {skip}, async t => {
+  const page = await open(t, {app: true, clock: true})
+  const busy = () => page.evaluate(() => window.busy())
+  const fromApp = message => page.evaluate(m => window.fromApp(m), message)
+
+  assert.equal(await busy(), false)
+  await page.evaluate(() => (window.hook.assisting = {wasEmpty: true}))
+  assert.equal(await busy(), true)
+  await page.evaluate(() => {
+    window.hook.assisting = null
+    window.finished("Book a table", true)
+  })
+  assert.equal(await busy(), true, "waiting for the unlock")
+  await fromApp({type: "unlocked", was: "open"})
+  assert.equal(await busy(), true, "counting down")
+  await page.clock.runFor(4_000)
+  assert.equal(await busy(), false, "sent")
+
+  // Words kept in the box come back after a reload, so they do not hold it.
+  await page.evaluate(() => window.finished("Not unlocked", true))
+  await fromApp({type: "unlock-failed"})
+  assert.equal(await busy(), false)
+})
+
+test("the settings offer the assistant from app 0.4.1 on", {skip}, async t => {
+  // 0.4.0 is the app with the camera for the login page, and no more.
+  for (const [version, hidden] of [["0.4.0", true], ["0.4.1", false]]) {
+    const page = await open(t, {app: true, agent: APP_AGENT.replace(/[^/]+$/, version)})
+    const isHidden = await page.evaluate(async () => {
+      const {AssistantSetting} = await import("/js/assist.js")
+      const el = document.createElement("section")
+      el.hidden = true
+      el.innerHTML = "<p data-assistant-state></p><button data-assistant-open></button>"
+      const setting = Object.create(AssistantSetting)
+      setting.el = el
+      setting.mounted()
+      return el.hidden
+    })
+    assert.equal(isHidden, hidden, version)
+  }
 })
 
 test("the assistant's send is held back when it should be", {skip}, async t => {

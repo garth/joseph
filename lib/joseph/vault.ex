@@ -12,6 +12,7 @@ defmodule Joseph.Vault do
         inbox/         dropped files become events
         digests/       daily summaries as markdown
         dictation/     the dictation glossary
+        subscriptions/ MQTT subscriptions (`Joseph.Subscriptions`)
         widgets/       the widgets Joseph builds (`Joseph.Widgets`)
 
   The vault is at `Joseph.Paths.get(:vault)`. A folder can be put somewhere
@@ -31,7 +32,7 @@ defmodule Joseph.Vault do
 
   require Logger
 
-  @folders ~w(coordinator repos workspaces artefacts schedules inbox digests dictation widgets)a
+  @folders ~w(coordinator repos workspaces artefacts schedules inbox digests dictation widgets subscriptions)a
 
   # A file `write/3` or `commit/2` leaves beside its target while it works:
   # `.<target>.<random>.tmp` or `.old`.

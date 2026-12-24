@@ -2,16 +2,17 @@
 
 `android/` in the repository is an Android app that shows Joseph's web app and adds what a browser tab does not give it on a phone. It needs Android 14 or later. So far it does this:
 
-- It opens the server it was built for and nothing else. A link to any other site opens in the phone's browser.
+- It opens the server it was built for and nothing else. A link to any other site opens in the phone's browser, and so does a link to a task's files (`/files/...`): a page, PDF or video an agent made opens in the browser, which needs its own login to Joseph (see [Log in](using.md#log-in)). The browser keeps that login for 60 days. A file's download link stays in the app and saves the file to Downloads. A `mailto:`, `tel:`, `sms:` or `geo:` link opens in the app that takes it, and an `intent:` link opens the app it names, as it would from Chrome.
 - For the server's host it trusts the certificate authority it was built with and no other, so a server behind a private CA works without adding that CA to the phone.
-- The attach button offers the camera beside the phone's files. The camera takes one photo for each press, and several files can be chosen at once.
+- The login page can scan the QR code from `joseph login` with the phone's camera (**Scan QR code**, from version 0.4.0). Android asks the first time whether Joseph may take pictures, and the app lets only the server's own pages use the camera. A phone without a camera can still install the app.
+- The attach button offers the camera beside the phone's files. The camera takes one photo for each press, and several files can be chosen at once. Android asks for the camera here too if it has not been allowed yet; if you refuse, only the files are offered.
 - Other apps can share files and text to Joseph. They land in the message box of the conversation, or of the session page if that is the page showing, and are sent when you send the message.
 - A file the server offers as a download is saved to the phone's Downloads.
 - When the server cannot be reached, the app says so and offers to try again.
 - Back closes whatever is open over the page before it goes back a page: a picture or document on show, an overlay from the header (workspaces, history, memory, schedules, settings, widgets, plan usage), the menu or the list of topics, the one opened last first.
 - The microphone button in the message box works, once the server has [dictation](dictation.md) turned on. Android asks the first time whether Joseph may record audio, and the app lets only the server's own pages use the microphone.
-- Joseph can be the phone's digital assistant. Holding the power button then opens the conversation with a dictation already running, over the lock screen too (see [Joseph as the phone's assistant](#joseph-as-the-phones-assistant) below). From version 0.4.0.
-- Joseph's replies can be read aloud by the phone's own voice, when "Read replies aloud on this device" is on in the settings (see [Reading replies aloud](using.md#reading-replies-aloud)). From version 0.4.0.
+- Joseph can be the phone's digital assistant. Holding the power button then opens the conversation with a dictation already running, over the lock screen too (see [Joseph as the phone's assistant](#joseph-as-the-phones-assistant) below). From version 0.4.1.
+- Joseph's replies can be read aloud by the phone's own voice, when "Read replies aloud on this device" is on in the settings (see [Reading replies aloud](using.md#reading-replies-aloud)). From version 0.4.1.
 - Volume down, volume up or a wired headset's button can be held to dictate, when chosen under "Push-to-talk on this device" in the settings (see [Push-to-talk from a key or a button](dictation.md#push-to-talk-from-a-key-or-a-button)). A Flic button is planned in [push-to-talk-plan.md](push-to-talk-plan.md).
 - The page fills the whole screen. The conversation and the task list scroll under the clear status bar and navigation bar, and the header and the message box stay clear of them. This needs Android System WebView 136 or later, which an up-to-date phone has; with an older one the app keeps the page below the status bar and above the navigation bar. An app built before 11 December 2026 keeps the page clear of the bars, so build and install it again to get this.
 - It keeps a connection of its own to the server open while it is closed, once you have turned that on (see [Connecting the phone](#connecting-the-phone) below), and notifications arrive over it.
@@ -52,7 +53,7 @@ Install the file with adb, over USB or over the network:
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Open the app. It shows the login page. Run `joseph login` on the server and type the short code into the page, as for an installed web app: the app keeps its own cookies, so a link opened in the phone's browser does not log it in. The password works too, if one is set.
+Open the app. It shows the login page. Run `joseph login` on the server, then press **Scan QR code** and point the phone at the terminal, or type the short code into the page. The app keeps its own cookies, so a link opened in the phone's browser does not log it in. The password works too, if one is set.
 
 The app is then listed under **Settings** as "Joseph app on Android", and logging it out there logs the app out.
 
@@ -115,7 +116,7 @@ A proxy in front of the server has to pass the websocket at `/app/socket`, as it
 
 ## Joseph as the phone's assistant
 
-From version 0.4.0 the app can be the phone's digital assistant, the app that holding the power button opens. An app cannot choose itself, so you choose it once on the phone:
+From version 0.4.1 the app can be the phone's digital assistant, the app that holding the power button opens. An app cannot choose itself, so you choose it once on the phone:
 
 1. Open **Settings**, **Apps**, **Default apps**, **Digital assistant app**, and choose Joseph under **Default digital assistant app**. The settings page inside the app has a button, **Open Android's settings**, that goes there, and says whether Joseph is chosen.
 2. Open **Settings**, **System**, **Gestures**, **Press and hold power button**, and choose **Digital assistant** (on some phones the setting is under **Power button**). Otherwise holding the button shows the power menu.

@@ -1,9 +1,12 @@
 defmodule JosephWeb.PermissionView do
   @moduledoc """
   What a permission request says, worked out from the tool's name and
-  input so that a person can read it. It is pure: the dialog
+  input so that a person can read it. The dialog
   (`JosephWeb.PermissionComponents`), the task's log and the push
-  notification all take their words from here.
+  notification all take their words from here, and all of it is pure. The
+  notification's words (`notice/2`), which leave the server, are the
+  server's own: a label Joseph chose for the tool, and nothing from the
+  request.
 
   `build/2` gives the tool's display name and a list of rows. A row is one of
 
@@ -60,25 +63,138 @@ defmodule JosephWeb.PermissionView do
     }
   end
 
-  @doc "One line for a notification: the tool and its main argument."
-  def summary(tool_name, input) do
-    %{tool: tool, rows: rows} = build(tool_name, input)
+  @doc """
+  The body of a notification for a permission request, which leaves the
+  server and shows on a locked screen: a sentence such as "It wants to
+  run a shell command." Every word of it is the server's own. A tool or
+  action Joseph knows (Claude Code's, Codex's and OpenCode's built-in
+  ones, and Joseph's own MCP tools) has a label of its own in `@labels`;
+  anything else, an MCP server's tool among them, is "a tool". A request
+  for a prompt on the agent's screen (`screen?`, which is Copilot's) is
+  "It is waiting at a permission prompt.", since Copilot names it with a
+  title that it writes itself.
 
-    main =
-      Enum.find_value(rows, fn
-        {kind, _label, value} when kind in [:code, :text, :path, :link] and is_binary(value) ->
-          value |> String.split("\n", trim: true) |> List.first()
+  Nothing of the request but its exact tool name is read, and that only
+  to look it up: no field name, no value, no part of an MCP tool's name
+  and no title, any of which can hold a secret. The decision card and the
+  task's log, on the user's own pages, show the request in full.
+  """
+  def notice(tool_name, screen? \\ false)
 
-        {:diff, _label, _lines} ->
-          nil
+  def notice(_tool_name, true), do: "It is waiting at a permission prompt."
+  def notice(tool_name, _screen?), do: "It wants to " <> tool_label(tool_name) <> "."
 
-        _other ->
-          nil
-      end)
+  @shell_label "run a shell command"
 
-    case main do
-      nil -> tool
-      line -> "#{tool}: #{String.slice(line, 0, 100)}"
+  # What each built-in tool or action is for, completing "It wants to".
+  # Claude Code's names, Codex's, and OpenCode's permission actions.
+  @labels Map.new(@shell_tools, &{&1, @shell_label})
+          |> Map.merge(Map.new(@patch_tools ++ ~w(patch), &{&1, "apply a patch"}))
+          |> Map.merge(%{
+            "BashOutput" => "read a background command's output",
+            "KillShell" => "stop a background command",
+            "KillBash" => "stop a background command",
+            "Edit" => "edit a file",
+            "MultiEdit" => "edit a file",
+            "edit" => "edit a file",
+            "Write" => "write a file",
+            "write" => "write a file",
+            "Read" => "read a file",
+            "read" => "read a file",
+            "NotebookEdit" => "edit a notebook",
+            "NotebookRead" => "read a notebook",
+            "WebFetch" => "fetch a web page",
+            "webfetch" => "fetch a web page",
+            "WebSearch" => "search the web",
+            "websearch" => "search the web",
+            "codesearch" => "search for code",
+            "TodoWrite" => "update its to-do list",
+            "todowrite" => "update its to-do list",
+            "todoread" => "read its to-do list",
+            "Glob" => "find files",
+            "glob" => "find files",
+            "Grep" => "search in files",
+            "grep" => "search in files",
+            "LS" => "list a folder",
+            "list" => "list a folder",
+            "Task" => "start a subagent",
+            "Agent" => "start a subagent",
+            "task" => "start a subagent",
+            "Skill" => "use a skill",
+            "skill" => "use a skill",
+            "SlashCommand" => "run a slash command",
+            "ExitPlanMode" => "leave plan mode",
+            "lsp" => "use a language server",
+            "external_directory" => "reach a folder outside its workspace",
+            "doom_loop" => "repeat a tool call it has already made several times"
+          })
+
+  @doc """
+  What a tool or action is for, in the server's own words, completing "It
+  wants to": "run a shell command", "use Joseph's report_progress tool",
+  and "use a tool" for any name it does not know.
+  """
+  def tool_label(tool_name) when is_binary(tool_name) do
+    case @labels do
+      %{^tool_name => label} -> label
+      _ -> joseph_tool_label(tool_name)
+    end
+  end
+
+  def tool_label(_other), do: "use a tool"
+
+  # Joseph's own MCP tools, as Claude Code and Codex (`mcp__joseph__`) and
+  # OpenCode (`joseph_`) name them. The name shown is the one from Joseph's
+  # own list, matched whole.
+  defp joseph_tool_label(tool_name) do
+    tool =
+      case tool_name do
+        "mcp__joseph__" <> tool -> tool
+        "joseph_" <> tool -> tool
+        _ -> nil
+      end
+
+    if tool && tool in joseph_tools(),
+      do: "use Joseph's #{tool} tool",
+      else: "use a tool"
+  end
+
+  defp joseph_tools do
+    [:coordinator, :worker, :ops] |> Enum.flat_map(&Joseph.MCP.Tools.names/1) |> Enum.uniq()
+  end
+
+  @doc """
+  `text` cut to `max` characters, with `…` where it was cut, and `""`
+  for a `max` below 1. A cut never
+  leaves part of one of the scanner's markers (`[redacted]`, `[private
+  key redacted]`), which would read as a value.
+  """
+  def cut(text, max) when is_integer(max) and max >= 1 do
+    if String.length(text) <= max do
+      text
+    else
+      text |> String.slice(0, max - 1) |> drop_part_marker() |> Kernel.<>("…")
+    end
+  end
+
+  def cut(_text, max) when is_integer(max), do: ""
+
+  # A marker holds no `[` but its first, so a part of one at the end
+  # starts at the last `[`.
+  defp drop_part_marker(text) do
+    case :binary.matches(text, "[") |> List.last() do
+      nil ->
+        text
+
+      {at, _length} ->
+        tail = binary_part(text, at, byte_size(text) - at)
+
+        if Enum.any?(
+             Joseph.Secrets.Scanner.markers(),
+             &(&1 != tail and String.starts_with?(&1, tail))
+           ),
+           do: binary_part(text, 0, at),
+           else: text
     end
   end
 
@@ -306,6 +422,11 @@ defmodule JosephWeb.PermissionView do
 
   defp value_rows(label, _key, number, _depth) when is_number(number),
     do: [{:meta, label, to_string(number)}]
+
+  # A command, a file's content or other code is shown as written, even
+  # when it is valid JSON such as `[1,2]`.
+  defp value_rows(label, key, value, _depth) when is_binary(value) and key in @code_keys,
+    do: string_row(label, key, value)
 
   defp value_rows(label, key, value, depth) when is_binary(value) do
     case decode(value) do

@@ -264,7 +264,9 @@ defmodule Joseph.Dictation.Correction do
       _event -> []
     end)
     |> Enum.filter(&is_binary/1)
-    |> Enum.map(&(&1 |> String.slice(0, 2_000) |> Secrets.masked()))
+    # Masked whole and only then cut: a secret that straddles a cut is
+    # not found in either half.
+    |> Enum.map(&Secrets.masked/1)
     |> Enum.reject(&Secrets.withheld?/1)
     |> cut()
   end

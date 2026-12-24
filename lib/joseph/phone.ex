@@ -210,7 +210,9 @@ defmodule Joseph.Phone do
   for, which only the server knows. So nothing a page tells the app can
   make it answer as another device.
 
-  Returns `{:ok, key}`; `{:error, :refused}` when the origin is not one
+  Returns `{:ok, key}`; `{:error, :logged_out_elsewhere}` when all of that
+  holds and another device has logged the app's out, which only the
+  holder of its key is told; `{:error, :refused}` when the origin is not one
   of the server's (`JosephWeb.Origins`), the key is not enrolled, its
   device is revoked, or the signature is not the key's; or
   `{:error, :unavailable}` when the key could not be read, which says
@@ -223,9 +225,14 @@ defmodule Joseph.Phone do
          {:ok, signature} <- Base.decode64(signature),
          # However the app wrote its key, it is looked up as it is stored.
          {:ok, point} <- point(public_key),
-         {:ok, %Key{} = key} <- fetch_by_key(Base.encode64(@spki_prefix <> point)),
+         {:ok, {%Key{} = key, %Device{} = device}} <-
+           fetch_by_key(Base.encode64(@spki_prefix <> point)),
          true <- valid?(key, signed(origin, nonce), signature) do
-      {:ok, key}
+      cond do
+        is_nil(device.revoked_at) -> {:ok, key}
+        Auth.logged_out_elsewhere?(device) -> {:error, :logged_out_elsewhere}
+        true -> {:error, :refused}
+      end
     else
       {:error, :unavailable} -> {:error, :unavailable}
       _ -> {:error, :refused}
@@ -234,15 +241,16 @@ defmodule Joseph.Phone do
 
   def authenticate(_public_key, _origin, _nonce, _signature), do: {:error, :refused}
 
-  # The enrolled key that is `public_key`, of a device that can still log
-  # in. `{:ok, nil}` when there is none.
+  # The enrolled key that is `public_key`, with its device, which may have
+  # been logged out. `{:ok, nil}` when there is none.
   defp fetch_by_key(public_key) do
     {:ok,
      Repo.one(
        from k in Key,
          join: d in Device,
          on: d.id == k.device_id,
-         where: k.public_key == ^public_key and is_nil(d.revoked_at)
+         where: k.public_key == ^public_key,
+         select: {k, d}
      )}
   rescue
     _ -> {:error, :unavailable}
@@ -367,10 +375,24 @@ defmodule Joseph.Phone do
   """
   def current?(%Key{public_key: public_key, device_id: device_id}) do
     case fetch_by_key(public_key) do
-      {:ok, %Key{device_id: ^device_id}} -> true
+      {:ok, {%Key{device_id: ^device_id}, %Device{revoked_at: nil}}} -> true
       {:ok, _} -> false
       {:error, :unavailable} -> :unknown
     end
+  end
+
+  @doc """
+  Whether the device of `key` was logged out from another one
+  (`Joseph.Auth.logged_out_elsewhere?/1`), `false` when that could not be
+  read.
+  """
+  def logged_out_elsewhere?(%Key{device_id: device_id}) do
+    case Repo.get(Device, device_id) do
+      %Device{} = device -> Auth.logged_out_elsewhere?(device)
+      nil -> false
+    end
+  rescue
+    _ -> false
   end
 
   @doc """

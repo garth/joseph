@@ -20,47 +20,90 @@
         pkgs.callPackage ./nix/package.nix {
           beamPackages = beam.overrideScope (_final: prev: { elixir = prev.elixir_1_20; });
         };
+
+      # The licences that are not free ones, which nixpkgs refuses to build
+      # unless told that these packages are allowed: Joseph's own, Claude
+      # Code's and GitHub Copilot CLI's. This allows them in the flake's
+      # own package set only, not in a host that imports it.
+      unfree = [
+        "joseph"
+        "claude-code"
+        "github-copilot-cli"
+      ];
+
+      pkgsFor =
+        system:
+        import nixpkgs {
+          inherit system;
+          config.allowUnfreePredicate = pkg: builtins.elem (nixpkgs.lib.getName pkg) unfree;
+          overlays = [ self.overlays.harnesses ];
+        };
     in
     {
       packages = forAllSystems (
         system:
         let
-          # The licence is not a free one, which nixpkgs refuses to build
-          # unless told that this package is allowed.
-          pkgs = import nixpkgs {
-            inherit system;
-            config.allowUnfreePredicate = pkg: nixpkgs.lib.getName pkg == "joseph";
-          };
+          pkgs = pkgsFor system;
           joseph = packageFor pkgs;
         in
         {
           inherit joseph;
           default = joseph;
+          # The harness CLIs, at the versions Joseph needs
+          # (nix/harnesses/default.nix), for services.joseph.<harness>.package.
+          inherit (pkgs)
+            claude-code
+            codex
+            github-copilot-cli
+            opencode
+            ;
         }
       );
 
-      checks = forAllSystems (system: {
-        auto-compact-window = import ./nix/tests/auto-compact-window.nix {
-          inherit nixpkgs;
+      checks = forAllSystems (
+        system:
+        let
           pkgs = import nixpkgs { inherit system; };
-        };
-        voice = import ./nix/tests/voice.nix {
-          inherit nixpkgs;
-          pkgs = import nixpkgs { inherit system; };
-        };
-        quick = import ./nix/tests/quick.nix {
-          inherit nixpkgs;
-          pkgs = import nixpkgs { inherit system; };
-        };
-      });
+        in
+        {
+          auto-compact-window = import ./nix/tests/auto-compact-window.nix { inherit nixpkgs pkgs; };
+          server-env = import ./nix/tests/server-env.nix { inherit nixpkgs pkgs; };
+          subscriptions = import ./nix/tests/subscriptions.nix { inherit nixpkgs pkgs; };
+          module = import ./nix/tests/module.nix { inherit nixpkgs pkgs; };
+          harnesses = import ./nix/tests/harnesses.nix {
+            inherit nixpkgs;
+            pkgs = pkgsFor system;
+          };
+          voice = import ./nix/tests/voice.nix { inherit nixpkgs pkgs; };
+          quick = import ./nix/tests/quick.nix { inherit nixpkgs pkgs; };
+          # A machine with nothing but this flake's module, started and
+          # asked for its health (nix/tests/install.nix).
+          install = import ./nix/tests/install.nix {
+            inherit self;
+            pkgs = import nixpkgs { inherit system; };
+          };
+        }
+      );
 
+      # `default` adds the `joseph` package. `harnesses` brings
+      # `claude-code` and `codex` up to the versions Joseph needs, for a host
+      # that wants the same builds on its own PATH.
       overlays.default = final: _prev: { joseph = packageFor final; };
+      overlays.harnesses = import ./nix/harnesses;
 
       nixosModules.default =
         { pkgs, lib, ... }:
+        let
+          packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+        in
         {
           imports = [ ./nix/module.nix ];
-          services.joseph.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.joseph;
+          services.joseph.package = lib.mkDefault packages.joseph;
+          # The harness CLIs at the versions Joseph needs. Copilot and
+          # OpenCode are left to the host: packages.<system>.github-copilot-cli
+          # and .opencode are there to set them to.
+          services.joseph.claude.package = lib.mkDefault packages.claude-code;
+          services.joseph.codex.package = lib.mkDefault packages.codex;
         };
       nixosModules.joseph = self.nixosModules.default;
     };

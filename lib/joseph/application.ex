@@ -48,6 +48,8 @@ defmodule Joseph.Application do
       Joseph.Phone.Unlock,
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
+      # The notices to the senders of messages a closing task never read.
+      {Task.Supervisor, name: Joseph.Messages.TaskSupervisor},
       # The quick guesses at the topics of the user's messages.
       Joseph.Dictation.GPU,
       # The quick lane's rate limit and its kept forecasts.
@@ -57,6 +59,8 @@ defmodule Joseph.Application do
       # workspaces overlay.
       Joseph.Workspaces.Sizes,
       Joseph.Auth.Throttle,
+      # The limit on how many pushes are sent at once, by anything.
+      Joseph.Push.Slots,
       Joseph.Tasks.Dispatcher,
       # The session processes, with their registry, crash budget and
       # resumer. A restart among them leaves the other children alone;
@@ -68,6 +72,11 @@ defmodule Joseph.Application do
       # Looks for a new named workspace's favicon (Joseph.Workspaces.Icons).
       {Task.Supervisor, name: Joseph.Workspaces.IconSupervisor},
       {Joseph.Schedules.Store, schedules()},
+      # The subscriptions' files (Joseph.Subscriptions), read by a store
+      # of their own.
+      Supervisor.child_spec({Joseph.Schedules.Store, Joseph.Subscriptions.store_options()},
+        id: Joseph.Subscriptions.Store
+      ),
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
 
@@ -79,8 +88,10 @@ defmodule Joseph.Application do
         scheduler() ++
         usage() ++
         widget_stale() ++
+        messages_watch() ++
         topic_settle() ++
         topic_backfill() ++
+        mqtt() ++
         [JosephWeb.Endpoint]
 
     # The children are independent of one another, so one that stops is
@@ -100,9 +111,12 @@ defmodule Joseph.Application do
   end
 
   # tmux may be missing, or running and not answering. A failure is
-  # tried again a few times, later each time, and then left: each agent's
-  # launcher removes the variables whatever tmux holds.
-  @scrub_retries [:timer.seconds(30), :timer.minutes(2), :timer.minutes(10), :timer.hours(1)]
+  # tried again, later each time and then every hour, for as long as the
+  # server runs: each agent's launcher removes the variables whatever tmux
+  # holds, but a tmux that still hands them on is worth saying so about
+  # until it stops.
+  @scrub_retries [:timer.seconds(30), :timer.minutes(2), :timer.minutes(10)]
+  @scrub_every :timer.hours(1)
 
   defp scrub_tmux(retries \\ @scrub_retries) do
     result =
@@ -112,33 +126,111 @@ defmodule Joseph.Application do
         error -> {:error, Exception.message(error)}
       end
 
-    case {result, retries} do
-      {{:ok, []}, _} ->
-        :ok
+    case result do
+      {:ok, names} ->
+        if names != [],
+          do: Logger.info("Removed #{length(names)} of the server's variables from tmux")
 
-      {{:ok, names}, _} ->
-        Logger.info("Removed #{length(names)} of the server's variables from tmux")
+        report_holders()
 
-      {{:error, reason}, [wait | later]} ->
-        Logger.warning(
+      {:error, reason} ->
+        {wait, later, level} =
+          case retries do
+            [wait | later] -> {wait, later, :warning}
+            [] -> {@scrub_every, [], :error}
+          end
+
+        Logger.log(
+          level,
           "Could not clean tmux's environment (#{inspect(reason)}); " <>
             "trying again in #{div(wait, 1000)} s"
         )
 
         Process.sleep(wait)
         scrub_tmux(later)
-
-      {{:error, reason}, []} ->
-        Logger.warning("Could not clean tmux's environment (#{inspect(reason)}); giving up")
     end
+  end
+
+  # What a scrub cannot reach: tmux's own process, the agents started
+  # before the server stopped handing its variables on, and what those
+  # agents started, keep them until they exit. Said once at boot, by name
+  # only, with how to end it.
+  defp report_holders do
+    case Joseph.Harness.Tmux.holders() do
+      {:ok, holders, unread} ->
+        if holders != [], do: Logger.error(holders_text(holders))
+
+        if unread != [] do
+          Logger.warning(
+            "Could not read the environment of #{length(unread)} of tmux's processes, which may " <>
+              "hold the server's variables: #{Enum.join(unread, ", ")}"
+          )
+        end
+
+      {:error, reason} ->
+        Logger.warning(
+          "Could not check tmux's processes for the server's variables: #{inspect(reason)}"
+        )
+    end
+  rescue
+    error -> Logger.warning("Could not check tmux's processes: #{Exception.message(error)}")
+  end
+
+  @doc false
+  # The error for `Joseph.Harness.Tmux.holders/1`'s answer.
+  def holders_text(holders) do
+    names = holders |> Enum.flat_map(& &1.names) |> Enum.uniq() |> Enum.sort()
+
+    which =
+      Enum.map_join(holders, ", ", fn
+        %{kind: :tmux, pid: pid} -> "tmux's own process (#{pid})"
+        %{kind: :agent, session: session, pid: pid} -> "#{session} (#{pid})"
+        %{kind: :program, session: nil, pid: pid} -> "a program an agent left running (#{pid})"
+        %{kind: :program, session: session, pid: pid} -> "a program of #{session} (#{pid})"
+      end)
+
+    "Processes started in tmux still hold the server's variables #{Enum.join(names, ", ")}: " <>
+      "#{which}. They keep them until they exit. To end it, stop the service, " <>
+      "run `tmux -L #{Joseph.Harness.Tmux.socket()} kill-server` as its user, end any program " <>
+      "listed that is still running, and start the service again " <>
+      "(the agents are stopped and resumed); see docs/upgrading.md"
   end
 
   # Tests call the notifier's functions themselves.
   defp notifier do
     if Application.get_env(:joseph, :push_notifier, true) do
-      [{Task.Supervisor, name: Joseph.Push.TaskSupervisor}, Joseph.Push.Notifier]
+      [{Task.Supervisor, name: Joseph.Push.TaskSupervisor}, {Joseph.Push.Notifier, replay: true}]
     else
       []
+    end
+  end
+
+  # The broker's messages, handed to the subscriptions: only with a broker
+  # to connect to. The connection asks the dispatcher for its filters, so
+  # a restart of the dispatcher restarts the connection too. The courier
+  # gives the browsers what the dispatcher sent.
+  defp mqtt do
+    case Joseph.Subscriptions.mqtt() do
+      nil ->
+        []
+
+      mqtt ->
+        children = [
+          Joseph.Subscriptions.Courier,
+          Joseph.Subscriptions.Dispatcher,
+          {Joseph.Subscriptions.Connection,
+           Keyword.take(mqtt, ~w(url username password_file client_id keep_alive)a)}
+        ]
+
+        [
+          %{
+            id: Joseph.Subscriptions.Supervisor,
+            type: :supervisor,
+            start:
+              {Supervisor, :start_link,
+               [children, [strategy: :rest_for_one, name: Joseph.Subscriptions.Supervisor]]}
+          }
+        ]
     end
   end
 
@@ -169,6 +261,15 @@ defmodule Joseph.Application do
     case Application.get_env(:joseph, :widget_stale_check, 60_000) do
       nil -> []
       every -> [{Joseph.Widgets.Stale, every}]
+    end
+  end
+
+  # The links between tasks are looked after this often
+  # (Joseph.Messages.Watch). Tests run the checks themselves.
+  defp messages_watch do
+    case Application.get_env(:joseph, :messages_watch, 60_000) do
+      nil -> []
+      every -> [{Joseph.Messages.Watch, every}]
     end
   end
 

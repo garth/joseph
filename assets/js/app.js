@@ -40,19 +40,23 @@ import {Underlay} from "./underlay"
 import {Dictation} from "./dictation"
 import {PushToTalkSetting} from "./ptt"
 import {ReadAloud, ReadAloudSetting} from "./read_aloud"
-import {AssistantSetting} from "./assist"
+import {AssistantSetting, assistBusy} from "./assist"
 import {UsagePanel} from "./usage_panel"
 import {TopicPicker} from "./topic_picker"
 import {WidgetsArrange, WidgetsPanel, WidgetTime} from "./widgets"
 import {OverlayBack, OverlayPanel} from "./overlay"
 import {WidgetTabs} from "./widget_tabs"
 import {inApp, watchAndroid} from "./android"
-import {keepAwake} from "./wake_lock"
+import {pageAwake, KeepScreenOnSetting} from "./wake_lock"
+import {installDropZone} from "./drop_zone"
 import {cardFocusTarget} from "./card_focus"
 import {TaskMotion} from "./task_motion"
 import {ReplyLine, followReply} from "./reply"
 import {checkOrigin} from "./origin_check"
 import {installConfirmDialog} from "./confirm_dialog"
+import {onReload, takeReloaded} from "./stale_page"
+import {installCopyCommand} from "./copy_command"
+import {installLoginScan} from "./login_scan"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 // An old link to one schedule (/schedules#schedule-<id>) opens it in the
@@ -60,12 +64,21 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 // made, because it reads the address then.
 const scheduleAddress = scheduleLink(window.location.href)
 if (scheduleAddress) window.history.replaceState(window.history.state, "", scheduleAddress)
+// A page JosephWeb.StalePage reloaded after an update says so in its
+// address. The mark goes back to the server as a connect param, so that the
+// page is not reloaded again if it still has the old files.
+const {reloaded, address: unmarked} = takeReloaded(window.location.href)
+if (unmarked) window.history.replaceState(window.history.state, "", unmarked)
+// The server says when this page's files are out of date. The assistant
+// gesture often wakes a page that then reconnects and hears this, so the
+// reload waits until its words are sent or kept.
+window.addEventListener("phx:joseph:reload", onReload(reloaded, assistBusy))
 
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
-  params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
-  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, ReadAloud, ReadAloudSetting, AssistantSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
+  params: () => ({_csrf_token: csrfToken, time_zone: timeZone(), reloaded}),
+  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, KeepScreenOnSetting, ReadAloud, ReadAloudSetting, AssistantSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
@@ -77,6 +90,15 @@ window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 // browser's confirm() box (confirm_dialog.js).
 const confirmDialog = document.getElementById("confirm-dialog")
 if (confirmDialog) installConfirmDialog(confirmDialog)
+
+// Buttons that copy a command, such as a workspace's "Open in terminal",
+// and the toast that says so (copy_command.js).
+const copyToast = document.getElementById("copy-toast")
+if (copyToast) installCopyCommand(copyToast)
+
+// The login page's "Scan QR code", where there is a camera (login_scan.js).
+const scanDialog = document.getElementById("scan-dialog")
+if (scanDialog) installLoginScan(scanDialog)
 
 // The quote at the top of a reply goes to the message it answers.
 document.addEventListener("click", followReply)
@@ -136,7 +158,9 @@ watchViewport(window, {keep: element => liveSocket.js().ignoreAttributes(element
 watchAndroid()
 // Say so when the server will refuse this page's sockets.
 checkOrigin({app: inApp()})
-keepAwake()
+// Keeps the screen on, where this device has that switched on.
+pageAwake()
+installDropZone()
 
 // The service worker shows notifications and makes Joseph installable.
 window.addEventListener("load", () => registerServiceWorker())

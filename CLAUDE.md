@@ -10,12 +10,9 @@ Pre-MVP. Phase 1 is built and so is part of Phase 2. The app is Phoenix 1.8 with
 
 Joseph is developed in Joseph: work on this repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request that is then merged. So an agent reading this is most likely a worker on such a task, and the installed service on this machine is the one in use. Tests and trial runs must not touch its socket, database, port, folders, repositories or restart files.
 
-A worker gets none of the server's own environment: its launcher takes out every `JOSEPH_*`, `PHX_*` and `RELEASE_*` variable, `SECRET_KEY_BASE`, `DATABASE_PATH`, `PORT` and the rest that `Joseph.ServerEnv` lists, and exports only the worker's own `JOSEPH_MCP_SOCKET`, `JOSEPH_MCP_TOKEN`, `JOSEPH_FILES_DIR` and `JOSEPH_FILES_URL` ([harnesses.md](docs/architecture/harnesses.md)). Do not rely on that: an agent started before 15 December 2026 keeps what it had, a shell opened any other way is not launched like that, and a worker runs as the server's user, so the live database, socket and folders are still within its reach whatever its environment says. The service itself runs with `JOSEPH_MCP_SOCKET`, the `JOSEPH_*_DIR` locations, `PORT`, `PHX_SERVER`, `PHX_HOST`, `DATABASE_PATH`, `JOSEPH_REPOS` and `JOSEPH_REPO_MODES` (the live checkouts), `JOSEPH_URL`, `JOSEPH_ORIGINS`, `JOSEPH_LISTEN_ADDRESS`, the dictation URLs and restart files, with the editor on `JOSEPH_EDITOR_SOCKET`, `JOSEPH_EDITOR_RESTART_FILE`, `JOSEPH_EDITOR_RUN_FILE` and `JOSEPH_EDITOR_HOLD_FILE`, and the release's own `RELEASE_*` settings and `SECRET_KEY_BASE` (`nix/module.nix` has the list). A development server reads nearly all of them (for the database it uses `joseph_dev.db` in the project, or the file `JOSEPH_DEV_DATABASE` names). One started with only some of them repointed lists the live repositories, runs direct-lane tasks in the real checkouts and can write the service's restart files, and a logout in it restarts the live editor.
-
-- `mix test` sets its own environment. If it fails with `:eaddrinuse`, run it with `env -u PHX_SERVER`.
-- Before `mix setup`, `mix phx.server`, `bin/joseph` or a trial run of a built release, unset every `JOSEPH_*`, `PHX_*` and `RELEASE_*` variable, `PORT`, `DATABASE_PATH` and `SECRET_KEY_BASE`, then set your own with `JOSEPH_COORDINATOR=0`. `. dev/isolated-env.sh` does all of that in one step, with everything in a temporary folder (`ISOLATED_ROOT`, `ISOLATED_PORT`). Keep the folder's path short: a Unix socket's path is limited to about 100 bytes.
-- `joseph rpc` cannot reach the installed service, which is not a node (`RELEASE_DISTRIBUTION=none`). One-off code that needs the service's data runs through `joseph-release eval` with the service's environment and the service stopped, as `Joseph.Workspaces.Layout`'s moduledoc and [upgrading.md](docs/upgrading.md) describe for the move to the `worktrees/` layout. Never run such code in a second copy of the release while the server is up: the locks are held in the virtual machine that runs it. Only `Joseph.Workspaces.Layout.pending/0`, which changes nothing, may run beside the server.
-- Stop a development server by the PID that listens on its port. Never `pkill -f phx.server` from a worker's shell.
+- Before `mix setup`, `mix phx.server`, `bin/joseph` or a trial run of a built release, source `dev/isolated-env.sh`. A task's shell still names the live MCP socket, and a worker runs as the server's user, so the live database, socket and folders are within its reach whatever its environment says ([harnesses.md](docs/architecture/harnesses.md) has what a worker is given). The skill `run-joseph-locally` has the steps, from starting a server to trying the Android app.
+- Never make a login link on the live service, never use plain `tmux` (it follows `$TMUX` to the live server), and stop only what you started, by its PID.
+- One-off code that needs the live service's data runs through `joseph-release eval` with the service stopped, as `Joseph.Workspaces.Layout`'s moduledoc describes. The service is not a node, so `joseph rpc` cannot reach it. Never run such code in a second copy of the release while the server is up, because the locks are held in the virtual machine that runs it. Only `Joseph.Workspaces.Layout.pending/0`, which changes nothing, may run beside the server.
 - Workers run on the host, as the user the server runs as. Worker containers were tried and dropped: a container lacks the tools a project needs and is slow to set up, so do not add them back unless asked.
 
 ## Names
@@ -43,11 +40,13 @@ gradle test -Pjoseph.url=http://localhost:4000         # the app's unit tests
 gradle assembleDebug -Pjoseph.url=https://joseph.example -Pjoseph.ca=/path/to/ca.crt
 ```
 
-Run `mix precommit` when a change is finished. In a fresh worktree run `mix deps.get` first. The dev and test databases are `joseph_dev.db` and `joseph_test.db` in the project root.
+In a fresh worktree run `mix deps.get` first. When a change is finished, or adds a migration, follow the skill `finish-joseph-change`: `mix precommit`, the checks beside it, the docs and the pull request. The dev and test databases are `joseph_dev.db` and `joseph_test.db` in the project root.
 
 When editing files from a script, do not build the replacement text with Elixir heredocs inside tuples; it has corrupted files here. Use the Edit tool.
 
-Nix: `flake.nix`, `nix/package.nix` (the release) and `nix/module.nix` (`services.joseph`). After changing dependencies, update the `hash` in `nix/package.nix`. The flake only sees files git knows about. Nix builds the release and the host module, but is not required for developing the Phoenix app.
+Nix: `flake.nix`, `nix/package.nix` (the release) and `nix/module.nix` (`services.joseph`). The flake only sees files git knows about. Nix builds the release and the host module, but is not required for developing the Phoenix app.
+
+Everything a new instance of Joseph needs (packages, the harness CLIs and their version pins, services, options and configuration) is defined in this flake and `nix/module.nix`, never only in a host's NixOS configuration such as `/etc/nixos`. A change that adds a dependency or a step on the host adds it to the flake and to [docs/setup.md](docs/setup.md) in the same change. Version pins are in `nix/harnesses/default.nix`. What is truly the host's own (certificates, host names, the network, logins) gets a module option or a warning where it can, and a line in the install guide. `nix build .#checks.x86_64-linux.install` boots a machine from the module alone.
 
 ## Two different AGENTS.md files
 
@@ -60,16 +59,16 @@ Likewise, the spec's git-backed runtime `config/` folder (policy, harness profil
 
 This is the design, and parts of it are not built; the spec's roadmap says what is. Joseph is one agent that delegates all work to worker sessions, tracks them and reports back. The server is the only owner of state.
 
-- **Session** is the unit of everything: Joseph's conversation, worker tasks and long-running sessions such as `ops` use the same model. One GenServer per session under a `DynamicSupervisor`, found via `Registry`, rebuilt from its event log on restart, with a crash budget per session.
+- **Session** is the unit of everything: Joseph's conversation and worker tasks use the same model. One GenServer per session under a `DynamicSupervisor`, found via `Registry`, rebuilt from its event log on restart, with a crash budget per session.
 - **Event log**: each session has an append-only log of numbered events (`session_id`, `seq`). It is the source of truth; the other tables can be rebuilt from it plus config. Clients subscribe from a sequence number and replay on reconnect. Fan-out is Phoenix.PubSub; attachment is Phoenix.Presence. Sessions are archived, never deleted.
 - **Input queue**: all input (clients, schedules, other sessions) is tagged with sender and device and queued; a session processes one turn at a time.
 - **Policy engine**: `start_task` evaluates the front matter of Joseph's AGENTS.md (`reuse`, `when_busy`, `max_concurrent`, limits) in code before acting, and logs each decision with the rule that produced it.
-- **MCP interface**: stdio only. Agents launch `joseph mcp`, a thin bridge to the running server over a Unix socket. The protocol layer is hand-written JSON-RPC, not a library. The tools a caller sees depend on its role (`:coordinator`, which is Joseph, `:worker` or `:ops`). The design has the web UI use the same operations over a Phoenix Channel; so far the LiveViews call the contexts directly and only the terminal and dictation have Channels.
+- **MCP interface**: stdio only. Agents launch `joseph mcp`, a thin bridge to the running server over a Unix socket. The protocol layer is hand-written JSON-RPC, not a library. The tools a caller sees depend on its role (`:coordinator`, which is Joseph, or `:worker`). The design has the web UI use the same operations over a Phoenix Channel; so far the LiveViews call the contexts directly and only the terminal and dictation have Channels.
 - **Harness adapters**: one behaviour (`start`, `resume`, `send`, `interrupt`/`stop`, `status`, `capabilities`) per harness. Claude Code, Codex, GitHub Copilot CLI and OpenCode are built. Workers run in tmux on the host and report through MCP (`report_progress`, `complete_task`), not by scraping the terminal.
 - **Workspaces** (`repo` worktree, `scratch`, `named`, `none`) are separate from sessions and are created, mounted and cleaned up by the server.
 - **Terminal**: belongs to the task. A process per session drives tmux in control mode; clients multi-attach with an optional take-control lock. The browser side is ghostty-web over a Phoenix Channel, coded against the xterm.js-compatible API.
 
-Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. In the spec's data model and not built: `config_changes`, `approvals`. Memory has no table: it is files in the vault.
+Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `session_links`, `message_chains`, `messages`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, `subscription_states`, `subscription_held`, `subscription_sent`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. In the spec's data model and not built: `config_changes`, `approvals`. Memory has no table: it is files in the vault.
 
 ## Invariants to preserve
 
@@ -110,10 +109,12 @@ Each kind of fact has one home, and the others link to it. Write a fact in its h
 | Options, environment variables, AGENTS.md, git modes, addresses | [docs/configuration.md](docs/configuration.md) |
 | What an operator needs to know about each harness | [docs/harnesses.md](docs/harnesses.md) |
 | What changes at an update | [docs/upgrading.md](docs/upgrading.md), dated, newest first |
+| How to run a trial server, and how to finish a change | the skills in `.claude/skills/` (`.agents/skills` is a link to them, for Codex and Copilot) |
 | How the code works: modules, DOM ids, test helpers, what was checked by hand | `docs/architecture/`, below, and the moduledocs |
 | Rules and hazards for agents | this file |
+| How to audit a change, or the code, for security | `.claude/skills/audit-joseph-security/SKILL.md` |
 
-When a feature changes how Joseph is installed, configured or used, update the guide it belongs in and the relevant section of `docs/design-spec.md` in the same change, and add a dated note to `docs/upgrading.md` when an update needs a step or changes behaviour. When you change code that an architecture file describes, change that file too. `test/joseph/docs_test.exs` fails when this file or an architecture file names a module, a function or a file that no longer exists. [docs/README.md](docs/README.md) lists every document.
+When a feature changes how Joseph is installed, configured or used, update the guide it belongs in and the relevant section of `docs/design-spec.md` in the same change, and add a dated note to `docs/upgrading.md` when an update needs a step or changes behaviour. When you change code that an architecture file describes, change that file too. `test/joseph/docs_test.exs` fails when this file, an architecture file or one of this repository's skills names a module, a function or a file that no longer exists. [docs/README.md](docs/README.md) lists every document.
 
 The architecture files, with the modules each one covers:
 
@@ -127,17 +128,19 @@ The architecture files, with the modules each one covers:
 | [mcp.md](docs/architecture/mcp.md) | `Joseph.MCP`, the bridge, `Joseph.CLI` |
 | [harnesses.md](docs/architecture/harnesses.md) | `Joseph.Harness`, `Joseph.Harness.ClaudeCode`, `Joseph.ServerEnv` (what an agent's environment leaves out), `Joseph.Harness.Codex`, `Joseph.Harness.Copilot`, `Joseph.Harness.OpenCode` |
 | [secrets.md](docs/architecture/secrets.md) | `Joseph.Secrets` |
-| [workspaces.md](docs/architecture/workspaces.md) | `Joseph.Workspaces`, archive clean-up, how a repo task ends, git modes and lanes, `Joseph.Command`, the workspaces overlay and the shared overlay shell (`JosephWeb.OverlayComponents`), project icons (`Joseph.Workspaces.Icons`) |
+| [workspaces.md](docs/architecture/workspaces.md) | `Joseph.Workspaces`, archive clean-up, how a repo task ends, git modes and lanes, `Joseph.Command`, the workspaces overlay and the shared overlay shell (`JosephWeb.OverlayComponents`), project icons (`Joseph.Workspaces.Icons`), the terminal button (`Joseph.Workspaces.SshCommand`) |
 | [files.md](docs/architecture/files.md) | `Joseph.Files`, `Joseph.VerifiedFile`, the image and document viewers, `JosephWeb.Markdown`, `Joseph.Vault`, `Joseph.Memory` |
 | [terminal.md](docs/architecture/terminal.md) | `Joseph.Terminal` |
 | [web-ui.md](docs/architecture/web-ui.md) | The pages, `JosephWeb.DashboardLive`, the settings overlay, the task list, motion, the phone's header and menu, permission requests on screen (`JosephWeb.PermissionView`), liquid glass, the on-screen keyboard, the wake lock |
 | [operations.md](docs/architecture/operations.md) | `Joseph.Auth`, `Joseph.Push`, `JosephWeb.Health`, LiveDashboard and metrics, the README screenshots, Nix |
 | [widgets.md](docs/architecture/widgets.md) | `Joseph.Widgets`, `Joseph.Widgets.Requests`, feeders, bars, tabs |
 | [schedules.md](docs/architecture/schedules.md) | `Joseph.Schedules`, the rules for time and time zones |
+| [subscriptions.md](docs/architecture/subscriptions.md) | `Joseph.Subscriptions`, MQTT and the notifications it sends (`Joseph.Subscriptions.Dispatcher`, `Joseph.Subscriptions.Courier`, `Joseph.Subscriptions.Connection`) |
 | [editor.md](docs/architecture/editor.md) | `Joseph.Editor`, `JosephWeb.EditorProxy`, `Joseph.Editor.Guard` |
 | [dictation.md](docs/architecture/dictation.md) | `Joseph.Dictation`, `Joseph.QuickAnswers` (short answers to a locked phone, with no tools and nothing of the user's) |
 | [android.md](docs/architecture/android.md) | `android/` and `assets/js/android.js`, `Joseph.Phone` (the connection the app keeps), `Joseph.Phone.Outbox` (its notifications), `Joseph.Phone.Adb` (the adb address), `Joseph.Phone.Location` (where the phone is), `Joseph.Phone.Unlock` (the proof that the phone is unlocked when the assistant gesture sends) |
 | [usage.md](docs/architecture/usage.md) | `Joseph.Usage` |
+| [messages.md](docs/architecture/messages.md) | `Joseph.Messages` (links, chains and their limits, delivery), `Joseph.MCP.MessageTools`, `Joseph.Messages.Watch` |
 
 To find where an identifier is described, search `docs/architecture/` and `lib/` for it.
 

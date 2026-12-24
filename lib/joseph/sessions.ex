@@ -19,6 +19,8 @@ defmodule Joseph.Sessions do
   @pubsub Joseph.PubSub
   @supervisor Joseph.Sessions.Supervisor
   @registry Joseph.Sessions.Registry
+  # Longer than the ten seconds an adapter waits for a launch to run.
+  @start_timeout 30_000
 
   ## Sessions
 
@@ -98,6 +100,36 @@ defmodule Joseph.Sessions do
   end
 
   def get_session(id), do: Repo.get(Session, id)
+
+  @doc """
+  The question the session asked (`request_input`) and is still waiting
+  to have answered: its last `input_requested` event, when the session is
+  `waiting_input` and has not gone back to `running` since. `nil` when
+  there is none, such as for a session that waits only for a permission
+  request.
+  """
+  def open_question(%Session{id: id, status: "waiting_input"}) do
+    asked =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^id and e.type == "input_requested",
+          order_by: [desc: e.seq],
+          limit: 1
+      )
+
+    resumed =
+      Repo.one(
+        from e in Event,
+          where:
+            e.session_id == ^id and e.type == "status_changed" and
+              fragment("json_extract(?, '$.to')", e.payload) == "running",
+          select: max(e.seq)
+      )
+
+    if asked && (is_nil(resumed) or asked.seq > resumed), do: asked
+  end
+
+  def open_question(%Session{}), do: nil
 
   @doc """
   Lists sessions, oldest first. Archived sessions are left out unless
@@ -189,9 +221,15 @@ defmodule Joseph.Sessions do
   for the options `list_sessions/1` takes (the `:groups` option aside).
   """
   def group_counts(opts \\ []) do
+    # Grouped by whether an attention is set, as `group_rank_sql/0` ranks
+    # them, which is not quite whether they need looking at.
     opts
     |> Keyword.delete(:groups)
-    |> count_by_status()
+    |> filtered()
+    |> group_by([s], [s.status, is_nil(s.attention)])
+    |> select([s], {s.status, not is_nil(s.attention), count(s.id)})
+    |> Repo.all()
+    |> Enum.map(fn {status, attention, count} -> {status, attention in [true, 1], count} end)
     |> Enum.reduce(Map.new(@groups, &{&1, 0}), fn {status, attention?, count}, acc ->
       Map.update!(acc, Enum.at(@groups, group_rank(status, attention?)), &(&1 + count))
     end)
@@ -206,13 +244,20 @@ defmodule Joseph.Sessions do
   @doc """
   How many sessions `list_sessions/1` would list with the same options, by
   status and by whether they need looking at: a list of
-  `{status, attention?, count}`.
+  `{status, attention?, count}`. A task that waits for its peer's reply
+  (`attention: awaiting_peer`) does not need looking at; one with a chain
+  of messages paused on an open link (`Joseph.Messages`), which holds the
+  link's messages until Joseph decides, does.
   """
+  @needs_look "((? IS NOT NULL AND ? != 'awaiting_peer') OR EXISTS (SELECT 1 FROM message_chains AS c JOIN session_links AS l ON l.id = c.link_id WHERE c.status = 'paused' AND l.ended_at IS NULL AND ? IN (l.a_id, l.b_id)))"
   def count_by_status(opts \\ []) do
     opts
     |> filtered()
-    |> group_by([s], [s.status, fragment("? IS NOT NULL", s.attention)])
-    |> select([s], {s.status, fragment("? IS NOT NULL", s.attention), count(s.id)})
+    |> group_by([s], [s.status, fragment(@needs_look, s.attention, s.attention, s.id)])
+    |> select(
+      [s],
+      {s.status, fragment(@needs_look, s.attention, s.attention, s.id), count(s.id)}
+    )
     |> Repo.all()
     |> Enum.map(fn {status, attention, count} -> {status, attention in [true, 1], count} end)
   end
@@ -269,7 +314,13 @@ defmodule Joseph.Sessions do
 
     query =
       if opts[:attention],
-        do: where(query, [s], s.status == "waiting_input" or not is_nil(s.attention)),
+        do:
+          where(
+            query,
+            [s],
+            s.status == "waiting_input" or
+              fragment(@needs_look, s.attention, s.attention, s.id)
+          ),
         else: query
 
     opts[:search] |> search_terms() |> Enum.reduce(query, &search_term/2)
@@ -348,9 +399,11 @@ defmodule Joseph.Sessions do
   already started changes nothing.
 
   A launch that fails leaves the session `failed`, with a `harness_error`
-  event, and still returns `{:ok, session}`.
+  event, and still returns `{:ok, session}`. The caller waits longer than
+  for other calls, since an adapter gives a launch ten seconds to show
+  that it ran (`Joseph.Harness.Tmux.start/3`).
   """
-  def start(session_id, meta \\ %{}), do: call(session_id, {:start, meta})
+  def start(session_id, meta \\ %{}), do: call(session_id, {:start, meta}, @start_timeout)
 
   @doc """
   Records a signal from a session's harness: `ready`, `turn_started`,
@@ -547,6 +600,34 @@ defmodule Joseph.Sessions do
   def append_event(session_id, attrs), do: call(session_id, {:append_event, attrs})
 
   @doc """
+  Records a question from the session's agent (`request_input`) in the
+  session's process, in one step with the look at the question it has
+  open (`open_question/1`), so that neither an input delivered nor a
+  second call can come between them. `meta` takes `:sender`.
+
+    * `{:ok, session, event, :open}`: the same text is the open question,
+      whose event this is, and nothing was written.
+    * `{:ok, session, event, :asked}`: the session went to `waiting_input`
+      and the question's `input_requested` event was written. Its payload
+      has `replaces_open_question: true` when another question was open.
+
+  A session that cannot go to `waiting_input`, as a closed one cannot, is
+  `{:error, {:invalid_transition, from, "waiting_input"}}`. A question
+  that is not a string, or a `meta` with no `:sender` string, is
+  `{:error, :invalid_question}` or `{:error, :sender_required}`, and the
+  session's process is not called.
+  """
+  def ask(session_id, question, meta)
+
+  def ask(_session_id, question, _meta) when not is_binary(question),
+    do: {:error, :invalid_question}
+
+  def ask(session_id, question, %{sender: sender} = meta) when is_binary(sender),
+    do: call(session_id, {:ask, question, meta})
+
+  def ask(_session_id, _question, _meta), do: {:error, :sender_required}
+
+  @doc """
   Runs `fun` in the session's process while the session is open, and
   appends the event it returns, so that the session cannot close between
   what `fun` does and its record in the log. `fun` returns `{:ok, result,
@@ -557,6 +638,14 @@ defmodule Joseph.Sessions do
   """
   def while_open(session_id, fun) when is_function(fun, 0),
     do: call(session_id, {:while_open, fun}, 15_000)
+
+  @doc """
+  Moves a worker that is idle waiting for a peer's reply
+  (`attention: awaiting_peer`) to `attention: peer_no_reply` once it has
+  nothing left to wait for, because `Joseph.Messages.check/1` has told
+  Joseph that no reply came in time. Anything else is left as it is.
+  """
+  def peer_wait_over(session_id), do: call(session_id, :peer_wait_over)
 
   @doc """
   Lists a session's events in order. Options: `:after_seq` (default 0) and
@@ -772,6 +861,9 @@ defmodule Joseph.Sessions do
   Queues input for a session. `attrs` takes `:body`, `:sender`, `:device`,
   `:idempotency_key`, `:chain_id` and `:hop`, and `:attachments`, the
   files that go with it (`Joseph.Attachments.Attachment` structs).
+  An idempotency key belongs to its sender: a repeat from the same sender
+  with the same key queues nothing and returns the first input, and
+  another sender's input with that key is not taken for it.
 
   The body the agent is given is the one `Joseph.Attachments.prepare/1`
   makes: the text, with anything in it that imitates a list of attachments
@@ -815,6 +907,32 @@ defmodule Joseph.Sessions do
     query = from i in Input, where: i.session_id == ^session_id, order_by: i.seq
     query = if state = opts[:state], do: where(query, [i], i.state == ^state), else: query
     Repo.all(query)
+  end
+
+  @doc """
+  The newest `limit` of a session's inputs, in arrival order, without
+  their bodies: maps of `:seq`, `:state`, `:sender` and
+  `:idempotency_key`, for a status read that has no use for the text and
+  should not load a long task's whole history. Also gives how many
+  inputs the session has in all: `{inputs, total}`.
+  """
+  def recent_input_heads(session_id, limit) when is_integer(limit) and limit >= 0 do
+    heads =
+      Repo.all(
+        from i in Input,
+          where: i.session_id == ^session_id,
+          order_by: [desc: i.seq],
+          limit: ^limit,
+          select: %{
+            seq: i.seq,
+            state: i.state,
+            sender: i.sender,
+            idempotency_key: i.idempotency_key
+          }
+      )
+
+    total = Repo.one(from i in Input, where: i.session_id == ^session_id, select: count(i.seq))
+    {Enum.reverse(heads), total}
   end
 
   ## Processes

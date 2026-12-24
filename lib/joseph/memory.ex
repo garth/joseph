@@ -224,10 +224,12 @@ defmodule Joseph.Memory do
   @doc """
   A scope's index as it goes into instructions: its first #{@prompt_lines}
   lines or #{@prompt_bytes} bytes, whichever is less, with a line saying
-  so when it was cut. An empty string when there is no index.
+  so when it was cut. An empty string when there is no index. The whole
+  index is masked (`Joseph.Secrets`) before it is cut, for an index
+  written under older rules, restored or edited by hand.
   """
   def index_for_prompt(scope) do
-    index = String.trim(index(scope))
+    index = scope |> index() |> Joseph.Secrets.masked() |> String.trim()
     lines = String.split(index, "\n")
     kept = Enum.take(lines, @prompt_lines) |> Enum.join("\n")
 

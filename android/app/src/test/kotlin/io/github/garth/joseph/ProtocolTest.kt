@@ -205,6 +205,17 @@ class ProtocolTest {
         assertEquals(false, none.getBoolean("secure"))
     }
 
+    // The words are the server's (test/joseph_web/app_socket_test.exs).
+    @Test
+    fun onlyALogoutFromAnotherDeviceIsSaidToBeOne() {
+        assertEquals(Protocol.After.LOGGED_OUT_ELSEWHERE, Protocol.after(4001, "logged out elsewhere"))
+        // Logged out in the app, a key replaced, an older server, no words.
+        for (reason in listOf("logged out", "refused", "", null)) {
+            assertEquals(Protocol.After.FORGET, Protocol.after(4001, reason))
+        }
+        assertEquals(Protocol.After.RETRY, Protocol.after(1013, "logged out elsewhere"))
+    }
+
     // The same vector as test/joseph/phone_test.exs on the server: a key
     // and a signature made by this platform's own EC code, which the
     // server's test checks with Erlang's.

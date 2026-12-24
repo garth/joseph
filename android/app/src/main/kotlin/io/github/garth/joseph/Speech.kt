@@ -19,8 +19,9 @@ import org.json.JSONObject
  * with the engine's name and voice for the settings.
  *
  * While it reads it holds the audio focus for a moment, so that music
- * playing goes quieter, and gives it back at the end. It goes on with the
- * screen off.
+ * playing goes quieter, and gives it back at the end. TextToSpeech itself
+ * goes on with the screen off; MainActivity stops it then, unless it is
+ * the reply to the assistant gesture.
  *
  * The engine starts the first time it is needed, which takes a moment, and
  * what was asked for meanwhile waits for it ([Waiting]): the latest reading

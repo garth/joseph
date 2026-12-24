@@ -87,7 +87,10 @@ defmodule Joseph.History.Masks do
   The most times a copy is made under one version while it keeps being
   withheld for a reason in `retried/0`. A copy's `withheld` counts them:
   `timeout` the first time, then `timeout:2` and so on; one marked
-  `timeout:#{@max_tries}` is not tried again under this version.
+  `timeout:#{@max_tries}` is not tried again under this version. The
+  count runs on across the reasons, so a copy that fails by turns for a
+  timeout and an error (`timeout`, `error:2`, `timeout:3`) stops at the
+  same limit.
   """
   def max_tries, do: @max_tries
 
@@ -309,15 +312,15 @@ defmodule Joseph.History.Masks do
   end
 
   # Each row withheld for a reason worth another try counts how many times
-  # its copy has been made so under this version: one more than the copy
-  # it replaces.
+  # its copy has been made so under this version, for either reason: one
+  # more than the copy it replaces.
   defp count_tries(rows) do
     if Enum.any?(rows, &(&1.withheld in @retried)) do
       before = withheld_before(Enum.filter(rows, &(&1.withheld in @retried)))
 
       Enum.map(rows, fn row ->
         if row.withheld in @retried do
-          tries = tries(before[{row.session_id, row.seq}], row.withheld) + 1
+          tries = tries(before[{row.session_id, row.seq}]) + 1
           %{row | withheld: if(tries == 1, do: row.withheld, else: "#{row.withheld}:#{tries}")}
         else
           row
@@ -343,14 +346,21 @@ defmodule Joseph.History.Masks do
     |> Map.new()
   end
 
-  # How many times a copy withheld as `withheld` was made for `reason`.
-  defp tries(nil, _reason), do: 0
-  defp tries(reason, reason), do: 1
+  # How many times a copy withheld as `withheld` was made for a reason in
+  # `retried/0`, whichever it was each time. A copy that was not withheld
+  # for one of them starts the count again.
+  defp tries(nil), do: 0
 
-  defp tries(withheld, reason) do
+  defp tries(withheld) do
     case String.split(withheld, ":") do
-      [^reason, count] -> with {n, ""} <- Integer.parse(count), do: n, else: (_ -> 0)
-      _other -> 0
+      [reason] when reason in @retried ->
+        1
+
+      [reason, count] when reason in @retried ->
+        with {n, ""} <- Integer.parse(count), do: n, else: (_ -> 0)
+
+      _other ->
+        0
     end
   end
 

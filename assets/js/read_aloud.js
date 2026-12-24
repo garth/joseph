@@ -8,8 +8,8 @@
 // The voice is the platform's own:
 //
 //   * In the Android app from APP_SPEECH_SINCE on, the phone's
-//     TextToSpeech, which the app drives (Speech.kt). It goes on with the
-//     screen off.
+//     TextToSpeech, which the app drives (Speech.kt). The app stops it when
+//     the screen goes off, unless it is the reply to the gesture.
 //   * Anywhere else, the browser's speechSynthesis, with a voice for the
 //     page's language that the device has itself where there is one
 //     (pickVoice).
@@ -52,12 +52,13 @@
 // assets/test/read_aloud.test.mjs, and the rest in a browser, in
 // assets/test/read_aloud_dom.test.mjs.
 
-import {appAtLeast, onApp, tellApp} from "./android.js"
+import {appSince, onApp, tellApp} from "./android.js"
 import {speechOf} from "./speech_text.js"
+import {screenReason, READ_ALOUD} from "./wake_lock.js"
 
 export const SETTING = "joseph:read-aloud"
 // The first version of the Android app that speaks for the page.
-export const APP_SPEECH_SINCE = [0, 4, 0]
+export const APP_SPEECH_SINCE = [0, 4, 1]
 // The most messages kept waiting to be read.
 export const QUEUE = 3
 
@@ -79,7 +80,7 @@ export function setReadAloud(on) {
 
 // Which voice reads: "app", "browser" or null for none.
 export function engine(agent = typeof navigator === "undefined" ? "" : navigator.userAgent) {
-  if (appAtLeast(APP_SPEECH_SINCE, agent)) return "app"
+  if (appSince(APP_SPEECH_SINCE, agent)) return "app"
   if (typeof window !== "undefined" && window.speechSynthesis && window.SpeechSynthesisUtterance) return "browser"
   return null
 }
@@ -254,6 +255,9 @@ export function onSpeaking(callback) {
   listeners.add(callback)
   return () => listeners.delete(callback)
 }
+
+// The screen stays on while something is being read (wake_lock.js).
+onSpeaking(screenReason(READ_ALOUD))
 
 function browserSpeak(item) {
   const synth = window.speechSynthesis

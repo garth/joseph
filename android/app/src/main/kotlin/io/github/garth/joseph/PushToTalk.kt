@@ -9,7 +9,9 @@ package io.github.garth.joseph
  * its events. Every press and release the app hears, whatever the button,
  * goes to the page as `ptt` with a source ("key" here, "flic" for a Flic
  * button later), and the page drives the same dictation as for a key it
- * hears itself (assets/js/ptt.js).
+ * hears itself (assets/js/ptt.js). A press of the key also names it
+ * ([message]), so that the page can tell a press of a key it chose a
+ * moment before the app heard of another.
  *
  * The page hears one press and one release for each hold: repeats are
  * eaten, a second press of a held source is not passed on, and [releaseAll]
@@ -44,6 +46,10 @@ class PushToTalk {
     var keyCode: Int? = null
         private set
 
+    /** The same key by its name in assets/js/ptt.js, or null for none. */
+    var keyName: String? = null
+        private set
+
     private val held = mutableSetOf<String>()
 
     /**
@@ -55,6 +61,7 @@ class PushToTalk {
         val code = name?.let { KEYS[it] }
         if (code == keyCode) return false
         keyCode = code
+        keyName = if (code == null) null else name
         return held.remove(KEY_SOURCE)
     }
 
@@ -84,7 +91,19 @@ class PushToTalk {
     /** A new page: it has chosen nothing yet, and holds nothing. */
     fun reset() {
         keyCode = null
+        keyName = null
         held.clear()
+    }
+
+    /**
+     * The fields of the `ptt` message telling the page that `source` went
+     * down or up. A press of the key names it (`key`), from version 0.3.1.
+     */
+    fun message(source: String, down: Boolean): Map<String, Any> = buildMap {
+        put("type", "ptt")
+        put("down", down)
+        put("source", source)
+        if (down && source == KEY_SOURCE) keyName?.let { put("key", it) }
     }
 
     companion object {

@@ -515,7 +515,7 @@ defmodule Joseph.Harness.ClaudeCodeTest do
   end
 
   describe "screen_tail/1" do
-    test "gives the end of the screen, without its empty lines", context do
+    test "gives the screen, without its empty lines", context do
       start_showing(@permission_prompt, context)
 
       tail = wait_for(fn -> ClaudeCode.screen_tail(context.session) end)
@@ -525,6 +525,55 @@ defmodule Joseph.Harness.ClaudeCodeTest do
 
     test "is nothing when the agent has gone", %{session: session} do
       assert ClaudeCode.screen_tail(session) == nil
+    end
+
+    # Review of PR #172, finding 7: the adapter cut the screen to its last
+    # 40 lines, so the masking never saw a key's first line above the cut.
+    test "gives the whole screen, which the server masks before it cuts", context do
+      body = for n <- 1..44, do: Base.encode64(:crypto.strong_rand_bytes(48)) <> "#{rem(n, 10)}"
+
+      screen =
+        Enum.join(
+          ["$ cat id_rsa", "-----BEGIN RSA PRIVATE KEY-----"] ++
+            body ++ ["-----END RSA PRIVATE KEY-----", "$ "],
+          "\n"
+        )
+
+      start_showing(screen, context)
+
+      assert wait_for(fn ->
+               ClaudeCode.screen_tail(context.session) =~ "BEGIN RSA PRIVATE KEY"
+             end)
+
+      harnesses = Application.get_env(:joseph, :harnesses)
+      Application.put_env(:joseph, :harnesses, Map.put(harnesses, "real-claude", ClaudeCode))
+      on_exit(fn -> Application.put_env(:joseph, :harnesses, harnesses) end)
+
+      tail = Joseph.Harness.screen_tail(%{context.session | harness: "real-claude"})
+      assert tail =~ "[private key redacted]"
+      for line <- body, do: refute(tail =~ line)
+      assert length(String.split(tail, "\n")) <= 40
+    end
+
+    # Second review of PR #241, N7: the pane is 200 columns wide, and a
+    # token longer than that came out as two lines, its second half with
+    # nothing to say it was a secret.
+    test "gives a line the pane wrapped whole, for the masking", context do
+      token = for(_ <- 1..30, into: "", do: Base.encode16(:crypto.strong_rand_bytes(5)))
+      start_showing("$ env\nAPI_TOKEN=#{token}\n$ ", context)
+
+      assert wait_for(fn -> ClaudeCode.screen_tail(context.session) =~ "API_TOKEN" end)
+      assert ClaudeCode.screen_tail(context.session) =~ "API_TOKEN=#{token}"
+      assert {:ok, %{text: text}} = ClaudeCode.screen(context.session)
+      assert text =~ "API_TOKEN=#{token}"
+
+      harnesses = Application.get_env(:joseph, :harnesses)
+      Application.put_env(:joseph, :harnesses, Map.put(harnesses, "real-claude", ClaudeCode))
+      on_exit(fn -> Application.put_env(:joseph, :harnesses, harnesses) end)
+
+      tail = Joseph.Harness.screen_tail(%{context.session | harness: "real-claude"})
+      assert tail =~ "API_TOKEN="
+      refute tail =~ binary_part(token, 240, 60)
     end
   end
 

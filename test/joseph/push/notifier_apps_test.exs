@@ -137,6 +137,63 @@ defmodule Joseph.Push.NotifierAppsTest do
     refute body =~ "ghp_"
   end
 
+  test "a permission request is kept for the app in the server's words, with nothing of the request",
+       %{phone: phone} do
+    session = session()
+    token = "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
+
+    requests = [
+      # A field's name that is the secret, as a map and as JSON.
+      {"mcp__db__connect", %{"hunter2" => "x"}},
+      {"mcp__db__connect", Jason.encode!(%{"hunter2" => "x"})},
+      # A secret in a value, and an MCP tool whose name holds one.
+      {"mcp__db__connect", %{"value" => "Xq9hunter2tR7", "command" => "echo " <> token}},
+      {"mcp__db__connect_hunter2", %{}},
+      # A Copilot title, with and without its screen flag.
+      {"connect (hunter2)", %{"message" => "hunter2"}},
+      {"Bash", %{"command" => "echo hunter2 | sudo -S reboot"}}
+    ]
+
+    for {tool, input} <- requests do
+      {:ok, _event} =
+        Sessions.append_event(session.id, %{
+          type: "permission_requested",
+          payload: %{"tool_name" => tool, "tool_input" => input}
+        })
+    end
+
+    {:ok, _event} =
+      Sessions.append_event(session.id, %{
+        type: "permission_requested",
+        payload: %{
+          "tool_name" => "Path permission needed: hunter2",
+          "tool_input" => %{"message" => "hunter2"},
+          "screen" => true
+        }
+      })
+
+    settled()
+
+    stored = rows(phone)
+    assert length(stored) == 7
+
+    for %Notice{payload: payload} <- stored do
+      refute inspect(payload) =~ "hunter2"
+      refute inspect(payload) =~ "R7xK2m"
+      refute inspect(payload) =~ "connect"
+    end
+
+    assert Enum.map(Outbox.take(key(phone), []), & &1.body) == [
+             "It wants to use a tool.",
+             "It wants to use a tool.",
+             "It wants to use a tool.",
+             "It wants to use a tool.",
+             "It wants to use a tool.",
+             "It wants to run a shell command.",
+             "It is waiting at a permission prompt."
+           ]
+  end
+
   test "a catch-up that is only about requests goes when the last of them is decided", %{
     conn: conn,
     phone: phone

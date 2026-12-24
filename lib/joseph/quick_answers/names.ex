@@ -30,7 +30,9 @@ defmodule Joseph.QuickAnswers.Names do
   out.
   """
   def list do
-    glossary = Vocabulary.glossary()
+    # One whose entry holds a secret is a name all the same, and it goes
+    # to no model from here.
+    glossary = Vocabulary.known()
 
     # Every open task, however many there are and however old: one that is
     # left out is a name the word list lets through.

@@ -126,7 +126,33 @@ defmodule Joseph.ReactionsTest do
     end
   end
 
+  # A private key, which its rule finds only with its last line, so a cut
+  # at 200 characters leaves the start of its body unmasked.
+  defp private_key do
+    body = for _ <- 1..12, do: Base.encode64(:crypto.strong_rand_bytes(48))
+
+    {Enum.join(
+       ["-----BEGIN RSA PRIVATE KEY-----" | body] ++ ["-----END RSA PRIVATE KEY-----"],
+       "\n"
+     ), body}
+  end
+
   describe "react_to_user" do
+    # Review of PR #172, finding 5: the quote was cut at 200 characters
+    # before the tool masked it.
+    test "quotes the user's message masked whole, and only then cut", %{session: session} do
+      {key, body} = private_key()
+      {:ok, _} = Coordinator.send_message("My key:\n" <> key)
+
+      assert {:ok, %{event: %{payload: %{"quote" => quote}}}} =
+               Tools.call(joseph(session), "react_to_user", %{"emoji" => "👍"})
+
+      assert quote == "My key: [private key redacted]"
+      [stored] = events(session, "reacted_to_user")
+      assert stored.payload["quote"] == quote
+      for line <- body, do: refute(quote =~ String.slice(line, 0, 16))
+    end
+
     test "puts one emoji on the user's latest message, as an event", %{session: session} do
       {:ok, _} = Coordinator.send_message("Archive the finished tasks")
 
@@ -400,6 +426,24 @@ defmodule Joseph.ReactionsTest do
                "message_id" => question.seq,
                "message" => "Merge pull request #31? It has two approvals."
              }
+    end
+
+    # Review of PR #172, finding 5: the body quoted the stored message and
+    # the label as they were.
+    test "quotes the message and the label masked", %{session: session} do
+      {key, body} = private_key()
+
+      {:ok, question} =
+        Tasks.notify_user(joseph(session), "Use this key?\n" <> key, nil, [
+          %{"emoji" => "👍", "label" => "pw:hunter2"}
+        ])
+
+      {:ok, input} = Reactions.choose(joseph(session), question.seq, "👍")
+      decoded = Jason.decode!(input.body)
+
+      assert decoded["message"] == "Use this key? [private key redacted]"
+      refute decoded["label"] =~ "hunter2"
+      for line <- body, do: refute(input.body =~ String.slice(line, 0, 16))
     end
 
     test "quotes only the beginning of a long message", %{session: session} do

@@ -69,6 +69,8 @@ config :joseph, :tailnet_nodes, [
 ]
 
 config :joseph, :push_req_options, plug: {Req.Test, Joseph.Push}
+# The tests' push services are not in the DNS (test/support/push_hosts.ex).
+config :joseph, :push_resolver, &Joseph.PushHosts.resolve/1
 
 # Enough work to test with, without slowing every test down.
 config :joseph, :password_iterations, 1_000
@@ -95,11 +97,19 @@ config :joseph, :overlay_feed, flush_ms: 0
 # schedules themselves.
 config :joseph, :schedules, poll_interval: nil, tick: nil
 
+# The subscriptions' folder is read when a test asks, and there is no
+# broker: tests start their own connection.
+config :joseph, :subscriptions, poll_interval: nil
+
 # Tests look for workspace icons themselves (Joseph.Workspaces.Icons).
 config :joseph, :workspace_icons, backfill: nil, detect: false
 
 # Tests check widgets for stale data themselves (Joseph.Widgets.Stale.check/1).
 config :joseph, :widget_stale_check, nil
+
+# Tests run the checks of the links between tasks themselves
+# (Joseph.Messages.check/1).
+config :joseph, :messages_watch, nil
 config :joseph, :topic_settle_check, nil
 config :joseph, :topic_backfill, check: nil
 
@@ -150,6 +160,9 @@ config :joseph, Joseph.Sessions.CrashBudget, backoff: [10, 20], retries: [10, 10
 
 # A conversation of Joseph's that cannot be ended is tried again at once.
 config :joseph, Joseph.Coordinator, end_retry_ms: 1
+
+# A task's report of its question is tried again after this, not 100 ms.
+config :joseph, Joseph.Tasks, report_retry_ms: 1
 
 # Dictation is off unless a test turns it on, and its requests to the
 # engines go to Req.Test stubs.

@@ -248,6 +248,35 @@ defmodule Joseph.Dictation.CorrectionTest do
       refute user =~ "abc123xyzXYZ789"
     end
 
+    # Review of PR #172, finding 10: a task's messages were cut at 2,000
+    # characters before they were masked. A JSON report cut short is no
+    # longer JSON, so a value known as a secret only by the record it is
+    # in was not found, even in the part that was quoted.
+    test "a task's messages are masked whole before they are cut", %{context: context} do
+      task = running_session(%{name: "Some task"})
+
+      report =
+        JSON.encode!(%{
+          "env" => [%{"name" => "DB_PASS", "value" => "correcthorse"}],
+          "log" => String.duplicate("x", 2_500)
+        })
+
+      {:ok, _} =
+        Joseph.Sessions.append_event(task.id, %{type: "progress", payload: %{"message" => report}})
+
+      model_says([true, false])
+
+      Correction.correct(
+        "check the live view page and the fable model, a hit",
+        context |> Map.delete(:recent) |> Map.put(:session_id, task.id)
+      )
+
+      assert_received {:model, body}
+      [_system, %{"content" => user}] = body["messages"]
+      assert user =~ "DB_PASS"
+      refute user =~ "correcthorse"
+    end
+
     test "is Joseph's when there is no session, whatever types its newest events have", %{
       context: context
     } do

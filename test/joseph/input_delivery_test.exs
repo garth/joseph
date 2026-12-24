@@ -281,9 +281,12 @@ defmodule Joseph.InputDeliveryTest do
       :ok = DynamicSupervisor.terminate_child(Joseph.Sessions.Supervisor, pid)
       # The registry drops the old process a moment after it stops.
       wait_until(fn -> Registry.lookup(Joseph.Sessions.Registry, task_id) == [] end)
-      {:ok, _pid} = Sessions.ensure_started(task_id)
+      {:ok, pid} = Sessions.ensure_started(task_id)
 
       assert_receive {:harness, :resume, ^task_id, "also this"}, 1_000
+      # The message comes from inside the resume, before the session marks
+      # the input as delivered. A call is answered after that.
+      :sys.get_state(pid)
       assert [_brief, %Input{state: "delivered"}] = inputs(task)
       assert "input_requeued" in types(task)
     end
@@ -322,6 +325,35 @@ defmodule Joseph.InputDeliveryTest do
 
       assert [%{"payload" => %{"inputs" => [%{"body" => "unread"}]}}] =
                Enum.filter(reports(coordinator), &(&1["type"] == "input_undelivered"))
+    end
+
+    # Review of PR #172, finding 2: the bodies went upstream as stored, to
+    # whichever conversation of Joseph's was open by then.
+    test "only the sender's own input goes back as written; any other is masked",
+         %{coordinator: coordinator} do
+      task = task(coordinator)
+      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "mine, password: hunter2")
+
+      {:ok, _} =
+        Sessions.send_input(task.id, %{body: "the user's, password: hunter3", sender: "user"})
+
+      {:ok, _} =
+        Sessions.send_input(task.id, %{
+          body: "an old conversation's, password: hunter4",
+          sender: "session/#{Ecto.UUID.generate()}",
+          idempotency_key: "key password: hunter5"
+        })
+
+      assert {:ok, %Session{status: "failed"}} = Tasks.fail_task(task, "could not")
+
+      assert [%{"payload" => %{"inputs" => [mine, users, old]}}] =
+               Enum.filter(reports(coordinator), &(&1["type"] == "input_undelivered"))
+
+      assert mine["body"] == "mine, password: hunter2"
+      assert users["body"] == "the user's, password: [redacted]"
+      assert old["body"] == "an old conversation's, password: [redacted]"
+      refute Jason.encode!(old) =~ "hunter"
+      assert %{"seq" => _, "was" => "queued"} = old
     end
 
     test "an agent that dies in its turn does the same", %{coordinator: coordinator} do

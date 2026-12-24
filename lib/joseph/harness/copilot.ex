@@ -154,9 +154,6 @@ defmodule Joseph.Harness.Copilot do
   # The notification types that mean Copilot waits for a person.
   @waiting ~w(permission_prompt elicitation_dialog elicitation_url_dialog user_input_requested)
 
-  # How many lines from the end of the screen go into a report.
-  @screen_lines 40
-
   @permissions ~w(allow-tools allow-all ask)
 
   # Copilot's own rules for a force push. A rule ending `:*` matches a
@@ -197,23 +194,27 @@ defmodule Joseph.Harness.Copilot do
   Nobody reads this terminal: not the user and not Joseph. A reply you write here is seen \
   by nobody. What you find or do reaches someone only through a call to a joseph tool. In \
   this terminal the joseph tools are named joseph-complete_task, joseph-request_input, \
-  joseph-fail_task and joseph-report_progress, and every turn of yours must end with one of \
-  the first three.
+  joseph-fail_task and joseph-report_progress, and every turn of yours must call one of \
+  the first three. The tools for linked tasks are joseph-send_message and \
+  joseph-list_peers.
   """
 
   @worker_closing """
   Before a turn of yours ends, check that you called joseph-complete_task, \
   joseph-request_input or joseph-fail_task in it, and if you did not, call one now: a reply \
-  left in the terminal is never seen. In complete_task, put the result itself in outcome, not \
-  an account of the work.
+  left in the terminal is never seen. The one turn that may end without them is one that sent \
+  a peer a message with expects_reply set to true and now waits for its answer. In \
+  complete_task, put the result itself in outcome, not an account of the work. \
+  A question asked with joseph-request_input stays open until it is answered, even if \
+  you do more work in the same turn after asking, so do not ask it again.
   """
 
   @brief_footer """
   ---
-  From the Joseph server: nobody reads this terminal. End your turn by calling \
+  From the Joseph server: nobody reads this terminal. When the work is done, call \
   joseph-complete_task with the result itself (the answer, figures, findings, links) in \
-  outcome. If you need an answer first, call joseph-request_input; if you cannot finish, call \
-  joseph-fail_task.\
+  outcome. If you need an answer first, call joseph-request_input once: the question stays \
+  open while you do anything else in that turn. If you cannot finish, call joseph-fail_task.\
   """
 
   @impl true
@@ -291,40 +292,35 @@ defmodule Joseph.Harness.Copilot do
 
   @impl true
   def screen(session) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} ->
-        text =
-          screen
-          |> Screen.plain()
-          |> String.split("\n")
-          |> Enum.map(&String.trim_trailing/1)
-          |> Enum.join("\n")
-          |> String.trim("\n")
+    # The text is read with wrapped lines whole, for the masking, and the
+    # state from the rows as they show.
+    with {:ok, screen} <- Tmux.capture(session, escapes: true),
+         {:ok, joined} <- Tmux.capture(session, escapes: true, join: true) do
+      text =
+        joined
+        |> Screen.plain()
+        |> String.split("\n")
+        |> Enum.map(&String.trim_trailing/1)
+        |> Enum.join("\n")
+        |> String.trim("\n")
 
-        {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
-
-      {:error, _reason} ->
-        {:error, :gone}
+      {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
+    else
+      {:error, _reason} -> {:error, :gone}
     end
   end
 
   @impl true
-  def screen_waiting(session) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} -> Screen.waiting(screen)
-      {:error, _reason} -> nil
-    end
-  end
+  def screen_waiting(session), do: Tmux.waiting(session, &Screen.waiting/1)
 
   @impl true
   def screen_tail(session) do
-    case Tmux.capture(session) do
+    case Tmux.capture(session, join: true) do
       {:ok, screen} ->
         screen
         |> String.split("\n")
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.reject(&(&1 == ""))
-        |> Enum.take(-@screen_lines)
         |> Enum.join("\n")
 
       _ ->
@@ -634,7 +630,11 @@ defmodule Joseph.Harness.Copilot do
   # it after an arrow, or nil.
   defp real_path(path) do
     with exe when is_binary(exe) <- System.find_executable("realpath"),
-         {out, 0} <- System.cmd(exe, ["-m", "--", path], stderr_to_stdout: true) do
+         {out, 0} <-
+           System.cmd(exe, ["-m", "--", path],
+             stderr_to_stdout: true,
+             env: Joseph.ServerEnv.child()
+           ) do
       String.trim_trailing(out, "\n")
     else
       _ -> nil
@@ -878,13 +878,13 @@ defmodule Joseph.Harness.Copilot do
   # worker kept from force pushes runs git with the hooks of
   # `git_hooks/1`.
   defp launch_env(context, instructions_dir, config) do
-    dirs =
-      case System.get_env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS") do
-        value when value in [nil, ""] -> instructions_dir
-        value -> instructions_dir <> "," <> value
-      end
+    name = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS"
+    theirs = if Joseph.ServerEnv.own?(name), do: nil, else: System.get_env(name)
 
-    env = Map.put(context.env, "COPILOT_CUSTOM_INSTRUCTIONS_DIRS", dirs)
+    dirs =
+      if theirs in [nil, ""], do: instructions_dir, else: instructions_dir <> "," <> theirs
+
+    env = Map.put(context.env, name, dirs)
 
     env =
       case Keyword.get(config, :home) do
@@ -1128,35 +1128,15 @@ defmodule Joseph.Harness.Copilot do
   kept, ahead of it, and all of them are written out: the agent's tmux
   server may have been started with another environment, which would
   otherwise supply (or lack) the earlier ones.
+
+  A setting whose variable the operator has made the server's alone is not
+  copied, and the ones after it move up a place
+  (`Joseph.ServerEnv.git_settings/1`).
   """
   def git_hooks_env(dir, env \\ System.get_env()) do
-    count =
-      case Integer.parse(env["GIT_CONFIG_COUNT"] || "") do
-        {n, ""} when n >= 0 -> n
-        _ -> 0
-      end
-
-    # Git refuses a count with a slot missing, so only the slots up to the
-    # first gap are kept.
-    kept =
-      0
-      |> Stream.iterate(&(&1 + 1))
-      |> Stream.take(count)
-      |> Stream.map(&{&1, env["GIT_CONFIG_KEY_#{&1}"], env["GIT_CONFIG_VALUE_#{&1}"]})
-      |> Enum.take_while(fn {_n, key, value} -> is_binary(key) and is_binary(value) end)
-
-    n = length(kept)
-
-    kept
-    |> Enum.flat_map(fn {i, key, value} ->
-      [{"GIT_CONFIG_KEY_#{i}", key}, {"GIT_CONFIG_VALUE_#{i}", value}]
-    end)
-    |> Map.new()
-    |> Map.merge(%{
-      "GIT_CONFIG_COUNT" => Integer.to_string(n + 1),
-      "GIT_CONFIG_KEY_#{n}" => "core.hooksPath",
-      "GIT_CONFIG_VALUE_#{n}" => dir
-    })
+    Joseph.ServerEnv.git_variables(
+      Joseph.ServerEnv.git_settings(env) ++ [{"core.hooksPath", dir}]
+    )
   end
 
   @doc """

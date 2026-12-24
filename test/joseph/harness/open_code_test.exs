@@ -95,8 +95,13 @@ defmodule Joseph.Harness.OpenCodeTest do
   end
 
   defp config(dir) do
-    read(dir, "args")
-    dir |> Path.join("config.json") |> File.read!() |> Jason.decode!()
+    # The stand-in writes its arguments first and this after them.
+    wait_for(fn ->
+      with {:ok, text} <- File.read(Path.join(dir, "config.json")),
+           {:ok, config} <- Jason.decode(text),
+           do: config,
+           else: (_ -> nil)
+    end)
   end
 
   test "start launches opencode with the joseph MCP server, plugin, instructions and brief",

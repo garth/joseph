@@ -65,13 +65,16 @@ import java.util.Base64
  * The whole app: Joseph's web app in a WebView, and what a browser tab
  * would not give it.
  *
- *   * Only the server's own pages open here. Other links go to the app
- *     that takes them.
- *   * The attach button offers the camera beside the phone's files.
+ *   * Only the server's own pages open here, not a task's files. Other
+ *     links go to the app that takes them (see [Links]).
+ *   * The attach button offers the camera beside the phone's files, once
+ *     the user has let the app use it.
  *   * Other apps can share files and text to Joseph (see [Share]).
  *   * Downloads are saved by the app itself (see [Downloads]).
  *   * The server's pages may use the microphone, for dictation. Android
  *     asks the user the first time.
+ *   * The login page may use the camera, to scan the QR code that `joseph
+ *     login` shows. Android asks for that the first time too.
  *   * A touch is not cancelled when another window takes the focus for a
  *     moment, so a hold on the microphone lasts until the finger lifts
  *     (see [TouchFocus]).
@@ -133,6 +136,24 @@ class MainActivity : ComponentActivity() {
         val request = listening ?: return@registerForActivityResult
         listening = null
         if (granted) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else request.deny()
+    }
+
+    /** The login page's request for the camera, while Android asks the user. */
+    private var scanning: PermissionRequest? = null
+
+    private val askingForCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val request = scanning ?: return@registerForActivityResult
+        scanning = null
+        if (granted) request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) else request.deny()
+    }
+
+    /** The file chooser, while Android asks whether it may offer the camera. */
+    private var choice: Intent? = null
+
+    private val askingForPhotos = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val pick = choice ?: return@registerForActivityResult
+        choice = null
+        choose(pick, photos = granted)
     }
 
     /**
@@ -374,10 +395,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        // A page waiting on Android's microphone dialog is answered, or its
+        // A page waiting on Android's own dialog is answered, or its
         // getUserMedia would never settle after a rotation.
         listening?.deny()
         listening = null
+        scanning?.deny()
+        scanning = null
+        choice = null
         chooser?.onReceiveValue(null)
         chooser = null
         Connection.unlisten(connectionChanged)
@@ -755,7 +779,7 @@ class MainActivity : ComponentActivity() {
     // A push-to-talk button went down or up. A Flic button will say the
     // same, with "flic" as its source.
     private fun tellPushToTalk(source: String, down: Boolean) {
-        page?.postMessage(JSONObject().put("type", "ptt").put("down", down).put("source", source).toString())
+        page?.postMessage(JSONObject(pushToTalk.message(source, down)).toString())
     }
 
     // A share from another app waits until a page takes it. The page may
@@ -798,24 +822,40 @@ class MainActivity : ComponentActivity() {
     }
 
     private inner class Pages : WebViewClient() {
+        // Links the page follows. The WebView offers no http or https
+        // navigation of a subframe here (only the main frame's can be
+        // overridden), and none made with POST, so this is one of three
+        // checks: shouldInterceptRequest and onPageStarted catch the rest.
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (!request.isForMainFrame) return false
-            return when (server.destination(request.url.toString())) {
-                Destination.APP -> false
-                Destination.OUTSIDE -> {
-                    outside(request.url)
-                    true
-                }
-                Destination.NOWHERE -> true
-            }
+            val destination = server.destination(request.url.toString())
+            if (destination == Destination.APP) return false
+            Links.open(this@MainActivity, request.url, destination)
+            return true
         }
 
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-            shared(request)
+        // A main-frame request for anything but the app's own pages that
+        // got past shouldOverrideUrlLoading, such as a form posted to
+        // another site, is answered here with nothing, so it never leaves
+        // the phone. Nothing is handed to the browser: a POST cannot be.
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (request.isForMainFrame && server.destination(request.url.toString()) != Destination.APP) {
+                return WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), "".byteInputStream())
+            }
+            return shared(request)
+        }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            // The last check: a page that is not the app's never stays in
+            // it, however it got there (a redirect of a POST, or history
+            // restored from an older build). Joseph's last page comes back.
+            if (url != null && url != "about:blank" && server.destination(url) != Destination.APP) {
+                view.stopLoading()
+                view.loadUrl(wanted ?: server.start)
+                return
+            }
             failed = false
-            if (url != null && server.destination(url) == Destination.APP) wanted = url
+            if (url != null && url != "about:blank") wanted = url
             // The page that said hello is going away, with any viewer, and
             // the new one says which key it wants caught.
             page = null
@@ -869,22 +909,24 @@ class MainActivity : ComponentActivity() {
         if (overLock) showCover(Assist.Cover.FAILED, getString(R.string.assist_unreachable))
     }
 
-    private fun outside(link: Uri) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, link))
-        } catch (_: ActivityNotFoundException) {
-            toast(getString(R.string.link_no_app))
-        }
-    }
-
     private inner class Chrome : WebChromeClient() {
-        // getUserMedia in the page. Only the microphone, and only for the
-        // server's own pages; Android's own permission is asked for first
-        // if the app does not have it yet.
+        // getUserMedia in the page. Only the microphone or the camera, and
+        // only for the server's own pages; Android's own permission is asked
+        // for first if the app does not have it yet.
         override fun onPermissionRequest(request: PermissionRequest) {
             val allowed = server.capture(request.origin?.toString(), request.resources)
             if (allowed.isEmpty()) {
                 request.deny()
+                return
+            }
+            if (Server.VIDEO_CAPTURE in allowed) {
+                if (mayUseCamera()) {
+                    request.grant(allowed)
+                    return
+                }
+                scanning?.deny()
+                scanning = request
+                askingForCamera.launch(Manifest.permission.CAMERA)
                 return
             }
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -898,6 +940,7 @@ class MainActivity : ComponentActivity() {
 
         override fun onPermissionRequestCanceled(request: PermissionRequest) {
             if (listening == request) listening = null
+            if (scanning == request) scanning = null
         }
 
         override fun onShowFileChooser(
@@ -917,34 +960,51 @@ class MainActivity : ComponentActivity() {
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
             }
             val pick = Intent.createChooser(files, getString(R.string.chooser_title))
-            if (takesPhotos(types)) camera()?.let { pick.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(it)) }
-
-            return try {
-                choosing.launch(pick)
-                true
-            } catch (_: ActivityNotFoundException) {
-                chooser = null
-                false
-            }
+            if (!takesPhotos(types) || !hasCameraApp()) return choose(pick, photos = false)
+            if (mayUseCamera()) return choose(pick, photos = true)
+            choice = pick
+            askingForPhotos.launch(Manifest.permission.CAMERA)
+            return true
         }
     }
+
+    private fun mayUseCamera(): Boolean =
+        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    // Opens the chooser, with the camera in it when `photos`. Android lets an
+    // app that declares the CAMERA permission, as this one does for the QR
+    // scanner, open the camera app only once the user has granted it. So
+    // without it the chooser has the phone's files alone.
+    private fun choose(pick: Intent, photos: Boolean): Boolean {
+        if (photos) pick.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camera()))
+        return try {
+            choosing.launch(pick)
+            true
+        } catch (_: ActivityNotFoundException) {
+            // Null says that nothing was chosen, which leaves the page able
+            // to ask again.
+            chooser?.onReceiveValue(null)
+            chooser = null
+            true
+        }
+    }
+
+    private fun hasCameraApp(): Boolean =
+        Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(packageManager) != null
 
     // Whether a file input that lists these types would take a photo.
     private fun takesPhotos(types: List<String>): Boolean =
         types.isEmpty() || types.any { it in setOf("image/*", "image/jpeg", ".jpg", ".jpeg", "*/*") }
 
     // The camera app, asked to write one photo into a file of the app's own.
-    private fun camera(): Intent? {
-        val capture = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
-        if (capture.resolveActivity(packageManager) == null) return null
-
+    private fun camera(): Intent {
         val folder = File(cacheDir, CAPTURES).apply { mkdirs() }
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))
         val file = File(folder, "Photo $stamp.jpg")
         val address = FileProvider.getUriForFile(this, "$packageName.files", file)
         photo = file
 
-        return capture.apply {
+        return Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
             putExtra(MediaStore.EXTRA_OUTPUT, address)
             clipData = ClipData.newRawUri(null, address)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)

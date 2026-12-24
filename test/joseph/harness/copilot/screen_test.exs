@@ -38,6 +38,47 @@ defmodule Joseph.Harness.Copilot.ScreenTest do
     assert Screen.waiting("Loading…\n") == nil
   end
 
+  # First review of PR #241, M3: the question was cut to its last lines
+  # before it was masked, which took a key's first line away.
+  test "a private key above the answers is masked before the question is cut" do
+    body =
+      for i <- 1..25, do: "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU" <> String.duplicate(<<?a + i>>, 32)
+
+    text = """
+    Allow file write
+    -----BEGIN RSA PRIVATE KEY-----
+    #{Enum.join(body, "\n")}
+    -----END RSA PRIVATE KEY-----
+
+    ❯ 1. Yes
+      2. No (Esc)
+    """
+
+    assert %{kind: "approval_prompt", message: message} = Screen.waiting(text)
+    refute message =~ "b3BlbnNzaC1rZXk"
+    assert message =~ "[private key redacted]"
+  end
+
+  # Second review of PR #241, R6.
+  test "a token broken over two rows inside the box is masked" do
+    {first, rest} = String.split_at("ghp_" <> "R7kQ2mZx9LbT4vNw8YcD1sHf6JpG3aEu5XtK", 22)
+
+    text = """
+    ╭──────────────────────────────────────────────╮
+    │ Do you want to open https://e.org/#{first} │
+    │ #{rest} now?                      │
+    │                                              │
+    │ ❯ 1. Yes                                     │
+    │   2. No (Esc)                                │
+    ╰──────────────────────────────────────────────╯
+    """
+
+    assert %{kind: "dialog", message: message} = Screen.waiting(text)
+    assert message =~ "Do you want to open"
+    refute message =~ first
+    refute message =~ rest
+  end
+
   test "another dialog is named for what it says" do
     rule = String.duplicate("─", 40)
 

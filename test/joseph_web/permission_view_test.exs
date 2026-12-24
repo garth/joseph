@@ -185,14 +185,74 @@ defmodule JosephWeb.PermissionViewTest do
   end
 
   describe "text for a log and a notification" do
-    test "summary is the tool and its main argument" do
-      assert "Bash: git push" =
-               PermissionView.summary("Bash", %{"command" => "git push", "timeout" => 5000})
+    test "notice gives the server's label for a tool it knows and \"a tool\" for any other" do
+      assert PermissionView.notice("Bash") == "It wants to run a shell command."
+      assert PermissionView.notice("container.exec") == "It wants to run a shell command."
+      assert PermissionView.notice("MultiEdit") == "It wants to edit a file."
+      assert PermissionView.notice("todowrite") == "It wants to update its to-do list."
 
-      assert "get_ticket" = PermissionView.summary("mcp__a__get_ticket", %{})
+      assert PermissionView.notice("mcp__joseph__start_task") ==
+               "It wants to use Joseph's start_task tool."
 
-      assert "WebFetch: https://example.com" =
-               PermissionView.summary("WebFetch", %{"url" => "https://example.com"})
+      for name <- Joseph.MCP.Tools.names(:worker) do
+        assert PermissionView.tool_label("joseph_" <> name) == "use Joseph's #{name} tool"
+      end
+
+      for tool <- [
+            "mcp__a__get_ticket",
+            "mcp__joseph__",
+            "mcp__joseph__start_task__hunter2",
+            "Bash (hunter2)",
+            "Path permission needed",
+            "",
+            nil,
+            %{"name" => "Bash"}
+          ] do
+        assert PermissionView.notice(tool) == "It wants to use a tool."
+      end
+
+      assert PermissionView.notice("Bash", true) == "It is waiting at a permission prompt."
+    end
+
+    test "every label is the server's own plain words" do
+      labels = [
+        PermissionView.tool_label(nil)
+        | for(
+            name <- ~w(Bash Edit edit WebFetch external_directory doom_loop Skill),
+            do: PermissionView.tool_label(name)
+          )
+      ]
+
+      for label <- labels do
+        assert label =~ ~r/\A[a-z][a-z' -]+\z/, label
+      end
+    end
+
+    test "a cut never leaves part of a marker" do
+      assert PermissionView.cut("short", 10) == "short"
+      assert PermissionView.cut("abcdef [redacted] more", 12) == "abcdef …"
+      assert PermissionView.cut("abcdef [redacted] more", 18) == "abcdef [redacted]…"
+      assert PermissionView.cut("abc [private key redacted] more", 20) == "abc …"
+
+      assert PermissionView.cut("abc [private key redacted] more", 27) ==
+               "abc [private key redacted]…"
+
+      # A bracket that is not a marker's stays.
+      assert PermissionView.cut("abc [1, 2, 3] more", 10) == "abc [1, 2…"
+
+      # No room at all gives nothing, and room for one character only the
+      # ellipsis.
+      assert PermissionView.cut("abc", 0) == ""
+      assert PermissionView.cut("abc", -3) == ""
+      assert PermissionView.cut("", 0) == ""
+      assert PermissionView.cut("abc", 1) == "…"
+    end
+
+    test "a command or a file's content that is valid JSON is shown as written" do
+      assert [{:code, "Command", "[1,2]"}] = rows("Bash", %{"command" => "[1,2]"})
+
+      assert [{:path, "File path", "a.json"}, {:code, "Content", ~s({"a": 1})}] =
+               rows("Write", %{"file_path" => "a.json", "content" => ~s({"a": 1})})
     end
 
     test "text has a line for each field" do

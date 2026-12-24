@@ -38,7 +38,9 @@
 // words away, the second unlocks and sends them to Joseph as above.
 // Nothing of the exchange reaches Joseph's conversation otherwise.
 // Anything the server will not answer, and an answer that does not come
-// in QUICK_WAIT_MS, goes on to the unlock as before.
+// in QUICK_WAIT_MS, goes on to the unlock as before. The screen stays on
+// while the server decides and while the app reads the answer aloud
+// (wake_lock.js), because the screen going off ends both.
 //
 // Where the app can show the server that the phone is unlocked
 // (Joseph.Phone.Unlock on the server, UnlockKey in the app), the words
@@ -135,12 +137,13 @@
 // assets/test/assist.test.mjs, and the countdown in a browser, in
 // assets/test/read_aloud_dom.test.mjs.
 
-import {appAtLeast, hasApp, onApp, tellApp} from "./android.js"
+import {appSince, hasApp, onApp, tellApp} from "./android.js"
 import {PAUSE} from "./pause.js"
 import {readAloudOn} from "./read_aloud.js"
+import {screenReason, QUICK_ANSWER} from "./wake_lock.js"
 
 // The first version of the Android app that can be the assistant.
-export const APP_ASSIST_SINCE = [0, 4, 0]
+export const APP_ASSIST_SINCE = [0, 4, 1]
 
 // The first version of the Android app that says whether the gesture came
 // over the lock screen and shows a quick answer there.
@@ -150,6 +153,12 @@ export const APP_QUICK_SINCE = [0, 5, 0]
 // milliseconds. The server gives up a second sooner (the `wait` of
 // Joseph.QuickAnswers).
 export const QUICK_WAIT_MS = 10_000
+
+// The id the app reads a quick answer aloud under (Assist.ANSWER_ID in the
+// Android app), and the longest the screen stays on for it, in
+// milliseconds, if the app never says that it has finished.
+export const ANSWER_ID = "quick-answer"
+export const ANSWER_READ_MS = 90_000
 
 // How long the page waits for the app to sign the proof that the phone is
 // unlocked, in milliseconds.
@@ -270,12 +279,16 @@ function install() {
       // is dropped, since nobody was watching for it.
       else if (hook.quick) {
         hook.quick = null
+        letScreenGo()
         keep(hook)
       }
       // An answered question is finished with: its words do not stay in
       // the box as a draft.
       else if (hook.answered) discard(hook)
     }
+  })
+  onApp("speech", ({id, state}) => {
+    if (id === ANSWER_ID && state !== "start") letScreenGo()
   })
   onApp("unlock-failed", ({answer}) => {
     for (const hook of hooks) {
@@ -286,6 +299,7 @@ function install() {
       // question waiting.
       if (hook.waiting !== "unlock" && !(hook.answered && answer === true)) continue
       hook.answered = false
+      letScreenGo()
       hook.waiting = "unlock-again"
       report(hook, "kept")
       hook.hint("Unlock the phone to send this")
@@ -331,7 +345,19 @@ function settle(hook) {
   hook.waiting = null
   hook.quick = null
   hook.answered = false
+  letScreenGo()
   stopProving(hook)
+}
+
+// The screen is kept on for a quick answer. The dictation gives its own
+// reason back as the server is asked, and the app's voice is not one that
+// read_aloud.js follows.
+const screenOn = screenReason(QUICK_ANSWER)
+let screenTimer = null
+
+function letScreenGo() {
+  window.clearTimeout(screenTimer)
+  screenOn(false)
 }
 
 // A message box for Joseph's conversation was drawn. A gesture that came
@@ -345,6 +371,21 @@ export function assistMounted(hook) {
 export function assistDestroyed(hook) {
   hooks.delete(hook)
   stopCountdown(hook)
+  letScreenGo()
+}
+
+// Whether a gesture's dictation is going on, its words are about to be
+// sent (counted down, waiting for the unlock or being signed for), or the
+// server is asked for a quick answer or has given one that is still on
+// the app's screen. A reload of the page would lose them (stale_page.js).
+// An answer leaves with "Done", an unlock, a new gesture or the screen
+// going off, so it does not hold the reload back for long.
+export function assistBusy() {
+  return [...hooks].some(hook =>
+    Boolean(
+      hook.assisting || hook.countdown || hook.waiting === "unlock" || hook.quick || hook.answered || hook.proving
+    )
+  )
 }
 
 // Tells the app how the dictation stands, for its screen over the lock
@@ -381,7 +422,7 @@ export function assistFinished(
     report(hook, "unsure", text)
     return hook.hint("Not sent: check that these are your words")
   }
-  if (quick && hasApp() && appAtLeast(APP_QUICK_SINCE)) return askQuick(hook, text, quick)
+  if (quick && hasApp() && appSince(APP_QUICK_SINCE)) return askQuick(hook, text, quick)
   toUnlock(hook, text)
 }
 
@@ -403,14 +444,18 @@ function askQuick(hook, text, quick) {
   const asked = {}
   hook.quick = asked
   hook.waiting = "unlock-again"
+  screenOn(true)
   report(hook, "asking", text)
   quick().then(reply => {
     if (hook.quick !== asked || hook.waiting !== "unlock-again") return
     hook.quick = null
     const answer = reply && reply.lane === "quick" && typeof reply.answer === "string" ? reply.answer.trim() : ""
+    const speak = readAloudOn()
+    if (answer !== "" && speak) screenTimer = window.setTimeout(letScreenGo, ANSWER_READ_MS)
+    else letScreenGo()
     if (answer === "") return toUnlock(hook, text)
     hook.answered = true
-    report(hook, "answer", answer, {speak: readAloudOn()})
+    report(hook, "answer", answer, {speak})
   })
 }
 
@@ -620,7 +665,7 @@ function stopCountdown(hook) {
 // comes back from them.
 export const AssistantSetting = {
   mounted() {
-    if (!hasApp() || !appAtLeast(APP_ASSIST_SINCE)) return
+    if (!hasApp() || !appSince(APP_ASSIST_SINCE)) return
     this.el.hidden = false
     this.state = this.el.querySelector("[data-assistant-state]")
     this.button = this.el.querySelector("[data-assistant-open]")

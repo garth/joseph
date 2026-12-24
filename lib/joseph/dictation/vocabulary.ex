@@ -30,7 +30,7 @@ defmodule Joseph.Dictation.Vocabulary do
   """
 
   alias Joseph.Dictation.Matcher
-  alias Joseph.{Sessions, Vault, Workspaces}
+  alias Joseph.{Secrets, Sessions, Vault, Workspaces}
 
   # Names that come up in any conversation with Joseph.
   @builtin ~w(Joseph LiveView Phoenix Elixir NixOS nixos-rebuild systemd tailnet Claude Fable Opus Sonnet Haiku)
@@ -49,15 +49,33 @@ defmodule Joseph.Dictation.Vocabulary do
 
   @doc """
   The glossary's entries, in the file's order: `%{term: term, aliases:
-  [alias]}`. A missing file is an empty glossary.
+  [alias]}`, without one that holds a secret. A missing file is an empty
+  glossary.
   """
-  def glossary do
+  def glossary, do: checked(known())
+
+  @doc """
+  Every entry of the glossary's file, one that holds a secret too. It is
+  for the quick lane, which refuses a request that says one of these
+  names (`Joseph.QuickAnswers.Names`) and so must not lose any. It is
+  only ever compared with: `glossary/0` is what may go to a model.
+  """
+  def known do
     path = Path.join(Vault.location(:dictation), "glossary.md")
 
     case File.read(path) do
       {:ok, text} -> parse(text)
       {:error, _reason} -> []
     end
+  end
+
+  # The glossaries go to the speech and correction models, so an entry
+  # with a secret in its term or its aliases is left out, as the task
+  # names are (`task_names/1`).
+  defp checked(entries) do
+    Enum.reject(entries, fn %{term: term, aliases: aliases} ->
+      Secrets.secret?(Enum.join([term | aliases], "\n"))
+    end)
   end
 
   # Files a workspace's terms are harvested from, the most bytes read of
@@ -72,14 +90,15 @@ defmodule Joseph.Dictation.Vocabulary do
 
   @doc """
   The glossary of the session's workspace: `%{term: term, aliases:
-  [alias]}` entries from `dictation/workspaces/<name>.md`, or `[]` when
-  the session has no workspace or the file is missing.
+  [alias]}` entries from `dictation/workspaces/<name>.md`, without one
+  that holds a secret, or `[]` when the session has no workspace or the
+  file is missing.
   """
   def workspace_glossary(context \\ %{}) do
     with {key, _path} <- workspace(context),
          {:ok, path} <- Vault.resolve(:dictation, Path.join("workspaces", key <> ".md")),
          {:ok, text} <- File.read(path) do
-      parse(text)
+      text |> parse() |> checked()
     else
       _none -> []
     end
@@ -214,7 +233,7 @@ defmodule Joseph.Dictation.Vocabulary do
     session = context[:session_id] && Sessions.get_session(context[:session_id])
 
     [
-      if(session && session.name, do: [session.name], else: []),
+      if(session && session.name, do: task_names([session.name]), else: []),
       Enum.map(workspace_glossary(context), & &1.term),
       harvest(context),
       Enum.map(glossary(), & &1.term),
@@ -254,7 +273,8 @@ defmodule Joseph.Dictation.Vocabulary do
   (`Joseph.Dictation.Learned`): a list of `{heard, term}`, longest first.
   """
   def aliases(context \\ %{}) do
-    entries = workspace_glossary(context) ++ glossary() ++ Joseph.Dictation.Learned.aliases()
+    entries =
+      workspace_glossary(context) ++ glossary() ++ checked(Joseph.Dictation.Learned.aliases())
 
     for %{term: term, aliases: heard} <- entries,
         alias <- heard do
@@ -308,5 +328,12 @@ defmodule Joseph.Dictation.Vocabulary do
     |> Enum.filter(&(&1.status in @open and is_binary(&1.name)))
     |> Enum.take(6)
     |> Enum.map(& &1.name)
+    |> task_names()
   end
+
+  # Task names are written by agents and people, and they go to the
+  # models: Whisper's prompt and the correction's glossary. A name that
+  # holds a secret, or could not be scanned, is left out whole, since a
+  # masked one would put "[redacted]" in the prompt.
+  defp task_names(names), do: Enum.reject(names, &Secrets.secret?/1)
 end

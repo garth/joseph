@@ -108,6 +108,21 @@ const PAGE = `<!doctype html>
 <p id="message-note" hidden></p>
 <script type="module">
   window.channels = []
+  // A Screen Wake Lock that is always granted, and counted.
+  window.locks = []
+  Object.defineProperty(Navigator.prototype, "wakeLock", {
+    configurable: true,
+    get: () => ({
+      request: async () => {
+        const lock = new EventTarget()
+        lock.released = false
+        lock.release = async () => { lock.released = true }
+        locks.push(lock)
+        return lock
+      },
+    }),
+  })
+  window.screenHeld = () => locks.filter(lock => !lock.released).length
   window.said = []
   window.submits = 0
   window.JosephAndroid = {postMessage: text => said.push(JSON.parse(text))}
@@ -115,6 +130,8 @@ const PAGE = `<!doctype html>
   const {watchAndroid} = await import("/js/android.js")
   watchAndroid()
   const {Dictation} = await import("/js/dictation.js")
+  const {assistBusy} = await import("/js/assist.js")
+  window.busy = () => assistBusy()
   const hook = Object.create(Dictation)
   hook.el = document.getElementById("message-dictation")
   hook.pushEvent = (event, payload, reply) => reply({token: "token"})
@@ -399,6 +416,7 @@ test("nothing is asked with the phone unlocked, the lane off, or an app too old 
     ["no word from the app", {locked: null}, "0.5.0"],
     ["lane off", {quick: false}, "0.5.0"],
     ["old app", {}, "0.4.0"],
+    ["the assistant's app without quick answers", {}, "0.4.1"],
   ]) {
     const page = await open(t, {version})
     await dictate(page, "What's the capital of France?", options)
@@ -425,4 +443,77 @@ test("words that may not be the user's, and a draft, are never asked about", {sk
   await dictate(page, "What's the capital of France?")
   assert.deepEqual(await page.evaluate(() => pushed("quick")), [])
   assert.equal((await states(page)).at(-1).state, "draft")
+})
+
+// How the page stands: whether it keeps the screen on, and whether it
+// holds off the reload after an update (stale_page.js).
+const standing = async page => {
+  await tick(page)
+  return page.evaluate(() => ({screen: screenHeld(), busy: busy()}))
+}
+
+test("the screen stays on and a reload waits while the server decides and while the answer is read", {skip}, async t => {
+  const page = await open(t)
+  await page.evaluate(() => localStorage.setItem("joseph:read-aloud", "on"))
+  assert.deepEqual(await standing(page), {screen: 0, busy: false})
+  await dictate(page, "How far is the moon?")
+  assert.deepEqual(await standing(page), {screen: 1, busy: true}, "asking")
+
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "About 384,400 kilometres."})
+  assert.deepEqual(await standing(page), {screen: 1, busy: true}, "about to be read")
+  await fromApp(page, {type: "speech", id: "quick-answer", state: "start"})
+  await fromApp(page, {type: "speech", id: "m-1", state: "done"})
+  assert.deepEqual(await standing(page), {screen: 1, busy: true}, "being read")
+
+  // The answer still shows, and "Ask Joseph" needs its question.
+  await fromApp(page, {type: "speech", id: "quick-answer", state: "done"})
+  assert.deepEqual(await standing(page), {screen: 0, busy: true}, "read")
+  await fromApp(page, {type: "assist-discard"})
+  assert.deepEqual(await standing(page), {screen: 0, busy: false}, "done with")
+})
+
+test("the screen is left alone again however a quick answer ends", {skip}, async t => {
+  const page = await open(t)
+  const ask = async () => {
+    await dictate(page, "What's the capital of France?")
+    assert.deepEqual(await standing(page), {screen: 1, busy: true})
+  }
+  const answer = () => answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+
+  await t.test("an answer that is not read aloud", async () => {
+    await ask()
+    await answer()
+    assert.deepEqual(await standing(page), {screen: 0, busy: true})
+    await fromApp(page, {type: "screen-off"})
+    assert.deepEqual(await standing(page), {screen: 0, busy: false})
+  })
+
+  await t.test("the server leaves it to Joseph", async () => {
+    await ask()
+    await answers(page, "ok", {lane: "unlock"})
+    assert.deepEqual(await standing(page), {screen: 0, busy: true}, "waiting for the unlock")
+    await fromApp(page, {type: "assist-discard"})
+  })
+
+  await t.test("the screen going off while the server decides", async () => {
+    await ask()
+    await fromApp(page, {type: "screen-off"})
+    assert.deepEqual(await standing(page), {screen: 0, busy: false})
+    await fromApp(page, {type: "assist-discard"})
+  })
+
+  await t.test("an answer that reached a phone locked again", async () => {
+    await page.evaluate(() => localStorage.setItem("joseph:read-aloud", "on"))
+    await ask()
+    await answer()
+    await fromApp(page, {type: "unlock-failed", answer: true})
+    assert.deepEqual(await standing(page), {screen: 0, busy: false})
+    await fromApp(page, {type: "assist-discard"})
+  })
+
+  await t.test("an unlock", async () => {
+    await ask()
+    await fromApp(page, {type: "unlocked", was: "locked"})
+    assert.deepEqual(await standing(page), {screen: 0, busy: false})
+  })
 })

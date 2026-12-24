@@ -207,6 +207,29 @@ defmodule Joseph.Harness.CodexTest do
              wait_for(fn -> Codex.screen_waiting(session) end)
   end
 
+  # Second review of PR #241, R6: the pane is 200 columns wide, and what
+  # came after its last column was a row of its own in the question.
+  test "a dialog's lines that the pane wrapped are read whole",
+       %{dir: dir, session: session, context: context} do
+    words = "Cookie: " <> String.duplicate("a1b2=c3d4; ", 20) <> "sid=zebra9quartz"
+
+    File.write!(Path.join(dir, "screen"), """
+      Would you like to run this? #{words}
+
+    › 1. Yes, proceed (y)
+      2. No, and tell Codex what to do differently (esc)
+    """)
+
+    assert {:ok, _} = Codex.start(session, nil, context)
+    read(dir, "args")
+
+    assert %{kind: "approval_prompt", message: message} =
+             wait_for(fn -> Codex.screen_waiting(session) end)
+
+    assert message =~ "Would you like to run this?"
+    refute message =~ "zebra9quartz"
+  end
+
   test "an agent whose terminal has gone waits at nothing", %{session: session} do
     assert Codex.screen_waiting(session) == nil
   end

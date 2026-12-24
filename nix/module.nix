@@ -25,6 +25,128 @@ let
     types
     ;
 
+  # The variables of the server's own that an operator could put in
+  # `environment`: Joseph.ServerEnv's prefixes and names
+  # (test/joseph/server_env_test.exs checks that both lists match), and
+  # the names the operator has made the server's alone. The editor's
+  # terminal is not given them.
+  serverOwnPrefixes = [
+    "JOSEPH_"
+    "PHX_"
+    "RELEASE_"
+  ];
+  serverOwnNames = [
+    "SECRET_KEY_BASE"
+    "RELEASE_COOKIE"
+    "DATABASE_PATH"
+    "PORT"
+    "POOL_SIZE"
+    "DNS_CLUSTER_QUERY"
+    "BINDIR"
+    "ROOTDIR"
+    "EMU"
+    "PROGNAME"
+    "INVOCATION_ID"
+    "JOURNAL_STREAM"
+    "LOG_NAMESPACE"
+    "SYSTEMD_EXEC_PID"
+    "NOTIFY_SOCKET"
+    "LISTEN_PID"
+    "LISTEN_PIDFDID"
+    "LISTEN_FDS"
+    "LISTEN_FDNAMES"
+    "WATCHDOG_PID"
+    "WATCHDOG_USEC"
+    "CREDENTIALS_DIRECTORY"
+    "RUNTIME_DIRECTORY"
+    "STATE_DIRECTORY"
+    "CACHE_DIRECTORY"
+    "LOGS_DIRECTORY"
+    "CONFIGURATION_DIRECTORY"
+    "MEMORY_PRESSURE_WATCH"
+    "MEMORY_PRESSURE_WRITE"
+    "IO_PRESSURE_WATCH"
+    "IO_PRESSURE_WRITE"
+    "CPU_PRESSURE_WATCH"
+    "CPU_PRESSURE_WRITE"
+    "FDSTORE"
+    "PIDFILE"
+    "MAINPID"
+    "MAINPIDFDID"
+    "MANAGERPID"
+    "MANAGERPIDFDID"
+    "DEBUG_INVOCATION"
+    "SERVICE_RESULT"
+    "EXIT_CODE"
+    "EXIT_STATUS"
+    "MONITOR_SERVICE_RESULT"
+    "MONITOR_EXIT_CODE"
+    "MONITOR_EXIT_STATUS"
+    "MONITOR_INVOCATION_ID"
+    "MONITOR_UNIT"
+    "TRIGGER_UNIT"
+    "TRIGGER_PATH"
+    "TRIGGER_TIMER_REALTIME_USEC"
+    "TRIGGER_TIMER_MONOTONIC_USEC"
+  ];
+
+  # serverOnlyEnvironment, and what `environment` lists itself in the
+  # variable the option sets, split as Joseph.ServerEnv.server_only/0 does.
+  serverOnly = lib.unique (
+    cfg.serverOnlyEnvironment
+    ++ lib.filter (name: lib.isString name && name != "") (
+      builtins.split "[, \t\n]+" (cfg.environment.JOSEPH_SERVER_ONLY_ENV or "")
+    )
+  );
+  serverOwn =
+    name:
+    lib.any (prefix: lib.hasPrefix prefix name) serverOwnPrefixes
+    || lib.elem name serverOwnNames
+    || lib.elem name serverOnly;
+
+  # `environment` as the editor gets it. Git takes settings from numbered
+  # variables and exits with an error when one is missing, so when one of
+  # them is the server's own the others are numbered afresh, as
+  # Joseph.ServerEnv.git_settings/1 does for agents.
+  editorEnvironment =
+    let
+      env = cfg.environment;
+      isGit = name: builtins.match "GIT_CONFIG_(COUNT|(KEY|VALUE)_[0-9]+)" name != null;
+      count = env.GIT_CONFIG_COUNT or "";
+      slot =
+        n:
+        let
+          key = "GIT_CONFIG_KEY_${toString n}";
+          value = "GIT_CONFIG_VALUE_${toString n}";
+        in
+        lib.optional (n < lib.toIntBase10 count && env ? ${key} && env ? ${value}) {
+          key = env.${key};
+          value = env.${value};
+          own = serverOwn key || serverOwn value;
+        };
+      slots = n: if slot n == [ ] then [ ] else slot n ++ slots (n + 1);
+      kept =
+        if serverOwn "GIT_CONFIG_COUNT" || builtins.match "[0-9]+" count == null then
+          [ ]
+        else
+          lib.filter (setting: !setting.own) (slots 0);
+      renumbered = lib.optionalAttrs (kept != [ ]) (
+        {
+          GIT_CONFIG_COUNT = toString (lib.length kept);
+        }
+        // lib.mergeAttrsList (
+          lib.imap0 (n: setting: {
+            "GIT_CONFIG_KEY_${toString n}" = setting.key;
+            "GIT_CONFIG_VALUE_${toString n}" = setting.value;
+          }) kept
+        )
+      );
+    in
+    if lib.any isGit serverOnly then
+      lib.filterAttrs (name: _value: !serverOwn name && !isGit name) env // renumbered
+    else
+      lib.filterAttrs (name: _value: !serverOwn name) env;
+
   # The editor's Unix socket: in a runtime folder of joseph-editor.service
   # that only the server's user can enter.
   editorSocket = "/run/joseph-editor/editor.sock";
@@ -58,6 +180,68 @@ let
     printf '%s\n' "$id" > ${editorRunDir}/.id.new
     ${pkgs.coreutils}/bin/mv -f ${editorRunDir}/.id.new ${editorRunFile}
   '';
+
+  # The harness CLIs and gh, where they are set: on the PATH of the server,
+  # its agents and the editor's terminal, and with `installHarnesses` on
+  # the system's too.
+  harnessPackages =
+    lib.optional (cfg.claude.package != null) cfg.claude.package
+    ++ lib.optional (cfg.codex.enable && cfg.codex.package != null) cfg.codex.package
+    ++ lib.optional (cfg.copilot.enable && cfg.copilot.package != null) cfg.copilot.package
+    ++ lib.optional (cfg.opencode.enable && cfg.opencode.package != null) cfg.opencode.package
+    ++ lib.optional (cfg.gh.package != null) cfg.gh.package;
+
+  # services.joseph.nginx: the proxy's upstream. A server on every address
+  # is reached over the loopback of the same family, since one on `::` may
+  # not take IPv4.
+  upstreamHost =
+    if cfg.listenAddress == "0.0.0.0" then
+      "127.0.0.1"
+    else if cfg.listenAddress == "::" then
+      "[::1]"
+    else if lib.hasInfix ":" cfg.listenAddress then
+      "[${cfg.listenAddress}]"
+    else
+      cfg.listenAddress;
+
+  loopback =
+    builtins.elem cfg.listenAddress [
+      "localhost"
+      "::1"
+    ]
+    || lib.hasPrefix "127." cfg.listenAddress;
+
+  # Whether nginx listens for HTTPS on the virtual host, worked out as
+  # NixOS's nginx module picks the listeners. An ACME certificate alone
+  # does not make it. The host's own `listen` entries are used as they
+  # stand. Without them NixOS adds HTTPS listeners only for onlySSL,
+  # forceSSL or addSSL, and then only for the lines of
+  # services.nginx.defaultListen that do not say `ssl = false`, or for
+  # each listen address when there are no such lines.
+  vhost = config.services.nginx.virtualHosts.${cfg.host};
+  nginxDefaultListen = config.services.nginx.defaultListen;
+  vhostTls =
+    if vhost.listen != [ ] then
+      lib.any (listen: listen.ssl) vhost.listen
+    else if !(vhost.onlySSL || vhost.forceSSL || vhost.addSSL) then
+      false
+    else if nginxDefaultListen != [ ] then
+      lib.any (listen: listen.ssl == null || listen.ssl) nginxDefaultListen
+    else
+      (if vhost.listenAddresses != [ ] then vhost.listenAddresses else config.services.nginx.defaultListenAddresses) != [ ];
+
+  # Whether nginx has a read timeout for the app's location, from that
+  # location, the virtual host or every virtual host, where the host has
+  # changed services.nginx.proxyTimeout from its 60 seconds. The module's
+  # own is the location's, and a host's extraConfig there replaces it.
+  nginxReadTimeout =
+    lib.any (lib.hasInfix "proxy_read_timeout") [
+      (vhost.locations."/".extraConfig or "")
+      vhost.extraConfig
+      config.services.nginx.commonHttpConfig
+      config.services.nginx.appendHttpConfig
+    ]
+    || (config.services.nginx.recommendedProxySettings && config.services.nginx.proxyTimeout != "60s");
 
   # A repository is given as a path, or as a set with a path and a mode.
   repoPath = repo: if builtins.isAttrs repo then repo.path else repo;
@@ -224,12 +408,159 @@ let
     Nice = 5;
   };
 
+  # Shell for the start script. It adds the list Nix made to
+  # JOSEPH_SERVER_ONLY_ENV, which an EnvironmentFile that sets the variable
+  # replaces. With refuse=yes it stops at a name that only such a file
+  # made private but that `environment` gives the editor, whose
+  # environment Nix worked out without knowing. `set -f` keeps a name from
+  # being taken as a pattern.
+  serverOnlyBaked = lib.concatStringsSep "," serverOnly;
+  editorNames = lib.optionals cfg.editor.enable (lib.attrNames editorEnvironment);
+  editorGit = lib.any (name: builtins.match gitSlot name != null) editorNames;
+  # One of git's numbered settings, as Joseph.ServerEnv.git?/1 has it, for
+  # Nix and for bash's =~. A shell pattern such as GIT_CONFIG_VALUE_[0-9]*
+  # would take in GIT_CONFIG_VALUE_1_BACKUP too.
+  gitSlot = "GIT_CONFIG_(COUNT|(KEY|VALUE)_[0-9]+)";
+  gitSlotRegex = lib.escapeShellArg "^${gitSlot}$";
+  serverOnlyUnion = ''
+    baked=${lib.escapeShellArg serverOnlyBaked}
+    git_slot=${gitSlotRegex}
+    added="''${JOSEPH_SERVER_ONLY_ENV-}"
+    set -f
+    for own_name in ''${added//,/ }; do
+      case ",$baked," in *",$own_name,"*) continue ;; esac
+      case "$own_name" in
+        ${lib.concatMapStringsSep " | " lib.escapeShellArg (editorNames ++ [ " " ])})
+          given=yes ;;
+        *)
+          if [[ "$own_name" =~ $git_slot ]]; then given=${if editorGit then "yes" else "no"}; else given=no; fi ;;
+      esac
+      if [ "''${refuse-}" = yes ] && [ "$given" = yes ]; then
+        echo "joseph: JOSEPH_SERVER_ONLY_ENV in an EnvironmentFile names $own_name, which services.joseph.environment gives the editor's terminal too. Add $own_name to services.joseph.serverOnlyEnvironment." >&2
+        exit 1
+      fi
+    done
+    set +f
+    JOSEPH_SERVER_ONLY_ENV="$baked,$added"
+    JOSEPH_SERVER_ONLY_ENV="''${JOSEPH_SERVER_ONLY_ENV#,}"
+    JOSEPH_SERVER_ONLY_ENV="''${JOSEPH_SERVER_ONLY_ENV%,}"
+    export JOSEPH_SERVER_ONLY_ENV
+  '';
+
+  # Agents take their environment from the tmux server, which outlives the
+  # service and keeps the environment it was started with. At each start
+  # this copies into it the variables agents get, and removes the others
+  # it holds, so sessions started afterwards have what a new tmux server
+  # would give them. Sessions already running keep theirs.
+  #
+  # The start script runs it just before it starts the release, with the
+  # environment it gives the release: the values and the list of private
+  # names are the server's own, from the one reading of the unit and its
+  # EnvironmentFile that systemd made for that process, so tmux and the
+  # server cannot be told different things. A script of its own in
+  # ExecStartPost would be given a reading of its own, and would run while
+  # the server starts its first agents. An EnvironmentFile's variables
+  # are among those copied and override Nix's as they do for the server.
+  # Those that are the server's own stay out: serverOwnPrefixes and
+  # serverOwnNames, and the names in JOSEPH_SERVER_ONLY_ENV, which the
+  # start script has joined (serverOnlyUnion). With one of git's numbered
+  # settings private, none of the set is copied, as in
+  # Joseph.ServerEnv.own?/2: the agent's launcher gives it the others.
+  # PATH stays out too, since tmux gives a new session the PATH of
+  # whoever starts it, which is the server.
+  #
+  # tmux's client gets only what it needs to find the server, since the
+  # unit's environment holds the server's secrets, and the values go to it
+  # over a pipe, since any user can read a command line. They are written
+  # in octal, which tmux reads as it stands whatever is in them. Each tmux
+  # command has 10 seconds, so a tmux server that does not answer holds
+  # up the start by no more than that.
+  tmuxEnvironment = pkgs.writeShellScript "joseph-tmux-environment" ''
+    mapfile -d "" -t joseph_unit < <(${pkgs.coreutils}/bin/env -0)
+    private=",''${JOSEPH_SERVER_ONLY_ENV//[[:space:]]/,},"
+
+    # The client has what the server's own tmux client has of these
+    # (Joseph.Harness.Tmux runs it with Joseph.ServerEnv.child/1): each one
+    # that is set and not private. So a private TMUX_TMPDIR stays out, and
+    # the client looks for the tmux server where the server's does.
+    keep=()
+    for name in HOME PATH TMUX_TMPDIR; do
+      case "$private" in *",$name,"*) continue ;; esac
+      if [ -n "''${!name+x}" ]; then keep+=("$name=''${!name}"); fi
+    done
+    tmux() {
+      ${pkgs.coreutils}/bin/timeout 10 ${pkgs.coreutils}/bin/env -i "''${keep[@]}" ${lib.getExe pkgs.tmux} -L joseph "$@"
+    }
+
+    git_slot=${gitSlotRegex}
+    private_git=no
+    IFS=, read -ra private_names <<< "$private"
+    for name in "''${private_names[@]}"; do
+      if [[ "$name" =~ $git_slot ]]; then private_git=yes; fi
+    done
+    for_agents() {
+      case "$1" in
+        ${lib.concatMapStringsSep " | " (prefix: "${prefix}*") serverOwnPrefixes}) return 1 ;;
+        ${lib.concatStringsSep " | " serverOwnNames}) return 1 ;;
+        PATH | PWD | OLDPWD | SHLVL | _ | TMUX | TMUX_PANE) return 1 ;;
+      esac
+      if [[ "$1" =~ $git_slot ]] && [ "$private_git" = yes ]; then return 1; fi
+      case "$private" in *",$1,"*) return 1 ;; esac
+    }
+    octal() {
+      printf '%s' "$1" | ${pkgs.coreutils}/bin/od -An -v -to1 |
+        ${pkgs.coreutils}/bin/tr -d '\n' | ${pkgs.coreutils}/bin/tr ' ' '\\'
+    }
+
+    identifier='^[A-Za-z_][A-Za-z0-9_]*$'
+    commands=
+    declare -A copied=()
+    for entry in "''${joseph_unit[@]}"; do
+      name="''${entry%%=*}"
+      if [[ "$name" =~ $identifier ]] && for_agents "$name"; then
+        copied["$name"]=1
+        commands+="set-environment -g -- $name \"$(octal "''${entry#*=}")\""$'\n'
+      fi
+    done
+
+    # Earlier versions kept a list here of the names they had copied.
+    if [ -n "''${STATE_DIRECTORY-}" ]; then ${pkgs.coreutils}/bin/rm -f "$STATE_DIRECTORY/tmux-environment"; fi
+
+    # Without a tmux server there is nothing to copy into, and the server
+    # is about to start one with these variables.
+    tmux has-session 2>/dev/null || exit 0
+
+    # What tmux holds and agents are not to get any more goes: what an
+    # earlier start copied, what a script of the host's copied, and what
+    # the tmux server took from the server that started it, such as the
+    # numbered git settings Joseph.ServerEnv.child/1 gives it when one of
+    # them is private. Each is named by what tmux holds now, so nothing is
+    # missed for want of a list. A value over several lines can make a
+    # line that looks like a name; such a name is copied or else goes,
+    # which is right whether tmux has it or not.
+    if held=$(tmux show-environment -g 2>/dev/null); then
+      while IFS= read -r line; do
+        name="''${line%%=*}"
+        case "$name" in PATH | PWD | OLDPWD | SHLVL | _ | TMUX | TMUX_PANE) continue ;; esac
+        if [[ "$line" == *=* && "$name" =~ $identifier ]] && [ -z "''${copied["$name"]-}" ]; then
+          commands+="set-environment -g -u -- $name"$'\n'
+        fi
+      done <<< "$held"
+    else
+      echo "joseph: tmux did not say what it holds; variables agents are not to get any more stay in it" >&2
+    fi
+
+    if ! printf '%s' "$commands" | tmux source-file -; then
+      echo "joseph: tmux did not take the variables for agents; tasks started now get the ones it had" >&2
+    fi
+  '';
+
   start = pkgs.writeShellScript "joseph-start" ''
     set -eu
     umask 077
 
     # Made once and kept: the key that signs sessions and agents' tokens,
-    # and the cookie the release wants.
+    # and the cookie the release wants when distribution is on.
     secret() {
       if [ ! -s "$STATE_DIRECTORY/$1" ]; then
         head -c 48 /dev/urandom | base64 | tr -d '\n' > "$STATE_DIRECTORY/$1"
@@ -243,8 +574,46 @@ let
       else
         ''SECRET_KEY_BASE="$(cat ${lib.escapeShellArg cfg.secretKeyBaseFile})"''
     }
-    RELEASE_COOKIE="$(secret release_cookie)"
+    # The release's start script puts the cookie on the command line of the
+    # Erlang runtime, where any process on the host can read it. With
+    # distribution off nothing checks it, so it need be no secret then. The
+    # values looked at are the ones the release is about to read: an
+    # EnvironmentFile on the unit can turn distribution on, and Nix does
+    # not see what is in one. Flags for the Erlang runtime can turn it on
+    # too, whatever RELEASE_DISTRIBUTION says. They are not read for which
+    # they are, so with any at all and distribution off the cookie is a new
+    # random one for this start alone: one read from the command line is of
+    # no use once the server stops. The kept cookie is given only when
+    # distribution is on, for `joseph remote` and `joseph rpc` to use.
+    erl_flags=
+    for name in "''${!ERL_@}" ELIXIR_ERL_OPTIONS RELEASE_VM_ARGS; do
+      case "$name" in
+        ERL_*FLAGS | ELIXIR_ERL_OPTIONS | RELEASE_VM_ARGS) erl_flags="$erl_flags''${!name-}" ;;
+      esac
+    done
+    if [ "''${RELEASE_DISTRIBUTION-}" != none ]; then
+      RELEASE_COOKIE="$(secret release_cookie)"
+    elif [ -n "$erl_flags" ]; then
+      RELEASE_COOKIE="$(head -c 48 /dev/urandom | base64 | tr -d '\n')"
+    else
+      RELEASE_COOKIE=none
+    fi
     export SECRET_KEY_BASE RELEASE_COOKIE
+
+    # The names that are the server's alone (Joseph.ServerEnv.server_only/0),
+    # those Nix knows with those an EnvironmentFile adds.
+    refuse=yes
+    ${serverOnlyUnion}
+
+    # The variables agents get, into a tmux server that is running
+    # (tmuxEnvironment above), before the release can start an agent.
+    ${tmuxEnvironment} || echo "joseph: the variables for agents were not copied into tmux" >&2
+
+    # The MQTT broker's password, which systemd hands over as a credential
+    # (services.joseph.subscriptions.mqtt.passwordFile).
+    if [ -n "''${CREDENTIALS_DIRECTORY:-}" ] && [ -e "$CREDENTIALS_DIRECTORY/mqtt-password" ]; then
+      export JOSEPH_MQTT_PASSWORD_FILE="$CREDENTIALS_DIRECTORY/mqtt-password"
+    fi
 
     # Agents get what the user would have in a login shell.
     export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
@@ -319,6 +688,17 @@ in
         `http://<host>:<port>`: for example behind a reverse proxy that
         handles HTTPS. Login links and the addresses of tasks' files
         areas are made from it.
+      '';
+    };
+
+    sshDestination = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "garth@joseph.example";
+      description = ''
+        Where the command copied by the workspaces overlay's terminal
+        button logs in over SSH, as `user@host`. The default is the
+        service's user at `host`.
       '';
     };
 
@@ -451,15 +831,82 @@ in
     extraPackages = mkOption {
       type = types.listOf types.package;
       default = [ ];
-      example = lib.literalExpression "[ pkgs.claude-code ]";
+      example = lib.literalExpression "[ pkgs.nodejs ]";
       description = "Packages added to the PATH of the server and its agents.";
     };
 
+    installHarnesses = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Whether to put the packages of the harnesses that are turned on
+        (`claude.package`, `codex.package`, `copilot.package`,
+        `opencode.package`) and `gh.package` on the system PATH too, so
+        that the user the server runs as can log in to each from a shell
+        (`sudo -u joseph -i claude`, `codex login`, `gh auth login`) with
+        the same build the server runs. They are at a low priority there:
+        a command that the host installs in `environment.systemPackages`
+        itself stays the one on the system PATH. They are on the PATH of
+        the server and its agents either way.
+      '';
+    };
+
+    gh = {
+      package = mkOption {
+        type = types.nullOr types.package;
+        default = pkgs.gh;
+        defaultText = lib.literalExpression "pkgs.gh";
+        description = ''
+          GitHub's CLI, on the PATH of the server and its agents. Workers
+          open their pull requests with it, and the server looks up the
+          address of a task's pull request with it.
+          It must be logged in (`gh auth login`) as the user the server
+          runs as. `null` leaves it to a `gh` on the user's own PATH.
+        '';
+      };
+    };
+
+    nginx = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether to put nginx in front of the web app, as the virtual
+          host `host`, passing everything on to `listenAddress` and
+          `port` with the websockets and timeouts the app needs. The
+          certificate is yours to give, on
+          `services.nginx.virtualHosts.<host>` (`enableACME` and
+          `forceSSL`, or `onlySSL` with `sslCertificate` and
+          `sslCertificateKey`), and so is opening port 443 in the
+          firewall. Set `url` to the `https://` address too.
+        '';
+      };
+    };
+
     claude = {
+      package = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        defaultText = lib.literalExpression "joseph.packages.\${system}.claude-code, from the flake's module; null in nix/module.nix alone";
+        example = lib.literalExpression "pkgs.claude-code";
+        description = ''
+          The Claude Code package. It is added to the PATH of the server
+          and its agents and is the command the harness runs. The flake's
+          module sets it to the flake's `claude-code`, which is pinned to
+          a version Joseph needs (`nix/harnesses/default.nix`). `null`
+          looks for `claude` on the PATH, the user's own profile
+          included. Claude Code must be logged in (`claude`, then
+          `/login`) as the user the server runs as.
+        '';
+      };
+
       autoCompactWindow = mkOption {
-        type = types.nullOr (types.addCheck types.int (n: n >= 100000) // {
-          description = "integer of at least 100000";
-        });
+        type = types.nullOr (
+          types.addCheck types.int (n: n >= 100000)
+          // {
+            description = "integer of at least 100000";
+          }
+        );
         default = 233000;
         example = 300000;
         description = ''
@@ -495,11 +942,14 @@ in
       package = mkOption {
         type = types.nullOr types.package;
         default = null;
+        defaultText = lib.literalExpression "joseph.packages.\${system}.codex, from the flake's module; null in nix/module.nix alone";
         example = lib.literalExpression "pkgs.codex";
         description = ''
           The Codex package. It is added to the PATH of the server and its
-          agents and is the command the harness runs. Left unset, `codex`
-          is looked for on the PATH.
+          agents and is the command the harness runs. The flake's module
+          sets it to the flake's `codex`, which is pinned to a newer
+          release than nixpkgs has (`nix/harnesses/default.nix`). `null`
+          looks for `codex` on the PATH.
         '';
       };
 
@@ -598,7 +1048,9 @@ in
         description = ''
           The Copilot CLI package. It is added to the PATH of the server and
           its agents and is the command the harness runs. Left unset,
-          `copilot` is looked for on the PATH.
+          `copilot` is looked for on the PATH. The flake has one to set it
+          to, `joseph.packages.''${system}.github-copilot-cli`, whose
+          licence is not free but which the flake allows.
         '';
       };
 
@@ -691,7 +1143,8 @@ in
         description = ''
           The OpenCode package. It is added to the PATH of the server and its
           agents and is the command the harness runs. Left unset, `opencode`
-          is looked for on the PATH.
+          is looked for on the PATH. The flake has one to set it to,
+          `joseph.packages.''${system}.opencode`.
         '';
       };
 
@@ -1134,6 +1587,108 @@ in
       };
     };
 
+    subscriptions = {
+      topics = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "home/storage/alerts/ups" ];
+        description = ''
+          The MQTT topic filters a subscription in the vault's
+          `subscriptions/` folder may listen to. Every filter a
+          subscription names has to be within one of these, `+` and `#`
+          included, or the subscription is not used. With none, no
+          subscription is used (docs/configuration.md).
+        '';
+      };
+
+      maxRate = mkOption {
+        type = types.ints.positive;
+        default = 12;
+        description = ''
+          The most notifications one subscription may send in an hour.
+          A subscription's file can ask for fewer with `rate`, never
+          more, so that a task writing to the vault cannot lift the
+          limit.
+        '';
+      };
+
+      totalRate = mkOption {
+        type = types.ints.positive;
+        default = 30;
+        description = ''
+          The most notifications all subscriptions together may send in
+          an hour, so that many files on one topic cannot flood the
+          devices.
+        '';
+      };
+
+      mqtt = {
+        url = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "unix:///run/mosquitto/joseph.sock";
+          description = ''
+            The MQTT broker, as `unix:///path` for a Unix socket or
+            `mqtt://host:port`. It has to be on this machine (a Unix
+            socket, a loopback address or `localhost`), since the
+            connection is not encrypted. A Unix socket in a folder only
+            the broker can write to is the safer choice: while the broker
+            is down, any local user can listen on a loopback port and be
+            sent the password. When unset, the server does not connect to
+            a broker.
+          '';
+        };
+
+        username = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "joseph";
+          description = "The user the server logs in to the broker as.";
+        };
+
+        passwordFile = mkOption {
+          type = types.nullOr (types.strMatching "/.*");
+          default = null;
+          example = "/run/secrets/mqtt-joseph-password";
+          description = ''
+            The absolute path, as a string, of a file holding that user's
+            password, outside the Nix store, which everyone can read. A
+            path in the store is refused. systemd reads the file and
+            hands the server a copy as a credential.
+          '';
+        };
+
+        clientId = mkOption {
+          type = types.str;
+          default = "joseph";
+          description = ''
+            The client ID the server connects with. Two clients with the
+            same ID push each other off the broker.
+          '';
+        };
+      };
+    };
+
+    serverOnlyEnvironment = mkOption {
+      type = types.listOf (types.strMatching "[A-Za-z_][A-Za-z0-9_]*");
+      default = [ ];
+      example = [ "SERVICE_API_TOKEN" ];
+      description = ''
+        Names of further variables in the server's environment that are
+        the server's alone: no agent, tmux server, editor terminal or
+        other program the server starts gets them, as with the names that
+        begin `JOSEPH_`, `PHX_` or `RELEASE_`. For a credential the server
+        or a library it uses reads under a name of its own. The values
+        come from `environment` or, for a secret that must stay out of the
+        Nix store, from an `EnvironmentFile` on the unit
+        (`systemd.services.joseph.serviceConfig.EnvironmentFile`). Sets
+        `JOSEPH_SERVER_ONLY_ENV`; one that an `EnvironmentFile` sets adds
+        to the list, and the service does not start while such a file
+        names a variable that `environment` sets but this list does not.
+        Agents started before the name was added keep what they had.
+      '';
+    };
+
     environment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -1142,9 +1697,10 @@ in
         Further environment variables for the server and its agents.
         Agents get them all except those whose names are the server's
         own, which begin `JOSEPH_`, `PHX_` or `RELEASE_` (the settings
-        below among them), so give a variable meant for tasks, such as
-        `DOCKER_HOST` or a toolchain's, another name
-        (`Joseph.ServerEnv`; docs/configuration.md).
+        below among them) or are listed in `serverOnlyEnvironment`, so
+        give a variable meant for tasks, such as `DOCKER_HOST` or a
+        toolchain's, another name (`Joseph.ServerEnv`;
+        docs/configuration.md). The editor's terminal gets the same.
         These have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE`,
         the IANA zone a schedule is made in when no browser has reported
         one; `JOSEPH_IDLE_WINDOW`, the seconds a page of the app counts as
@@ -1184,7 +1740,10 @@ in
             export JOSEPH_MCP_SOCKET="''${JOSEPH_MCP_SOCKET:-/run/joseph/mcp.sock}"
             exec ${cfg.package}/bin/joseph "$@"
           '')
-        ];
+        ]
+        # For the logins. At a low priority, so that a `codex` or `gh` the
+        # host installs itself stays the one its users get.
+        ++ lib.optionals cfg.installHarnesses (map lib.lowPrio harnessPackages);
 
         systemd.services.joseph = {
           description = "Joseph";
@@ -1199,9 +1758,7 @@ in
             pkgs.coreutils
             pkgs.jq
           ]
-          ++ lib.optional (cfg.codex.enable && cfg.codex.package != null) cfg.codex.package
-          ++ lib.optional (cfg.copilot.enable && cfg.copilot.package != null) cfg.copilot.package
-          ++ lib.optional (cfg.opencode.enable && cfg.opencode.package != null) cfg.opencode.package
+          ++ harnessPackages
           ++ cfg.extraPackages;
 
           environment = {
@@ -1225,6 +1782,9 @@ in
             RELEASE_TMP = "/run/joseph/release";
             RELEASE_DISTRIBUTION = "none";
             LANG = "C.UTF-8";
+          }
+          // lib.optionalAttrs (cfg.claude.package != null) {
+            JOSEPH_CLAUDE_COMMAND = lib.getExe cfg.claude.package;
           }
           // (
             if cfg.codex.enable then
@@ -1285,10 +1845,17 @@ in
           )
           // lib.optionalAttrs (cfg.pushContact != null) { JOSEPH_PUSH_CONTACT = cfg.pushContact; }
           // lib.optionalAttrs (cfg.url != null) { JOSEPH_URL = cfg.url; }
+          // {
+            JOSEPH_SSH_DESTINATION =
+              if cfg.sshDestination != null then cfg.sshDestination else "${cfg.user}@${cfg.host}";
+          }
           // lib.optionalAttrs (cfg.claude.autoCompactWindow != null) {
             CLAUDE_CODE_AUTO_COMPACT_WINDOW = toString cfg.claude.autoCompactWindow;
           }
-          // cfg.environment;
+          // cfg.environment
+          // lib.optionalAttrs (serverOnly != [ ]) {
+            JOSEPH_SERVER_ONLY_ENV = lib.concatStringsSep "," serverOnly;
+          };
 
           serviceConfig = {
             ExecStart = start;
@@ -1306,29 +1873,157 @@ in
             # Stopping the server leaves the agents running in tmux; the server
             # finds them again when it starts.
             KillMode = "process";
-            # Agents take their environment from the tmux server, which
-            # outlives the service and keeps the one it started with. Copy
-            # the auto-compact window into it at each start, so sessions
-            # started afterwards get the current value (or none, when it was
-            # taken away). Sessions already running keep theirs.
-            ExecStartPost = [
-              (pkgs.writeShellScript "joseph-tmux-auto-compact-window" ''
-                tmux=${lib.getExe pkgs.tmux}
-                "$tmux" -L joseph has-session 2>/dev/null || exit 0
-                ${
-                  let
-                    value = config.systemd.services.joseph.environment.CLAUDE_CODE_AUTO_COMPACT_WINDOW or null;
-                  in
-                  if value == null then
-                    ''"$tmux" -L joseph set-environment -g -u CLAUDE_CODE_AUTO_COMPACT_WINDOW || true''
-                  else
-                    ''"$tmux" -L joseph set-environment -g CLAUDE_CODE_AUTO_COMPACT_WINDOW ${lib.escapeShellArg value} || true''
-                }
-              '')
-            ];
           };
         };
       }
+
+      {
+        warnings =
+          lib.optional (!loopback && !lib.hasPrefix "https://" (toString cfg.url)) ''
+            services.joseph listens on ${cfg.listenAddress}, which is not a loopback
+            address, and `url` is not an https:// address. The web app speaks plain
+            HTTP, so logins and session cookies cross the network unencrypted, and
+            browsers refuse notifications, the microphone and the installed app
+            outside a secure context. Put a proxy that handles HTTPS in front
+            (services.joseph.nginx.enable) and set `url` to its https:// address.
+          ''
+          ++ lib.optional (cfg.nginx.enable && !vhostTls) ''
+            services.joseph.nginx.enable is on, but nginx does not listen for HTTPS
+            on services.nginx.virtualHosts."${cfg.host}": set forceSSL with enableACME
+            or useACMEHost, or onlySSL with sslCertificate and sslCertificateKey.
+            enableACME alone gets a certificate and does not use it, and
+            services.nginx.defaultListen lines that all say ssl = false leave the
+            virtual host with plain HTTP only.
+          ''
+          ++ lib.optional (cfg.nginx.enable && !nginxReadTimeout) ''
+            services.joseph.nginx.enable is on, but the extraConfig of
+            services.nginx.virtualHosts."${cfg.host}".locations."/" takes the place
+            of the module's and sets no proxy_read_timeout. nginx then closes a
+            quiet websocket after a minute, and a terminal left idle drops. Add
+            "proxy_read_timeout 1h;" and "proxy_send_timeout 1h;" to it.
+          ''
+          ++ lib.optional (cfg.nginx.enable && !lib.hasPrefix "https://" (toString cfg.url)) ''
+            services.joseph.nginx.enable is on, but services.joseph.url is not an
+            https:// address. Set it to the address browsers use, such as
+            "https://${cfg.host}", or login links and the session cookie will be
+            made for plain HTTP.
+          '';
+
+        assertions = [
+          {
+            # The script hosts added before the module copied the variables
+            # itself. Beside the module's it still runs, after the start,
+            # and copies whatever it was written to copy, private names
+            # included, so it has to go in the same switch.
+            assertion =
+              !lib.any (command: lib.hasInfix "tmux" (toString command)) (
+                lib.toList (config.systemd.services.joseph.serviceConfig.ExecStartPost or [ ])
+              );
+            message = ''
+              systemd.services.joseph.serviceConfig.ExecStartPost runs something
+              that names tmux, such as a script of the host's that copies
+              services.joseph.environment into tmux. services.joseph copies the
+              variables agents get into tmux itself, at each start, and leaves
+              out the private ones; such a script can put them back. Remove it.
+            '';
+          }
+          {
+            assertion = !cfg.nginx.enable || cfg.host != "localhost";
+            message = ''
+              services.joseph.nginx.enable needs services.joseph.host to be the
+              host name browsers use to reach the server, not "localhost".
+            '';
+          }
+        ];
+      }
+
+      (mkIf cfg.nginx.enable {
+        services.nginx = {
+          enable = true;
+          recommendedProxySettings = lib.mkDefault true;
+          recommendedTlsSettings = lib.mkDefault true;
+          virtualHosts.${cfg.host} = {
+            # Defaults, so that a host can keep a location of its own.
+            locations."/" = {
+              proxyPass = lib.mkDefault "http://${upstreamHost}:${toString cfg.port}";
+              proxyWebsockets = lib.mkDefault true;
+              # Pages, the terminal and dictation stay connected over
+              # websockets, for as long as a page is open. The timeouts are
+              # this location's alone, so that the host's other locations
+              # on the virtual host keep their own. A host's extraConfig
+              # here takes the place of these lines, since nginx refuses
+              # the same setting twice in one block, and the module warns
+              # when it leaves the read timeout out.
+              extraConfig = lib.mkDefault ''
+                proxy_read_timeout 1h;
+                proxy_send_timeout 1h;
+              '';
+            };
+          };
+        };
+      })
+
+      (mkIf (cfg.subscriptions.topics != [ ] || cfg.subscriptions.mqtt.url != null) {
+        assertions = [
+          {
+            assertion =
+              cfg.subscriptions.mqtt.passwordFile == null
+              || !(lib.hasPrefix builtins.storeDir cfg.subscriptions.mqtt.passwordFile);
+            message = ''
+              services.joseph.subscriptions.mqtt.passwordFile is in the Nix store, where every
+              user can read it. Give the path of a file outside the store, as a string.
+            '';
+          }
+          {
+            # The URL goes into the service's environment and the unit file, which
+            # every user can read, so it must not carry a login. The message does
+            # not repeat it.
+            assertion = cfg.subscriptions.mqtt.url == null || !(lib.hasInfix "@" cfg.subscriptions.mqtt.url);
+            message = ''
+              services.joseph.subscriptions.mqtt.url has a user or password in it ("user:password@").
+              Give the user as mqtt.username and the password as mqtt.passwordFile.
+            '';
+          }
+          {
+            assertion = cfg.subscriptions.mqtt.passwordFile == null || cfg.subscriptions.mqtt.username != null;
+            message = ''
+              services.joseph.subscriptions.mqtt.passwordFile is set without mqtt.username.
+              The broker is sent the password only with a user name.
+            '';
+          }
+          {
+            # The topics are joined with commas into one variable.
+            assertion = lib.all (
+              t: t != "" && builtins.match ".*[, \t\n].*" t == null
+            ) cfg.subscriptions.topics;
+            message = ''
+              services.joseph.subscriptions.topics has an empty filter, or one with a comma or
+              a space in it. Give each filter as one item of the list.
+            '';
+          }
+        ];
+
+        systemd.services.joseph = {
+          environment = {
+            JOSEPH_SUBSCRIPTION_MAX_RATE = toString cfg.subscriptions.maxRate;
+            JOSEPH_SUBSCRIPTION_TOTAL_RATE = toString cfg.subscriptions.totalRate;
+          }
+          // lib.optionalAttrs (cfg.subscriptions.topics != [ ]) {
+            JOSEPH_SUBSCRIPTION_TOPICS = lib.concatStringsSep "," cfg.subscriptions.topics;
+          }
+          // lib.optionalAttrs (cfg.subscriptions.mqtt.url != null) {
+            JOSEPH_MQTT_URL = cfg.subscriptions.mqtt.url;
+            JOSEPH_MQTT_CLIENT_ID = cfg.subscriptions.mqtt.clientId;
+          }
+          // lib.optionalAttrs (cfg.subscriptions.mqtt.username != null) {
+            JOSEPH_MQTT_USERNAME = cfg.subscriptions.mqtt.username;
+          };
+
+          serviceConfig.LoadCredential = lib.optional (
+            cfg.subscriptions.mqtt.passwordFile != null
+          ) "mqtt-password:${cfg.subscriptions.mqtt.passwordFile}";
+        };
+      })
 
       (mkIf cfg.editor.enable {
         systemd.services.joseph.environment = {
@@ -1353,10 +2048,12 @@ in
             pkgs.coreutils
             pkgs.bashInteractive
           ]
+          ++ harnessPackages
           ++ cfg.extraPackages;
 
-          # The editor's terminal gets what a task's shell gets.
-          environment = cfg.environment;
+          # The editor's terminal gets what a task's shell gets: the
+          # operator's variables, less the server's own.
+          environment = editorEnvironment;
 
           script = ''
             export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
@@ -1481,8 +2178,9 @@ in
           after = [ "network.target" ];
           serviceConfig =
             engine "joseph-whisper"
-            // whisperServer dictation.whisper.package dictation.whisper.model dictation.whisper.port
-              dictation.whisper.extraArgs
+            //
+              whisperServer dictation.whisper.package dictation.whisper.model dictation.whisper.port
+                dictation.whisper.extraArgs
             // {
               MemoryMax = "3G";
             };
@@ -1498,8 +2196,9 @@ in
           after = [ "network.target" ];
           serviceConfig =
             engine "joseph-whisper-interim"
-            // whisperServer dictation.whisper.package dictation.interim.model dictation.interim.port
-              dictation.interim.extraArgs
+            //
+              whisperServer dictation.whisper.package dictation.interim.model dictation.interim.port
+                dictation.interim.extraArgs
             // {
               MemoryMax = "1G";
               # Behind the final pass's server when both want the CPU.

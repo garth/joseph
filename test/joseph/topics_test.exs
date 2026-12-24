@@ -530,6 +530,33 @@ defmodule Joseph.TopicsTest do
                Tools.call(joseph, "list_topics", %{})
     end
 
+    # Review of PR #172, finding 16: a name is checked when it is written,
+    # and one admitted under older rules was given as it was stored.
+    test "list_topics masks a name admitted under older rules" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["Calendar"])
+
+      Repo.insert!(%Topic{
+        session_id: joseph.id,
+        name: "Mail pwd: swordfish",
+        key: "mail pwd: swordfish",
+        colour: 2
+      })
+
+      assert {:ok, %{topics: topics}} = Tools.call(joseph, "list_topics", %{})
+      names = Enum.map(topics, & &1.name)
+      assert "Calendar" in names
+      assert "Mail pwd: [redacted]" in names
+      refute inspect(topics) =~ "swordfish"
+
+      # A refusal that lists the topics masks them too.
+      assert {:error, refusal} =
+               Tools.call(joseph, "rename_topic", %{"from" => "Nothing", "to" => "Other"})
+
+      assert refusal =~ "Mail pwd: [redacted]"
+      refute refusal =~ "swordfish"
+    end
+
     test "react_to_user takes topics" do
       joseph = joseph()
       seq = user_says(joseph, "Thanks")

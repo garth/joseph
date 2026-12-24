@@ -264,7 +264,13 @@ defmodule Joseph.Harness.Codex.Transcript do
 
     input = item["arguments"] || item["input"] || item["action"]
 
-    add(%{state | calls: calls}, %{kind: "tool_call", at: at, tool: name, text: input(input)})
+    add(%{state | calls: calls}, %{
+      kind: "tool_call",
+      at: at,
+      tool: name,
+      text: input(input),
+      arguments: arguments(input)
+    })
   end
 
   defp item(%{"type" => type} = item, at, state)
@@ -330,15 +336,20 @@ defmodule Joseph.Harness.Codex.Transcript do
     end
   end
 
-  defp input(%{} = input) do
-    input
-    |> Enum.sort()
-    |> Enum.map_join("\n", fn
-      {key, value} when is_binary(value) -> "#{key}: #{value}"
-      {key, value} -> "#{key}: #{Jason.encode!(value)}"
-    end)
-  end
+  defp input(%{} = input), do: Transcript.arguments(input)
 
   defp input(nil), do: ""
   defp input(other), do: Jason.encode!(other)
+
+  # The arguments as an object, which `Joseph.Transcript.present/2` masks
+  # as data before it makes their lines.
+  defp arguments(text) when is_binary(text) do
+    case Jason.decode(text) do
+      {:ok, %{} = arguments} -> arguments
+      _ -> nil
+    end
+  end
+
+  defp arguments(%{} = arguments), do: arguments
+  defp arguments(_other), do: nil
 end

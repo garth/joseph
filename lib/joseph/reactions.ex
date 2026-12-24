@@ -9,7 +9,9 @@ defmodule Joseph.Reactions do
   tool of that name). The reaction is a `reacted_to_user` event in
   Joseph's log, whose payload holds the `emoji`, the number (`message`)
   of the `input_queued` event that is the user's message, and how that
-  message began (`quote`). Joseph is not shown numbers for the user's
+  message began (`quote`), masked whole (`Joseph.Secrets`) before it is
+  cut, so that what the tool gives back holds no part of a secret the
+  whole message would have matched. Joseph is not shown numbers for the user's
   messages, so the reaction always goes on the latest message the user
   typed that Joseph has been given. A second reaction on the same message
   replaces the first.
@@ -23,7 +25,9 @@ defmodule Joseph.Reactions do
   `label` and `message`, the number of the `user_notified` event). The
   input's idempotency key is made from that number, so a message is
   answered with a reaction once: the first choice stands, and a second is
-  refused.
+  refused. The body quotes the opening of the stored message, and gives
+  the option's label, both masked as the quote of a reply is
+  (`Joseph.Replies`).
 
   Events are never changed, so what a message shows is worked out from the
   events after it: `of/1` for a whole log and `target/1` for one event.
@@ -224,7 +228,7 @@ defmodule Joseph.Reactions do
             %{
               emoji: emoji,
               message: message.seq,
-              quote: opening(written(message))
+              quote: message |> written() |> masked() |> opening()
             },
             filing
           )
@@ -335,9 +339,9 @@ defmodule Joseph.Reactions do
     [
       type: "user_reaction",
       emoji: reaction.emoji,
-      label: reaction.label,
+      label: masked(reaction.label),
       message_id: reaction.message,
-      message: opening(text)
+      message: text |> masked() |> opening()
     ]
     |> Enum.reject(fn {_key, value} -> value == nil end)
     |> Jason.OrderedObject.new()
@@ -366,6 +370,9 @@ defmodule Joseph.Reactions do
   end
 
   defp opening(_other), do: ""
+
+  defp masked(text) when is_binary(text), do: Joseph.Secrets.masked(text)
+  defp masked(other), do: other
 
   @doc "Why `choose/4` refused, in words for the user."
   def explain(:not_offered), do: "That reaction is not one of the choices for this message."

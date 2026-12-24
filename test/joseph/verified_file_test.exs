@@ -40,6 +40,42 @@ defmodule Joseph.VerifiedFileTest do
     end
   end
 
+  # The helpers that open files are programs the server starts, so they
+  # get none of its own variables (`Joseph.ServerEnv`).
+  describe "a helper's environment" do
+    setup do
+      name = "JOSEPH_VERIFIED_FILE_TEST"
+      System.put_env(name, "made-up")
+      on_exit(fn -> System.delete_env(name) end)
+      %{name: name}
+    end
+
+    defp names(os_pid) do
+      for entry <- String.split(File.read!("/proc/#{os_pid}/environ"), <<0>>, trim: true),
+          do: entry |> String.split("=", parts: 2) |> hd()
+    end
+
+    test "the opener's helpers have none of the server's variables", %{base: base, name: name} do
+      path = Path.join(base, "a")
+      File.write!(path, "a")
+
+      # A new opener, so that its helpers are started now, with the variable set.
+      old = Process.whereis(VerifiedFile.Opener)
+      GenServer.stop(old)
+
+      assert eventually(fn ->
+               (pid = Process.whereis(VerifiedFile.Opener)) != nil and pid != old
+             end)
+
+      assert {:ok, ref, os_pid} = VerifiedFile.Opener.hold(path, 5_000)
+      held = names(os_pid)
+      VerifiedFile.Opener.release(ref)
+
+      assert "PATH" in held
+      refute name in held
+    end
+  end
+
   describe "a FIFO" do
     test "swapped in and renamed away once the open waits holds no I/O thread", %{base: base} do
       # More reads than the runtime has I/O threads: had any of these opens
