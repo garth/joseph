@@ -16,6 +16,18 @@ The notes are kept as they were written, so an older one can name a page that ha
 - Requests for login links are no longer logged. If you set nginx up yourself and do not use `nginx.enable`, its access log still has their addresses: add the `/login/link/` location from [Behind a reverse proxy](setup.md#behind-a-reverse-proxy). With `nginx.enable` there is nothing to do. Every error page at a login link's address now tells the browser not to store it, and not to send the address on.
 - The update adds a table, `task_endings`, and an index on `inputs`, which the server creates when it starts.
 
+## 24 December 2026: tmux keeps no log of values and typing
+
+- The tmux server that agents run in kept a log of its latest commands, 1,000 by default, which any agent could read. It held the variables copied for agents at each start of the service, so one you made private later could still be read there. It also held what was typed or pasted into a task's terminal in the web app, a password at a prompt that does not show it included. Briefs and messages to tasks were not in it, nor were the server's own secrets.
+- tmux now keeps no such log. The first start after the update empties the one it has, and running tasks carry on, so the update needs no step. Without the NixOS module the log is emptied when the next task or Joseph's own session starts, or when you open a task's terminal, whichever comes first.
+- If you typed or pasted a password or token into a task's terminal before this update, change it. Change the secret, too, in any variable you made private after agents had been given it: tasks that were already running keep the old value.
+
+## 24 December 2026: keeping the screen on is a setting
+
+- Joseph no longer keeps the screen on by itself. Until now every page asked the browser to, with no switch. It is now a setting for each device, off by default, devices already in use included: to have it back, tick **Keep the screen on while Joseph is open** under **Screen on this device** in **Settings**. See [Keeping the screen on](using.md#keeping-the-screen-on).
+- The screen still stays on while you dictate, whichever way the setting is.
+- The Android app needs no new build.
+
 ## 24 December 2026: scan the login QR code
 
 - The login page has a **Scan QR code** button on devices with a camera, over HTTPS. It reads the QR code that `joseph login` prints and logs in with it. Typing the code and pasting the link work as before. See [Log in](using.md#log-in).

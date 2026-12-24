@@ -63,6 +63,8 @@ let
       { echo --; ${pkgs.coreutils}/bin/env; } >&8
       { echo --; printf '%s\n' "$@"; } >&9
     fi
+    # A file `refuse-<command>` makes it refuse that tmux command.
+    if [ -e "''${HOME-}/refuse-''${3-}" ]; then exit 1; fi
     exec ${lib.getExe pkgs.tmux} "$@"
   '';
 
@@ -445,6 +447,60 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       copy
       hasNot TASK_TOKEN "which the file no longer sets"
       hasNot EMPTY "which the file no longer sets"
+
+      # tmux's message log has no value in it: neither those just copied,
+      # nor what it held before from a server that kept a log. The session
+      # that was running goes on.
+      logged() { tmux -L joseph show-messages | grep "$1"; }
+      tmux -L joseph set-option -s message-limit 1000
+      printf 'set-environment -g TASK_TOKEN logged-before\n' | tmux -L joseph source-file -
+      logged logged-before >/dev/null || fail "tmux logs no commands, so this check shows nothing"
+      pane=$(tmux -L joseph display-message -p -t check '#{pane_pid}')
+      copy TASK_TOKEN=logged-now
+      has TASK_TOKEN logged-now "from the file"
+      # Raised first, so that reading the log is not what empties it.
+      tmux -L joseph set-option -s message-limit 1000
+      ! logged 'logged-\|TASK_TOKEN\|DOCKER_HOST' || fail "tmux's message log has what was copied"
+      [ "$(tmux -L joseph display-message -p -t check '#{pane_pid}')" = "$pane" ] || fail "the running session was disturbed"
+      # Nor when tmux refuses the variables. When it cannot be told to keep
+      # no log, it is given none, but one made private since still goes and
+      # the others stay as they were. The release starts either way.
+      watchedCopy() { env "''${server[@]}" RELEASE_TMP="$RELEASE_TMP" "$@" ${watched.joseph.serviceConfig.ExecStart}; }
+      printf 'set-environment -g TASK_TOKEN logged-before\n' | tmux -L joseph source-file -
+      rm -f "$SEEN"
+      touch "$HOME/refuse-source-file"
+      watchedCopy TASK_TOKEN=logged-now 2>/dev/null
+      rm "$HOME/refuse-source-file"
+      [ -e "$SEEN" ] || fail "the release did not start when tmux refused the variables"
+      tmux -L joseph set-option -s message-limit 1000
+      ! logged logged- || fail "tmux's message log has values after a copy it refused"
+      copy TASK_TOKEN=was-public STAYS=as-it-was
+      tmux -L joseph set-option -s message-limit 1000
+      rm -f "$SEEN"
+      touch "$HOME/refuse-set-option"
+      watchedCopy TASK_TOKEN=logged-now STAYS=logged-now JOSEPH_SERVER_ONLY_ENV=TASK_TOKEN 2>/dev/null
+      rm "$HOME/refuse-set-option"
+      [ -e "$SEEN" ] || fail "the release did not start when tmux kept its log"
+      ! logged logged- || fail "tmux was given values while it kept a log"
+      hasNot TASK_TOKEN "which was made private while tmux kept its log"
+      has STAYS as-it-was "while tmux kept its log"
+
+      # A tmux that does not answer is reported, unlike one that is not
+      # there. It goes on once that is said, since the stand-in for the
+      # release asks it too.
+      pid=$(tmux -L joseph display-message -p '#{pid}')
+      rm -f "$SEEN"
+      kill -STOP "$pid"
+      copy 2> "$HOME/unanswered" &
+      for _ in $(seq 200); do
+        if grep -q "tmux did not answer" "$HOME/unanswered" || [ -e "$SEEN" ]; then break; fi
+        sleep 0.1
+      done
+      kill -CONT "$pid"
+      wait "$!" || fail "the start script failed when tmux did not answer"
+      grep -q "tmux did not answer" "$HOME/unanswered" || fail "nothing was said of a tmux that did not answer"
+      [ -e "$SEEN" ] || fail "the release did not start when tmux did not answer"
+      copy
 
       # PATH is not copied: tmux takes it from whoever starts a session.
       copy PATH="$PATH:/made/up"
