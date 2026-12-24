@@ -4,7 +4,15 @@
 // Run with: node --test assets/test/
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {keepAwake, sentence, KeepScreenOnSetting, STORAGE_KEY} from "../js/wake_lock.js"
+import {
+  keepAwake,
+  sentence,
+  screenReason,
+  KeepScreenOnSetting,
+  STORAGE_KEY,
+  DICTATION,
+  READ_ALOUD
+} from "../js/wake_lock.js"
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
@@ -247,17 +255,186 @@ test("stop releases the lock and removes the listeners", async () => {
   for (const name of ["pageshow", "pagehide", "storage"]) assert.equal(win.count(name), 0)
 })
 
+test("a reason holds the lock with the setting off, until it is given back", async () => {
+  const {env, held} = setup({on: false})
+  const awake = keepAwake(env)
+  const release = awake.hold(READ_ALOUD)
+  await settle()
+  assert.equal(held(), 1)
+  assert.equal(awake.enabled(), false)
+  assert.equal(awake.state(), "off")
+  release()
+  await settle()
+  assert.equal(held(), 0)
+  assert.deepEqual(awake.reasons(), [])
+})
+
+test("with the setting on, a reason that ends leaves the lock", async () => {
+  const {env, held, locks} = setup()
+  const awake = keepAwake(env)
+  awake.hold(DICTATION)()
+  await settle()
+  assert.equal(held(), 1)
+  assert.equal(locks.length, 1)
+})
+
+test("of two reasons, one ending does not drop the other", async () => {
+  const {env, held, locks} = setup({on: false})
+  const awake = keepAwake(env)
+  const dictation = screenReason(DICTATION, () => awake)
+  const reading = screenReason(READ_ALOUD, () => awake)
+  reading(true)
+  dictation(true)
+  await settle()
+  reading(false)
+  // A second time changes nothing.
+  reading(false)
+  await settle()
+  assert.equal(held(), 1)
+  assert.deepEqual(awake.reasons(), [DICTATION])
+  dictation(false)
+  await settle()
+  assert.equal(held(), 0)
+  assert.equal(locks.length, 1)
+})
+
+test("two holders of one name are given back one at a time", async () => {
+  const {env, held} = setup({on: false})
+  const awake = keepAwake(env)
+  const first = screenReason(DICTATION, () => awake)
+  const second = screenReason(DICTATION, () => awake)
+  first(true)
+  first(true)
+  second(true)
+  second(false)
+  await settle()
+  assert.equal(held(), 1)
+  first(false)
+  await settle()
+  assert.equal(held(), 0)
+})
+
+test("a reason that ends as the next begins keeps the same lock", async () => {
+  const {env, held, locks} = setup({on: false})
+  const awake = keepAwake(env)
+  const reading = screenReason(READ_ALOUD, () => awake)
+  reading(true)
+  await settle()
+  // One reply read, and the next begun.
+  reading(false)
+  reading(true)
+  await settle()
+  assert.equal(held(), 1)
+  assert.equal(locks.length, 1)
+})
+
+test("switching the setting off leaves a reason its lock, and on again says it is held", async () => {
+  const {env, held} = setup()
+  const awake = keepAwake(env)
+  const seen = []
+  awake.subscribe(state => seen.push(state))
+  const release = awake.hold(DICTATION)
+  await settle()
+  awake.set(false)
+  assert.equal(held(), 1)
+  assert.equal(awake.state(), "off")
+  awake.set(true)
+  assert.equal(awake.state(), "held")
+  awake.set(false)
+  release()
+  await settle()
+  assert.equal(held(), 0)
+  assert.deepEqual(seen, ["held", "off", "held", "off"])
+})
+
+test("a hidden page lets a reason's lock go, and takes it again while the reason stands", async () => {
+  const {env, show, win, held, locks} = setup({on: false})
+  const awake = keepAwake(env)
+  const release = awake.hold(DICTATION)
+  await settle()
+  show("hidden")
+  assert.equal(held(), 0)
+  show("visible")
+  await settle()
+  assert.equal(held(), 1)
+  win.emit("pagehide")
+  assert.equal(held(), 0)
+  win.emit("pageshow")
+  await settle()
+  assert.equal(held(), 1)
+  show("hidden")
+  release()
+  show("visible")
+  await settle()
+  assert.equal(held(), 0)
+  assert.equal(locks.length, 3)
+})
+
+test("a refusal says nothing with the setting off, and the next reason asks again", async () => {
+  const {env, controls, held} = setup({on: false, refuse: true})
+  const awake = keepAwake(env)
+  const seen = []
+  awake.subscribe(state => seen.push(state))
+  const {box, line} = section(awake)
+  const release = awake.hold(DICTATION)
+  await settle()
+  assert.equal(box.checked, false)
+  assert.equal(line.textContent, sentence("off"))
+  assert.deepEqual(seen, [])
+  release()
+  await settle()
+  controls.refuse = false
+  awake.hold(DICTATION)
+  await settle()
+  assert.equal(held(), 1)
+  assert.deepEqual(seen, [])
+})
+
+test("a request answered after its reason was given back is released", async () => {
+  const {env, held, controls, locks} = setup({on: false, hold: true})
+  const awake = keepAwake(env)
+  awake.hold(DICTATION)()
+  await settle()
+  controls.answers.shift()()
+  await settle()
+  assert.equal(locks.length, 1)
+  assert.equal(held(), 0)
+})
+
+test("stop forgets the reasons, and one given back or taken afterwards does nothing", async () => {
+  const {env, held, locks} = setup({on: false})
+  const awake = keepAwake(env)
+  const release = awake.hold(DICTATION)
+  await settle()
+  awake.stop()
+  release()
+  awake.hold(READ_ALOUD)
+  await settle()
+  assert.equal(held(), 0)
+  assert.equal(locks.length, 1)
+  assert.deepEqual(awake.reasons(), [])
+})
+
+test("the note about dictation is hidden where the screen cannot be kept on", () => {
+  const {env} = setup()
+  const here = section(keepAwake(env))
+  assert.equal(here.note.hidden, false)
+  env.navigator = {}
+  assert.equal(section(keepAwake(env)).note.hidden, true)
+})
+
 // The settings' checkbox and line, stood in for.
 function section(awake) {
   const box = Object.assign(emitter(), {checked: false, disabled: false})
   const line = {textContent: ""}
-  const parts = {"[data-keep-on]": box, "[data-keep-on-state]": line}
+  const note = {hidden: false}
+  const parts = {"[data-keep-on]": box, "[data-keep-on-state]": line, "[data-keep-on-note]": note}
   const hook = Object.assign(Object.create(KeepScreenOnSetting), {
     el: {querySelector: selector => parts[selector]},
     awake
   })
   hook.mounted()
-  return {box, line, hook}
+  return {box, line, note, hook}
 }
 
 test("the checkbox starts unticked and switches it on and off at once", async () => {

@@ -71,7 +71,9 @@ Joseph leaves the screen to your device's own timeout unless you ask it otherwis
 
 With it on, the screen stays on only while Joseph is in front. The web app lets go when the page is hidden (another tab, another app, a locked screen) and asks again when you come back. It uses the browser's Screen Wake Lock API, in the Android app as in a browser. A browser without it says so under the setting. A browser can also refuse, or stop, as it may in battery saver or low power mode: the box stays ticked, the line under it says what happened, and Joseph tries again when you next come back to it, or when you untick the box and tick it again. On an iPhone or iPad the installed Home Screen app needs iOS 18.4 or later; before that, Safari honoured the request in a tab but not in the installed app.
 
-With the setting off, a screen that times out does what locking the phone does. On a phone or tablet, a dictation that is recording stops, and what was said up to then goes into the box, unsent. A long dictation with no touch can run past the phone's timeout, so for those, raise the timeout or tick the setting. A push-to-talk button that the app or the page catches works only while Joseph is on screen.
+Whether it is ticked or not, the screen stays on while you dictate: while Joseph is listening, and while it works out the text. As soon as the dictation ends, is cancelled or fails, your device's own timeout applies again. This needs the same browser support, and a browser that refuses, as it may in battery saver, can still let the screen turn off. A dictation then stops on a phone or tablet, and what was said up to then goes into the box, unsent. No message is shown for that unless the setting is ticked, and then only under the setting.
+
+With the setting off, a screen that times out at any other time does what locking the phone does. A push-to-talk button that the app or the page catches works only while Joseph is on screen.
 
 Any browser that supports it offers to install Joseph as an app.
 

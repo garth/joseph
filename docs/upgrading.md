@@ -7,7 +7,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 24 December 2026: keeping the screen on is a setting
 
 - Joseph no longer keeps the screen on by itself. Until now every page asked the browser to, with no switch. It is now a setting for each device, off by default, devices already in use included: to have it back, tick **Keep the screen on while Joseph is open** under **Screen on this device** in **Settings**. See [Keeping the screen on](using.md#keeping-the-screen-on).
-- A screen that times out stops a dictation that is recording on a phone or tablet, and what was said up to then goes into the box, unsent.
+- The screen still stays on while you dictate, whichever way the setting is.
 - The Android app needs no new build.
 
 ## 24 December 2026: scan the login QR code

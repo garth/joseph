@@ -1,7 +1,17 @@
 // Keeps the screen on while Joseph is in front, with the Screen Wake Lock
-// API, on a device where that is switched on in the settings. It is off
-// until somebody switches it on, and then the device's own screen timeout
-// applies.
+// API, for as long as there is a reason to:
+//
+//   * the setting: the user has switched it on for this device. It is off
+//     until somebody does;
+//   * dictation: one is listening or waiting for its text
+//     (assets/js/dictation.js);
+//   * reading aloud: a reply is being read (for issue #52; nothing on the
+//     page asks for this yet).
+//
+// The lock is held while any of them stands, so the end of one never drops
+// another's. With none, the device's own screen timeout applies. A reason
+// other than the setting is taken with `hold`, which answers the function
+// that gives it back; `screenReason` makes a switch of that.
 //
 // The choice belongs to the device, so it is kept in this browser's
 // localStorage (the Android app's WebView has its own). Another tab that
@@ -14,15 +24,21 @@
 //
 // A browser may refuse the lock or take it back, as in battery saver.
 // Nothing is thrown and nothing is retried in a loop: the settings say
-// what happened, and it is asked for again when the page is next shown, or
-// when the setting is switched off and on.
+// what happened, where the setting is on and nowhere else, and it is asked
+// for again when the page is next shown, when the setting is switched off
+// and on, or when another reason is taken.
 
 export const STORAGE_KEY = "joseph:keep-screen-on"
 
-// Where things stand, for the settings: "unsupported", "off" (not chosen),
-// "held", "waiting" (chosen, and the page is hidden or the answer is not in
-// yet), "refused" (the request was turned down) or "released" (the browser
-// took the lock back from a page on screen).
+// The reasons besides the setting.
+export const DICTATION = "dictation"
+export const READ_ALOUD = "read-aloud"
+
+// Where the setting stands, for the settings: "unsupported", "off" (not
+// chosen, whatever other reason holds the lock), "held", "waiting" (chosen,
+// and the page is hidden or the answer is not in yet), "refused" (the
+// request was turned down) or "released" (the browser took the lock back
+// from a page on screen).
 // `env` is for tests: `{navigator, document, window, storage, log}`.
 export function keepAwake(env = {}) {
   const nav = env.navigator ?? globalThis.navigator
@@ -52,7 +68,11 @@ export function keepAwake(env = {}) {
   }
 
   let enabled = supported && stored()
-  let state = !supported ? "unsupported" : enabled ? "waiting" : "off"
+  // Where the lock stands, whatever the reason it is wanted for.
+  let phase = "waiting"
+  // The reasons taken with `hold`, each an object of its own, so that two
+  // of one name are given back one at a time.
+  const reasons = new Set()
   let sentinel = null
   let pending = false
   // Whether the page was hidden while the request now out was waiting.
@@ -61,12 +81,22 @@ export function keepAwake(env = {}) {
   const subscribers = new Set()
 
   const visible = () => doc.visibilityState === "visible"
-  const wanted = () => enabled && !stopped && visible()
+  const wanted = () => (enabled || reasons.size > 0) && !stopped && visible()
+
+  const state = () => (!supported ? "unsupported" : enabled ? phase : "off")
+  // What the subscribers were last told.
+  let told = state()
+
+  const publish = () => {
+    const next = state()
+    if (next === told) return
+    told = next
+    for (const callback of [...subscribers]) callback(next)
+  }
 
   const become = next => {
-    if (next === state) return
-    state = next
-    for (const callback of [...subscribers]) callback(state)
+    phase = next
+    publish()
   }
 
   const letGo = () => {
@@ -114,19 +144,25 @@ export function keepAwake(env = {}) {
     if (wanted()) return acquire()
     if (pending) interrupted = true
     letGo()
-    become(enabled ? "waiting" : "off")
+    become("waiting")
+  }
+
+  // The setting changed: the lock and the settings follow it.
+  const choose = on => {
+    enabled = on
+    apply()
+    publish()
   }
 
   const onStorage = event => {
     if (event.key !== STORAGE_KEY && event.key !== null) return
-    enabled = stored()
-    apply()
+    choose(stored())
   }
 
   const onHide = () => {
     if (pending) interrupted = true
     letGo()
-    if (enabled) become("waiting")
+    become("waiting")
   }
 
   if (supported) {
@@ -142,13 +178,31 @@ export function keepAwake(env = {}) {
   return {
     supported,
     enabled: () => enabled,
-    state: () => state,
+    state,
     set(on) {
       if (!supported || stopped) return
-      enabled = !!on
-      store(enabled)
-      apply()
+      store(!!on)
+      choose(!!on)
     },
+    // Takes a reason to keep the screen on. Answers the function that gives
+    // it back, which does nothing the second time.
+    hold(name) {
+      const reason = {name}
+      if (!supported || stopped) return () => {}
+      reasons.add(reason)
+      apply()
+      return () => {
+        if (!reasons.delete(reason)) return
+        // A moment later, so that a reason that ends as the next begins
+        // (one reply after another, reading cut short by a dictation)
+        // does not let the lock go in between.
+        queueMicrotask(() => {
+          if (!stopped && !wanted()) apply()
+        })
+      }
+    },
+    // The names of the reasons taken with `hold`, for tests.
+    reasons: () => [...reasons].map(reason => reason.name),
     // Calls `callback` with each new state. Answers a function that stops it.
     subscribe(callback) {
       subscribers.add(callback)
@@ -161,6 +215,7 @@ export function keepAwake(env = {}) {
       win.removeEventListener("pageshow", apply)
       win.removeEventListener("pagehide", onHide)
       win.removeEventListener("storage", onStorage)
+      reasons.clear()
       letGo()
       subscribers.clear()
     }
@@ -172,6 +227,21 @@ let shared = null
 export function pageAwake() {
   shared ??= keepAwake()
   return shared
+}
+
+// A switch for one reason: `true` takes it and `false` gives it back, and
+// either may come twice. `awake` answers the page's controller, and is for
+// tests.
+export function screenReason(name, awake = pageAwake) {
+  let release = null
+  return on => {
+    if (on) {
+      release ??= awake().hold(name)
+    } else {
+      release?.()
+      release = null
+    }
+  }
 }
 
 const SENTENCES = {
@@ -190,13 +260,17 @@ const SENTENCES = {
 export const sentence = state => SENTENCES[state]
 
 // The settings' checkbox (`data-keep-on`) and the line under it
-// (`data-keep-on-state`). The server draws the section once and leaves it
-// alone (phx-update="ignore"). `awake` is for tests.
+// (`data-keep-on-state`). `data-keep-on-note`, which says that the screen
+// stays on during dictation either way, is hidden in a browser that cannot
+// keep it on. The server draws the section once and leaves it alone
+// (phx-update="ignore"). `awake` is for tests.
 export const KeepScreenOnSetting = {
   mounted() {
     const awake = this.awake ?? pageAwake()
     const box = this.el.querySelector("[data-keep-on]")
     const line = this.el.querySelector("[data-keep-on-state]")
+    const note = this.el.querySelector("[data-keep-on-note]")
+    if (note) note.hidden = !awake.supported
     const show = () => {
       box.checked = awake.enabled()
       box.disabled = !awake.supported

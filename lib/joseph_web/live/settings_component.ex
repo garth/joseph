@@ -573,6 +573,14 @@ defmodule JosephWeb.SettingsComponent do
             class="mt-2 text-sm text-ink-muted"
           >
           </p>
+          <p
+            :if={@dictation}
+            id="keep-screen-on-dictation"
+            data-keep-on-note
+            class="mt-1 text-sm text-ink-muted"
+          >
+            Either way, the screen stays on while you dictate.
+          </p>
         </section>
 
         <%!-- The key is kept in this browser, so the PushToTalkSetting hook
