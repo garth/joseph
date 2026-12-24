@@ -118,6 +118,49 @@ class UnlockProofTest {
         assertTrue(check.verify(Base64.getDecoder().decode(answer.getString("signature"))))
     }
 
+    // Runs UnlockProof.prove on a phone that says `locked` in turn and a
+    // key that gives `signatures` in turn, and says what was done.
+    private fun proving(locked: List<Boolean>, signatures: List<ByteArray?>): Pair<ByteArray?, List<String>> {
+        val done = mutableListOf<String>()
+        val states = locked.iterator()
+        val given = signatures.iterator()
+        val signature = UnlockProof.prove(
+            locked = { states.next() },
+            sign = { done.add("sign"); given.next() },
+            pause = { done.add("pause") },
+        )
+        return signature to done
+    }
+
+    @Test
+    fun anUnlockedPhoneSignsAtOnce() {
+        val (signature, done) = proving(listOf(false), listOf(byteArrayOf(1)))
+        assertArrayEquals(byteArrayOf(1), signature)
+        assertEquals(listOf("sign"), done)
+    }
+
+    // The page asks as the lock screen goes, and Android can still call the phone locked then.
+    @Test
+    fun aPhoneThatStillSaysItIsLockedIsLookedAtOnceMore() {
+        val (signature, done) = proving(listOf(true, false), listOf(byteArrayOf(2)))
+        assertArrayEquals(byteArrayOf(2), signature)
+        assertEquals(listOf("pause", "sign"), done)
+    }
+
+    @Test
+    fun aKeyThatRefusesIsTriedOnceMore() {
+        val (signature, done) = proving(listOf(false, false), listOf(null, byteArrayOf(3)))
+        assertArrayEquals(byteArrayOf(3), signature)
+        assertEquals(listOf("sign", "pause", "sign"), done)
+        assertNull(proving(listOf(false, false), listOf(null, null)).first)
+    }
+
+    @Test
+    fun theKeyIsNeverAskedWhileThePhoneIsLocked() {
+        assertEquals(null to listOf("pause"), proving(listOf(true, true), emptyList()))
+        assertEquals(null to listOf("sign", "pause"), proving(listOf(false, true), listOf(null)))
+    }
+
     // Only a phone that asked the user to authenticate was locked.
     @Test
     fun aLockScreenThatAsksForNothingWasOpen() {

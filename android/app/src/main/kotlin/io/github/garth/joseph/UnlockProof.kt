@@ -31,7 +31,7 @@ object UnlockProof {
     // that is not of those letters is not one of its nonces.
     private val NONCE = Regex("[A-Za-z0-9_-]{16,128}")
 
-    /** How long the app waits before it tries the key once more: the Keystore can hear of an unlock a moment late. */
+    /** How long the app waits before it looks once more: Android and the Keystore can each hear of an unlock a moment late. */
     const val RETRY_MS = 400L
 
     /**
@@ -44,6 +44,19 @@ object UnlockProof {
     fun signed(origin: String, nonce: String, text: String): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
         return "$DOMAIN\n$origin\n$nonce\n${Base64.getEncoder().encodeToString(digest)}".toByteArray(Charsets.UTF_8)
+    }
+
+    /**
+     * A signature from [sign], which is only asked for while [locked]
+     * says the phone is not, or null. The page asks the moment the lock
+     * screen goes, when Android may still call the phone locked, so a
+     * locked phone and a refusal by the key are both looked at once
+     * more, after [pause].
+     */
+    fun prove(locked: () -> Boolean, sign: () -> ByteArray?, pause: () -> Unit): ByteArray? {
+        if (!locked()) sign()?.let { return it }
+        pause()
+        return if (locked()) null else sign()
     }
 
     /** What a page asked to have signed. [id] is the page's own number for the question, which the answer repeats. */

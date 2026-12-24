@@ -1129,20 +1129,19 @@ class MainActivity : ComponentActivity() {
     // A page is about to send words the gesture heard, and asks for the
     // signature that shows the server the phone is unlocked. Android lets
     // the key sign only while it is, and the app does not ask it to while
-    // Android says the phone is locked. The Keystore can hear of an
-    // unlock a moment late, so a refusal is tried once more. The signing
+    // Android says the phone is locked (UnlockProof.prove). The signing
     // can take a moment in the phone's secure chip, so it has a thread of
     // its own.
     private fun proveUnlock(message: JSONObject) {
         val asked = UnlockProof.asked(message) ?: return
         val keyguard = getSystemService(KeyguardManager::class.java)
-        if (keyguard.isDeviceLocked) return tellPage(UnlockProof.failed(asked.id))
         val bytes = UnlockProof.signed(server.origin, asked.nonce, asked.text)
         Thread {
-            val signature = unlockKey.sign(bytes) ?: run {
-                Thread.sleep(UnlockProof.RETRY_MS)
-                if (keyguard.isDeviceLocked) null else unlockKey.sign(bytes)
-            }
+            val signature = UnlockProof.prove(
+                locked = { keyguard.isDeviceLocked },
+                sign = { unlockKey.sign(bytes) },
+                pause = { Thread.sleep(UnlockProof.RETRY_MS) },
+            )
             runOnUiThread {
                 if (signature == null) {
                     // The key may be gone or be a new one. The connection tells the server which it is.
