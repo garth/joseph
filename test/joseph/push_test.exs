@@ -1096,6 +1096,58 @@ defmodule Joseph.PushTest do
       end
     end
 
+    # The user's browser was logged out, and the login came while it was:
+    # neither of its records was there for it.
+    test "a browser that logs in again is not told of a login made while it was logged out" do
+      user = device("Chrome on Linux")
+      chrome = browser()
+      :ok = Push.subscribe(user, subscription(chrome, "https://push.example/user"))
+      _laptop = subscribed("laptop")
+      push_service(self())
+      tasks()
+      start_supervised!({Notifier, name: :gap_notifier, alert_grace: 300, alert_interval: 0})
+
+      :ok = Auth.revoke_device(user.id)
+      intruder = device("Chrome on Windows")
+      again = device("Chrome on Linux")
+      :ok = Push.subscribe(again, subscription(chrome, "https://push.example/user"))
+
+      assert_receive {:pushed, "/laptop"}, 2_000
+      assert eventually(fn -> alerted?(intruder) end)
+      refute_received {:pushed, "/user"}
+
+      again = Repo.get!(Auth.Device, again.id)
+      refute Auth.there_for?(again, intruder)
+      assert again.place_seq == user.login_seq
+      # Nor does its page show it, as somebody was told of it.
+      refute intruder.id in Enum.map(Auth.unseen_logins(again), & &1.id)
+    end
+
+    # The browser held the place of its older record, which was logged in
+    # at the login, so its page shows it as a push would have told it,
+    # though another device has been told of it, unless the older record's
+    # page had shown it.
+    for seen? <- [false, true] do
+      @tag seen: seen?
+      test "a browser that logs in again is shown a login made while it was there (seen: #{seen?})",
+           %{seen: seen?} do
+        user = device("Chrome on Linux")
+        chrome = browser()
+        :ok = Push.subscribe(user, subscription(chrome, "https://push.example/user"))
+        intruder = device("Chrome on Windows")
+        :ok = Auth.mark_alerted([user, intruder])
+        if seen?, do: :ok = Auth.logins_seen(user, [intruder.id])
+        :ok = Auth.revoke_device(user.id)
+        again = device("Chrome on Linux")
+        :ok = Push.subscribe(again, subscription(chrome, "https://push.example/user"))
+
+        again = Repo.get!(Auth.Device, again.id)
+        assert Auth.there_for?(again, intruder)
+        shown = Enum.map(Auth.unseen_logins(again), & &1.id)
+        assert intruder.id in shown == not seen?
+      end
+    end
+
     test "a notice that waits for a push service follows a browser that logs in again" do
       user = device("Chrome on Linux")
       chrome = browser()

@@ -25,6 +25,10 @@ defmodule Joseph.Auth.Device do
     # (`Joseph.Push.subscribe/2`). It has been there since then, so it is
     # told of the logins in between. `nil` when it claimed none.
     field :place_seq, :integer
+    # When the older record was logged out, if it was: the browser was not
+    # there from then until its own login, so it is not told of a login
+    # made in that time. `nil` when it was there all along.
+    field :place_until, :utc_datetime_usec
     # The number of the newest login of another device that this one has
     # been shown, with every one before it.
     field :logins_seen_seq, :integer

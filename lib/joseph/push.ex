@@ -81,15 +81,31 @@ defmodule Joseph.Push do
     end
   end
 
+  # The new device holds the time the older one was there for: from its
+  # place, or its login, until it was logged out (`place_until`). That is
+  # one stretch of time, so an older record that held a stretch with a gap
+  # after it gives only its own login's. Of two stretches the earlier is
+  # kept. The logins the older one was shown are the new one's as well.
   defp take_over(held, device_id) do
-    place =
-      Repo.one(
-        from d in Device,
-          where: d.id in ^[held.device_id, device_id],
-          select: min(coalesce(d.place_seq, d.login_seq))
-      )
+    old = Repo.get!(Device, held.device_id)
+    new = Repo.get!(Device, device_id)
 
-    Repo.update_all(from(d in Device, where: d.id == ^device_id), set: [place_seq: place])
+    from_old =
+      if old.place_until,
+        do: {old.login_seq, old.revoked_at},
+        else: {old.place_seq || old.login_seq, old.revoked_at}
+
+    {place, until} =
+      [from_old, {new.place_seq, new.place_until}]
+      |> Enum.reject(&match?({nil, _}, &1))
+      |> Enum.min_by(&elem(&1, 0), fn -> {nil, nil} end)
+
+    seen = Enum.max([old.logins_seen_seq || 0, new.logins_seen_seq || 0])
+
+    Repo.update_all(from(d in Device, where: d.id == ^device_id),
+      set: [place_seq: place, place_until: until, logins_seen_seq: seen]
+    )
+
     held |> Ecto.Changeset.change(device_id: device_id) |> Repo.update()
   end
 

@@ -13,6 +13,9 @@ defmodule Joseph.Repo.Migrations.DevicesLoginSeq do
   # `revoked_by` is the device that logged this one out, itself or
   # another, for the Android app to say which it was.
   #
+  # `place_until` is when the older record whose place a device took
+  # (`place_seq`) was logged out, the end of the time it holds from it.
+  #
   # Earlier builds of this change added some of these columns in
   # `20270111090000_devices_alerted_at.exs`, so each is added only where
   # it is missing, and numbered only when it is new.
@@ -20,12 +23,13 @@ defmodule Joseph.Repo.Migrations.DevicesLoginSeq do
     have = columns()
     new? = &(&1 not in have)
 
-    if Enum.any?(~w(login_seq logins_seen_seq login_zone revoked_by), new?) do
+    if Enum.any?(~w(login_seq logins_seen_seq login_zone revoked_by place_until), new?) do
       alter table(:devices) do
         if new?.("login_seq"), do: add(:login_seq, :integer)
         if new?.("logins_seen_seq"), do: add(:logins_seen_seq, :integer)
         if new?.("login_zone"), do: add(:login_zone, :string)
         if new?.("revoked_by"), do: add(:revoked_by, :binary_id)
+        if new?.("place_until"), do: add(:place_until, :utc_datetime_usec)
       end
 
       flush()
@@ -62,6 +66,7 @@ defmodule Joseph.Repo.Migrations.DevicesLoginSeq do
       remove :logins_seen_seq
       remove :login_zone
       remove :revoked_by
+      remove :place_until
     end
   end
 

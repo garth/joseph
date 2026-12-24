@@ -497,7 +497,9 @@ defmodule Joseph.Auth do
   first, those logged out since among them. None of them is one the
   device has said it was shown. They are
 
-  - the logins after its own in the last day; and
+  - the logins after its own in the last day, or after the place it took
+    from its browser's older record while that one was there
+    (`there_for?/2`); and
   - the logins nobody has been told of (`alerted_at`), before its own or
     after it. In the last day they are shown on every device. After that
     they are shown until a page of one device has shown them.
@@ -515,6 +517,10 @@ defmodule Joseph.Auth do
     mark = device.logins_seen_seq || 0
     own = device.login_seq || 0
     since = DateTime.add(now, -@unseen_window_hours, :hour)
+    # A browser that took its older record's place was there from then,
+    # except while that record was logged out (`there_for?/2`).
+    place = device.place_seq || own
+    until = device.place_until || now
 
     # Whoever else has a mark at the login or past it was shown it.
     shown =
@@ -526,7 +532,9 @@ defmodule Joseph.Auth do
       from d in Device,
         as: :login,
         where: d.id != ^id and d.login_seq > ^mark,
-        where: d.login_seq > ^own or is_nil(d.alerted_at),
+        where:
+          d.login_seq > ^own or is_nil(d.alerted_at) or
+            (d.login_seq > ^place and d.inserted_at < ^until),
         where: d.inserted_at > ^since or (is_nil(d.alerted_at) and not exists(shown)),
         order_by: [asc: d.login_seq]
     )
@@ -622,11 +630,19 @@ defmodule Joseph.Auth do
   Whether `device` was logged in when `login` was made: it had logged in
   before it, and had not been logged out. A browser that logged in again
   and claimed its push subscription was there from the login it had
-  before (`place_seq`). No device is there for its own login.
+  before (`place_seq`), but not while that one was logged out
+  (`place_until`). No device is there for its own login.
   """
   def there_for?(%Device{} = device, %Device{} = login) do
-    device.id != login.id and (device.place_seq || device.login_seq) < login.login_seq and
-      (is_nil(device.revoked_at) or DateTime.after?(device.revoked_at, login.inserted_at))
+    device.id != login.id and
+      (is_nil(device.revoked_at) or DateTime.after?(device.revoked_at, login.inserted_at)) and
+      (device.login_seq < login.login_seq or held_place?(device, login))
+  end
+
+  defp held_place?(%Device{place_seq: nil}, _login), do: false
+
+  defp held_place?(%Device{place_seq: place, place_until: until}, login) do
+    place < login.login_seq and (is_nil(until) or DateTime.after?(until, login.inserted_at))
   end
 
   @doc """
