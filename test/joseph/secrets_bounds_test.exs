@@ -232,6 +232,21 @@ defmodule Joseph.SecretsBoundsTest do
       end
     end
 
+    # Round 3 of the review of PR #241: an option's name was looked for from
+    # every dash of a rule drawn with them, so 6,000 dashes took over a
+    # second, and the text was withheld.
+    test "a long run of dashes, or of options, is read in time" do
+      for unit <- ["-", "--a", "--a-", "a--", "- -", "|---", "--token-", "-token"],
+          text = String.duplicate(unit, div(200_000, byte_size(unit))) do
+        {micros, result} = :timer.tc(fn -> Scanner.mask(text) end)
+        assert result == {:ok, text}, unit
+        assert micros < 500_000, "#{inspect(unit)} took #{micros} µs"
+      end
+
+      assert mask(String.duplicate("-", 6_000) <> "password zebra9quartz") ==
+               String.duplicate("-", 6_000) <> "password [redacted]"
+    end
+
     # Round 3 of the review of PR #241: each indented line of a YAML block
     # could be read in as many ways as it has spaces, so a block of eight
     # lines under `value: |` or `content: |` withheld the whole text.
