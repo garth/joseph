@@ -47,6 +47,8 @@ defmodule Joseph.Application do
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
       # The quick guesses at the topics of the user's messages.
       Joseph.Dictation.GPU,
+      # The quick lane's rate limit and its kept forecasts.
+      Joseph.QuickAnswers.Limiter,
       Joseph.ServerStatus,
       # The workspaces' sizes on disk, measured on request for the
       # workspaces overlay.

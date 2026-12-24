@@ -35,13 +35,15 @@ android {
         // Android 14, the first with Health Connect built in.
         minSdk = 34
         targetSdk = 36
-        versionCode = 4
+        versionCode = 5
         // The page offers what an app can do only from the version that
         // does it: from 0.3.0 the app catches push-to-talk keys
         // (appCatchesKeys in assets/js/ptt.js), and from 0.4.0 it reads
         // replies aloud and can be the phone's assistant (APP_SPEECH_SINCE
-        // in assets/js/read_aloud.js, APP_ASSIST_SINCE in assist.js).
-        versionName = "0.4.0"
+        // in assets/js/read_aloud.js, APP_ASSIST_SINCE in assist.js). From
+        // 0.5.0 it shows a quick answer over the lock screen
+        // (APP_QUICK_SINCE in assist.js).
+        versionName = "0.5.0"
 
         buildConfigField("String", "SERVER_URL", "\"${serverUrl.orEmpty()}\"")
         // The name under the launcher icon and in Android's lists of apps.

@@ -1,0 +1,184 @@
+defmodule Joseph.QuickAnswers do
+  @moduledoc """
+  The quick lane: a short answer to a request spoken at a locked phone,
+  given without an unlock and without Joseph.
+
+  `answer/2` takes the words of one dictation and returns
+  `{:quick, kind, answer}` or `{:unlock, reason}`. An unlock is the
+  outcome of everything that is not plainly quick, of every doubt and of
+  every failure, and the request then goes the way it always has: the
+  phone is unlocked and the words are sent to Joseph.
+
+  A request goes through these in order, and the first to answer ends it:
+
+    1. `Joseph.QuickAnswers.Compute`: a sum, a conversion, the time or the
+       date, worked out in code (`:sum`, `:conversion`, `:time`, `:date`).
+    2. `Joseph.QuickAnswers.Limiter`: no more than ten of what follows in
+       ten minutes.
+    3. `Joseph.QuickAnswers.Weather`: the weather at the configured place
+       (`:weather`).
+    4. `Joseph.QuickAnswers.Words`: the word list, in code, which refuses
+       anything about a person, the user's things, something to be done,
+       something said earlier, something that changes from day to day, or
+       a name the server knows (`Joseph.QuickAnswers.Names`).
+    5. `Joseph.QuickAnswers.Classifier`: the local model, which has to be
+       sure the request is general knowledge.
+    6. `Joseph.QuickAnswers.Model`: the answer (`:answer`).
+
+  ## What the lane cannot reach
+
+  This is the security boundary, and it is kept by what the code calls,
+  whatever a request says. The lane has no tools. It reads no session, no
+  event, no input, no file and nothing in the vault, and it writes
+  nothing: no event, no input, no draft. A model here is sent a fixed
+  instruction and the request's words, so there is nothing private in
+  front of it to give away, and its answer can do nothing but be shown
+  and read out. What the lane does read of the server is the list of
+  names, used only to refuse, and the time zone a browser last reported,
+  for the clock.
+
+  Nothing of a request or an answer is logged: the log line has the lane,
+  the kind or reason and the time taken.
+
+  ## Settings
+
+  `config :joseph, :quick_answers`, from the `JOSEPH_QUICK_*` variables
+  that `services.joseph.dictation.quick` sets:
+
+    * `:enabled` (false): whether the lane is offered at all;
+    * `:answers`: `"local"` (the local model) or `"anthropic"`;
+    * `:model` and `:key_file`: Anthropic's model and the file with the
+      API key;
+    * `:place`, `:latitude`, `:longitude`: where the weather is asked for;
+    * `:threshold` (0.99), `:classifier_timeout`, `:answer_timeout`,
+      `:weather_timeout`, `:limit` and `:window_ms`;
+    * `:wait` (9000): the milliseconds the dictation channel gives the
+      whole of an answer before it tells the page to ask for the unlock;
+    * `:req_options`: merged into the requests to the outside services,
+      for tests.
+  """
+
+  require Logger
+
+  alias Joseph.QuickAnswers.Classifier
+  alias Joseph.QuickAnswers.Compute
+  alias Joseph.QuickAnswers.Limiter
+  alias Joseph.QuickAnswers.Model
+  alias Joseph.QuickAnswers.Names
+  alias Joseph.QuickAnswers.Phrase
+  alias Joseph.QuickAnswers.Weather
+  alias Joseph.QuickAnswers.Words
+  alias Joseph.Schedules.Zone
+
+  # Longest request a model is shown, in characters.
+  @longest 400
+
+  @doc "The settings, with their defaults filled in."
+  def config do
+    defaults = [
+      enabled: false,
+      answers: "local",
+      model: "claude-haiku-5-5",
+      key_file: nil,
+      place: nil,
+      latitude: nil,
+      longitude: nil,
+      threshold: 0.99,
+      classifier_timeout: 2500,
+      answer_timeout: 8000,
+      weather_timeout: 4000,
+      limit: 10,
+      window_ms: 600_000,
+      wait: 9000,
+      req_options: []
+    ]
+
+    Keyword.merge(defaults, Application.get_env(:joseph, :quick_answers, []))
+  end
+
+  @doc "Whether the lane is switched on."
+  def enabled?, do: config()[:enabled] == true
+
+  @doc """
+  The quick answer to `text`, one dictation's words, or the reason it
+  waits for an unlock. `opts[:now]` is the instant it was asked, for
+  tests.
+  """
+  def answer(text, opts \\ []) when is_binary(text) do
+    started = System.monotonic_time(:millisecond)
+
+    result =
+      try do
+        decide(text, opts[:now] || DateTime.utc_now())
+      rescue
+        _ -> {:unlock, :error}
+      catch
+        _, _ -> {:unlock, :error}
+      end
+
+    ms = System.monotonic_time(:millisecond) - started
+
+    case result do
+      {:quick, kind, _answer} -> Logger.info("Quick answer: lane=quick kind=#{kind} ms=#{ms}")
+      {:unlock, reason} -> Logger.info("Quick answer: lane=unlock reason=#{reason} ms=#{ms}")
+    end
+
+    result
+  end
+
+  defp decide(text, now) do
+    plain = Phrase.plain(text)
+
+    cond do
+      not enabled?() -> {:unlock, :off}
+      plain == "" -> {:unlock, :empty}
+      length(Phrase.words(plain)) > Words.max_words() -> {:unlock, :long}
+      true -> computed(text, plain, now)
+    end
+  end
+
+  defp computed(text, plain, now) do
+    {zone, _source} = Zone.of_user()
+
+    case Compute.answer(plain, now, zone) do
+      {:ok, kind, sentence} -> {:quick, kind, sentence}
+      :none -> if Limiter.allow?(), do: asked(text, plain), else: {:unlock, :rate}
+    end
+  end
+
+  defp asked(text, plain) do
+    case Weather.asks(plain) do
+      :none ->
+        general(text, plain)
+
+      day ->
+        case Weather.answer(day) do
+          {:ok, sentence} -> {:quick, :weather, sentence}
+          {:error, reason} -> {:unlock, reason}
+        end
+    end
+  end
+
+  defp general(text, plain) do
+    shown = shown(text)
+
+    with nil <- Words.refusal(plain, Names.list()),
+         :quick <- Classifier.classify(shown),
+         {:ok, answer} <- Model.answer(shown) do
+      {:quick, :answer, answer}
+    else
+      {:unlock, reason} -> {:unlock, reason}
+      {:error, reason} -> {:unlock, reason}
+      reason when is_atom(reason) -> {:unlock, reason}
+    end
+  end
+
+  # The request as a model is shown it: one line, no control characters,
+  # and no longer than a spoken question is.
+  defp shown(text) do
+    text
+    |> String.replace(~r/[\p{Cc}\p{Cf}\p{Co}\p{Cs}\s]+/u, " ")
+    |> String.trim()
+    |> String.slice(0, @longest)
+  end
+end

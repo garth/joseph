@@ -209,6 +209,9 @@ class MainActivity : ComponentActivity() {
     /** When read-aloud may read with the phone locked. */
     private val lockedReading = LockedReading()
 
+    /** Whether a quick answer has been read aloud and may still be going on. */
+    private var answerRead = false
+
     /** Stops what is read when the screen goes off, unless it is the reply to the gesture, and stops the countdown. */
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -488,7 +491,18 @@ class MainActivity : ComponentActivity() {
                 val text = Assist.textOf(message)
                 if (state == "sent") lockedReading.assistSent()
                 if (assist.buzz(state)) buzz()
+                // A quick answer is for the cover. If the phone was
+                // unlocked while the server worked it out there is none,
+                // and the page sends the words to Joseph as it would have.
+                if (state == "answer" && !overLock) {
+                    return tellPage(JSONObject().put("type", "unlocked").put("was", "open"))
+                }
                 showCover(assist.cover(state, text), text)
+                if (overLock && text != null && assist.reads(state, message.optBoolean("speak"), text)) {
+                    lockedReading.answer()
+                    answerRead = true
+                    speech.speak(Assist.ANSWER_ID, Speech.pieces(listOf(text)))
+                }
             }
             "unlock" -> {
                 page = reply
@@ -1009,6 +1023,7 @@ class MainActivity : ComponentActivity() {
             Assist.trusted(roleHeld, launcher, systemApp(launcher))
         Log.i(ASSIST_LOG, "assist ${intent.action} from $launcher, assistant $roleHeld: ${if (trusted) "taken" else "refused"}")
         if (!trusted) return
+        stopAnswer()
         assist.requested()
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
             overLock = true
@@ -1051,8 +1066,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // The page is told whether the gesture came over the lock screen: only
+    // then does it ask the server for a quick answer before an unlock.
     private fun offerAssist() {
-        if (assist.waiting()) page?.postMessage(JSONObject().put("type", "assist").toString())
+        if (assist.waiting()) page?.postMessage(JSONObject().put("type", "assist").put("locked", overLock).toString())
+    }
+
+    // A quick answer being read aloud stops when the user is done with it
+    // or makes the gesture again.
+    private fun stopAnswer() {
+        if (!answerRead) return
+        answerRead = false
+        speechStarted?.stop()
     }
 
     // The page has words to send, and asks for the phone to be unlocked
@@ -1122,13 +1147,15 @@ class MainActivity : ComponentActivity() {
                 Assist.Cover.LOGIN -> R.string.assist_login
                 Assist.Cover.LONG -> R.string.assist_long
                 Assist.Cover.UNSURE -> R.string.assist_unsure
+                Assist.Cover.ASKING -> R.string.assist_asking
+                Assist.Cover.ANSWER -> R.string.assist_answer
                 Assist.Cover.CLOSE -> R.string.assist_failed
             }
         )
         coverWords.text = when {
             state.words -> assist.words?.let { "\u201c$it\u201d" }
             state == Assist.Cover.LISTENING -> getString(R.string.assist_listening_detail)
-            state == Assist.Cover.FAILED -> detail
+            state == Assist.Cover.FAILED || state == Assist.Cover.ANSWER -> detail
             else -> null
         }
         coverWords.visibility = if (coverWords.text.isNullOrEmpty()) View.GONE else View.VISIBLE
@@ -1140,11 +1167,14 @@ class MainActivity : ComponentActivity() {
                         when (button) {
                             Assist.Button.STOP -> R.string.assist_stop
                             Assist.Button.UNLOCK -> when (state) {
-                                Assist.Cover.UNLOCK_TO_SEND, Assist.Cover.NOT_SENT, Assist.Cover.UNSURE ->
+                                Assist.Cover.UNLOCK_TO_SEND, Assist.Cover.NOT_SENT, Assist.Cover.UNSURE, Assist.Cover.ASKING ->
                                     R.string.assist_unlock_send
+                                Assist.Cover.ANSWER -> R.string.assist_ask_joseph
                                 else -> R.string.assist_unlock
                             }
-                            Assist.Button.DISCARD -> R.string.assist_discard
+                            // With an answer shown there is nothing left to send.
+                            Assist.Button.DISCARD ->
+                                if (state == Assist.Cover.ANSWER) R.string.assist_done else R.string.assist_discard
                             Assist.Button.DONE -> R.string.assist_done
                         }
                     )
@@ -1158,6 +1188,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pressed(button: Assist.Button) {
+        if (button != Assist.Button.STOP) stopAnswer()
         when (button) {
             Assist.Button.STOP -> tellPage(JSONObject().put("type", "assist-stop"))
             Assist.Button.UNLOCK -> unlock()

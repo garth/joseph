@@ -1,0 +1,374 @@
+// A quick answer over the lock screen (assets/js/assist.js and the
+// Dictation hook, Joseph.QuickAnswers on the server), in a real browser
+// that says it is the Android app. The dictation channel and the app are
+// stand-ins: the test says what the server and the app send, and reads
+// what the page pushed to the one and told the other. The level of each
+// frame from Chromium's fake microphone is replaced with the test's: a
+// quiet room and then clear speech, so that the words count as the user's.
+//
+// It needs playwright-core in dev/screenshots/node_modules and a Chromium,
+// as dictation_dom.test.mjs does, and is skipped, saying why, without.
+import {test} from "node:test"
+import assert from "node:assert/strict"
+import {existsSync, readdirSync, readFileSync} from "node:fs"
+import {homedir} from "node:os"
+import {join} from "node:path"
+import {fileURLToPath, pathToFileURL} from "node:url"
+
+const root = fileURLToPath(new URL("../..", import.meta.url))
+const js = join(root, "assets", "js")
+const driver = join(root, "dev", "screenshots", "node_modules", "playwright-core", "index.mjs")
+
+function chromiumPath() {
+  if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH
+  const cache = join(homedir(), ".cache", "ms-playwright")
+  if (!existsSync(cache)) return null
+  return (
+    readdirSync(cache)
+      .filter(name => /^chromium-\d+$/.test(name))
+      .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]))
+      .map(name => join(cache, name, "chrome-linux64", "chrome"))
+      .find(existsSync) || null
+  )
+}
+
+const chrome = chromiumPath()
+const skip = !existsSync(driver)
+  ? "playwright-core is not installed in dev/screenshots"
+  : !chrome
+    ? "no Chromium found; set CHROMIUM_PATH"
+    : false
+
+// getUserMedia needs a secure context, which localhost is.
+const ORIGIN = "http://localhost:9"
+const agent = version =>
+  `Mozilla/5.0 (Linux; Android 17; Pixel 8 Pro) Chrome/140 Mobile Safari/537.36 JosephAndroid/${version}`
+
+// The dictation channel: it records what the hook pushes, joins when a
+// test says so, hands the hook what the test says the server sent and
+// answers a push when told to.
+const SOCKET = `
+const receiver = () => {
+  const handlers = {}
+  const push = {
+    receive(status, fn) {
+      handlers[status] = fn
+      return push
+    },
+  }
+  return {push, handlers}
+}
+export function userSocket() {
+  return {
+    channel(topic, params) {
+      const join = receiver()
+      const handlers = {}
+      const replies = {}
+      const channel = {
+        pushed: [],
+        left: false,
+        join: () => join.push,
+        joinOk: reply => join.handlers.ok(reply),
+        on(event, fn) {
+          handlers[event] = fn
+        },
+        says: (event, payload) => handlers[event](payload),
+        answers: (event, status, payload) => replies[event][status](payload),
+        onError() {},
+        push(event, payload, timeout) {
+          if (event !== "audio") channel.pushed.push({event, payload, timeout})
+          const made = receiver()
+          replies[event] = made.handlers
+          return made.push
+        },
+        leave() {
+          channel.left = true
+        },
+      }
+      window.channels.push(channel)
+      return channel
+    },
+  }
+}
+`
+
+const PAGE = `<!doctype html>
+<html><head></head><body>
+<form id="message-form"><textarea id="message-body"></textarea></form>
+<div id="message-dictation" data-box="message-body" data-message="message-note" data-assist="message-assist">
+  <button type="button" data-dictation-button>Dictate</button>
+  <span data-dictation-status></span>
+  <span data-dictation-time></span>
+</div>
+<div id="message-assist" hidden>
+  <span data-assist-text></span>
+  <button type="button" data-assist-cancel>Don't send</button>
+  <button type="button" data-assist-send>Send now</button>
+</div>
+<p id="message-note" hidden></p>
+<script type="module">
+  window.channels = []
+  window.said = []
+  window.submits = 0
+  window.JosephAndroid = {postMessage: text => said.push(JSON.parse(text))}
+  document.getElementById("message-form").addEventListener("submit", e => { e.preventDefault(); submits++ })
+  const {watchAndroid} = await import("/js/android.js")
+  watchAndroid()
+  const {Dictation} = await import("/js/dictation.js")
+  const hook = Object.create(Dictation)
+  hook.el = document.getElementById("message-dictation")
+  hook.pushEvent = (event, payload, reply) => reply({token: "token"})
+  hook.mounted()
+  // Each frame's level is the test's.
+  window.level = 0.01
+  hook.captured = function (frame) {
+    return Dictation.captured.call(this, {...frame, level: window.level})
+  }
+  window.hook = hook
+  window.fromApp = message => window.JosephAndroid.onmessage({data: JSON.stringify(message)})
+  window.states = () => said.filter(m => m.type === "assist-state" && !["listening", "transcribing"].includes(m.state))
+  window.told = type => said.filter(m => m.type === type)
+  window.pushed = name => channels.at(-1).pushed.filter(p => p.event === name)
+  window.box = () => document.getElementById("message-body").value
+  window.ready = true
+</script>
+</body></html>`
+
+async function open(t, {version = "0.5.0"} = {}) {
+  const {chromium} = await import(pathToFileURL(driver).href)
+  const browser = await chromium.launch({
+    executablePath: chrome,
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+      "--autoplay-policy=no-user-gesture-required",
+    ],
+  })
+  t.after(() => browser.close())
+  const context = await browser.newContext({userAgent: agent(version)})
+  const page = await context.newPage()
+  page.setDefaultTimeout(5_000)
+  const errors = []
+  page.on("pageerror", error => errors.push(error.message))
+  await page.route(`${ORIGIN}/**`, route => {
+    const {pathname} = new URL(route.request().url())
+    if (pathname === "/") return route.fulfill({contentType: "text/html", body: PAGE})
+    if (pathname === "/js/user_socket.js") return route.fulfill({contentType: "text/javascript", body: SOCKET})
+    if (pathname.startsWith("/js/")) {
+      const file = join(js, pathname.slice(4))
+      if (existsSync(file)) return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
+    }
+    return route.fulfill({status: 404, body: ""})
+  })
+  await page.goto(`${ORIGIN}/`)
+  await page.waitForFunction(() => window.ready).catch(error => {
+    throw new Error(`the page did not load: ${errors.join("; ") || error.message}`)
+  })
+  return page
+}
+
+// The gesture comes, the dictation's channel joins with what the server
+// offers, the app's screen is tapped to stop it, and the server sends the
+// words it wrote down.
+async function dictate(page, text, {locked = true, quick = true, correcting = false} = {}) {
+  await page.evaluate(() => (said.length = 0))
+  const before = await page.evaluate(() => channels.length)
+  await page.evaluate(locked => fromApp(locked === null ? {type: "assist"} : {type: "assist", locked}), locked)
+  await page.waitForFunction(n => channels.length === n + 1 && hook.state === "listening", before)
+  await page.evaluate(quick => channels.at(-1).joinOk({max_seconds: 120, turn: false, quick}), quick)
+  // The room is heard first, then speech, which is still going at the tap.
+  await page.waitForTimeout(400)
+  await page.evaluate(() => (window.level = 0.5))
+  await page.waitForTimeout(700)
+  await page.evaluate(() => fromApp({type: "assist-stop"}))
+  await page.evaluate(() => (window.level = 0.01))
+  await page.waitForFunction(() => hook.state === "transcribing")
+  await page.evaluate(([text, correcting]) => channels.at(-1).says("final", {text, correcting}), [text, correcting])
+}
+
+const states = page => page.evaluate(() => states())
+const fromApp = (page, message) => page.evaluate(m => fromApp(m), message)
+const answers = (page, status, payload) => page.evaluate(([s, p]) => channels.at(-1).answers("quick", s, p), [status, payload])
+const tick = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 20)))
+
+test("over the lock screen the server is asked, and its answer goes to the app's screen", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's twelve times twelve?")
+
+  // No words go with the question: the server answers what it heard.
+  const [asked] = await page.evaluate(() => pushed("quick"))
+  assert.deepEqual(asked.payload, {})
+  assert.equal(asked.timeout, 10_000)
+  assert.deepEqual(await states(page), [{type: "assist-state", state: "asking", text: "What's twelve times twelve?"}])
+  assert.deepEqual(await page.evaluate(() => told("unlock")), [])
+  assert.equal(await page.evaluate(() => channels.at(-1).left), false)
+
+  await answers(page, "ok", {lane: "quick", kind: "sum", answer: "144."})
+  await tick(page)
+  assert.deepEqual((await states(page)).at(-1), {type: "assist-state", state: "answer", text: "144.", speak: false})
+  assert.deepEqual(await page.evaluate(() => told("unlock")), [])
+  assert.equal(await page.evaluate(() => channels.at(-1).left), true)
+  assert.equal(await page.evaluate(() => submits), 0)
+
+  await t.test("Done throws the words away, and nothing is sent", async () => {
+    await fromApp(page, {type: "assist-discard"})
+    assert.equal(await page.evaluate(() => box()), "")
+    assert.equal((await states(page)).at(-1).state, "idle")
+    // An unlock afterwards has nothing to send.
+    await fromApp(page, {type: "unlocked", was: "locked"})
+    assert.equal(await page.evaluate(() => submits), 0)
+  })
+})
+
+test("the answer is read aloud when reading aloud is on", {skip}, async t => {
+  const page = await open(t)
+  await page.evaluate(() => localStorage.setItem("joseph:read-aloud", "on"))
+  await dictate(page, "How far is the moon?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "About 384,400 kilometres."})
+  await tick(page)
+  assert.deepEqual((await states(page)).at(-1), {
+    type: "assist-state",
+    state: "answer",
+    text: "About 384,400 kilometres.",
+    speak: true,
+  })
+})
+
+test("Ask Joseph unlocks and sends the question to Joseph", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  await fromApp(page, {type: "unlocked", was: "locked"})
+  assert.equal(await page.evaluate(() => submits), 1)
+  assert.equal((await states(page)).at(-1).state, "sent")
+})
+
+test("what the server will not answer goes on to the unlock, as before", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "Did Zebedee reply to my email?")
+  await answers(page, "ok", {lane: "unlock"})
+  await tick(page)
+  assert.deepEqual((await states(page)).at(-1), {
+    type: "assist-state",
+    state: "sending",
+    text: "Did Zebedee reply to my email?",
+  })
+  assert.equal((await page.evaluate(() => told("unlock"))).length, 1)
+  await fromApp(page, {type: "unlocked", was: "locked"})
+  assert.equal(await page.evaluate(() => submits), 1)
+})
+
+test("an answer that does not come, a refusal and an empty answer all go on to the unlock", {skip}, async t => {
+  const page = await open(t)
+  for (const [status, payload] of [
+    ["timeout", undefined],
+    ["error", {reason: "unknown"}],
+    ["ok", {lane: "quick", answer: "  "}],
+    ["ok", {lane: "quick"}],
+    ["ok", {answer: "Paris."}],
+  ]) {
+    await dictate(page, "What's the capital of France?")
+    await answers(page, status, payload)
+    await tick(page)
+    assert.equal((await states(page)).at(-1).state, "sending", `${status} ${JSON.stringify(payload)}`)
+    assert.equal((await page.evaluate(() => told("unlock"))).length, 1)
+    await fromApp(page, {type: "assist-discard"})
+  }
+})
+
+test("unlocking while the server decides sends the words, and a late answer is dropped", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?")
+  await fromApp(page, {type: "unlocked", was: "locked"})
+  assert.equal(await page.evaluate(() => submits), 1)
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  assert.equal((await states(page)).at(-1).state, "sent")
+  assert.equal((await states(page)).some(m => m.state === "answer"), false)
+})
+
+test("words thrown away while the server decides stay thrown away", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?")
+  await fromApp(page, {type: "assist-discard"})
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  assert.equal((await states(page)).at(-1).state, "idle")
+  assert.equal(await page.evaluate(() => box()), "")
+})
+
+test("the screen going off after an answer clears the question from the box", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  assert.equal(await page.evaluate(() => box()), "What's the capital of France?")
+  await fromApp(page, {type: "screen-off"})
+  assert.equal(await page.evaluate(() => box()), "")
+  assert.equal(await page.evaluate(() => submits), 0)
+})
+
+test("a new gesture after an answer starts afresh, with the old question gone from the box", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  await dictate(page, "And of Spain?")
+  assert.equal(await page.evaluate(() => box()), "And of Spain?")
+  // The app's screen is not closed by the old question going.
+  assert.deepEqual(await states(page), [{type: "assist-state", state: "asking", text: "And of Spain?"}])
+  assert.equal((await page.evaluate(() => pushed("quick"))).length, 1)
+})
+
+test("the channel stays open for the corrections after the answer, and for the answer after them", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?", {correcting: true})
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  assert.equal(await page.evaluate(() => channels.at(-1).left), false)
+  await page.evaluate(() => channels.at(-1).says("corrections", {text: null, changes: []}))
+  assert.equal(await page.evaluate(() => channels.at(-1).left), true)
+
+  await dictate(page, "What's the capital of Spain?", {correcting: true})
+  await page.evaluate(() => channels.at(-1).says("corrections", {text: null, changes: []}))
+  assert.equal(await page.evaluate(() => channels.at(-1).left), false)
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Madrid."})
+  await tick(page)
+  assert.equal(await page.evaluate(() => channels.at(-1).left), true)
+  assert.equal((await states(page)).at(-1).text, "Madrid.")
+})
+
+test("nothing is asked with the phone unlocked, the lane off, or an app too old to show an answer", {skip}, async t => {
+  for (const [name, options, version] of [
+    ["unlocked", {locked: false}, "0.5.0"],
+    ["no word from the app", {locked: null}, "0.5.0"],
+    ["lane off", {quick: false}, "0.5.0"],
+    ["old app", {}, "0.4.0"],
+  ]) {
+    const page = await open(t, {version})
+    await dictate(page, "What's the capital of France?", options)
+    assert.deepEqual(await page.evaluate(() => pushed("quick")), [], name)
+    assert.deepEqual(
+      await states(page),
+      [{type: "assist-state", state: "sending", text: "What's the capital of France?"}],
+      name,
+    )
+    assert.equal((await page.evaluate(() => told("unlock"))).length, 1, name)
+    assert.equal(await page.evaluate(() => channels.at(-1).left), true, name)
+  }
+})
+
+test("words that may not be the user's, and a draft, are never asked about", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "Thank you.")
+  assert.deepEqual(await page.evaluate(() => pushed("quick")), [])
+  assert.equal((await states(page)).at(-1).state, "unsure")
+  assert.equal(await page.evaluate(() => channels.at(-1).left), true)
+  await fromApp(page, {type: "assist-discard"})
+
+  await page.evaluate(() => (document.getElementById("message-body").value = "A draft"))
+  await dictate(page, "What's the capital of France?")
+  assert.deepEqual(await page.evaluate(() => pushed("quick")), [])
+  assert.equal((await states(page)).at(-1).state, "draft")
+})

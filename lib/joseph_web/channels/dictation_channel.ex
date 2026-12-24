@@ -38,6 +38,11 @@ defmodule JosephWeb.DictationChannel do
                                server transcribes what it has and takes no
                                more audio
       server -> page  "final"  %{text: text}
+      page -> server  "quick"  after "final", for a request spoken at a
+                               locked phone: may it be answered without
+                               an unlock? Answered %{lane: "quick",
+                               kind: kind, answer: answer} or
+                               %{lane: "unlock"} (see below)
       page -> server  "cancel"
       server -> page  "error"  %{reason: reason}
 
@@ -73,13 +78,21 @@ defmodule JosephWeb.DictationChannel do
   still works on the one before replaces it, and one the model cannot
   answer in time gets the verdict `"unsure"`.
 
+  The quick lane: when `Joseph.QuickAnswers.enabled?/0`, the join's reply
+  has `quick: true`, and after `final` the page may ask `quick` once. The
+  question carries no text: the lane is given the words this channel got
+  from Whisper, so that nothing a page sends can be answered in their
+  place. The reply is the answer, or `%{lane: "unlock"}` for everything
+  the lane refuses, cannot do or does not finish in nine seconds, with no
+  reason given. The exchange is kept nowhere.
+
   The audio is kept in this process's memory and dropped when it ends.
   Nothing here writes it to disk or logs the words.
   """
 
   use JosephWeb, :channel
 
-  alias Joseph.{Auth, Dictation}
+  alias Joseph.{Auth, Dictation, QuickAnswers}
   alias Joseph.Dictation.{Checker, Correction, Interim, Turn, Vocabulary}
 
   @salt "dictation"
@@ -143,7 +156,9 @@ defmodule JosephWeb.DictationChannel do
           turn?: Turn.enabled?(),
           turn_task: nil,
           turn: nil,
-          turns: 0
+          turns: 0,
+          final: nil,
+          quick: nil
         )
 
       {:ok,
@@ -151,7 +166,8 @@ defmodule JosephWeb.DictationChannel do
          sample_rate: Dictation.sample_rate(),
          max_seconds: Dictation.max_seconds(),
          interim: socket.assigns.interim?,
-         turn: socket.assigns.turn?
+         turn: socket.assigns.turn?,
+         quick: QuickAnswers.enabled?()
        }, socket}
     else
       {:error, {:already_registered, _pid}} -> {:error, %{reason: "busy"}}
@@ -323,6 +339,29 @@ defmodule JosephWeb.DictationChannel do
     {:noreply, settle_turn(socket, {:resumed, since})}
   end
 
+  # The quick lane, once for a dictation: whether its words can be
+  # answered without an unlock. The words are the ones this channel got
+  # from Whisper and sent as "final", and nothing in the question is read.
+  def handle_in("quick", _params, %{assigns: %{final: text, quick: nil}} = socket)
+      when is_binary(text) do
+    if QuickAnswers.enabled?() and Auth.active_device?(socket.assigns.device) do
+      task =
+        Task.Supervisor.async_nolink(Joseph.Dictation.TaskSupervisor, fn ->
+          QuickAnswers.answer(text)
+        end)
+
+      # The page waits a second longer than this before it asks for the
+      # unlock by itself.
+      timer = Process.send_after(self(), :quick_late, QuickAnswers.config()[:wait])
+      {:noreply, assign(socket, quick: {task, socket_ref(socket), timer})}
+    else
+      {:reply, {:ok, %{lane: "unlock"}}, assign(socket, quick: :asked)}
+    end
+  end
+
+  # Before the final text, or a second time.
+  def handle_in("quick", _params, socket), do: {:reply, {:ok, %{lane: "unlock"}}, socket}
+
   def handle_in(_event, _params, socket), do: {:reply, {:error, %{reason: "bad_request"}}, socket}
 
   @impl true
@@ -360,6 +399,7 @@ defmodule JosephWeb.DictationChannel do
       {:ok, text} ->
         correcting = text != "" and Correction.enabled?()
         push(socket, "final", %{text: text, correcting: correcting})
+        socket = assign(socket, final: text)
         # The device may start its next dictation while this one is
         # corrected.
         Registry.unregister(Joseph.Dictation.Registry, socket.assigns.device)
@@ -428,9 +468,31 @@ defmodule JosephWeb.DictationChannel do
       ),
       do: {:noreply, assign(socket, turn_task: nil)}
 
+  def handle_info({ref, result}, %{assigns: %{quick: {%Task{ref: ref}, from, timer}}} = socket) do
+    Process.demonitor(ref, [:flush])
+    Process.cancel_timer(timer)
+
+    answer =
+      case result do
+        {:quick, kind, answer} -> %{lane: "quick", kind: to_string(kind), answer: answer}
+        _unlock -> %{lane: "unlock"}
+      end
+
+    reply(from, {:ok, answer})
+    {:noreply, assign(socket, quick: :asked)}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _reason},
+        %{assigns: %{quick: {%Task{ref: ref}, _from, _timer}}} = socket
+      ),
+      do: {:noreply, quick_unlock(socket)}
+
+  def handle_info(:quick_late, socket), do: {:noreply, quick_unlock(socket)}
+
   def handle_info(:too_long, %{assigns: %{state: :recording}} = socket), do: at_limit(socket)
 
-  def handle_info(:linger, socket), do: {:stop, :normal, socket}
+  def handle_info(:linger, socket), do: {:stop, :normal, quick_unlock(socket)}
 
   # A newer dictation of the same device has started.
   def handle_info(:replaced, socket), do: fail(socket, "replaced")
@@ -449,10 +511,25 @@ defmodule JosephWeb.DictationChannel do
     # A dictation cancelled or cut off while Whisper works: the work stops
     # too. The GPU queue drops the job if it has not started.
     if task = socket.assigns[:task], do: Task.shutdown(task, :brutal_kill)
+
+    with {%Task{} = quick, _from, _timer} <- socket.assigns[:quick],
+         do: Task.shutdown(quick, :brutal_kill)
+
     if socket.assigns[:turn?] != nil, do: settle_turn(socket, {:ended, :closed})
     stop_interim(socket)
     :ok
   end
+
+  # The quick lane has no answer, or none in time: the page is told to
+  # ask for the unlock, and the work stops.
+  defp quick_unlock(%{assigns: %{quick: {%Task{} = task, from, timer}}} = socket) do
+    Process.cancel_timer(timer)
+    Task.shutdown(task, :brutal_kill)
+    reply(from, {:ok, %{lane: "unlock"}})
+    assign(socket, quick: :asked)
+  end
+
+  defp quick_unlock(socket), do: socket
 
   # The model's answer to a quiet. The live text can only make the wait
   # longer: its last word may veto an end, and nothing in it brings one

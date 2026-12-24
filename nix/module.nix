@@ -912,6 +912,83 @@ in
         };
       };
 
+      quick = {
+        enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Answer a short request spoken at the locked phone (the
+            assistant gesture) on the lock screen, without an unlock and
+            without Joseph: a sum, a conversion, the time, the date, the
+            weather at `place`, or a question of general knowledge.
+            Everything else waits for an unlock as before. The lane has
+            no tools and reads no conversation, task, file or memory.
+            General questions are sorted by the local correction model
+            (`correction.backend = "local"`); without it only what the
+            server computes and the weather are answered.
+          '';
+        };
+        answers = mkOption {
+          type = types.enum [
+            "local"
+            "anthropic"
+          ];
+          default = "local";
+          description = ''
+            What answers a question of general knowledge: `local`, the
+            local correction model, or `anthropic`, Anthropic's API,
+            which is sent a fixed instruction and the words of the
+            request and nothing else. It needs `keyFile`.
+          '';
+        };
+        model = mkOption {
+          type = types.str;
+          default = "claude-haiku-5-5";
+          description = "The model asked when `answers` is `anthropic`.";
+        };
+        keyFile = mkOption {
+          type = types.nullOr types.path;
+          default = null;
+          example = "/run/secrets/joseph-quick-anthropic-key";
+          description = ''
+            A file holding an Anthropic API key, for `answers =
+            "anthropic"`, readable by the server's user. Give it as a
+            path outside the Nix store (a string, or a secret from
+            sops-nix or agenix). The server reads it at each request and
+            never logs it. Agents run as the same user and can read it
+            too, so use a key made for this with a spending limit.
+          '';
+        };
+        place = {
+          name = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "Leeds";
+            description = ''
+              The place the weather is for, as it is said in the answer.
+              With no place there is no weather answer. The name is not
+              sent anywhere.
+            '';
+          };
+          latitude = mkOption {
+            type = types.nullOr types.float;
+            default = null;
+            example = 53.8;
+            description = ''
+              The place's latitude. It is rounded to two decimal places,
+              about a kilometre, and sent with the longitude to
+              api.open-meteo.com, which is sent nothing else.
+            '';
+          };
+          longitude = mkOption {
+            type = types.nullOr types.float;
+            default = null;
+            example = -1.55;
+            description = "The place's longitude.";
+          };
+        };
+      };
+
       correction = {
         backend = mkOption {
           type = types.enum [
@@ -1367,6 +1444,33 @@ in
           the CPU and rocm has no effect. Set gpu = true to use ROCm.
         '';
 
+        assertions = [
+          {
+            assertion = !(dictation.quick.enable && dictation.quick.answers == "anthropic") || dictation.quick.keyFile != null;
+            message = ''
+              services.joseph.dictation.quick.answers is "anthropic", which
+              needs services.joseph.dictation.quick.keyFile, a file holding
+              an Anthropic API key.
+            '';
+          }
+          {
+            assertion =
+              let
+                place = dictation.quick.place;
+                set = builtins.filter (value: value != null) [
+                  place.name
+                  place.latitude
+                  place.longitude
+                ];
+              in
+              builtins.length set == 0 || builtins.length set == 3;
+            message = ''
+              services.joseph.dictation.quick.place needs its name, latitude
+              and longitude together, or none of them.
+            '';
+          }
+        ];
+
         # Mesa's Vulkan drivers in /run/opengl-driver, where the Vulkan loader
         # looks for them.
         hardware.graphics.enable = mkIf dictation.gpu (lib.mkDefault true);
@@ -1534,6 +1638,26 @@ in
           JOSEPH_VOICE_URL = "http://127.0.0.1:${toString dictation.turn.port}";
           JOSEPH_DICTATION_TURN = dictation.turn.mode;
         }
+        // lib.optionalAttrs dictation.quick.enable (
+          {
+            JOSEPH_QUICK = "1";
+            JOSEPH_QUICK_ANSWERS = dictation.quick.answers;
+            JOSEPH_QUICK_MODEL = dictation.quick.model;
+          }
+          // lib.optionalAttrs (dictation.quick.keyFile != null) {
+            # A string, so that the file is not copied into the store.
+            JOSEPH_QUICK_KEY_FILE = toString dictation.quick.keyFile;
+          }
+          // lib.optionalAttrs (dictation.quick.place.name != null) {
+            JOSEPH_QUICK_PLACE = dictation.quick.place.name;
+          }
+          // lib.optionalAttrs (dictation.quick.place.latitude != null) {
+            JOSEPH_QUICK_LATITUDE = toString dictation.quick.place.latitude;
+          }
+          // lib.optionalAttrs (dictation.quick.place.longitude != null) {
+            JOSEPH_QUICK_LONGITUDE = toString dictation.quick.place.longitude;
+          }
+        )
         // lib.optionalAttrs localModel {
           JOSEPH_LLM_URL = "http://127.0.0.1:${toString dictation.correction.local.port}";
           JOSEPH_LLM_RESTART_FILE = "/run/joseph/llm-restart";

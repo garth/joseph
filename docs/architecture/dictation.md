@@ -70,6 +70,7 @@ A gesture not taken within `ASSIST_WAIT_MS` is dropped, and a new one clears an 
 To send, the page asks the app to `unlock`: `unlocked` with `was: "locked"` sends at once (the unlock is the confirmation), and `was: "open"` runs the countdown in `<id>-assist` (`assist_countdown/1`, `SEND_AFTER` seconds), which `#message-assist-cancel`, a pointer on the box, a key or the user's own typing stops, and so do the page going out of sight, the app's `screen-off` and a `joseph:dictation` `starting`. At nought `send` checks again, and keeps the words if the page is hidden, the hook is not idle or files are attached.
 In a browser there is no app, so the countdown runs at once; nothing but the app sends `assist`, though.
 The hook says how it stands with `assist-state`, which the app's screen over the lock screen shows ([android.md](android.md)); a draft's text is never put in one.
+Over the lock the words may first be put to the quick lane, below.
 `setState` also sends the window event `joseph:dictation`, which `assets/js/read_aloud.js` listens to.
 `assets/test/assist.test.mjs`, `pause.test.mjs` and `token_request.test.mjs` test the pure parts in node, `read_aloud_dom.test.mjs` the countdown in Chromium with a stand-in for the app, and `dictation_dom.test.mjs` the hook itself in Chromium with its fake microphone and a stand-in channel: the token asked again after a reconnect, and frames recorded before the join.
 The settings section `#settings-assistant` (drawn only when dictation is on, shown only in the app from 0.4.0) is filled by the `AssistantSetting` hook.
@@ -89,6 +90,37 @@ The channel takes off all but 60 ms of the quiet (a second at most, whatever the
 The page may ask twice for each second of the longest dictation and no more.
 The quiet is taken off because Smart Turn was trained on speech that ends at its last word: with 300 ms of silence left on, 10.8 % of 260 unfinished test clips scored 0.8 or more, against 6.2 % without.
 `test/joseph/dictation/turn_test.exs` and `test/joseph_web/channels/dictation_turn_test.exs` test the server side with a stand-in for the model, `assets/test/pause.test.mjs` the watch, and `assets/test/turn_dom.test.mjs` the hook in Chromium. `joseph_voice.py --self-test` checks the features against values from transformers' `WhisperFeatureExtractor`, and the flake check `voice` (`nix/tests/voice.nix`) runs the service with the real model.
+
+### Quick answers at the lock screen: `Joseph.QuickAnswers`
+
+`Joseph.QuickAnswers.answer/2` takes the words of one dictation and gives `{:quick, kind, answer}` or `{:unlock, reason}`; its moduledoc has the order of the steps and the settings (`config :joseph, :quick_answers`, from the `JOSEPH_QUICK_*` variables).
+The security boundary is what the lane's code calls, and no prompt is part of it: the lane's modules call no session, read no event, input, file or vault path and write nothing.
+What it reads of the server is `Joseph.QuickAnswers.Names.list/0`, used only to refuse, and `Joseph.Schedules.Zone.of_user/0` for the clock.
+Keep it so: a new step that reads anything of the user's, or gives a model a tool, takes the boundary away, and `test/joseph/quick_answers_test.exs` has the tests that hold it (no event, input or draft written, nothing of the server's names in a prompt, injections in the request and in a model's reply); `test/joseph/quick_answers/weather_test.exs` has the weather service's reply.
+`Joseph.QuickAnswers.Phrase.plain/1` makes a request plain for the parsers and the word list.
+`Joseph.QuickAnswers.Compute.answer/3` answers only a request it parses whole, so its answer is a function of the request and the clock.
+`Joseph.QuickAnswers.Limiter.allow?/0` counts everything after that, word-list refusals too, since a refusal tells a guesser whether a word is one of the server's names; `reset/0` is for tests.
+`Joseph.QuickAnswers.Weather.asks/1` takes only a question about the weather with no place in it, and `answer/1` builds its sentence from numbers it has checked against a range, so no text from Open-Meteo reaches the answer; `query/1` is the whole of what is sent.
+`Joseph.QuickAnswers.Words.refusal/2` is the first vote, in code, and it errs towards refusing; the list of 125 labelled requests in `test/support/fixtures/quick_requests.txt` says what it must refuse and should pass.
+`Joseph.QuickAnswers.Classifier.classify/1` is the second: the local model through the GPU queue as a `:check`, asked for one token with its probabilities, and `probability/1` wants "yes" to have `:threshold` (0.99) of the weight of "yes" and "no" together.
+A busy queue, a timeout, a model that is down or an answer that is neither word is an unlock.
+`Joseph.QuickAnswers.Model.answer/1` asks the local model or Anthropic's Messages API (`local_body/1`, `anthropic_body/2`), with one instruction (`system/0`) and the request as shown (control characters out, 400 characters at most).
+The model's fixed sentence for declining (`declined/0`), an empty answer, one cut short by the token limit and a refusal are unlocks, and `clean/1` cuts what is shown and read to 320 characters.
+The API key is read from `:key_file` at each call, and the addresses of both outside services are fixed in the code, so no setting can send the key or the place elsewhere.
+An exception anywhere in `answer/2` is `{:unlock, :error}`, and its log line has the lane, the kind or reason and the milliseconds.
+
+The channel answers a `quick` push from `socket.assigns.final`, the text it transcribed and pushed as `final`, and takes no text from the page.
+It answers once for each dictation, in a task under dictation's task supervisor, and replies `%{lane: "quick", kind, answer}` or `%{lane: "unlock"}` with no reason; after `:wait` (9 s), or when the task dies, it replies with the unlock and kills the task.
+The lane sorts the final text as Whisper gave it and does not wait for the correction pass, which only changes names, and names are refused anyway.
+The join's reply has `quick: true` when the lane is on.
+
+On the page, the app's `assist` message carries `locked`, and `assistFinished` in `assets/js/assist.js` is given a `quick` function by the hook only when the gesture came over the lock, the join said `quick`, there are words and the app is at least `APP_QUICK_SINCE` (0.5.0), since an older app takes a state it does not know as the end and goes back to the lock screen (`CLOSE` in `Assist.kt`).
+`askQuick` reports `asking`, pushes `quick` with an empty payload and `QUICK_WAIT_MS`, and on `{lane: "quick", answer}` reports `answer` with `speak` from the read-aloud setting; any other reply, an error or a timeout goes to `toUnlock`, the path every locked request took before.
+A reply that comes after the user unlocked, discarded or made a new gesture is dropped.
+The words stay in the box while the answer shows, so that **Ask Joseph** can send them: `discard`, the app's `screen-off` and a new gesture clear them (`forget`).
+The hook keeps the dictation's channel open until the answer or the corrections have come, whichever is later (`asking` in `assets/js/dictation.js`).
+`test/joseph/quick_answers/` tests each module, `test/joseph_web/channels/dictation_quick_test.exs` the channel, `assets/test/quick_dom.test.mjs` the hook in Chromium with stand-ins for the app and the channel, and the flake check `quick` (`nix/tests/quick.nix`) the module's options.
+`dev/quick/measure.exs` runs the labelled requests through the word list and the local model, for the figures in [dictation.md](../dictation.md#quick-answers-at-the-lock-screen).
 
 ### Reading replies aloud (#52)
 
