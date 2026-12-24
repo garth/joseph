@@ -528,8 +528,11 @@ defmodule Joseph.GitModesTest do
       assert reason =~ workspace.path
       assert reason =~ "nothing was changed"
 
-      # Joseph hears why, in the same words.
-      assert reason in Enum.map(reports(coordinator, "task_failed"), & &1["reason"])
+      # Joseph hears why, in the same words, once the ending is finished.
+      assert Enum.any?(1..200, fn _ ->
+               reason in Enum.map(reports(coordinator, "task_failed"), & &1["reason"]) ||
+                 Process.sleep(10) != :ok
+             end)
 
       # Nothing was overwritten, discarded or brought forward.
       assert File.read!(Path.join(workspace.path, "log.txt")) == "one\nhalf an entry\n"
