@@ -121,6 +121,7 @@ const PAGE = `<!doctype html>
   const reader = Object.create(ReadAloud)
   reader.el = document.getElementById("read-aloud")
   reader.mounted()
+  window.reader = reader
   const setting = Object.create(ReadAloudSetting)
   setting.el = document.getElementById("settings-read-aloud")
   setting.mounted()
@@ -180,17 +181,20 @@ const PAGE = `<!doctype html>
 </script>
 </body></html>`
 
-async function open(t, {app = false, agent = APP_AGENT, clock = false, path = "/", query = ""} = {}) {
+// `beside` is a page in whose browser this one is another tab. Tabs share
+// the reading only on HTTPS, which `secure` gives.
+async function open(t, {app = false, agent = APP_AGENT, clock = false, path = "/", query = "", secure = false, beside = null} = {}) {
   const {chromium} = await import(pathToFileURL(driver).href)
-  const browser = await chromium.launch({executablePath: chrome})
-  t.after(() => browser.close())
-  const page = await browser.newPage(app ? {userAgent: agent} : {})
+  const browser = beside ? beside.context().browser() : await chromium.launch({executablePath: chrome})
+  if (!beside) t.after(() => browser.close())
+  const page = beside ? await beside.context().newPage() : await (await browser.newContext(app ? {userAgent: agent} : {})).newPage()
+  const origin = secure ? ORIGIN.replace("http:", "https:") : ORIGIN
   // The page's own timers, run on by the test.
   if (clock) await page.clock.install()
   page.setDefaultTimeout(5_000)
   const errors = []
   page.on("pageerror", error => errors.push(error.message))
-  await page.route(`${ORIGIN}/**`, route => {
+  await page.route(`${origin}/**`, route => {
     const {pathname} = new URL(route.request().url())
     if (pathname === "/" || pathname === "/login") return route.fulfill({contentType: "text/html", body: PAGE})
     if (pathname.startsWith("/js/")) {
@@ -200,7 +204,7 @@ async function open(t, {app = false, agent = APP_AGENT, clock = false, path = "/
     return route.fulfill({status: 404, body: ""})
   })
   const search = [app ? "app" : "", query].filter(Boolean).join("&")
-  await page.goto(`${ORIGIN}${path}${search ? `?${search}` : ""}`)
+  await page.goto(`${origin}${path}${search ? `?${search}` : ""}`)
   await page.waitForFunction(() => window.ready).catch(error => {
     throw new Error(`the page did not load: ${errors.join("; ") || error.message}`)
   })
@@ -681,5 +685,72 @@ test("a gesture the page cannot take at once", {skip}, async t => {
     await page.evaluate(() => window.fromApp({type: "assist"}))
     const said = (await page.evaluate(() => window.state())).said
     assert.ok(said.some(m => m.type === "assist-state" && m.state === "login"))
+  })
+})
+
+test("of two tabs one reads each reply", {skip}, async t => {
+  const first = await open(t, {secure: true})
+  const second = await open(t, {secure: true, beside: first})
+  assert.equal(await first.evaluate(() => Boolean(navigator.locks)), true)
+  const tabs = [first, second]
+  const spoken = () => Promise.all(tabs.map(tab => tab.evaluate(() => window.state().spoken.filter(text => text !== "<cancel>"))))
+  const add = (seq, html) => Promise.all(tabs.map(tab => tab.evaluate(([s, h]) => window.add(s, h), [seq, html])))
+  const clear = () => Promise.all(tabs.map(tab => tab.evaluate(() => (window.finishSpeech(), window.clear()))))
+  const visible = (tab, on) => tab.evaluate(on => window.visible(on), on)
+  // Longer than a tab out of sight leaves a reply to the others.
+  const decided = () => first.waitForTimeout(1_300)
+  await first.check("#settings-read-aloud-on")
+
+  await t.test("both in sight", async () => {
+    await add(4, "<p>Once only.</p>")
+    await decided()
+    assert.deepEqual((await spoken()).flat(), ["Once only."])
+    await clear()
+  })
+
+  await t.test("the one in sight reads, and goes on when it is out of sight", async () => {
+    await visible(first, false)
+    await add(5, "<p>In the second tab.</p>")
+    await decided()
+    assert.deepEqual(await spoken(), [[], ["In the second tab."]])
+    await visible(first, true)
+    await visible(second, false)
+    await add(6, "<p>After that one.</p>")
+    await decided()
+    assert.deepEqual(await spoken(), [[], ["In the second tab."]])
+    await second.evaluate(() => window.finishSpeech())
+    await settle(second)
+    assert.deepEqual(await spoken(), [[], ["In the second tab.", "After that one."]])
+    await clear()
+  })
+
+  await t.test("a tab out of sight reads what no other shows", async () => {
+    await second.evaluate(() => window.add(7, "<p>Nobody else has it.</p>"))
+    await decided()
+    assert.deepEqual(await spoken(), [[], ["Nobody else has it."]])
+    await clear()
+  })
+
+  await t.test("a change of view meanwhile drops the reply", async () => {
+    await visible(second, true)
+    await first.evaluate(() => window.add(8, "<p>Of the view before.</p>"))
+    await settle(first)
+    await first.evaluate(() => (document.getElementById("messages").dataset.filter = "topic-2"))
+    await decided()
+    assert.deepEqual(await spoken(), [[], []])
+  })
+
+  await t.test("the same number in another conversation is another reply", async () => {
+    await add(9, "<p>Of the first conversation.</p>")
+    await decided()
+    await clear()
+    await Promise.all(tabs.map(tab => tab.evaluate(() => {
+      const reader = document.getElementById("messages")
+      reader.replaceChildren()
+      window.reader.highest = 0
+      window.add(9, "<p>Of the second.</p>")
+    })))
+    await decided()
+    assert.deepEqual((await spoken()).flat(), ["Of the second."])
   })
 })

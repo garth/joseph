@@ -33,7 +33,8 @@
 // loaded, a reconnection that draws the list again) are not read, and a
 // change of view (data-filter) reads nothing of what it brings and stops
 // what was being read, with what waited after it. Once three are waiting
-// only the newest three are kept.
+// only the newest three are kept. Of several tabs open in one browser, one
+// reads each message (one_tab.js).
 //
 // What stops it: the "Stop reading" button the hook shows while it reads,
 // Escape, the microphone opening (a dictation, a push-to-talk press or the
@@ -60,6 +61,7 @@
 // assets/test/read_aloud_dom.test.mjs.
 
 import {appSince, inApp, onApp, tellApp} from "./android.js"
+import {claim, nameOf, patience, sharesReading} from "./one_tab.js"
 import {APP_PLAY_SINCE, appPlayer, browserPlayer, browserPlays, serverReader, serverSpeaks} from "./server_voice.js"
 import {chunks, speechOf} from "./speech_text.js"
 import {screenReason, READ_ALOUD} from "./wake_lock.js"
@@ -476,6 +478,10 @@ export const ReadAloud = {
     this.button.addEventListener("click", () => speaker.stop())
     this.notice = this.el.querySelector("[data-read-aloud-notice]")
     this.highest = this.list ? highestOf(this.list.children) : 0
+    // Counts the changes of view, so that a reply still being claimed for
+    // the one before is dropped. `claims` settles once they are all made.
+    this.view = 0
+    this.claims = Promise.resolve()
     this.observer = new MutationObserver(records => this.seen(records))
     if (this.list) this.observer.observe(this.list, {childList: true, attributes: true, attributeFilter: ["data-filter"]})
     const unlisten = [onSpeaking(() => this.show()), onNotice(text => this.say(text))]
@@ -487,12 +493,30 @@ export const ReadAloud = {
     // A change of view brings older messages back: none of them is read.
     // What was being read, and what waited, belonged to the view before.
     const viewChanged = records.some(record => record.type === "attributes")
-    if (viewChanged) speaker.stop()
+    if (viewChanged) {
+      this.view++
+      speaker.stop()
+    }
     const items = this.list.children
     if (!viewChanged && readAloudOn()) {
-      for (const {el} of newMessages(items, this.highest)) speaker.add(speechOf(el))
+      const replies = newMessages(items, this.highest).map(({seq, el}) => ({seq, chunks: speechOf(el)}))
+      const view = this.view
+      if (sharesReading()) this.claims = this.claims.then(() => this.share(replies, view))
+      else for (const {chunks} of replies) speaker.add(chunks)
     }
     this.highest = highestOf(items, this.highest)
+  },
+
+  // Reads those of the replies that no other tab has taken.
+  async share(replies, view) {
+    const stale = () => view !== this.view || !readAloudOn()
+    for (const {seq, chunks} of replies) {
+      if (chunks.length === 0) continue
+      const ms = patience(speaker.speaking())
+      if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms))
+      if (stale()) return
+      if ((await claim(nameOf(seq, chunks))) && !stale()) speaker.add(chunks)
+    }
   },
 
   // The button is there while something is read, and the notice for a
@@ -515,6 +539,7 @@ export const ReadAloud = {
   },
 
   destroyed() {
+    this.view++
     window.clearTimeout(this.timer)
     this.observer.disconnect()
     this.unlisten()
