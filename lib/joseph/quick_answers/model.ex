@@ -105,6 +105,8 @@ defmodule Joseph.QuickAnswers.Model do
           headers: [{"x-api-key", key}, {"anthropic-version", "2026-10-21"}],
           json: anthropic_body(text, config[:model]),
           retry: false,
+          # A redirect would take the key and the words to another host.
+          redirect: false,
           receive_timeout: config[:answer_timeout]
         ]
         |> Keyword.merge(config[:req_options])

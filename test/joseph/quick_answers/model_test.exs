@@ -80,6 +80,22 @@ defmodule Joseph.QuickAnswers.ModelTest do
              }
     end
 
+    test "a redirect is not followed, so the key and the words go to no other host" do
+      outside(fn conn, _ ->
+        if conn.host == "api.anthropic.com" do
+          conn
+          |> Plug.Conn.put_resp_header("location", "https://elsewhere.test/v1/messages")
+          |> Plug.Conn.send_resp(307, "")
+        else
+          Req.Test.json(conn, %{"stop_reason" => "end_turn", "content" => []})
+        end
+      end)
+
+      assert Model.answer("What is the capital of France?") == {:error, :engine_failed}
+      assert_receive {:outside, %{host: "api.anthropic.com"}, _body}
+      refute_receive {:outside, _conn, _body}, 50
+    end
+
     test "a refusal, an answer cut short and an error are errors" do
       outside(fn conn, _ ->
         Req.Test.json(conn, %{"stop_reason" => "refusal", "content" => []})
