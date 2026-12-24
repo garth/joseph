@@ -9,7 +9,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 - The login page has a **Scan QR code** button on devices with a camera, over HTTPS. It reads the QR code that `joseph login` prints and logs in with it. Typing the code and pasting the link work as before. See [Log in](using.md#log-in).
 - The Android app needs a new build for it (version 0.4.0): build and install it again as in [android.md](android.md#building-it). An older app keeps working and does not show the button.
 - The new build asks for Android's camera permission, when you first scan or when you first attach a file. Android requires it of the attach button too now that the app declares the permission. If you refuse, the attach button offers files only.
-- Every page now sends `Permissions-Policy: camera=()`, and the login page `camera=(self)`. If your reverse proxy sets a `Permissions-Policy` header of its own that forbids the camera, the scanner stays hidden or is refused.
+- Every page, the editor's included, now sends `Permissions-Policy: camera=()`, and the login page `camera=(self)`. If your reverse proxy sets a `Permissions-Policy` header of its own that forbids the camera, the scanner stays hidden or is refused.
 
 ## 24 December 2026: the flake brings the harnesses, gh and the proxy
 
