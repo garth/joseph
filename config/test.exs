@@ -114,6 +114,8 @@ config :joseph, :messages_watch, nil
 # Nor is anything done behind a test's back about the tasks it closes
 # (Joseph.Tasks.Endings.check/1).
 config :joseph, :endings_watch, nil
+# A test makes its tries at a copy one after the other.
+config :joseph, :artefact_tries_apart, 0
 config :joseph, :topic_settle_check, nil
 config :joseph, :topic_backfill, check: nil
 

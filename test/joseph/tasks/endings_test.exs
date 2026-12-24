@@ -383,6 +383,25 @@ defmodule Joseph.Tasks.EndingsTest do
       assert [%Artefact{kind: "file"}] = artefacts(task)
     end
 
+    test "is not given up sooner because the task repeats its call",
+         %{task: task, path: path} do
+      Application.put_env(:joseph, :artefact_tries_apart, 20)
+      on_exit(fn -> Application.put_env(:joseph, :artefact_tries_apart, 0) end)
+
+      capture_log(fn -> for _ <- 1..10, do: assert({:ok, _} = complete(task)) end)
+      assert [%{"tries" => 1, "tried_at" => at} = entry] = Endings.owed(task.id, "artefacts")
+
+      # Half a minute later it is another try.
+      Endings.leave_artefacts!(task.id, [%{entry | "tried_at" => at - 30}])
+      capture_log(fn -> for _ <- 1..3, do: Endings.check() end)
+      assert [%{"tries" => 2}] = Endings.owed(task.id, "artefacts")
+
+      # One that succeeds is never too early.
+      readable(path)
+      assert {:ok, _} = complete(task)
+      assert [%Artefact{kind: "file"}] = artefacts(task)
+    end
+
     test "does not hold back the ones that can be",
          %{task: task, dir: dir, path: path} do
       File.write!(Path.join(dir, "data.csv"), "a,b")

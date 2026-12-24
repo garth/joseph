@@ -30,8 +30,9 @@ defmodule Joseph.Tasks.Endings do
   A task's report waits here while there is nobody to send it to.
 
   An artefact that could not be copied is tried again at every check, up
-  to #{@copy_tries} times in all, and its task's files stay meanwhile. The
-  report waits for that, #{div(@report_wait, 60)} minutes at most, so that it can say what became of
+  to #{@copy_tries} times in all, and its task's files stay meanwhile. A
+  repeated `complete_task` tries again too, but tries in quick succession
+  count as one. The report waits for that, #{div(@report_wait, 60)} minutes at most, so that it can say what became of
   the artefact. One that is given up is recorded as a `note`, with the
   reason in the `artefacts_stored` event, and the report names it under
   what needs attention.

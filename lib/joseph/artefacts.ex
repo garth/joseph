@@ -1,4 +1,8 @@
 defmodule Joseph.Artefacts do
+  # How many seconds after a failed copy the next one counts as a try. It
+  # is under the half minute between two checks of `Joseph.Tasks.Endings`.
+  @tries_apart 20
+
   @moduledoc """
   The artefact store: what tasks hand over when they finish, kept in the
   vault's `artefacts` folder and indexed in the `artefacts` table.
@@ -45,10 +49,11 @@ defmodule Joseph.Artefacts do
 
   Returns `{rows, failed}`: the rows for `insert!/1`, in the order given,
   and the files and directories that are the task's to hand over and could
-  not be copied, each as a map of `"path"`, `"summary"`, `"tries"` and
-  `"reason"` in words that are safe to log. Such a map can be given to
-  `copy/3` again, which counts one more try. It then stays a failure when
-  its file has gone, since it was there the first time.
+  not be copied, each as a map of `"path"`, `"summary"`, `"tries"`,
+  `"tried_at"` (Unix time) and `"reason"` in words that are safe to log.
+  Such a map can be given to `copy/3` again, which counts one more try if
+  the last one counted was at least #{@tries_apart} seconds ago. It then stays a
+  failure when its file has gone, since it was there the first time.
 
   The copies get the same names each time, so running it again for a task
   and a date writes over what an attempt that was cut short left behind.
@@ -64,10 +69,13 @@ defmodule Joseph.Artefacts do
       |> Enum.map_reduce(taken(), fn entry, taken ->
         case keep(entry, roots, folder, taken) do
           {:failed, reason} ->
+            {tries, tried_at} = count(entry)
+
             failed = %{
               "path" => entry.path,
               "summary" => entry.summary,
-              "tries" => entry.tries + 1,
+              "tries" => tries,
+              "tried_at" => tried_at,
               "reason" => reason
             }
 
@@ -79,6 +87,18 @@ defmodule Joseph.Artefacts do
       end)
 
     {for({:row, row} <- results, do: row), for({:failed, entry} <- results, do: entry)}
+  end
+
+  # A task can repeat `complete_task` as fast as it likes, and each call
+  # tries again. Tries that close together would use up the count before
+  # whatever is wrong has had time to pass. A clock put back counts too.
+  defp count(%{tries: tries, tried_at: last}) do
+    now = System.os_time(:second)
+    apart = Application.get_env(:joseph, :artefact_tries_apart, @tries_apart)
+
+    if last != nil and abs(now - last) < apart,
+      do: {tries, last},
+      else: {tries + 1, now}
   end
 
   @doc """
@@ -143,7 +163,8 @@ defmodule Joseph.Artefacts do
       %{
         path: String.trim(path),
         summary: if(is_binary(summary) and summary != "", do: summary),
-        tries: map["tries"] || 0
+        tries: map["tries"] || 0,
+        tried_at: map["tried_at"]
       }
     end
   end
