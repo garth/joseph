@@ -894,6 +894,12 @@ defmodule JosephWeb.SessionLive do
     |> Enum.join("\n")
   end
 
+  defp event_detail(%{type: "artefacts_stored"} = event) do
+    with [_ | _] = entries <- get(event, "not_copied") do
+      list("Could not be copied", Enum.map(entries, &"#{&1["path"]} (#{&1["reason"]})"))
+    end
+  end
+
   defp event_detail(%{type: "permission_requested"} = event) do
     JosephWeb.PermissionView.text(get(event, "tool_name"), get(event, "tool_input"))
   end

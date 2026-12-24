@@ -9,7 +9,9 @@ defmodule Joseph.Artefacts do
     * A file or directory in the task's workspace, or in its files area
       (given as a path or as its address under `/files/`), is copied to
       `artefacts/<date>/<task>/` in the vault. This happens when the task
-      completes, so the copy is there before a scratch area is removed.
+      completes, so the copy is there before a scratch area is removed. A
+      copy that fails is tried again for a while (`Joseph.Tasks.Endings`),
+      and becomes a `note` when it is given up.
     * A web address is recorded as a `link`.
     * Anything else is recorded as a `note`, and nothing is copied. That
       includes a path outside the task's own directories: the vault may be
@@ -23,6 +25,7 @@ defmodule Joseph.Artefacts do
   import Ecto.Query
 
   alias Joseph.Artefacts.Artefact
+  alias Joseph.Failure
   alias Joseph.Files
   alias Joseph.Paths
   alias Joseph.Repo
@@ -34,47 +37,63 @@ defmodule Joseph.Artefacts do
   @default_limit 100
 
   @doc """
-  Stores the artefacts a session names as it completes. Each is a string,
-  or a map with `:path` and optionally `:summary`. Returns the rows, in
-  the order given. Entries that are neither, or are empty, are left out.
+  Copies the artefacts a session names as it completes into the store.
+  Each is a string, or a map with `:path` and optionally `:summary`.
+  Entries that are neither, or are empty, are left out.
 
-  A task's own completion copies and inserts in two steps, `copy/3` and
-  `insert!/1`, so that the rows go in with the event that records them.
-  """
-  def store(%Session{} = session, artefacts, now \\ DateTime.utc_now()) when is_list(artefacts) do
-    rows = copy(session, artefacts, now)
-    {:ok, stored} = Repo.transaction(fn -> insert!(rows) end)
-    stored
-  end
+  Returns `{rows, failed}`: the rows for `insert!/1`, in the order given,
+  and the files and directories that are the task's to hand over and could
+  not be copied, each as a map of `"path"`, `"summary"`, `"tries"` and
+  `"reason"` in words that are safe to log. Such a map can be given to
+  `copy/3` again, which counts one more try. It then stays a failure when
+  its file has gone, since it was there the first time.
 
-  @doc """
-  Copies the artefacts into the store and returns their rows for
-  `insert!/1`. The copies get the same names each time, so running it
-  again for a task and a date writes over what an attempt that was cut
-  short left behind.
+  The copies get the same names each time, so running it again for a task
+  and a date writes over what an attempt that was cut short left behind.
   """
   def copy(%Session{} = session, artefacts, now) when is_list(artefacts) do
     folder = folder(session, now)
     roots = roots(session)
 
-    {rows, _taken} =
+    {results, _taken} =
       artefacts
       |> Enum.map(&entry/1)
       |> Enum.reject(&is_nil/1)
-      |> Enum.map_reduce(taken(), fn {path, summary}, taken ->
-        {kind, vault_path, taken} = keep(path, roots, folder, taken)
+      |> Enum.map_reduce(taken(), fn entry, taken ->
+        case keep(entry, roots, folder, taken) do
+          {:failed, reason} ->
+            failed = %{
+              "path" => entry.path,
+              "summary" => entry.summary,
+              "tries" => entry.tries + 1,
+              "reason" => reason
+            }
 
-        {%Artefact{
-           session_id: session.id,
-           workspace_id: session.workspace_id,
-           path: path,
-           vault_path: vault_path,
-           kind: kind,
-           summary: summary
-         }, taken}
+            {{:failed, failed}, taken}
+
+          {kind, vault_path, taken} ->
+            {{:row, row(session, entry, kind, vault_path)}, taken}
+        end
       end)
 
-    rows
+    {for({:row, row} <- results, do: row), for({:failed, entry} <- results, do: entry)}
+  end
+
+  @doc """
+  The row for an artefact that `copy/3` could not copy and that is given
+  up: a `note`, with nothing in the store.
+  """
+  def given_up(%Session{} = session, failed), do: row(session, entry(failed), "note", nil)
+
+  defp row(session, entry, kind, vault_path) do
+    %Artefact{
+      session_id: session.id,
+      workspace_id: session.workspace_id,
+      path: entry.path,
+      vault_path: vault_path,
+      kind: kind,
+      summary: entry.summary
+    }
   end
 
   @doc "Inserts the rows `copy/3` made, inside the caller's transaction."
@@ -119,7 +138,11 @@ defmodule Joseph.Artefacts do
     summary = map[:summary] || map["summary"]
 
     if is_binary(path) and String.trim(path) != "" do
-      {String.trim(path), if(is_binary(summary) and summary != "", do: summary)}
+      %{
+        path: String.trim(path),
+        summary: if(is_binary(summary) and summary != "", do: summary),
+        tries: map["tries"] || 0
+      }
     end
   end
 
@@ -157,18 +180,21 @@ defmodule Joseph.Artefacts do
     }
   end
 
-  defp keep(path, roots, folder, taken) do
+  defp keep(%{path: path, tries: tries}, roots, folder, taken) do
     case find(path, roots) do
       {:ok, source, relative, type} ->
         target = free(folder <> "/" <> relative, taken)
 
-        case copy_to(type, source, target) do
+        case try_copy(type, source, target) do
           {:ok, files} ->
             {Atom.to_string(type), "artefacts/" <> target, MapSet.union(taken, files)}
 
-          :error ->
-            {"note", nil, taken}
+          {:error, reason} ->
+            {:failed, reason}
         end
+
+      :error when tries > 0 ->
+        {:failed, "the file is no longer there"}
 
       :error ->
         {if(path =~ ~r/\Ahttps?:\/\/\S+\z/, do: "link", else: "note"), nil, taken}
@@ -238,33 +264,40 @@ defmodule Joseph.Artefacts do
     end
   end
 
-  # Returns the names it has filled.
-  defp copy_to(:file, source, target) do
-    case Vault.copy(:artefacts, target, source) do
-      {:ok, _path} -> {:ok, MapSet.new([target])}
-      {:error, _reason} -> :error
+  # Returns the names it has filled, or why it failed in words that are
+  # safe to log. One artefact that fails does not stop the rest.
+  defp try_copy(type, source, target) do
+    case copy_to(type, source, target) do
+      {:ok, files} -> {:ok, files}
+      {:error, {:file, _path, reason}} -> {:error, Failure.name(reason)}
+      {:error, reason} -> {:error, Failure.name(reason)}
     end
+  catch
+    kind, reason -> {:error, Failure.describe(kind, reason, __STACKTRACE__)}
+  end
+
+  defp copy_to(:file, source, target) do
+    with {:ok, _path} <- Vault.copy(:artefacts, target, source),
+         do: {:ok, MapSet.new([target])}
   end
 
   defp copy_to(:directory, source, target) do
-    files = regular_files(source, "")
-
-    copied? =
-      Enum.all?(files, fn file ->
-        match?(
-          {:ok, _},
-          Vault.copy(:artefacts, target <> "/" <> file, Path.join(source, file))
-        )
-      end)
-
     # An empty directory is kept too, as a directory.
-    with true <- copied?,
+    with {:ok, files} <- regular_files(source, ""),
+         :ok <- copy_each(files, source, target),
          {:ok, path} <- Vault.resolve(:artefacts, target),
          :ok <- File.mkdir_p(path) do
       {:ok, MapSet.new([target | Enum.map(files, &(target <> "/" <> &1))])}
-    else
-      _ -> :error
     end
+  end
+
+  defp copy_each(files, source, target) do
+    Enum.reduce_while(files, :ok, fn file, :ok ->
+      case Vault.copy(:artefacts, target <> "/" <> file, Path.join(source, file)) do
+        {:ok, _path} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   # A name in the store that no other artefact has: `report.md`, then
@@ -285,23 +318,28 @@ defmodule Joseph.Artefacts do
       else: candidate
   end
 
+  # `{:ok, paths}`, or the error of a directory that cannot be read, since
+  # a copy without its files would look whole.
   defp regular_files(root, relative) do
-    case File.ls(Path.join(root, relative)) do
-      {:ok, names} ->
-        names
-        |> Enum.sort()
-        |> Enum.flat_map(fn name ->
-          path = if relative == "", do: name, else: relative <> "/" <> name
+    with {:ok, names} <- File.ls(Path.join(root, relative)) do
+      names
+      |> Enum.sort()
+      |> Enum.reduce_while({:ok, []}, fn name, {:ok, found} ->
+        path = if relative == "", do: name, else: relative <> "/" <> name
 
-          case File.lstat(Path.join(root, path)) do
-            {:ok, %File.Stat{type: :regular}} -> [path]
-            {:ok, %File.Stat{type: :directory}} -> regular_files(root, path)
-            _ -> []
-          end
-        end)
+        case below(root, path) do
+          {:ok, files} -> {:cont, {:ok, found ++ files}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+    end
+  end
 
-      {:error, _} ->
-        []
+  defp below(root, path) do
+    case File.lstat(Path.join(root, path)) do
+      {:ok, %File.Stat{type: :regular}} -> {:ok, [path]}
+      {:ok, %File.Stat{type: :directory}} -> regular_files(root, path)
+      _ -> {:ok, []}
     end
   end
 end

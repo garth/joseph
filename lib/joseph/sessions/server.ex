@@ -439,28 +439,28 @@ defmodule Joseph.Sessions.Server do
       else: reply(:ok, state)
   end
 
-  def handle_call({:artefacts_stored, rows}, _from, state) do
-    {stored, state} =
+  def handle_call({:artefacts_stored, outcome}, _from, state) do
+    owed = outcome.owed
+
+    {answer, state} =
       transact(state, fn state ->
-        if Endings.owed?(state.session.id, "artefacts") do
-          stored = Joseph.Artefacts.insert!(rows)
-          fields = [:id, :kind, :path, :vault_path, :summary]
+        case Endings.owed(state.session.id, "artefacts") do
+          nil ->
+            {{:ok, []}, state}
 
-          {_event, state} =
-            insert_event!(state, %{
-              type: "artefacts_stored",
-              sender: "server",
-              payload: %{artefacts: Enum.map(stored, &Map.take(&1, fields))}
-            })
+          ^owed ->
+            stored = Joseph.Artefacts.insert!(outcome.rows)
+            state = artefacts_event!(state, stored, outcome.given_up)
+            Endings.report_given_up!(state.session.id, outcome.given_up)
+            Endings.leave_artefacts!(state.session.id, outcome.left)
+            {{:ok, stored}, state}
 
-          Endings.cross_off!(state.session.id, "artefacts")
-          {stored, state}
-        else
-          {[], state}
+          _other ->
+            {{:error, :changed}, state}
         end
       end)
 
-    reply({:ok, stored}, state)
+    reply(answer, state)
   end
 
   # Asks the harness once what the session's agent runs with, or ran with.
@@ -982,6 +982,24 @@ defmodule Joseph.Sessions.Server do
 
         state
     end
+  end
+
+  # A try that copied nothing and gave nothing up has nothing to say.
+  defp artefacts_event!(state, [], []), do: state
+
+  defp artefacts_event!(state, stored, given_up) do
+    fields = [:id, :kind, :path, :vault_path, :summary]
+    payload = %{artefacts: Enum.map(stored, &Map.take(&1, fields))}
+
+    payload =
+      if given_up == [],
+        do: payload,
+        else: Map.put(payload, :not_copied, Enum.map(given_up, &Map.take(&1, ~w(path reason))))
+
+    {_event, state} =
+      insert_event!(state, %{type: "artefacts_stored", sender: "server", payload: payload})
+
+    state
   end
 
   # The inputs were shown to the agent in the answer that refused its

@@ -14,7 +14,7 @@ defmodule Joseph.Tasks.EndingsTest do
   alias Joseph.MCP.Tools
   alias Joseph.Paths
   alias Joseph.Sessions
-  alias Joseph.Sessions.{Cleanup, Input, Server}
+  alias Joseph.Sessions.{Cleanup, Input, Server, Session}
   alias Joseph.Tasks
   alias Joseph.Tasks.{Ending, Endings}
   alias Joseph.Workspaces
@@ -273,6 +273,161 @@ defmodule Joseph.Tasks.EndingsTest do
       assert {:error, {:closed, "archived"}} = complete(archived)
       assert length(Sessions.list_events(task.id)) == events
     end
+  end
+
+  # Its file cannot be read until `readable/1`.
+  describe "an artefact that cannot be copied" do
+    setup %{dir: dir} do
+      path = Path.join(dir, "report.md")
+      File.chmod!(path, 0o000)
+      on_exit(fn -> File.chmod(path, 0o600) end)
+      %{path: path}
+    end
+
+    defp readable(path), do: File.chmod!(path, 0o600)
+
+    # The end of the task was this many seconds ago.
+    defp ended(task, seconds) do
+      at = DateTime.add(DateTime.utc_now(), -seconds)
+      Repo.update_all(from(s in Session, where: s.id == ^task.id), set: [ended_at: at])
+    end
+
+    test "is tried again, and the report waits for it",
+         %{coordinator: coordinator, task: task, path: path} do
+      log = capture_log(fn -> assert {:ok, %{status: "completed"}} = complete(task) end)
+      assert log =~ "an artefact could not be copied (:eacces)"
+      refute log =~ "report.md"
+
+      assert owed(task) == ["artefacts", "report"]
+      assert artefacts(task) == []
+      assert count(task, "artefacts_stored") == 0
+      assert reports(coordinator, "task_completed") == []
+
+      readable(path)
+      Endings.check()
+      assert_finished(task, coordinator)
+      assert [%{"needs_attention" => []}] = needs_attention(coordinator)
+    end
+
+    test "is given up after five tries, which the report, the event and the log say",
+         %{coordinator: coordinator, task: task} do
+      log =
+        capture_log(fn ->
+          assert {:ok, _} = complete(task)
+          seen = Enum.reduce(1..3, %{}, fn _, seen -> Endings.check(seen) end)
+          assert owed(task) == ["artefacts", "report"]
+          assert reports(coordinator, "task_completed") == []
+          assert Endings.check(seen) == %{}
+        end)
+
+      assert log =~ "1 artefact of #{task.id} could not be copied in 5 tries"
+      refute log =~ "report.md"
+      assert owed(task) == []
+
+      assert [%Artefact{kind: "note", path: "report.md", vault_path: nil}] = artefacts(task)
+      assert [%{"needs_attention" => [text]}] = needs_attention(coordinator)
+      assert text =~ "could not copy `report.md`"
+      assert text =~ ":eacces"
+
+      assert [%{"path" => "report.md", "reason" => ":eacces"}] =
+               for(
+                 %{type: "artefacts_stored", payload: payload} <- Sessions.list_events(task.id),
+                 entry <- payload["not_copied"],
+                 do: entry
+               )
+
+      # Nothing more comes of it.
+      Endings.check()
+      assert {:ok, _} = complete(task)
+      assert count(task, "artefacts_stored") == 1
+      assert length(reports(coordinator, "task_completed")) == 1
+    end
+
+    test "does not hold back the ones that can be",
+         %{task: task, dir: dir, path: path} do
+      File.write!(Path.join(dir, "data.csv"), "a,b")
+
+      capture_log(fn ->
+        {:ok, _} =
+          Tasks.complete_task(task, %{
+            outcome: "Done.",
+            artefacts: [%{path: "report.md", summary: "The report"}, "data.csv"]
+          })
+      end)
+
+      assert [%Artefact{path: "data.csv", kind: "file"}] = artefacts(task)
+
+      # The task may tidy up after itself while the other is still tried.
+      File.rm!(Path.join(dir, "data.csv"))
+      readable(path)
+      Endings.check()
+
+      assert ["data.csv", "report.md"] = task |> artefacts() |> Enum.map(& &1.path) |> Enum.sort()
+      assert Enum.all?(artefacts(task), &(&1.kind == "file"))
+      assert "The report" in Enum.map(artefacts(task), & &1.summary)
+      assert owed(task) == []
+    end
+
+    test "stays a failure when its file goes away meanwhile",
+         %{coordinator: coordinator, task: task, path: path} do
+      capture_log(fn ->
+        assert {:ok, _} = complete(task)
+        File.rm!(path)
+        for _ <- 1..4, do: Endings.check()
+      end)
+
+      assert [%{"needs_attention" => [text]}] = needs_attention(coordinator)
+      assert text =~ "no longer there"
+    end
+
+    test "holds the report back for a few minutes at most",
+         %{coordinator: coordinator, task: task, path: path} do
+      capture_log(fn -> assert {:ok, _} = complete(task) end)
+      ended(task, 6 * 60)
+      capture_log(fn -> Endings.check() end)
+
+      assert [%{"needs_attention" => [text]}] = needs_attention(coordinator)
+      assert text =~ "has not been able to copy `report.md`"
+      assert owed(task) == ["artefacts"]
+
+      readable(path)
+      Endings.check()
+      assert [%Artefact{kind: "file"}] = artefacts(task)
+      assert length(reports(coordinator, "task_completed")) == 1
+    end
+
+    test "is not taken for whole when it is a directory with a part that cannot be read",
+         %{task: task, dir: dir} do
+      closed = Path.join(dir, "site/closed")
+      File.mkdir_p!(closed)
+      File.write!(Path.join(dir, "site/index.html"), "hi")
+      File.chmod!(closed, 0o000)
+      on_exit(fn -> File.chmod(closed, 0o700) end)
+
+      capture_log(fn ->
+        {:ok, _} = Tasks.complete_task(task, %{outcome: "Done.", artefacts: ["site"]})
+      end)
+
+      assert artefacts(task) == []
+      assert owed(task) == ["artefacts", "report"]
+    end
+
+    test "keeps the scratch area it is in past the area's own time",
+         %{task: task, dir: dir, path: path} do
+      capture_log(fn -> assert {:ok, _} = complete(task) end)
+      later = DateTime.add(DateTime.utc_now(), 365 * 86_400)
+      Workspaces.sweep(later)
+      assert File.exists?(dir)
+
+      readable(path)
+      Endings.check()
+      Workspaces.sweep(later)
+      refute File.exists?(dir)
+    end
+
+    defp needs_attention(coordinator),
+      do:
+        Enum.map(reports(coordinator, "task_completed"), &Map.put_new(&1, "needs_attention", []))
   end
 
   describe "the files of an archived task" do

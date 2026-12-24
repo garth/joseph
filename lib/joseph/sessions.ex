@@ -531,13 +531,16 @@ defmodule Joseph.Sessions do
   def last_turn_ended(session_id), do: call(session_id, :last_turn_ended)
 
   @doc """
-  Records the artefacts of a closed task (`Joseph.Artefacts.copy/3`) with
-  an `artefacts_stored` event, and crosses them off what is owed about it,
-  all in one transaction. Nothing is written when they are recorded
-  already. Returns `{:ok, rows}`.
+  Records what came of copying the artefacts of a closed task
+  (`Joseph.Artefacts.copy/3`), all in one transaction: the `:rows` with an
+  `artefacts_stored` event, the ones `:given_up` in that event and in the
+  report the task still owes, and the ones `:left` as what is still owed.
+  `:owed` is what was owed when the copying began. Nothing is written when
+  that has been dealt with already (`{:ok, []}`) or is no longer what is
+  owed (`{:error, :changed}`). Returns `{:ok, rows}`.
   """
-  def artefacts_stored(session_id, rows),
-    do: call(session_id, {:artefacts_stored, rows}, 15_000)
+  def artefacts_stored(session_id, %{owed: _, rows: _, given_up: _, left: _} = outcome),
+    do: call(session_id, {:artefacts_stored, outcome}, 15_000)
 
   @doc "Whether `sender` has ever queued an input under `key`, in any session."
   def sent?(sender, key),
