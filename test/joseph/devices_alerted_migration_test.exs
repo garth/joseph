@@ -123,6 +123,40 @@ defmodule Joseph.DevicesAlertedMigrationTest do
     assert "logins_seen_at" in columns()
   end
 
+  test "leaves the logins of the release before's last hour to be told of, however long it was stopped",
+       %{repo: repo} do
+    # The release before stopped two hours ago, a minute after the last
+    # login, and the update comes now.
+    device("old", 90_000, used: 7_150)
+    device("last", 7_200)
+
+    migrate(repo, :up, all: true)
+
+    assert rows() == [{"old", 1, nil, 1}, {"last", 2, nil, 0}]
+  end
+
+  test "counts the events the release before wrote as a sign that it ran", %{repo: repo} do
+    device("told", 10_800)
+    device("late", 9_000)
+
+    Repo.query!(
+      "INSERT INTO sessions (id, kind, status, origin, priority, created_at, updated_at) " <>
+        "VALUES ('s', 'coordinator', 'idle', 'user', 0, ?, ?)",
+      [at(20_000), at(20_000)]
+    )
+
+    Repo.query!(
+      "INSERT INTO events (session_id, seq, type, sender, payload, inserted_at) " <>
+        "VALUES ('s', 1, 'progress', 'user', '{}', ?)",
+      [at(6_000)]
+    )
+
+    migrate(repo, :up, all: true)
+
+    # Ran for an hour after the first, not after the second.
+    assert rows() == [{"told", 1, nil, 1}, {"late", 2, nil, 0}]
+  end
+
   # The tables as the earlier builds of this change left them, each with
   # its version of `20270111090000` already run, which is not run again.
   @alerted_only [
