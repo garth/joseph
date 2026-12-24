@@ -51,6 +51,8 @@ defmodule Joseph.Terminal do
 
   use GenServer, restart: :temporary
 
+  require Logger
+
   alias Joseph.Harness.Tmux
   alias Joseph.Sessions
 
@@ -198,9 +200,16 @@ defmodule Joseph.Terminal do
         copied: nil
       }
 
-      # A server option, set here so that it does not depend on the tmux
-      # configuration of the user the server runs as.
-      {:ok, command(state, "set-option -s set-clipboard on", :ignore)}
+      # Server options, set here so that they do not depend on the tmux
+      # configuration of the user the server runs as. The message log goes
+      # off first: tmux runs a client's commands in order, so nothing typed
+      # here is logged, even when no agent has started since the log came on.
+      state =
+        state
+        |> command(Enum.join(Tmux.no_message_log(), " "), :message_log)
+        |> command("set-option -s set-clipboard on", :ignore)
+
+      {:ok, state}
     else
       _ -> {:stop, :not_running}
     end
@@ -374,6 +383,16 @@ defmodule Joseph.Terminal do
   defp finish(state, _flags, _result), do: state
 
   defp answered(state, :ignore, _result), do: state
+
+  defp answered(state, :message_log, result) do
+    if match?({:error, _}, result) do
+      Logger.warning(
+        "tmux did not turn off its message log, so agents may be able to read what is typed in this terminal"
+      )
+    end
+
+    state
+  end
 
   # The description is kept for the capture that follows it.
   defp answered(state, {:describe, _from, _client_id, _pid}, {:ok, [description | _]}) do

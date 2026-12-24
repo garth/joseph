@@ -287,7 +287,7 @@ defmodule JosephWeb.EditorProxy.Upstream do
   end
 
   defp unavailable(conn, reason) do
-    Logger.warning("Editor: no answer from the editor (#{inspect(reason)})")
+    Logger.warning("Editor: no answer from the editor (#{Joseph.Failure.name(reason)})")
     conn = put_resp_header(conn, JosephWeb.EditorProxy.editor_header(), "not-answering")
 
     # A browser opening the editor's page is told so on a page.

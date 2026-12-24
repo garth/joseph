@@ -74,7 +74,8 @@ defmodule Joseph.VerifiedFile do
   `close/1`. It is open in the calling process, and only that process can
   read it.
 
-  `opts`: `:backup` (see the moduledoc), `:open_timeout` (the helper's
+  `opts`: `:backup` (see the moduledoc), `:hard_links`, `true` to open a
+  file with more than one name too, `:open_timeout` (the helper's
   second), and for tests `:before_open`, a function given the path, run
   after the path is looked at and before it is opened.
   """
@@ -223,6 +224,9 @@ defmodule Joseph.VerifiedFile do
       _ -> false
     end
   end
+
+  defp names_allowed?(path, stat, opts),
+    do: opts[:hard_links] == true or one_name?(path, stat, opts)
 
   defp backup_beside?(path, stat) do
     dir = Path.dirname(path)
@@ -385,7 +389,11 @@ defmodule Joseph.VerifiedFile do
     end
   rescue
     error ->
-      Logger.warning("Could not start a helper to open a file: #{inspect(error)}")
+      Logger.warning(
+        "Could not start a helper to open a file: " <>
+          Joseph.Failure.describe(:error, error, __STACKTRACE__)
+      )
+
       :error
   end
 
@@ -445,7 +453,7 @@ defmodule Joseph.VerifiedFile do
          {:ok, dir} <- folders(base, folders),
          path = Path.join(dir, name),
          {:ok, %File.Stat{type: :regular} = stat} <- File.lstat(path),
-         true <- one_name?(path, stat, opts) do
+         true <- names_allowed?(path, stat, opts) do
       {:ok, stat}
     else
       _ -> :error
@@ -470,7 +478,7 @@ defmodule Joseph.VerifiedFile do
 
     with {:ok, info} <- :file.read_file_info(fd, time: :posix),
          %File.Stat{type: :regular} = stat <- File.Stat.from_record(info),
-         true <- one_name?(path, stat, opts),
+         true <- names_allowed?(path, stat, opts),
          true <- in_place?(opened_at(fd), stat, base, segments, before, opts) do
       {:ok, stat}
     else

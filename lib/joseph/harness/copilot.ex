@@ -923,7 +923,9 @@ defmodule Joseph.Harness.Copilot do
           :ok
 
         {:error, reason} ->
-          Logger.warning("Copilot's trust could not be taken back (#{inspect(reason)})")
+          Logger.warning(
+            "Copilot's trust could not be taken back (#{Joseph.Failure.name(reason)})"
+          )
       end
     end
 

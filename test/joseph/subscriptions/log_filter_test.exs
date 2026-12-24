@@ -49,7 +49,13 @@ defmodule Joseph.Subscriptions.LogFilterTest do
     # Elixir's translator prints a crashed process's state only at debug.
     level = Logger.level()
     Logger.configure(level: :debug)
-    on_exit(fn -> Logger.configure(level: level) end)
+    # `Joseph.CrashLog` would leave the state out before this filter saw it.
+    :ok = :logger.remove_primary_filter(:joseph_crash_log)
+
+    on_exit(fn ->
+      Logger.configure(level: level)
+      Joseph.CrashLog.install()
+    end)
 
     log =
       capture_log(fn ->

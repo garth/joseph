@@ -402,7 +402,8 @@ defmodule Joseph.MessagesReviewTest do
         Enum.reduce_while(1..6, [], fn n, acc ->
           age_chains()
           sent = send!(b, a, "Wait, one more thing #{n}")
-          done = Tasks.complete_task(Sessions.get_session(a.id), %{outcome: "done"})
+          done = a.id |> Sessions.get_session() |> Tasks.complete_task(%{outcome: "done"})
+          shown(done, a)
           acc = [{sent, done} | acc]
           if match?({:ok, _}, done), do: {:halt, acc}, else: {:cont, acc}
         end)
@@ -550,6 +551,13 @@ defmodule Joseph.MessagesReviewTest do
       assert m.state == "undelivered"
       assert Message.ref(m) == sent.message
       assert given(b) =~ "were not delivered"
+
+      # The process that sent the notice records it a moment later.
+      for pid <- Task.Supervisor.children(Joseph.Messages.TaskSupervisor) do
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+      end
+
       assert Repo.get(Message, m.id).undelivered_reported_at
     end
 

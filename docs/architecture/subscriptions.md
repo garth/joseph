@@ -78,6 +78,7 @@ A URL with a user or password in it, another scheme or a host elsewhere is refus
 On a loopback port, any local process that binds the port first while the broker is down receives the password at the next login; a Unix socket in a directory only the broker can write closes that gap.
 
 The password is read from `:password_file` at each start and is not in the GenServer's state, but `tortoise311` keeps it in its own, and a crash report prints a process's state.
+`Joseph.CrashLog` leaves the state out of crash reports ([operations.md](operations.md#the-log-josephcrashlog)), and the filter below covers every other line, those of `tortoise311` itself included.
 `Joseph.Subscriptions.LogFilter` is a primary `:logger` filter, added at each start, that replaces the password with `[MQTT password]` in every event at every level: in plain text, inside a report's terms (so the report keeps its shape and Elixir's translator prints it as usual), and inside a format's arguments.
 It looks for the password as written and as `inspect/1`, `~p` and JSON escape it.
 Its configuration holds only a compiled pattern, never the password as text, and the filter is removed when no subscription has been in use for `:forget_after` (5 s).

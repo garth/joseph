@@ -4,7 +4,8 @@ defmodule Joseph.Artefacts.Artefact do
 
   `kind` is `file` or `directory` for something copied into the vault,
   where `vault_path` says where the copy is; `link` for a web address; and
-  `note` for anything else, such as a path the server could not copy.
+  `note` for anything else, such as a path outside the task's directories
+  or a file the server gave up copying.
   """
 
   use Ecto.Schema

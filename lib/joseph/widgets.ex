@@ -245,8 +245,9 @@ defmodule Joseph.Widgets do
       {:error, :enoent} ->
         {:ok, %Layout{}}
 
+      # The server's own words, from read_text/2 and Layout.parse/1.
       {:error, reason} ->
-        Logger.warning("The widgets' layout.json is passed over: #{inspect(reason)}")
+        Logger.warning("The widgets' layout.json is passed over: #{reason}")
         {if(reason == @late, do: :late, else: :ok), %Layout{}}
     end
   end

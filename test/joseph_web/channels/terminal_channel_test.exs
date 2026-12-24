@@ -7,6 +7,7 @@ defmodule JosephWeb.TerminalChannelTest do
   import Phoenix.ChannelTest
   import Joseph.SessionHelpers
 
+  alias Joseph.Auth
   alias Joseph.Harness.Tmux
   alias JosephWeb.{TerminalChannel, UserSocket}
 
@@ -19,11 +20,22 @@ defmodule JosephWeb.TerminalChannelTest do
     on_exit(fn -> Tmux.kill(session) end)
 
     {:ok, socket} = connect(UserSocket, %{})
-    %{id: session.id, socket: socket}
+    device = log_in()
+    # The helpers below join as this device.
+    Process.put(:device, device.id)
+    %{id: session.id, socket: socket, device: device}
   end
 
+  defp log_in do
+    "/login/link/" <> link = URI.parse(Auth.create_login_link().url).path
+    {:ok, device, _token} = Auth.redeem_login_link(link, "Test browser")
+    device
+  end
+
+  defp token(id), do: TerminalChannel.token(id, Process.get(:device))
+
   defp attach(socket, id, client \\ "a", token \\ nil) do
-    params = %{"token" => token || TerminalChannel.token(id), "client" => client}
+    params = %{"token" => token || token(id), "client" => client}
     subscribe_and_join(socket, TerminalChannel, "terminal:" <> id, params)
   end
 
@@ -33,9 +45,69 @@ defmodule JosephWeb.TerminalChannelTest do
     assert {:error, %{reason: "unauthorised"}} = attach(socket, id, "a", "nonsense")
 
     assert {:error, %{reason: "unauthorised"}} =
-             attach(socket, id, "a", TerminalChannel.token(other.id))
+             attach(socket, id, "a", token(other.id))
 
     assert {:error, %{reason: "not_running"}} = attach(socket, other.id)
+  end
+
+  describe "a device that is logged out" do
+    # Leaves the test alive when the channel goes.
+    defp watch(channel) do
+      Process.unlink(channel.channel_pid)
+      Process.monitor(channel.channel_pid)
+    end
+
+    test "has its open terminals closed at once, and nobody else's", %{
+      id: id,
+      socket: socket,
+      device: device
+    } do
+      other = log_in()
+      {:ok, _, channel} = attach(socket, id, "a")
+      {:ok, second_socket} = connect(UserSocket, %{})
+      {:ok, _, second} = attach(second_socket, id, "b")
+      {:ok, other_socket} = connect(UserSocket, %{})
+
+      {:ok, _, kept} =
+        attach(other_socket, id, "c", TerminalChannel.token(id, other.id))
+
+      refs = Enum.map([channel, second], &watch/1)
+      :ok = Auth.revoke_device(device.id, other)
+      for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _pid, :normal}, 1_000)
+
+      # Nothing typed after that reaches the shell.
+      push(channel, "input", %{"data" => "echo late-$((6 * 7))\r"})
+      ref = push(kept, "input", %{"data" => "echo kept-$((6 * 7))\r"})
+      assert_reply ref, :ok
+      refute output_with("kept-42") =~ "late-42"
+    end
+
+    test "cannot join again with the token it had", %{id: id, socket: socket, device: device} do
+      token = token(id)
+      :ok = Auth.revoke_device(device.id)
+      assert {:error, %{reason: "unauthorised"}} = attach(socket, id, "a", token)
+    end
+
+    test "is found out by the next look when the broadcast never came", %{
+      id: id,
+      socket: socket,
+      device: device
+    } do
+      Application.put_env(:joseph, TerminalChannel, recheck: 30)
+      on_exit(fn -> Application.delete_env(:joseph, TerminalChannel) end)
+      {:ok, _, channel} = attach(socket, id)
+      ref = watch(channel)
+      refute_receive {:DOWN, ^ref, :process, _pid, _reason}, 100
+
+      device |> Ecto.Changeset.change(revoked_at: DateTime.utc_now()) |> Joseph.Repo.update!()
+      assert_receive {:DOWN, ^ref, :process, _pid, :normal}, 1_000
+    end
+  end
+
+  test "a token that names no device is refused", %{id: id, socket: socket} do
+    # As pages were given before 24 December 2026.
+    old = Phoenix.Token.sign(@endpoint, "terminal", id)
+    assert {:error, %{reason: "unauthorised"}} = attach(socket, id, "a", old)
   end
 
   test "the reply is a snapshot, and typing comes back as output", %{id: id, socket: socket} do
@@ -74,7 +146,7 @@ defmodule JosephWeb.TerminalChannelTest do
       test = self()
       relay = spawn_link(fn -> relay(test, client) end)
       {:ok, socket} = connect(UserSocket, %{})
-      params = %{"token" => TerminalChannel.token(id), "client" => client}
+      params = %{"token" => token(id), "client" => client}
 
       {:ok, reply, channel} =
         Phoenix.ChannelTest.join(

@@ -82,6 +82,7 @@ let
 
   vhost = extra: (system extra).services.nginx.virtualHosts."joseph.example";
   location = extra: (vhost extra).locations."/";
+  loginLinks = extra: (vhost extra).locations."/login/link/";
 
   # Whether the module warns that nginx has no HTTPS, with these options on
   # its virtual host.
@@ -224,6 +225,66 @@ let
         l.proxyPass == "http://127.0.0.1:4000"
         && l.proxyWebsockets
         && lib.hasInfix "proxy_read_timeout 1h" l.extraConfig;
+    }
+    {
+      # The address holds the login token. A host's changes to the app's
+      # location hold for the login links too.
+      name = "nginx logs no login link, and passes it on as it does the rest";
+      ok =
+        let
+          l = loginLinks tls;
+          changed = loginLinks (
+            lib.recursiveUpdate tls {
+              services.nginx.virtualHosts."joseph.example".locations."/" = {
+                proxyPass = "http://127.0.0.1:4001";
+                basicAuthFile = "/run/credentials/nginx.service/users";
+                extraConfig = ''
+                  allow 10.0.0.0/8; deny all;
+                  error_log /var/log/nginx/app.log warn;
+                  proxy_read_timeout 2h; error_log syslog:server=unix:/dev/log;
+                '';
+              };
+            }
+          );
+        in
+        l.proxyPass == "http://127.0.0.1:4000"
+        && l.proxyWebsockets
+        && lib.hasInfix "access_log off;" l.extraConfig
+        && lib.hasInfix "error_log /dev/null;" l.extraConfig
+        && changed.proxyPass == "http://127.0.0.1:4001"
+        && changed.basicAuthFile == "/run/credentials/nginx.service/users"
+        && lib.hasInfix "deny all;" changed.extraConfig
+        && lib.hasInfix "proxy_read_timeout 2h;" changed.extraConfig
+        && lib.hasInfix "error_log /dev/null;" changed.extraConfig
+        && !lib.hasInfix "app.log" changed.extraConfig
+        && !lib.hasInfix "syslog" changed.extraConfig
+        && lib.hasInfix "access_log off;" changed.extraConfig;
+    }
+    {
+      # Only the setting goes, and nothing is taken for it that is not one.
+      name = "nginx's login link location loses no setting but error_log";
+      ok =
+        let
+          links =
+            extraConfig:
+            (loginLinks (
+              lib.recursiveUpdate tls {
+                services.nginx.virtualHosts."joseph.example".locations."/" = { inherit extraConfig; };
+              }
+            )).extraConfig;
+          keeps = kept: extraConfig: lib.all (setting: lib.hasInfix setting (links extraConfig)) kept;
+          drops = gone: extraConfig: !lib.hasInfix gone (links extraConfig);
+        in
+        keeps [ "deny all;" "allow 192.0.2.4;" ] "# no error_log here\ndeny all;\nallow 192.0.2.4;\n"
+        && keeps [ "deny all;" ] "allow 192.0.2.4; # was: allow all; error_log /x\ndeny all;\n"
+        && keeps [ "auth_basic \"x\";" ] "# error_log /var/log/x\nauth_basic \"x\";\n"
+        && keeps [ "\"a; error_log b;\"" "deny all;" ] "add_header X-A \"a; error_log b;\";\ndeny all;\n"
+        && keeps [ "/a#b;" "\${uri};" "deny all;" ] "set $a /a#b; set $b \${uri};\nerror_log /x;\ndeny all;\n"
+        && keeps [ "deny all;" ] "deny all;error_log /gone;"
+        && drops "/gone" "deny all;error_log /gone;"
+        && keeps [ "deny all;" ] "error_log \"/gone;away\" warn;\ndeny all;\n"
+        && drops "away" "error_log \"/gone;away\" warn;\ndeny all;\n"
+        && drops "/gone" "error_log\n  /gone\n  warn;\ndeny all;\n";
     }
     {
       # A host's other locations on the virtual host keep their own.
@@ -424,11 +485,15 @@ pkgs.runCommand "joseph-module-check" { nativeBuildInputs = [ pkgs.nginx ]; } (
       conf=${nginxConf apiLocation}
       sed -n '/^\s*server {/,$p' "$conf" > server
       grep -q 'location /api/ {' server || { echo "nginx.conf has no location of the host's own" >&2; exit 1; }
-      if sed '/^\s*location \/ {/,/}/d' server | grep -q _timeout; then
+      if sed -e '/^\s*location \/ {/,/}/d' -e '/^\s*location \/login\/link\/ {/,/}/d' server | grep -q _timeout; then
         echo "a location of the host's own is given the app's timeouts" >&2
         exit 1
       fi
       sed -n '/^\s*location \/ {/,/}/p' server | grep -q 'proxy_read_timeout 1h' || { echo "the app's location has no hour-long timeout" >&2; exit 1; }
+      sed -n '/^\s*location \/login\/link\/ {/,/}/p' server > links
+      for line in 'proxy_pass http://127.0.0.1:4000;' 'access_log off;' 'error_log /dev/null;'; do
+        grep -qF "$line" links || { echo "the login links' location has no $line" >&2; exit 1; }
+      done
 
       [ "$(${bothCodexes}/bin/codex)" = "from the host" ] || {
         echo "the module's Codex takes the place of the host's" >&2

@@ -16,6 +16,23 @@ Its OS Data page needs `:os_mon`, which is in `extra_applications` and configure
 The session and terminal processes set `Logger.metadata(session_id: ...)` in `init/1`, and the formatter prints it.
 `priv/static/favicon.ico` holds 16, 32 and 48 pixel renderings of `icons/icon.svg`, so redraw it too when that changes.
 
+## The log: `Joseph.CrashLog`
+
+A crash report prints the process's last message and its state, and the reason of a call that timed out prints the whole call. In this server those can hold a session's token, an `Authorization` header or the text of a request.
+`Joseph.CrashLog` is a primary `:logger` filter, installed first when the application starts, that rewrites every such report before Elixir's translator prints it. It keeps what crashed, the kind of failure and the stacktrace, with arities in place of arguments, and leaves out messages, states, reasons and exception messages. Its moduledoc lists the reports it covers.
+When a supervisor could not start, the line follows its reason down to the child that failed (`Joseph.Failure.name/1`), such as `:shutdown: Joseph.MCP.Server did not start: Joseph.MCP.Listener did not start: {:mcp_socket, …, :enoent}`, where `…` stands for what was left out.
+A report it cannot rewrite is replaced by a line that says it was withheld.
+It does not touch a line that the code writes itself, so a caught error is described with `Joseph.Failure.describe/3` (or `Joseph.Failure.name/1` for its kind alone), never with `inspect/1` or `Exception.message/1`. `test/joseph/failure_test.exs` reads the code and fails on a `Logger` call that does.
+Development keeps the full reports (`config :joseph, Joseph.CrashLog, full: true` in `config/dev.exs`).
+Production logs at `:info`. At `:debug` Ecto prints each query with its parameters, which hold the text of events, so do not run the service at that level.
+`test/joseph/crash_log_test.exs` crashes each kind of process, a request to a real Bandit listener among them, and checks the captured log.
+
+A login link has its token in its address, so `JosephWeb.Endpoint.log_level/1`, the `log:` of `Plug.Telemetry`, leaves requests for `/login/link/` out of the log, however the address is encoded.
+The router's line of parameters, shown at `:debug`, leaves out the login code (`filter_parameters` in `config/config.exs`).
+The page that a login link opens sends `Referrer-Policy: strict-origin`, because its address would otherwise be the `Referer` of every file it loads, which nginx's default log format prints, and `Cache-Control: no-store`, so that the browser does not keep it.
+The endpoint sets both ahead of the parsers and the router (`login_link_headers`), so every error page under that address has them too. Phoenix makes the page for a request that cannot be parsed from the response the error carries, so the endpoint wraps such an error with one that has the headers.
+With `services.joseph.nginx.enable`, nginx has a location for `/login/link/` that is a copy of the app's own, a host's changes to it included, with the access log and the error log off. nginx writes to every `error_log` a location names, so one in the host's `extraConfig` for `/` is left out of the copy. The module reads that text a word at a time, as nginx does, so a comment or a quoted value that mentions `error_log` stays and takes nothing with it.
+
 ## Login and devices: `Joseph.Auth`
 
 `Joseph.Auth`: one user, logged-in browsers as devices.
@@ -110,11 +127,12 @@ The start script (`joseph-start`, `start` in `nix/module.nix`) runs `joseph-tmux
 - It reads the values from the environment the start script gives the release, so an `EnvironmentFile`'s are among them, and one that overrides Nix does so here too.
 - It leaves out `serverOwnPrefixes` and `serverOwnNames`, which `test/joseph/server_env_test.exs` checks against `Joseph.ServerEnv`, and the names in `JOSEPH_SERVER_ONLY_ENV` that the start script has joined from the option and the file (`serverOnlyUnion`). With one of git's numbered settings private it copies none of them, as `Joseph.ServerEnv.own?/2` does.
 - It runs tmux with only those of `HOME`, `PATH` and `TMUX_TMPDIR` that are set and not private, as `Joseph.ServerEnv.child/1` gives the server's own client, so the client never holds the unit's secrets and finds the tmux server the server's client finds. It writes the commands to `tmux source-file -`, so no value is on a command line. The values are written in octal: tmux's parser expands `~` and `$`, joins lines at a backslash, and refuses the whole file for one byte that is not UTF-8.
+- tmux logs each command it runs with its arguments, a sourced file's among them, and agents can read that log. So the script sets tmux's `message-limit` to 0 before it hands over any value. tmux then keeps no log, and drops what it held with the next command: lowering the limit alone removes nothing until then. When tmux does not take the setting, no value is copied, but the names agents are not to get any more are still removed.
 - It unsets every name in tmux's global environment that it did not copy, except `PATH`, `PWD`, `OLDPWD`, `SHLVL`, `_`, `TMUX` and `TMUX_PANE`: names an earlier start or a host's script copied, and the numbered git settings a tmux server took from the server that started it. It reads them from `tmux show-environment -g`, so it keeps no list. Earlier versions kept one in `$STATE_DIRECTORY/tmux-environment`, which it deletes.
-- Each tmux command has 10 seconds. When tmux refuses the commands, or does not answer, it says so in the journal and the release starts all the same.
+- Each tmux command has 10 seconds. When tmux refuses the commands, or does not answer, it says so in the journal and the release starts all the same. Only a tmux server that is not there is passed over without a word.
 - The module's assertions refuse an `ExecStartPost` on the unit that names tmux, such as the script hosts added before the module did the copy.
 
-Two flake checks run the script against a real tmux. `nix/tests/auto-compact-window.nix` (`nix build .#checks.x86_64-linux.auto-compact-window`) covers `claude.autoCompactWindow`. `nix/tests/server-env.nix` (`.#checks.x86_64-linux.server-env`) covers what is copied, what is left out and what is removed, reads the names from `Joseph.ServerEnv`'s source, and uses a tmux that records its environment and command line. It also runs the start script with a stand-in for the release: the cookie it picks, the private names it adds back to an `EnvironmentFile`'s `JOSEPH_SERVER_ONLY_ENV`, and the names it refuses. The stand-in also writes down what tmux holds when it starts, to show that the copy is done by then. The `install` check's virtual machine does the copy with the real service at a restart.
+Two flake checks run the script against a real tmux. `nix/tests/auto-compact-window.nix` (`nix build .#checks.x86_64-linux.auto-compact-window`) covers `claude.autoCompactWindow`. `nix/tests/server-env.nix` (`.#checks.x86_64-linux.server-env`) covers what is copied, what is left out, what is removed, that none of it is in tmux's message log, and a tmux that refuses or does not answer, reads the names from `Joseph.ServerEnv`'s source, and uses a tmux that records its environment and command line. It also runs the start script with a stand-in for the release: the cookie it picks, the private names it adds back to an `EnvironmentFile`'s `JOSEPH_SERVER_ONLY_ENV`, and the names it refuses. The stand-in also writes down what tmux holds when it starts, to show that the copy is done by then. The `install` check's virtual machine does the copy with the real service at a restart.
 
 The flake checks, each run with `nix build .#checks.x86_64-linux.<name>`; `mix precommit` runs none of them:
 

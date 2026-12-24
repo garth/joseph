@@ -219,6 +219,42 @@ let
   # services.nginx.defaultListen that do not say `ssl = false`, or for
   # each listen address when there are no such lines.
   vhost = config.services.nginx.virtualHosts.${cfg.host};
+  appLocation = vhost.locations."/";
+  # nginx's settings without the `error_log` ones. The text is read a word
+  # at a time, as nginx reads it: the name in a comment or a value is not
+  # the setting, and a `;` in quotes does not end one.
+  withoutErrorLog =
+    text:
+    let
+      comment = "#[^\n]*";
+      quoted = "\"([^\"\\]|\\.)*\"|'([^'\\]|\\.)*'";
+      variable = "[$][{][^}]*[}]";
+      bare = "(${variable}|\\.|[^[:space:];{}\"'#\\])(${variable}|\\.|[^[:space:];{}\\])*";
+      parts = builtins.split "(${comment}|${quoted}|${bare}|[;{}])" text;
+      # `begins` is whether a setting's name comes next, and `dropping`
+      # whether this is part of an `error_log`.
+      step =
+        state: part:
+        let
+          word = if lib.isString part then part else lib.head part;
+          kept = state // {
+            text = state.text + word;
+          };
+        in
+        if state.dropping then
+          state // { dropping = lib.isString part || word != ";"; }
+        else if lib.isString part || lib.hasPrefix "#" word then
+          kept
+        else if state.begins && lib.elem word [ "error_log" "\"error_log\"" "'error_log'" ] then
+          state // { dropping = true; }
+        else
+          kept // { begins = lib.elem word [ ";" "{" "}" ]; };
+    in
+    (lib.foldl' step {
+      text = "";
+      begins = true;
+      dropping = false;
+    } parts).text;
   nginxDefaultListen = config.services.nginx.defaultListen;
   vhostTls =
     if vhost.listen != [ ] then
@@ -520,8 +556,30 @@ let
     if [ -n "''${STATE_DIRECTORY-}" ]; then ${pkgs.coreutils}/bin/rm -f "$STATE_DIRECTORY/tmux-environment"; fi
 
     # Without a tmux server there is nothing to copy into, and the server
-    # is about to start one with these variables.
-    tmux has-session 2>/dev/null || exit 0
+    # is about to start one with these variables. One that is there and
+    # does not answer (`timeout` gives 124) is another matter.
+    tmux has-session 2>/dev/null
+    case $? in
+      0) ;;
+      124)
+        echo "joseph: tmux did not answer, so it keeps the variables it had and may still log its commands" >&2
+        exit 1
+        ;;
+      *) exit 0 ;;
+    esac
+
+    # tmux logs each command it runs with its arguments, those of a
+    # sourced file too, and agents can read the log. So before it is given
+    # a value it is told to keep no log. The next command drops what the
+    # log holds, such as the values an earlier version of this script
+    # copied. Without that no value is copied, but what agents are not to
+    # get any more still goes, since that takes names only.
+    status=0
+    if ! tmux set-option -s message-limit 0; then
+      echo "joseph: tmux did not turn off its message log, so it is given no values" >&2
+      commands=
+      status=1
+    fi
 
     # What tmux holds and agents are not to get any more goes: what an
     # earlier start copied, what a script of the host's copied, and what
@@ -546,6 +604,7 @@ let
     if ! printf '%s' "$commands" | tmux source-file -; then
       echo "joseph: tmux did not take the variables for agents; tasks started now get the ones it had" >&2
     fi
+    exit "$status"
   '';
 
   start = pkgs.writeShellScript "joseph-start" ''
@@ -1817,6 +1876,26 @@ in
                 proxy_read_timeout 1h;
                 proxy_send_timeout 1h;
               '';
+            };
+            # A login link has its token in the address, and nginx writes the
+            # address of each request to its access log, and to its error log
+            # when the server does not answer. This is the location above, a
+            # host's changes to it included, with both logs off. `access_log
+            # off` puts out any other access log beside it, but nginx writes
+            # to every error log a location names, so a host's is left out.
+            locations."/login/link/" = {
+              proxyPass = lib.mkDefault appLocation.proxyPass;
+              proxyWebsockets = lib.mkDefault appLocation.proxyWebsockets;
+              recommendedProxySettings = lib.mkDefault appLocation.recommendedProxySettings;
+              basicAuth = lib.mkDefault appLocation.basicAuth;
+              basicAuthFile = lib.mkDefault appLocation.basicAuthFile;
+              extraConfig = lib.mkMerge [
+                (lib.mkDefault (withoutErrorLog appLocation.extraConfig))
+                (lib.mkDefault ''
+                  access_log off;
+                  error_log /dev/null;
+                '')
+              ];
             };
           };
         };

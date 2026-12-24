@@ -80,7 +80,10 @@ defmodule Joseph.Schedules.Scheduler do
     try do
       run()
     rescue
-      error -> Logger.error("The scheduler failed: " <> Exception.message(error))
+      error ->
+        Logger.error(
+          "The scheduler failed: " <> Joseph.Failure.describe(:error, error, __STACKTRACE__)
+        )
     end
 
     Process.send_after(self(), :tick, tick)

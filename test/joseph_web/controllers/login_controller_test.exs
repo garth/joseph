@@ -1,6 +1,8 @@
 defmodule JosephWeb.LoginControllerTest do
   use JosephWeb.ConnCase
 
+  import ExUnit.CaptureLog
+
   alias Joseph.Auth
 
   setup do
@@ -154,6 +156,103 @@ defmodule JosephWeb.LoginControllerTest do
     assert conn
            |> put_req_header("user-agent", webview <> " JosephAndroid/0.1.0")
            |> JosephWeb.Auth.device_name() == "Joseph app on Android"
+  end
+
+  describe "the log" do
+    # At debug, which shows the router's line with the parameters too.
+    setup do
+      level = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: level) end)
+      %{token: "a-made-up-token-that-no-log-may-hold-0123456"}
+    end
+
+    @tag :logged_out
+    test "has no address of a login link", %{conn: conn, token: token} do
+      log =
+        capture_log(fn ->
+          for path <- [
+                "/login/link/#{token}",
+                "/login//link/#{token}",
+                "/login/%6Cink/#{token}",
+                "/Login/Link/#{token}",
+                "/login/link/#{token}/more"
+              ] do
+            try do
+              get(conn, path)
+            rescue
+              Phoenix.Router.NoRouteError -> :ok
+            end
+          end
+
+          get(conn, ~p"/login")
+        end)
+
+      refute log =~ token
+      # Every other request is logged as before.
+      assert log =~ "GET /login\n"
+    end
+
+    @tag :logged_out
+    test "has no token or code from the forms", %{conn: conn, token: token} do
+      log =
+        capture_log(fn ->
+          post(conn, ~p"/login/link", login: %{token: token})
+          post(conn, ~p"/login/code", login: %{code: "http://localhost/login/link/" <> token})
+          post(conn, ~p"/login/code", login: %{code: "ZZZZ-9999"})
+        end)
+
+      refute log =~ token
+      refute log =~ "ZZZZ-9999"
+      assert log =~ "[FILTERED]"
+    end
+  end
+
+  @tag :logged_out
+  test "a login link's page is not stored and keeps its address out of the Referer header",
+       %{conn: conn} do
+    conn = get(conn, ~p"/login/link/#{link_token()}")
+    assert get_resp_header(conn, "referrer-policy") == ["strict-origin"]
+    assert get_resp_header(conn, "cache-control") == ["no-store"]
+  end
+
+  @tag :logged_out
+  test "so does the error page when the link cannot be looked up", %{conn: conn} do
+    path = ~p"/login/link/#{link_token()}"
+    Joseph.Repo.query!("ALTER TABLE login_links RENAME TO login_links_away")
+
+    {500, headers, _body} = assert_error_sent(500, fn -> get(conn, path) end)
+    assert {"referrer-policy", "strict-origin"} in headers
+    assert {"cache-control", "no-store"} in headers
+  end
+
+  @tag :logged_out
+  test "and any other error page under the address", %{conn: conn} do
+    path = ~p"/login/link/#{link_token()}"
+    json = put_req_header(conn, "accept", "application/json")
+
+    for {status, request} <- [
+          {400, fn -> get(conn, path <> "?x=%ff") end},
+          {406, fn -> get(json, path) end}
+        ] do
+      {^status, headers, _body} = assert_error_sent(status, request)
+      assert {"referrer-policy", "strict-origin"} in headers
+      assert {"cache-control", "no-store"} in headers
+    end
+
+    # A path with no route is answered without an exception.
+    for conn <- [get(conn, path <> "/more"), put(conn, path)] do
+      assert conn.status == 404
+      assert get_resp_header(conn, "referrer-policy") == ["strict-origin"]
+      assert get_resp_header(conn, "cache-control") == ["no-store"]
+    end
+  end
+
+  @tag :logged_out
+  test "other pages have the usual headers", %{conn: conn} do
+    conn = get(conn, ~p"/login")
+    assert get_resp_header(conn, "referrer-policy") == ["strict-origin-when-cross-origin"]
+    refute get_resp_header(conn, "cache-control") == ["no-store"]
   end
 
   describe "the QR scanner" do
