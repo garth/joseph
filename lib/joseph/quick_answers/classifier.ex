@@ -24,6 +24,7 @@ defmodule Joseph.QuickAnswers.Classifier do
   alias Joseph.Dictation
   alias Joseph.Dictation.GPU
   alias Joseph.QuickAnswers
+  alias Joseph.QuickAnswers.Fetch
 
   @system """
   You sort one spoken request. Reply with one word: yes or no.
@@ -116,38 +117,35 @@ defmodule Joseph.QuickAnswers.Classifier do
       url when is_binary(url) and url != "" ->
         request =
           [
+            method: :post,
             url: String.trim_trailing(url, "/") <> "/v1/chat/completions",
             json: body(text),
-            retry: false,
             receive_timeout: timeout
           ]
           |> Keyword.merge(config[:req_options])
 
-        case Req.post(request) do
-          {:ok,
-           %Req.Response{
-             status: 200,
-             body: %{
-               "choices" => [
-                 %{"logprobs" => %{"content" => [%{"top_logprobs" => candidates} | _]}} | _
-               ]
-             }
+        case Fetch.json(request) do
+          {:ok, 200,
+           %{
+             "choices" => [
+               %{"logprobs" => %{"content" => [%{"top_logprobs" => candidates} | _]}} | _
+             ]
            }} ->
             case probability(candidates) do
               {:ok, probability} -> {:ok, probability}
               :error -> {:error, :bad_answer}
             end
 
-          {:ok, %Req.Response{status: 200}} ->
+          {:ok, 200, _body} ->
             {:error, :bad_answer}
 
-          {:ok, %Req.Response{}} ->
+          {:ok, _status, _body} ->
             {:error, :engine_failed}
 
-          {:error, %{reason: :timeout}} ->
+          {:error, :timeout} ->
             {:error, :timeout}
 
-          {:error, _exception} ->
+          {:error, :down} ->
             {:error, :engine_down}
         end
 

@@ -37,6 +37,20 @@ defmodule Joseph.QuickAnswers.ClassifierTest do
     assert Classifier.classify("What is the capital of France?") == {:unlock, :engine_failed}
   end
 
+  test "a redirect is not followed, so the words go to no other address" do
+    test = self()
+
+    Req.Test.stub(Joseph.Dictation.Engines, fn conn ->
+      send(test, {:asked, conn.request_path})
+      Req.Test.redirect(conn, to: "/elsewhere")
+    end)
+
+    assert Classifier.classify("What is the capital of France?") == {:unlock, :engine_failed}
+    assert_receive {:asked, path}
+    assert path != "/elsewhere"
+    refute_receive {:asked, _path}, 50
+  end
+
   test "is an unlock when the model is down" do
     Req.Test.stub(Joseph.Dictation.Engines, &Req.Test.transport_error(&1, :econnrefused))
     assert Classifier.classify("What is the capital of France?") == {:unlock, :engine_down}

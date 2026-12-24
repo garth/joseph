@@ -24,6 +24,7 @@ defmodule Joseph.QuickAnswers.Model do
   alias Joseph.Dictation.Checker
   alias Joseph.Dictation.GPU
   alias Joseph.QuickAnswers
+  alias Joseph.QuickAnswers.Fetch
 
   # The address is fixed here and is no setting, so that no setting can
   # send the key anywhere else.
@@ -101,20 +102,16 @@ defmodule Joseph.QuickAnswers.Model do
     with {:ok, key} <- key(config[:key_file]) do
       request =
         [
+          method: :post,
           url: @anthropic,
           headers: [{"x-api-key", key}, {"anthropic-version", "2026-10-21"}],
           json: anthropic_body(text, config[:model]),
-          retry: false,
-          # A redirect would take the key and the words to another host.
-          redirect: false,
           receive_timeout: config[:answer_timeout]
         ]
         |> Keyword.merge(config[:req_options])
 
-      case Req.post(request) do
-        {:ok,
-         %Req.Response{status: 200, body: %{"stop_reason" => "end_turn", "content" => blocks}}}
-        when is_list(blocks) ->
+      case Fetch.json(request) do
+        {:ok, 200, %{"stop_reason" => "end_turn", "content" => blocks}} when is_list(blocks) ->
           {:ok,
            for(
              %{"type" => "text", "text" => text} when is_binary(text) <- blocks,
@@ -122,19 +119,19 @@ defmodule Joseph.QuickAnswers.Model do
              do: text
            )}
 
-        {:ok, %Req.Response{status: 200, body: %{"stop_reason" => "refusal"}}} ->
+        {:ok, 200, %{"stop_reason" => "refusal"}} ->
           {:error, :refused}
 
-        {:ok, %Req.Response{status: 200, body: %{"stop_reason" => "max_tokens"}}} ->
+        {:ok, 200, %{"stop_reason" => "max_tokens"}} ->
           {:error, :cut_short}
 
-        {:ok, %Req.Response{}} ->
+        {:ok, _status, _body} ->
           {:error, :engine_failed}
 
-        {:error, %{reason: :timeout}} ->
+        {:error, :timeout} ->
           {:error, :timeout}
 
-        {:error, _exception} ->
+        {:error, :down} ->
           {:error, :engine_down}
       end
     end
