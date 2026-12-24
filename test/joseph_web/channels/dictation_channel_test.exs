@@ -34,7 +34,7 @@ defmodule JosephWeb.DictationChannelTest do
                subscribe_and_join(socket, DictationChannel, "dictation:x", %{})
 
       # A token of the terminal's is not one of dictation's.
-      terminal = JosephWeb.TerminalChannel.token(device.id)
+      terminal = JosephWeb.TerminalChannel.token(device.id, device.id)
       assert {:error, %{reason: "unauthorised"}} = start(socket, device, %{"token" => terminal})
 
       :ok = Auth.revoke_device(device.id)
@@ -61,6 +61,17 @@ defmodule JosephWeb.DictationChannelTest do
       assert_receive {:DOWN, ^ref, :process, _pid, _reason}
       assert [{_pid, _id}] = Registry.lookup(Joseph.Dictation.Registry, device.id)
     end
+  end
+
+  test "logging the device out ends an open dictation", %{socket: socket, device: device} do
+    {:ok, _reply, channel} = start(socket, device)
+    Process.unlink(channel.channel_pid)
+    ref = Process.monitor(channel.channel_pid)
+    send_frames(channel, frames(tone(0.5)))
+
+    :ok = Auth.revoke_device(device.id)
+    assert_push "error", %{reason: "unauthorised"}
+    assert_receive {:DOWN, ^ref, :process, _pid, :normal}
   end
 
   describe "a dictation" do

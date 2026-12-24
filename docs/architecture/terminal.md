@@ -11,6 +11,10 @@ It tells its clients how many are attached (`clients` in the channel's join repl
 The session page shows the lock's button only while another window is attached.
 The message box under the terminal sends through `Joseph.Sessions.send_input/2`, so its messages are logged and queued, which typing in the terminal is not; its helper line (`#input-help`) says so.
 `JosephWeb.TerminalChannel` carries it to ghostty-web (vendored in `assets/vendor/ghostty-web`, driven from `assets/js/terminal.js`). ghostty-web 0.4.0 does not report the mouse or pass keys outside ASCII, so the hook does both.
+A terminal is a shell, so the channel holds it to a device that is logged in.
+`JosephWeb.TerminalChannel.token/2` signs the session and the device the page was rendered for, and the join is refused unless `Joseph.Auth.active_device?/1` says that device is still logged in.
+The channel subscribes to `Joseph.Auth.live_socket_id/1` before it makes that check, and closes on the `disconnect` that `Joseph.Auth.revoke_device/2` broadcasts there; it looks the device up again every 30 seconds (`config :joseph, JosephWeb.TerminalChannel, recheck:`) in case the broadcast never came.
+Closing it ends nothing in the pane: the agent and whatever was started there keep running.
 It also takes the wheel from ghostty-web: `assets/js/wheel.js` (`wheelLines`, tested in `assets/test/wheel_test.mjs`) adds up the movement in pixels and gives one line for each line's height, at most a page at once and five pages a second, which go to the program as wheel reports, as arrow keys on the alternate screen, or to the page's scrollback.
 The adapter starts Claude Code with `wheelScrollAccelerationEnabled: false` in its settings, so one report scrolls one line; an agent started before that keeps the old acceleration until it is started again.
 Claude Code's fullscreen renderer works through this path.

@@ -161,10 +161,12 @@ export const TerminalHook = {
   },
 
   join() {
-    this.channel = userSocket().channel(this.el.dataset.topic, {
+    // Read afresh at each join: a page that comes back after the server
+    // restarted has been given a new token by then.
+    this.channel = userSocket().channel(this.el.dataset.topic, () => ({
       token: this.el.dataset.token,
       client: this.client,
-    })
+    }))
 
     this.channel.on("output", ({data}) => this.term.write(bytes(data)))
     this.channel.on("resized", ({cols, rows}) => this.setSize(cols, rows))

@@ -15,6 +15,8 @@ The controllers read only from that handle (`Files.read/2`, never more than the 
 The session page lists it and can delete it.
 It is kept at archive, because the conversation may still show what is in it.
 Range requests are honoured, for video.
+A file goes out in pieces of 256 KB, and the request's process listens for the device being logged out (`Joseph.Auth.live_socket_id/1`) and looks before each piece; a logout ends the connection there, since the `content-length` has gone out and nothing else can say that the rest is not coming.
+Uploads (`JosephWeb.UploadsController`) go out with `send_file`, which the kernel finishes by itself, so one that is on its way when its device is logged out still arrives.
 Workers' instructions give the folder and address outright.
 
 ### Files in the conversation, and the image viewer

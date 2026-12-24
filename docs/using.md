@@ -30,7 +30,7 @@ Once logged in, open **Settings** (the cog in the header, or Settings in the men
 
 ### Logging out
 
-**Settings** (the cog in the page header, or Settings in the menu on a phone) lists every logged-in browser, with how each logged in (a login link, a login code or the password), and can log any of them out, the one you are using included.
+**Settings** (the cog in the page header, or Settings in the menu on a phone) lists every logged-in browser, with how each logged in (a login link, a login code or the password), and can log any of them out, the one you are using included. A device that is logged out loses everything it has open at once: its pages, the terminals of tasks, a dictation, the editor and a download of a task's file. What runs in a task's terminal goes on running.
 
 ### When a new device logs in
 

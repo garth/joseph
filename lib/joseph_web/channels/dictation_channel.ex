@@ -8,7 +8,8 @@ defmodule JosephWeb.DictationChannel do
   its LiveView for just before (the `dictation_token` event, answered by
   `JosephWeb.DictationHook`). The token names the device and lasts five
   minutes, and the device must still be logged in, so a revoked device
-  cannot start a dictation. A device has one dictation at a time.
+  cannot start a dictation. Logging the device out ends one that is open,
+  with the error `unauthorised`. A device has one dictation at a time.
 
   Messages:
 
@@ -87,6 +88,8 @@ defmodule JosephWeb.DictationChannel do
       when byte_size(id) in 1..64 and is_binary(token) do
     with {:ok, device} <-
            Phoenix.Token.verify(JosephWeb.Endpoint, @salt, token, max_age: @max_age),
+         # Subscribed first, so that a logout after the check is seen.
+         :ok <- JosephWeb.Endpoint.subscribe(Auth.live_socket_id(device)),
          true <- Auth.active_device?(device),
          {:ok, _owner} <- register(device, id) do
       Process.send_after(self(), :too_long, :timer.seconds(Dictation.max_seconds() + 30))
@@ -335,6 +338,12 @@ defmodule JosephWeb.DictationChannel do
 
   # A newer dictation of the same device has started.
   def handle_info(:replaced, socket), do: fail(socket, "replaced")
+
+  # The device has been logged out. What it said is dropped, and work on it
+  # stops with this process (`terminate/2`).
+  def handle_info(%Phoenix.Socket.Broadcast{event: "disconnect"}, socket),
+    do: fail(socket, "unauthorised")
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   defp corrections(%{text: text, changes: changes} = result) do

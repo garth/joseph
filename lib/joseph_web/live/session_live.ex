@@ -37,7 +37,7 @@ defmodule JosephWeb.SessionLive do
       socket =
         socket
         |> assign(:page_title, session_title(session))
-        |> assign(:terminal_token, TerminalChannel.token(id))
+        |> assign(:terminal_token, TerminalChannel.token(id, socket.assigns.current_device.id))
         |> assign(:form, message_form())
         |> assign(:last_seq, events |> Enum.map(& &1.seq) |> Enum.max(fn -> 0 end))
         |> assign(:names, Messages.sender_names(Enum.flat_map(events, &named/1)))
