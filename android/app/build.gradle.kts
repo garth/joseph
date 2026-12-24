@@ -36,8 +36,8 @@ android {
         minSdk = 34
         targetSdk = 36
         // Android installs only a higher code over the app that is there: 6
-        // is 0.4.0, and 7 is 0.4.1.
-        versionCode = 8
+        // is 0.4.0, 7 is 0.4.1 and 8 is 0.5.0.
+        versionCode = 9
         // The page offers what an app can do only from the version that
         // does it. From 0.3.0 the app catches push-to-talk keys
         // (appCatchesKeys in assets/js/ptt.js). From 0.3.1 a press names
@@ -46,8 +46,9 @@ android {
         // reads replies aloud (APP_SPEECH_SINCE in read_aloud.js) and can
         // be the phone's assistant (APP_ASSIST_SINCE in assist.js). From
         // 0.5.0 it shows a quick answer over the lock screen
-        // (APP_QUICK_SINCE in assist.js).
-        versionName = "0.5.0"
+        // (APP_QUICK_SINCE in assist.js). From 0.6.0 it plays the
+        // server's voice (APP_PLAY_SINCE in server_voice.js).
+        versionName = "0.6.0"
 
         buildConfigField("String", "SERVER_URL", "\"${serverUrl.orEmpty()}\"")
         // The name under the launcher icon and in Android's lists of apps.

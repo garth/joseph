@@ -237,9 +237,12 @@ test("over the lock screen the server is asked, and its answer goes to the app's
   })
 })
 
-test("the answer is read aloud when reading aloud is on", {skip}, async t => {
+test("the answer is read in the phone's voice when reading aloud is on and that voice may read", {skip}, async t => {
   const page = await open(t)
-  await page.evaluate(() => localStorage.setItem("joseph:read-aloud", "on"))
+  await page.evaluate(() => {
+    localStorage.setItem("joseph:read-aloud", "on")
+    localStorage.setItem("joseph:read-aloud-device-voice", "on")
+  })
   await dictate(page, "How far is the moon?")
   await answers(page, "ok", {lane: "quick", kind: "answer", answer: "About 384,400 kilometres."})
   await tick(page)
@@ -249,6 +252,75 @@ test("the answer is read aloud when reading aloud is on", {skip}, async t => {
     text: "About 384,400 kilometres.",
     speak: true,
   })
+})
+
+// The server has a voice, and answers each piece of text with these bytes.
+async function withVoice(page, {refuse = false} = {}) {
+  const asked = []
+  await page.route("**/speech", route => {
+    asked.push(route.request().postDataJSON().text)
+    if (refuse) return route.fulfill({status: 503, contentType: "application/json", body: '{"error":"off"}'})
+    return route.fulfill({contentType: "audio/wav", body: "RIFF"})
+  })
+  await page.evaluate(() => {
+    localStorage.setItem("joseph:read-aloud", "on")
+    const meta = document.createElement("meta")
+    meta.name = "joseph-speech"
+    document.head.append(meta)
+  })
+  return asked
+}
+
+const ANSWERED = {type: "assist-state", state: "answer", text: "Paris."}
+
+test("the answer is played in the server's voice, by an app that can", {skip}, async t => {
+  const page = await open(t, {version: "0.6.0"})
+  const asked = await withVoice(page)
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  assert.deepEqual((await states(page)).at(-1), {...ANSWERED, speak: false, play: true})
+  await page.waitForFunction(() => told("play-end").length === 1)
+  assert.deepEqual(asked, ["Paris."])
+  // The app hears of the answer before it is asked to play anything.
+  const order = await page.evaluate(() => said.map(m => m.state ?? m.type).filter(what => what === "answer" || what.startsWith("play")))
+  assert.deepEqual(order, ["answer", "play-start", "play", "play-end"])
+  assert.deepEqual(await page.evaluate(() => told("play-start")), [{type: "play-start", id: "quick-answer"}])
+  assert.deepEqual(await page.evaluate(() => told("speak")), [])
+})
+
+for (const message of [{type: "assist-discard"}, {type: "unlocked", was: "locked"}, {type: "assist", locked: true}]) {
+  test(`the answer being played stops for ${message.type}`, {skip}, async t => {
+    const page = await open(t, {version: "0.6.0"})
+    await withVoice(page)
+    await dictate(page, "What's the capital of France?")
+    await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+    await page.waitForFunction(() => told("play-end").length === 1)
+    assert.deepEqual(await page.evaluate(() => told("speak-stop")), [])
+    await fromApp(page, message)
+    assert.equal((await page.evaluate(() => told("speak-stop"))).length, 1)
+  })
+}
+
+test("when the server cannot make the answer's speech the app is told, and the phone's voice is not used", {skip}, async t => {
+  const page = await open(t, {version: "0.6.0"})
+  await withVoice(page, {refuse: true})
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await page.waitForFunction(() => told("play-end").length === 1)
+  assert.deepEqual(await page.evaluate(() => told("play-end")), [{type: "play-end", id: "quick-answer", failed: true}])
+  assert.deepEqual(await page.evaluate(() => told("speak")), [])
+})
+
+test("an app that cannot play the server's voice shows the answer and stays silent", {skip}, async t => {
+  const page = await open(t, {version: "0.5.0"})
+  const asked = await withVoice(page)
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  assert.deepEqual((await states(page)).at(-1), {...ANSWERED, speak: false})
+  assert.deepEqual(await page.evaluate(() => told("play-start")), [])
+  assert.deepEqual(asked, [])
 })
 
 test("Ask Joseph unlocks and sends the question to Joseph", {skip}, async t => {
@@ -454,7 +526,10 @@ const standing = async page => {
 
 test("the screen stays on and a reload waits while the server decides and while the answer is read", {skip}, async t => {
   const page = await open(t)
-  await page.evaluate(() => localStorage.setItem("joseph:read-aloud", "on"))
+  await page.evaluate(() => {
+    localStorage.setItem("joseph:read-aloud", "on")
+    localStorage.setItem("joseph:read-aloud-device-voice", "on")
+  })
   assert.deepEqual(await standing(page), {screen: 0, busy: false})
   await dictate(page, "How far is the moon?")
   assert.deepEqual(await standing(page), {screen: 1, busy: true}, "asking")
@@ -503,7 +578,10 @@ test("the screen is left alone again however a quick answer ends", {skip}, async
   })
 
   await t.test("an answer that reached a phone locked again", async () => {
-    await page.evaluate(() => localStorage.setItem("joseph:read-aloud", "on"))
+    await page.evaluate(() => {
+    localStorage.setItem("joseph:read-aloud", "on")
+    localStorage.setItem("joseph:read-aloud-device-voice", "on")
+  })
     await ask()
     await answer()
     await fromApp(page, {type: "unlock-failed", answer: true})

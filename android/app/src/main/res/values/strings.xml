@@ -51,6 +51,7 @@
     <string name="assist_long">Stopped after 30 seconds, and not sent. Unlock to see the words in the message box.</string>
     <string name="assist_asking">One moment…</string>
     <string name="assist_answer">Quick answer</string>
+    <string name="assist_answer_silent">The server could not read this aloud.</string>
     <string name="assist_ask_joseph">Ask Joseph</string>
     <string name="assist_stop">Stop</string>
     <string name="assist_unlock_send">Unlock and send</string>

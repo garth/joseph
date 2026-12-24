@@ -54,6 +54,7 @@ const PAGE = `<!doctype html>
 </div>
 <form id="message-form">
   <div id="read-aloud" hidden data-messages="messages">
+    <p id="read-aloud-notice" data-read-aloud-notice role="status"></p>
     <button type="button" id="read-aloud-stop" data-read-aloud-stop>Stop reading</button>
   </div>
   <textarea id="message-body"></textarea>
@@ -66,6 +67,7 @@ const PAGE = `<!doctype html>
 </form>
 <section id="settings-read-aloud">
   <input type="checkbox" id="settings-read-aloud-on" data-read-aloud-on>
+  <input type="checkbox" id="settings-read-aloud-device" data-read-aloud-device>
   <button type="button" id="settings-read-aloud-try" data-read-aloud-try>Hear the voice</button>
   <p id="settings-read-aloud-state" data-read-aloud-state></p>
 </section>
@@ -73,6 +75,9 @@ const PAGE = `<!doctype html>
   window.said = []
   window.submits = 0
   window.calls = []
+  // These tests are about the device's own voice, which reads only where
+  // the user lets it. server_voice_dom.test.mjs has the server's.
+  localStorage.setItem("joseph:read-aloud-device-voice", "on")
   if (location.search.includes("app")) {
     window.JosephAndroid = {postMessage: text => said.push(JSON.parse(text))}
   }

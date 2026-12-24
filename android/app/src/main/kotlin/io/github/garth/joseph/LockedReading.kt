@@ -1,7 +1,7 @@
 package io.github.garth.joseph
 
 /**
- * When read-aloud (Speech) may read while the phone is locked: only the
+ * When read-aloud (Speech and Player) may read while the phone is locked: only the
  * reply to the assistant gesture the user has just sent. Anything else
  * that comes while the phone is locked is not read, and a reading going
  * on when the phone locks stops, so that nothing of the conversation is

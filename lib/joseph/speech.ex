@@ -84,7 +84,8 @@ defmodule Joseph.Speech do
 
   @doc """
   Reads `text` for the device with the id `device`. Returns `{:ok, wav}`
-  or `{:error, reason}`: `:off` without a voice, `:empty`, `:too_long`,
+  or `{:error, reason}`: `:off` without a voice, `:empty` for nothing to
+  say, `:too_long`,
   `:busy` when the device or the server is over its limits
   (`Joseph.Speech.Limiter`), and `:failed` when the service did not
   answer with sound.
@@ -120,6 +121,8 @@ defmodule Joseph.Speech do
 
     case Req.post(options) do
       {:ok, %Req.Response{status: 200, body: <<"RIFF", _::binary>> = wav}} -> {:ok, wav}
+      # Words with nothing to say in them, such as a picture character alone.
+      {:ok, %Req.Response{status: 400}} -> {:error, :empty}
       {:ok, %Req.Response{status: status}} -> failed("answered #{status}")
       {:error, _} -> failed("did not answer")
     end

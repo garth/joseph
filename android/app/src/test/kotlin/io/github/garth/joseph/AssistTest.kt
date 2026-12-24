@@ -90,6 +90,50 @@ class AssistTest {
     }
 
     @Test
+    fun theServersVoiceMayReadAQuickAnswerOnceAGesture() {
+        // No gesture, no playing.
+        assertFalse(assist.reads("answer", false, "144.", play = true))
+        assertFalse(assist.plays())
+
+        assist.requested()
+        // Nothing before the answer is shown.
+        assertFalse(assist.plays())
+        assertFalse(assist.reads("asking", false, "What is twelve times twelve?", play = true))
+        assertFalse(assist.plays())
+        assertFalse(assist.reads("answer", false, "144.", play = true))
+        assertTrue(assist.plays())
+        assertFalse(assist.plays())
+        assertFalse(assist.reads("answer", false, "And a second one.", play = true))
+        assertFalse(assist.plays())
+
+        // With read-aloud off, or no answer, the page gets no leave.
+        assist.requested()
+        assertFalse(assist.reads("answer", false, "144."))
+        assertFalse(assist.plays())
+        assist.requested()
+        assertFalse(assist.reads("answer", false, " ", play = true))
+        assertFalse(assist.plays())
+
+        // One voice reads it, never both.
+        assist.requested()
+        assertTrue(assist.reads("answer", true, "144.", play = true))
+        assertFalse(assist.plays())
+    }
+
+    @Test
+    fun speechThatComesAfterTheUserIsDoneIsNotPlayed() {
+        assist.requested()
+        assist.reads("answer", false, "144.", play = true)
+        assist.answerOver()
+        assertFalse(assist.plays())
+        // Nor is an answer to the gesture before.
+        assist.requested()
+        assist.reads("answer", false, "144.", play = true)
+        assist.requested()
+        assertFalse(assist.plays())
+    }
+
+    @Test
     fun aDraftsWordsAreNeverShown() {
         assertEquals(Cover.DRAFT, assist.cover("draft", "secret draft"))
         assertNull(assist.words)

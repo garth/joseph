@@ -1,0 +1,305 @@
+package io.github.garth.joseph
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.util.Base64
+import android.util.Log
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/**
+ * Plays replies read in the server's voice. The page asks the server for
+ * the speech, a piece at a time, with its own login, and hands the app each
+ * piece (assets/js/server_voice.js has the messages): `play-start` begins a
+ * reading, `play` brings a piece as a WAV file in Base64, and `play-end`
+ * says that no more come. The app plays them because the WebView's own
+ * sound stops with the page when the screen goes off, and over the lock
+ * screen the page is covered. It says `play-piece` as each piece begins,
+ * so that the page knows how far ahead to ask, and `speech` with "start",
+ * "done", "stopped" or "error" as [Speech] does.
+ *
+ * The sound stays in memory and is never written to a file.
+ *
+ * It holds the audio focus as Speech does, so music goes quieter while it
+ * reads. What the server could not make comes with `play-end` as text, if
+ * the user lets the phone's own voice read it, and goes to `speakRest`
+ * once the pieces have been heard.
+ *
+ * Whether a reading may start with the phone locked is MainActivity's to
+ * decide, with LockedReading and Assist.
+ */
+class Player(
+    context: Context,
+    private val tell: (JSONObject) -> Unit,
+    private val speakRest: (String, List<String>) -> Unit,
+) {
+    private var current: Reading? = null
+
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private val attributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        .setAudioAttributes(attributes)
+        .build()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Begins a reading for the page's `id`, in place of anything being played. */
+    fun start(id: String) {
+        stop()
+        current = Reading(id).also { it.start() }
+    }
+
+    /** The next piece of a reading, which is dropped if that reading is over. */
+    fun play(id: String, index: Int, base64: String) {
+        val reading = current?.takeIf { it.id == id } ?: return
+        if (!reading.pieces.takes(index, base64.length)) return
+        val sound = try {
+            Sound.of(Base64.decode(base64, Base64.DEFAULT))
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        if (sound == null) finished(reading, "error") else reading.queue.put(Piece(index, sound))
+    }
+
+    /** No more pieces come. Answers whether that reading is the one going on. */
+    fun end(id: String, rest: List<String>): Boolean {
+        val reading = current?.takeIf { it.id == id } ?: return false
+        reading.queue.put(End(rest))
+        return true
+    }
+
+    /** Stops at once, and forgets the pieces that wait. */
+    fun stop() {
+        val was = current ?: return
+        finished(was, "stopped")
+    }
+
+    private fun finished(reading: Reading, word: String) {
+        if (current !== reading) return
+        current = null
+        reading.halt()
+        audio.abandonAudioFocusRequest(focus)
+        tell(Speech.state(reading.id, word))
+    }
+
+    private fun handOver(reading: Reading, rest: List<String>) {
+        if (current !== reading) return
+        current = null
+        reading.halt()
+        audio.abandonAudioFocusRequest(focus)
+        speakRest(reading.id, rest)
+    }
+
+    // One reading, on a thread of its own: writing sound waits while the
+    // track is full.
+    private inner class Reading(val id: String) : Thread("joseph-player") {
+        val queue = LinkedBlockingQueue<Item>()
+        val pieces = Pieces()
+
+        @Volatile
+        private var halted = false
+        private var track: AudioTrack? = null
+
+        /** Silences the track at once. The thread, which may be writing to it, then gives it up. */
+        fun halt() {
+            halted = true
+            synchronized(this) {
+                if (track?.state == AudioTrack.STATE_INITIALIZED) {
+                    track?.pause()
+                    track?.flush()
+                }
+            }
+            interrupt()
+        }
+
+        override fun run() {
+            try {
+                read()
+            } catch (_: InterruptedException) {
+                // Stopped while it waited.
+            } catch (failure: RuntimeException) {
+                // The phone would not play it. The log gets the kind of failure alone.
+                Log.w(LOG, "playing failed: ${failure.javaClass.simpleName}")
+                main.post { finished(this, "error") }
+            } finally {
+                synchronized(this) {
+                    track?.release()
+                    track = null
+                }
+            }
+        }
+
+        private fun read() {
+            var rate = 0
+            var frames = 0L
+            while (!halted) {
+                when (val item = queue.poll(WAIT_MS, TimeUnit.MILLISECONDS)) {
+                    // The page has gone quiet: Android may have stopped it, or the server does not answer.
+                    null -> return word("error")
+                    is End -> {
+                        if (track != null) drain(frames, rate)
+                        if (halted) return
+                        if (item.rest.isEmpty()) word("done") else main.post { handOver(this, item.rest) }
+                        return
+                    }
+                    is Piece -> {
+                        val sound = item.sound
+                        if (track == null) {
+                            rate = sound.rate
+                            open(rate)
+                            main.post { if (current === this) tell(Speech.state(id, "start")) }
+                        }
+                        // Every piece of one voice has the same rate.
+                        if (sound.rate != rate) return word("error")
+                        main.post { if (current === this) tell(heard(id, item.index)) }
+                        if (!write(sound)) return
+                        frames += sound.length / Sound.FRAME
+                    }
+                }
+            }
+        }
+
+        private fun open(rate: Int) {
+            val format = AudioFormat.Builder()
+                .setSampleRate(rate)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+            val least = AudioTrack.getMinBufferSize(rate, format.channelMask, format.encoding)
+            val made = AudioTrack.Builder()
+                .setAudioAttributes(attributes)
+                .setAudioFormat(format)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(maxOf(least, rate * Sound.FRAME * BUFFER_MS / 1_000))
+                .build()
+            // Android would otherwise wait for a full buffer before each
+            // start, so a short sentence would wait for the next one.
+            made.setStartThresholdInFrames(maxOf(1, rate * START_MS / 1_000))
+            synchronized(this) {
+                track = made
+                if (halted) return
+                audio.requestAudioFocus(focus)
+                made.play()
+            }
+        }
+
+        /** Writes a piece, and answers whether the reading goes on. */
+        private fun write(sound: Sound): Boolean {
+            var at = sound.offset
+            val end = sound.offset + sound.length
+            while (at < end) {
+                if (halted) return false
+                val written = track?.write(sound.bytes, at, minOf(WRITE_BYTES, end - at)) ?: return false
+                if (written < 0) {
+                    word("error")
+                    return false
+                }
+                at += written
+            }
+            return !halted
+        }
+
+        // Waits until all that was written has been heard. The track is not
+        // stopped first, because its position then reads 0. One that never
+        // gets there is given up a second after it should have.
+        private fun drain(frames: Long, rate: Int) {
+            val track = track ?: return
+            fun heard() = track.playbackHeadPosition.toLong() and 0xffffffffL
+            val until = System.nanoTime() + ((frames - heard()) * 1_000 / rate + 1_000) * 1_000_000
+            while (!halted && heard() < frames && System.nanoTime() < until) sleep(20)
+        }
+
+        private fun word(word: String) {
+            main.post { finished(this, word) }
+        }
+    }
+
+    private sealed interface Item
+    private class Piece(val index: Int, val sound: Sound) : Item
+    private class End(val rest: List<String>) : Item
+
+    /** Which pieces of a reading are taken: in order, and within bounds on their number and size. */
+    class Pieces {
+        private var last = -1
+        private var count = 0
+        private var size = 0L
+
+        /** Whether to take the piece at `index`, of so many Base64 characters. An index may be skipped, never repeated. */
+        fun takes(index: Int, length: Int): Boolean {
+            if (index <= last || length > LONGEST_PIECE || count >= MOST_PIECES || size + length > MOST_WAITING) return false
+            last = index
+            count += 1
+            size += length
+            return true
+        }
+    }
+
+    /** The samples in a WAV file: 16-bit, one channel, `length` bytes from `offset`. */
+    class Sound(val bytes: ByteArray, val rate: Int, val offset: Int, val length: Int) {
+        companion object {
+            /** The bytes of one sample. */
+            const val FRAME = 2
+
+            /** The sound of a WAV file as the server makes them, or null for anything else. */
+            fun of(bytes: ByteArray): Sound? {
+                val file = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                fun named(at: Int, name: String) =
+                    at + 4 <= bytes.size && String(bytes, at, 4, Charsets.ISO_8859_1) == name
+                if (!named(0, "RIFF") || !named(8, "WAVE")) return null
+                var rate = 0
+                var at = 12L
+                while (at + 8 <= bytes.size) {
+                    val start = at.toInt()
+                    val size = file.getInt(start + 4).toLong() and 0xffffffffL
+                    val body = start + 8
+                    if (named(start, "fmt ")) {
+                        if (size < 16 || body + 16 > bytes.size) return null
+                        val pcm = file.getShort(body).toInt() == 1
+                        val mono = file.getShort(body + 2).toInt() == 1
+                        val bits = file.getShort(body + 14).toInt()
+                        rate = file.getInt(body + 4)
+                        if (!pcm || !mono || bits != 16 || rate !in 8_000..48_000) return null
+                    } else if (named(start, "data")) {
+                        val length = minOf(size, (bytes.size - body).toLong()).toInt() / FRAME * FRAME
+                        return if (rate == 0 || length == 0) null else Sound(bytes, rate, body, length)
+                    }
+                    // A part of an odd length is followed by a spare byte.
+                    at = body + size + size % 2
+                }
+                return null
+            }
+        }
+    }
+
+    companion object {
+        private const val LOG = "JosephPlayer"
+
+        /** How long a reading waits for its next piece. The page asks again for a while before it gives up. */
+        const val WAIT_MS = 30_000L
+
+        private const val BUFFER_MS = 400
+        private const val START_MS = 40
+        private const val WRITE_BYTES = 4_096
+
+        /** The longest piece in Base64 characters: over a minute of sound. */
+        const val LONGEST_PIECE = 4_000_000
+
+        /** The most pieces of one reading, as Speech has. */
+        const val MOST_PIECES = Speech.MOST_CHUNKS
+
+        /** The most of one reading, in Base64 characters: over a quarter of an hour. */
+        const val MOST_WAITING = 64_000_000L
+
+        fun heard(id: String, index: Int): JSONObject =
+            JSONObject().put("type", "play-piece").put("id", id).put("index", index)
+    }
+}

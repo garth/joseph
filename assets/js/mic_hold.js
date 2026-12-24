@@ -31,6 +31,13 @@ function stop(stream) {
   stream.getTracks().forEach(track => track.stop())
 }
 
+// How many streams are held now, whoever holds them.
+let holding = 0
+
+// Whether the page holds a microphone's stream. server_voice.js leaves the
+// phone's sound settings alone meanwhile.
+export const micHeld = () => holding > 0
+
 export function createHold({ms = HOLD_MS, setTimer = setTimeout, clearTimer = clearTimeout} = {}) {
   let held = null
   let timer = null
@@ -40,7 +47,9 @@ export function createHold({ms = HOLD_MS, setTimer = setTimeout, clearTimer = cl
     timer = null
     const stream = held
     held = null
-    if (stream) stop(stream)
+    if (!stream) return
+    holding -= 1
+    stop(stream)
   }
 
   return {
@@ -51,6 +60,7 @@ export function createHold({ms = HOLD_MS, setTimer = setTimeout, clearTimer = cl
       const stream = held
       held = null
       if (!stream) return null
+      holding -= 1
       if (!usable(stream)) {
         stop(stream)
         return null
@@ -73,6 +83,7 @@ export function createHold({ms = HOLD_MS, setTimer = setTimeout, clearTimer = cl
         track.addEventListener("ended", () => held === stream && drop(), {once: true})
       })
       held = stream
+      holding += 1
       timer = setTimer(drop, ms)
     },
 

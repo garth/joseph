@@ -1,6 +1,18 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {pickVoice, newMessages, highestOf, describe, engine, voices, voiceFor, speaker} from "../js/read_aloud.js"
+import {
+  DEVICE_VOICE,
+  pickVoice,
+  newMessages,
+  highestOf,
+  describe,
+  engine,
+  noticeText,
+  whyNot,
+  voices,
+  voiceFor,
+  speaker,
+} from "../js/read_aloud.js"
 
 const voice = (name, lang, extra = {}) => ({name, lang, localService: false, default: false, ...extra})
 
@@ -62,16 +74,62 @@ test("describe says which voice reads", () => {
   assert.equal(describe("browser", null, null), "Read by this browser's default voice.")
 })
 
-test("the app speaks for the page from 0.4.1 on", () => {
-  const agent = version => `Mozilla/5.0 (Linux; Android 17) Chrome/140 Mobile JosephAndroid/${version}`
-  assert.equal(engine(agent("0.4.1")), "app")
-  assert.equal(engine(agent("0.10.1")), "app")
+test("describe says so when nothing reads, and names the server's voice", () => {
+  assert.equal(describe("server", null, "Northern English Male"), "Read by the server, in the voice Northern English Male.")
+  assert.match(describe(null, null, null, "update"), /^Update the Joseph app to 0\.6\.0 or later/)
+  assert.match(describe(null, null, null, "off"), /^No voice is set up on the server/)
+  assert.equal(describe(null, null, null, "none"), "This browser cannot read aloud.")
+})
+
+const agent = version => `Mozilla/5.0 (Linux; Android 17) Chrome/140 Mobile JosephAndroid/${version}`
+const browser = "Mozilla/5.0 Chrome/140"
+
+test("the app speaks for the page from 0.4.1 on, where the user lets the device's voice read", () => {
+  const device = version => engine(agent(version), {server: false, device: true})
+  assert.equal(device("0.4.1"), "app")
+  assert.equal(device("0.10.1"), "app")
   // 0.4.0 brought the camera for the login page and no speech.
-  assert.equal(engine(agent("0.4.0")), null)
+  assert.equal(device("0.4.0"), null)
   // An older app, or a browser, has the browser's voice where there is one;
   // node has none.
-  assert.equal(engine(agent("0.3.0")), null)
-  assert.equal(engine("Mozilla/5.0 Chrome/140"), null)
+  assert.equal(device("0.3.0"), null)
+  assert.equal(engine(browser, {server: false, device: true}), null)
+})
+
+test("the server's voice comes first, and the device's own never reads unasked", () => {
+  globalThis.window = {AudioContext: function () {}, speechSynthesis: {}, SpeechSynthesisUtterance: function () {}}
+  try {
+    for (const device of [false, true]) {
+      assert.equal(engine(browser, {server: true, device}), "server")
+      assert.equal(engine(agent("0.6.0"), {server: true, device}), "server")
+      assert.equal(engine(agent("1.0.0"), {server: true, device}), "server")
+    }
+    // Without the user's leave there is no other voice.
+    assert.equal(engine(browser, {server: false, device: false}), null)
+    assert.equal(engine(agent("0.6.0"), {server: false, device: false}), null)
+    assert.equal(engine(agent("0.5.0"), {server: true, device: false}), null)
+    // With it, the device's reads where the server's cannot.
+    assert.equal(engine(browser, {server: false, device: true}), "browser")
+    assert.equal(engine(agent("0.6.0"), {server: false, device: true}), "app")
+    assert.equal(engine(agent("0.5.0"), {server: true, device: true}), "app")
+    // An app too old to play the server's voice never has the page play it
+    // instead: the page does not know whether the phone is locked.
+    assert.notEqual(engine(agent("0.5.0"), {server: true, device: true}), "server")
+
+    assert.equal(whyNot(agent("0.5.0"), {server: true}), "update")
+    assert.equal(whyNot(agent("0.6.0"), {server: false}), "off")
+    assert.equal(whyNot(browser, {server: false}), "off")
+  } finally {
+    delete globalThis.window
+  }
+  assert.equal(whyNot(browser, {server: false}), "none")
+})
+
+test("a notice says what was not read", () => {
+  assert.match(noticeText("failed"), /^Not read aloud/)
+  assert.match(noticeText("failed", true), /^The rest could not be read aloud/)
+  assert.match(noticeText("blocked"), /Tap the page/)
+  assert.match(noticeText("device"), /this device's own voice/)
 })
 
 test("each voice is used only through kind, speak and stop", () => {
@@ -87,7 +145,11 @@ test("the speaker drives whichever voice reads, through that interface", () => {
   // would stand in later.
   const calls = []
   const browser = voices.browser
-  globalThis.window = {speechSynthesis: {}, SpeechSynthesisUtterance: function () {}}
+  globalThis.window = {
+    speechSynthesis: {},
+    SpeechSynthesisUtterance: function () {},
+    localStorage: {getItem: name => (name === DEVICE_VOICE ? "on" : null)},
+  }
   voices.browser = {
     kind: "browser",
     speak: item => calls.push(["speak", item.chunks]),

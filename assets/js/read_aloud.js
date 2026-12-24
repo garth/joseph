@@ -5,20 +5,26 @@
 // the order they come, by speech_text.js's rules: no code blocks and no
 // addresses.
 //
-// The voice is the platform's own:
+// The voice is made on the server, so it is the same on every device
+// (server_voice.js). The device's own voice reads only if the user has
+// said that it may (DEVICE_VOICE, off by default), and then only where the
+// server's cannot: the server has none set up, it could not make the
+// speech, or the Android app is too old to play it. That voice is
 //
-//   * In the Android app from APP_SPEECH_SINCE on, the phone's
-//     TextToSpeech, which the app drives (Speech.kt). The app stops it when
-//     the screen goes off, unless it is the reply to the gesture.
-//   * Anywhere else, the browser's speechSynthesis, with a voice for the
+//   * in the Android app from APP_SPEECH_SINCE on, the phone's
+//     TextToSpeech, which the app drives (Speech.kt);
+//   * anywhere else, the browser's speechSynthesis, with a voice for the
 //     page's language that the device has itself where there is one
 //     (pickVoice).
-//   * A browser with neither says so in the settings.
+//
+// It is off by default because such a voice may send the words to the
+// company that makes it. With no voice to read, or when a reading fails,
+// a notice by the message box says so.
 //
 // Each of those is a voice in `voices`, behind one small interface, and
-// the speaker knows nothing else about them. Speech made on the server
-// would be a third voice there; docs/architecture/dictation.md says where
-// it plugs in.
+// the speaker knows nothing else about them. In the Android app, whichever
+// voice reads, the app stops it when the screen goes off, unless it is the
+// reply to the gesture.
 //
 // What starts it: the ReadAloud hook, on #read-aloud by the dashboard's
 // message box, watches #messages. A message counts as new when its
@@ -35,7 +41,8 @@
 // event), and leaving the page. A dictation holds back what arrives while
 // it lasts, and reading starts again once it has ended.
 //
-// The messages with the app (android.js lists the others):
+// The messages with the app for the phone's own voice (server_voice.js
+// lists those for the server's, and android.js the others):
 //
 //   page -> app   {type: "speak", id, chunks}
 //                                       read these pieces of text, in order
@@ -48,38 +55,73 @@
 //                                       the TextToSpeech engine's name and
 //                                       voice, for the settings
 //
-// The pure parts (pickVoice, newMessages) are tested in node, in
+// The pure parts (pickVoice, newMessages, engine) are tested in node, in
 // assets/test/read_aloud.test.mjs, and the rest in a browser, in
 // assets/test/read_aloud_dom.test.mjs.
 
-import {appSince, onApp, tellApp} from "./android.js"
-import {speechOf} from "./speech_text.js"
+import {appSince, inApp, onApp, tellApp} from "./android.js"
+import {APP_PLAY_SINCE, appPlayer, browserPlayer, browserPlays, serverReader, serverSpeaks} from "./server_voice.js"
+import {chunks, speechOf} from "./speech_text.js"
 import {screenReason, READ_ALOUD} from "./wake_lock.js"
 
 export const SETTING = "joseph:read-aloud"
+// Whether the device's own voice may read where the server's cannot.
+export const DEVICE_VOICE = "joseph:read-aloud-device-voice"
 // The first version of the Android app that speaks for the page.
 export const APP_SPEECH_SINCE = [0, 4, 1]
 // The most messages kept waiting to be read.
 export const QUEUE = 3
+// How long a notice stays, in milliseconds, if no reading begins sooner.
+export const NOTICE_MS = 8_000
 
-export function readAloudOn() {
+function stored(name) {
   try {
-    return window.localStorage.getItem(SETTING) === "on"
+    return window.localStorage.getItem(name) === "on"
   } catch (_error) {
     return false
   }
 }
 
-export function setReadAloud(on) {
+function store(name, on) {
   try {
-    if (on) window.localStorage.setItem(SETTING, "on")
-    else window.localStorage.removeItem(SETTING)
+    if (on) window.localStorage.setItem(name, "on")
+    else window.localStorage.removeItem(name)
   } catch (_error) {}
+}
+
+export const readAloudOn = () => stored(SETTING)
+
+export function setReadAloud(on) {
+  store(SETTING, on)
   if (!on) speaker.stop()
 }
 
-// Which voice reads: "app", "browser" or null for none.
-export function engine(agent = typeof navigator === "undefined" ? "" : navigator.userAgent) {
+export const deviceVoiceOn = () => stored(DEVICE_VOICE)
+
+// Turned off, it stops a reading the device's voice may be doing.
+export function setDeviceVoice(on) {
+  store(DEVICE_VOICE, on)
+  if (!on) speaker.stop()
+}
+
+const agentOf = () => (typeof navigator === "undefined" ? "" : navigator.userAgent)
+
+// Which voice reads: "server", "app", "browser" or null for none.
+export function engine(agent = agentOf(), {server = serverSpeaks(), device = deviceVoiceOn()} = {}) {
+  if (server && (inApp(agent) ? appSince(APP_PLAY_SINCE, agent) : browserPlays())) return "server"
+  return device ? deviceEngine(agent) : null
+}
+
+// Why no voice reads: "update" (the app cannot play the server's voice),
+// "off" (the server has none, and the device has one the user may turn on)
+// or "none".
+export function whyNot(agent = agentOf(), {server = serverSpeaks()} = {}) {
+  if (server) return inApp(agent) ? "update" : "none"
+  return deviceEngine(agent) ? "off" : "none"
+}
+
+// The device's own voice: "app", "browser" or null for none.
+export function deviceEngine(agent = agentOf()) {
   if (appSince(APP_SPEECH_SINCE, agent)) return "app"
   if (typeof window !== "undefined" && window.speechSynthesis && window.SpeechSynthesisUtterance) return "browser"
   return null
@@ -158,12 +200,107 @@ export const voices = {
   browser: {
     kind: "browser",
     speak(item) {
-      browserSpeak(item)
+      browserSpeak(item, () => speaker.ended(item.id))
     },
     stop() {
       if (typeof window !== "undefined" && window.speechSynthesis) window.speechSynthesis.cancel()
     },
   },
+  server: {
+    kind: "server",
+    speak(item) {
+      replies.read(item)
+    },
+    stop() {
+      replies.stop()
+    },
+  },
+}
+
+// What plays the server's voice here: the app, or the browser.
+let players = null
+
+function player() {
+  players ??= {
+    app: appPlayer(),
+    browser: browserPlayer({speakRest: browserSpeak, silenceRest: () => voices.browser.stop()}),
+  }
+  return inApp() ? players.app : players.browser
+}
+
+const deviceMayRead = () => deviceVoiceOn() && deviceEngine() !== null
+
+const replies = serverReader({
+  player,
+  ended: id => speaker.ended(id),
+  notify: (reason, {begun}) => notice(noticeText(reason, begun)),
+  deviceVoice: deviceMayRead,
+})
+
+// What a notice says of a reading that went wrong (server_voice.js), or of
+// one that no voice could do (whyNot).
+export function noticeText(reason, begun = false) {
+  switch (reason) {
+    case "blocked":
+      return "The browser is holding the sound back. Tap the page to hear it."
+    case "device":
+      return "The server's voice could not be used, so this device's own voice is reading."
+    case "off":
+      return "Not read aloud: no voice is set up on the server."
+    case "update":
+      return "Not read aloud: update the Joseph app to hear the server's voice."
+    case "none":
+      return "Not read aloud: this browser cannot play it."
+    default:
+      return begun
+        ? "The rest could not be read aloud: the server's voice did not answer."
+        : "Not read aloud: the server's voice did not answer."
+  }
+}
+
+const noticed = new Set()
+
+function notice(text) {
+  for (const listener of noticed) listener(text)
+}
+
+// Has `callback` told each notice, as text.
+export function onNotice(callback) {
+  noticed.add(callback)
+  return () => noticed.delete(callback)
+}
+
+// Whether the page has said why nothing reads. Once is enough for a page.
+let explained = false
+
+// The answer to a question asked over the lock screen (assist.js), which
+// the app shows and which is no reply in the conversation. Which voice
+// reads it is engine()'s to say. For the server's, `readAnswer` has the app
+// play it, and `ended` is called when it is over however it ended.
+let answered = null
+
+const answers = serverReader({
+  player: () => (players ??= {app: appPlayer(), browser: null}).app,
+  ended: () => answerOver(),
+  notify: () => {},
+  deviceVoice: deviceMayRead,
+})
+
+function answerOver() {
+  const ended = answered
+  answered = null
+  ended?.()
+}
+
+export function readAnswer(id, text, ended) {
+  stopAnswer()
+  answered = ended
+  answers.read({id, chunks: chunks([text])})
+}
+
+export function stopAnswer() {
+  answers.stop()
+  answerOver()
 }
 
 // The voice that reads on this device, or null.
@@ -200,6 +337,8 @@ export const speaker = {
     const voice = voiceFor()
     if (!voice) {
       this.queue = []
+      if (!explained) notice(noticeText(whyNot()))
+      explained = true
       return
     }
     this.current = {...this.queue.shift(), voice}
@@ -259,7 +398,9 @@ export function onSpeaking(callback) {
 // The screen stays on while something is being read (wake_lock.js).
 onSpeaking(screenReason(READ_ALOUD))
 
-function browserSpeak(item) {
+// Reads item.chunks with the browser's own voice, and calls `done` once,
+// or more than once, when that is over.
+function browserSpeak(item, done) {
   const synth = window.speechSynthesis
   synth.cancel()
   const lang = document.documentElement.lang || navigator.language || "en"
@@ -273,13 +414,13 @@ function browserSpeak(item) {
       utterance.lang = navigator.language || lang
     }
     if (index === item.chunks.length - 1) {
-      utterance.onend = () => speaker.ended(item.id)
-      utterance.onerror = () => speaker.ended(item.id)
+      utterance.onend = done
+      utterance.onerror = done
     } else {
       // A chunk that fails ends the message: the rest would make no sense.
       utterance.onerror = event => {
         if (event.error !== "interrupted" && event.error !== "canceled") synth.cancel()
-        speaker.ended(item.id)
+        done()
       }
     }
     synth.speak(utterance)
@@ -292,8 +433,15 @@ function install() {
   if (installed) return
   installed = true
   onApp("speech", ({id, state}) => {
+    // The server's voice hears the app itself (appPlayer).
+    if (speaker.current?.voice.kind !== "app") return
     if (state === "done" || state === "stopped" || state === "error") speaker.ended(id)
   })
+  // Browsers let a page make sound once the user has touched it.
+  const touched = () => {
+    if (!inApp() && readAloudOn() && engine() === "server") player().touched()
+  }
+  for (const type of ["pointerup", "click", "keydown"]) document.addEventListener(type, touched, {capture: true, passive: true})
   window.addEventListener("joseph:dictation", event => {
     const state = event.detail && event.detail.state
     speaker.hold(state === "starting" || state === "listening")
@@ -313,11 +461,13 @@ export const ReadAloud = {
     this.list = document.getElementById(this.el.dataset.messages || "messages")
     this.button = this.el.querySelector("[data-read-aloud-stop]")
     this.button.addEventListener("click", () => speaker.stop())
+    this.notice = this.el.querySelector("[data-read-aloud-notice]")
     this.highest = this.list ? highestOf(this.list.children) : 0
     this.observer = new MutationObserver(records => this.seen(records))
     if (this.list) this.observer.observe(this.list, {childList: true, attributes: true, attributeFilter: ["data-filter"]})
-    this.unlisten = onSpeaking(speaking => this.show(speaking))
-    this.show(speaker.speaking())
+    const unlisten = [onSpeaking(() => this.show()), onNotice(text => this.say(text))]
+    this.unlisten = () => unlisten.forEach(stop => stop())
+    this.show()
   },
 
   seen(records) {
@@ -332,49 +482,89 @@ export const ReadAloud = {
     this.highest = highestOf(items, this.highest)
   },
 
-  show(speaking) {
-    this.el.hidden = !speaking
+  // The button is there while something is read, and the notice for a
+  // while after it came.
+  show() {
+    this.button.hidden = !speaker.speaking()
+    this.el.hidden = this.button.hidden && this.notice.textContent === ""
+  },
+
+  say(text) {
+    window.clearTimeout(this.timer)
+    // Shown first, so that a screen reader sees the words change.
+    this.el.hidden = false
+    this.notice.textContent = text
+    this.timer = window.setTimeout(() => {
+      this.notice.textContent = ""
+      this.show()
+    }, NOTICE_MS)
+    this.show()
   },
 
   destroyed() {
+    window.clearTimeout(this.timer)
     this.observer.disconnect()
     this.unlisten()
     speaker.stop()
   },
 }
 
-// The settings' section (#settings-read-aloud): the switch, a line that
-// says which voice reads, and a button to hear it.
+// The settings' section (#settings-read-aloud): the switch, another that
+// lets the device's own voice read where the server's cannot, a line that
+// says which voice reads, and a button to hear it. The server's voice is
+// named in data-voice, which LiveView keeps up to date.
 export const ReadAloudSetting = {
   mounted() {
     install()
     this.box = this.el.querySelector("[data-read-aloud-on]")
     this.state = this.el.querySelector("[data-read-aloud-state]")
     this.tryButton = this.el.querySelector("[data-read-aloud-try]")
+    this.device = this.el.querySelector("[data-read-aloud-device]")
     this.box.checked = readAloudOn()
+    this.device.checked = deviceVoiceOn()
+    this.device.addEventListener("change", () => {
+      setDeviceVoice(this.device.checked)
+      this.describe()
+    })
     this.box.addEventListener("change", () => {
       setReadAloud(this.box.checked)
       this.describe()
     })
-    this.tryButton.addEventListener("click", () =>
-      speaker.sayNow(["This is how Joseph's replies will sound."])
-    )
-    this.info = null
-    this.unlisten = onApp("speech-info", info => {
-      this.info = info
+    this.tryButton.addEventListener("click", () => {
       this.describe()
+      speaker.sayNow(["This is how Joseph's replies will sound."])
     })
-    if (engine() === "app") tellApp({type: "speech-info"})
+    this.info = null
+    const unlisten = [
+      onApp("speech-info", info => {
+        this.info = info
+        this.describe()
+      }),
+      // The notice by the message box is behind the settings.
+      onNotice(text => (this.state.textContent = text)),
+    ]
+    this.unlisten = () => unlisten.forEach(stop => stop())
+    if (deviceEngine() === "app") tellApp({type: "speech-info"})
     this.voices = () => this.describe()
     if (window.speechSynthesis) window.speechSynthesis.addEventListener("voiceschanged", this.voices)
     this.describe()
   },
 
+  updated() {
+    this.describe()
+  },
+
   describe() {
     const kind = engine()
-    this.box.disabled = kind === null
+    // One that is on can always be turned off.
+    this.box.disabled = kind === null && !this.box.checked
     this.tryButton.disabled = kind === null
-    this.state.textContent = describe(kind, this.info, kind === "browser" ? pickVoice(window.speechSynthesis.getVoices(), navigator.language) : null)
+    this.device.disabled = deviceEngine() === null
+    const voice = {
+      server: () => this.el.dataset.voice,
+      browser: () => pickVoice(window.speechSynthesis.getVoices(), navigator.language),
+    }[kind]
+    this.state.textContent = describe(kind, this.info, voice ? voice() : null, kind === null ? whyNot() : null)
   },
 
   destroyed() {
@@ -383,9 +573,15 @@ export const ReadAloudSetting = {
   },
 }
 
-// The settings' line about the voice.
-export function describe(kind, info, voice) {
-  if (kind === null) return "This browser cannot read aloud."
+// The settings' line about the voice. `voice` is the server's voice's name
+// or the browser's voice, and `why` is whyNot()'s answer when none reads.
+export function describe(kind, info, voice, why = "none") {
+  if (kind === null) {
+    if (why === "update") return `Update the Joseph app to ${APP_PLAY_SINCE.join(".")} or later to hear the server's voice.`
+    if (why === "off") return "No voice is set up on the server, so nothing is read aloud. You can let this device's own voice read instead."
+    return "This browser cannot read aloud."
+  }
+  if (kind === "server") return voice ? `Read by the server, in the voice ${voice}.` : "Read by the server's voice."
   if (kind === "app") {
     if (!info) return "Read by this phone's text-to-speech."
     if (info.ready === false) return "This phone's text-to-speech is not ready. Check Android's text-to-speech settings."

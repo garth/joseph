@@ -61,6 +61,14 @@ defmodule Joseph.SpeechTest do
     assert {:ok, _} = Speech.speak(String.duplicate("é", 1000), "phone")
   end
 
+  test "words with nothing to say, such as a picture, are no failure" do
+    enable_speech()
+    Req.Test.stub(Joseph.Speech.Engine, &Plug.Conn.send_resp(&1, 400, "nothing_to_read"))
+
+    log = capture_log(fn -> assert Speech.speak("🎉", "phone") == {:error, :empty} end)
+    refute log =~ "Reading aloud"
+  end
+
   test "a failure is an error, and the log has its kind and none of the words" do
     enable_speech()
 

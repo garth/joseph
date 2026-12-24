@@ -33,13 +33,15 @@
 // words are a question it may answer there: a sum, a conversion, the time,
 // the weather or a short general question. The server judges the text it
 // wrote down itself, so the page sends no words with the question. An
-// answer goes to the app's screen, which shows it and reads it aloud if
-// reading aloud is on, with "Done" and "Ask Joseph": the first throws the
+// answer goes to the app's screen, which shows it. If reading aloud is on
+// the app also plays the server's voice reading it (read_aloud.js's
+// readAnswer), or reads it in the phone's own where that is the one
+// that reads. The screen has "Done" and "Ask Joseph": the first throws the
 // words away, the second unlocks and sends them to Joseph as above.
 // Nothing of the exchange reaches Joseph's conversation otherwise.
 // Anything the server will not answer, and an answer that does not come
 // in QUICK_WAIT_MS, goes on to the unlock as before. The screen stays on
-// while the server decides and while the app reads the answer aloud
+// while the server decides and while the answer is read aloud
 // (wake_lock.js), because the screen going off ends both.
 //
 // Where the app can show the server that the phone is unlocked
@@ -90,10 +92,14 @@
 //                                       "asking" (the server is deciding
 //                                       whether it may answer the words,
 //                                       in text, over the lock screen),
-//                                       "answer" (text is its answer, and
+//                                       "answer" (text is its answer.
 //                                       `speak` says whether to read it
-//                                       aloud), "login" (the page wants a
-//                                       login first), "sent" or "idle"
+//                                       aloud in the phone's own voice, and
+//                                       `play`, from APP_PLAY_SINCE, that
+//                                       the page will send it to be played
+//                                       in the server's), "login" (the page
+//                                       wants a login first), "sent" or
+//                                       "idle"
 //   app -> page   {type: "assist-stop"} the app's screen was tapped: stop
 //                                       listening
 //   app -> page   {type: "assist-discard"}
@@ -139,7 +145,7 @@
 
 import {appSince, hasApp, onApp, tellApp} from "./android.js"
 import {PAUSE} from "./pause.js"
-import {readAloudOn} from "./read_aloud.js"
+import {engine, readAloudOn, readAnswer, stopAnswer} from "./read_aloud.js"
 import {screenReason, QUICK_ANSWER} from "./wake_lock.js"
 
 // The first version of the Android app that can be the assistant.
@@ -299,7 +305,7 @@ function install() {
       // question waiting.
       if (hook.waiting !== "unlock" && !(hook.answered && answer === true)) continue
       hook.answered = false
-      letScreenGo()
+      answerOver()
       hook.waiting = "unlock-again"
       report(hook, "kept")
       hook.hint("Unlock the phone to send this")
@@ -345,19 +351,25 @@ function settle(hook) {
   hook.waiting = null
   hook.quick = null
   hook.answered = false
-  letScreenGo()
+  answerOver()
   stopProving(hook)
 }
 
 // The screen is kept on for a quick answer. The dictation gives its own
-// reason back as the server is asked, and the app's voice is not one that
-// read_aloud.js follows.
+// reason back as the server is asked, and an answer is no reading of the
+// speaker's in read_aloud.js.
 const screenOn = screenReason(QUICK_ANSWER)
 let screenTimer = null
 
 function letScreenGo() {
   window.clearTimeout(screenTimer)
   screenOn(false)
+}
+
+// The answer is finished with: nothing more of it is read.
+function answerOver() {
+  stopAnswer()
+  letScreenGo()
 }
 
 // A message box for Joseph's conversation was drawn. A gesture that came
@@ -371,7 +383,7 @@ export function assistMounted(hook) {
 export function assistDestroyed(hook) {
   hooks.delete(hook)
   stopCountdown(hook)
-  letScreenGo()
+  answerOver()
 }
 
 // Whether a gesture's dictation is going on, its words are about to be
@@ -450,12 +462,13 @@ function askQuick(hook, text, quick) {
     if (hook.quick !== asked || hook.waiting !== "unlock-again") return
     hook.quick = null
     const answer = reply && reply.lane === "quick" && typeof reply.answer === "string" ? reply.answer.trim() : ""
-    const speak = readAloudOn()
-    if (answer !== "" && speak) screenTimer = window.setTimeout(letScreenGo, ANSWER_READ_MS)
+    const voice = readAloudOn() ? engine() : null
+    if (answer !== "" && voice) screenTimer = window.setTimeout(letScreenGo, ANSWER_READ_MS)
     else letScreenGo()
     if (answer === "") return toUnlock(hook, text)
     hook.answered = true
-    report(hook, "answer", answer, {speak})
+    report(hook, "answer", answer, voice === "server" ? {speak: false, play: true} : {speak: voice === "app"})
+    if (voice === "server") readAnswer(ANSWER_ID, answer, letScreenGo)
   })
 }
 

@@ -242,7 +242,7 @@ class MainActivity : ComponentActivity() {
     /** Stops what is read when the screen goes off, unless it is the reply to the gesture, and stops the countdown. */
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (lockedReading.stopOnLock()) speechStarted?.stop()
+            if (lockedReading.stopOnLock()) stopReading()
             tellPage(JSONObject().put("type", "screen-off"))
         }
     }
@@ -254,6 +254,12 @@ class MainActivity : ComponentActivity() {
     private var speechStarted: Speech? = null
     private val speech: Speech
         get() = speechStarted ?: Speech(this) { page?.postMessage(it.toString()) }.also { speechStarted = it }
+
+    /**
+     * Plays replies in the server's voice. What the server could not make
+     * goes on in the phone's own, if the page sends it.
+     */
+    private val player by lazy { Player(this, ::playerSays) { id, rest -> speech.speak(id, rest) } }
 
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = goBack()
@@ -408,6 +414,7 @@ class MainActivity : ComponentActivity() {
         if (presentWatched) unregisterReceiver(present)
         unregisterReceiver(screenOff)
         web.removeCallbacks(unanswered)
+        player.stop()
         speechStarted?.shutdown()
         web.destroy()
         super.onDestroy()
@@ -459,7 +466,8 @@ class MainActivity : ComponentActivity() {
     // (assets/js/ptt.js). For the assistant gesture "assist-taken",
     // "assist-state" and "unlock" (assets/js/assist.js), for the settings
     // "assistant-state" and "assistant-settings", and for reading aloud
-    // "speak", "speak-stop" and "speech-info" (assets/js/read_aloud.js).
+    // "speak", "speak-stop" and "speech-info" (assets/js/read_aloud.js),
+    // and "play-start", "play" and "play-end" (assets/js/server_voice.js).
     // They are meant to come from the settings, but any page of the server's
     // origin can send them, the editor's among them, so none of them is
     // acted on alone where it would cost the user their connection.
@@ -529,9 +537,10 @@ class MainActivity : ComponentActivity() {
                     return tellPage(UnlockProof.open(getSystemService(KeyguardManager::class.java).isKeyguardLocked))
                 }
                 showCover(assist.cover(state, text), text)
-                if (overLock && text != null && assist.reads(state, message.optBoolean("speak"), text)) {
+                if (overLock && text != null && assist.reads(state, message.optBoolean("speak"), text, message.optBoolean("play"))) {
                     lockedReading.answer()
                     answerRead = true
+                    player.stop()
                     speech.speak(Assist.ANSWER_ID, Speech.pieces(listOf(text)))
                 }
             }
@@ -550,9 +559,24 @@ class MainActivity : ComponentActivity() {
                 // Nothing is read to a locked phone but the reply to the gesture.
                 val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
                 if (!lockedReading.mayStart(locked)) return tellPage(Speech.state(id, "stopped"))
+                player.stop()
                 speech.speak(id, Speech.pieces(List(chunks.length()) { chunks.opt(it) }))
             }
-            "speak-stop" -> speechStarted?.stop()
+            "play-start" -> {
+                page = reply
+                val id = Speech.safeId(message.optString("id")) ?: return
+                if (!mayPlay(id)) return tellPage(Speech.state(id, "stopped"))
+                speechStarted?.stop()
+                player.start(id)
+            }
+            "play" -> player.play(message.optString("id"), message.optInt("index", -1), message.optString("audio"))
+            "play-end" -> {
+                val id = message.optString("id")
+                val rest = message.optJSONArray("rest")
+                val pieces = Speech.pieces(List(rest?.length() ?: 0) { rest?.opt(it) })
+                if (player.end(id, pieces) && message.optBoolean("failed")) answerSilent(id)
+            }
+            "speak-stop" -> stopReading()
             "speech-info" -> {
                 page = reply
                 speech.info()
@@ -861,7 +885,7 @@ class MainActivity : ComponentActivity() {
             page = null
             pushToTalk.reset()
             // What the page asked to be read goes with it.
-            speechStarted?.stop()
+            stopReading()
             viewersOpen = false
             updateBack()
         }
@@ -1153,9 +1177,42 @@ class MainActivity : ComponentActivity() {
     // A quick answer being read aloud stops when the user is done with it
     // or makes the gesture again.
     private fun stopAnswer() {
+        assist.answerOver()
         if (!answerRead) return
         answerRead = false
+        stopReading()
+    }
+
+    private fun stopReading() {
+        player.stop()
         speechStarted?.stop()
+    }
+
+    // Whether the page may start a reading in the server's voice. The
+    // rules are those for the phone's own: a quick answer once a gesture,
+    // on the screen over the lock screen, and otherwise nothing to a locked
+    // phone but the reply to the gesture.
+    private fun mayPlay(id: String): Boolean {
+        if (id == Assist.ANSWER_ID) {
+            if (!overLock || !assist.plays()) return false
+            lockedReading.answer()
+            answerRead = true
+            return true
+        }
+        return lockedReading.mayStart(getSystemService(KeyguardManager::class.java).isKeyguardLocked)
+    }
+
+    private fun playerSays(message: JSONObject) {
+        tellPage(message)
+        if (message.optString("state") == "error") answerSilent(message.optString("id"))
+    }
+
+    // The page and its notice are covered, so the cover itself says that
+    // the answer it shows will not be heard.
+    private fun answerSilent(id: String) {
+        if (id != Assist.ANSWER_ID || covering != Assist.Cover.ANSWER) return
+        val note = getString(R.string.assist_answer_silent)
+        if (!coverWords.text.endsWith(note)) coverWords.text = "${coverWords.text}\n\n$note"
     }
 
     // The page has words to send, and asks for the phone to be unlocked

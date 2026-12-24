@@ -20,7 +20,8 @@ package io.github.garth.joseph
  * screen that asks the user to authenticate ([UnlockProof.locked]). If it did, and the server answers quick questions, the page asks
  * the server about the words before it asks for an unlock: the cover says
  * so ([Cover.ASKING]), and then shows the answer ([Cover.ANSWER]), which
- * is read aloud if the page says to ([reads]). Nothing of the conversation
+ * is read aloud if the page says to: in the phone's own voice ([reads]), or
+ * in the server's, which the page then sends ([plays]). Nothing of the conversation
  * is in such an answer, and the words go to Joseph only if the user then
  * unlocks for it.
  *
@@ -59,6 +60,9 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
     /** Whether the gesture's quick answer may still be read aloud. */
     private var answerOwed = false
 
+    /** Whether the page may send the quick answer's speech to be played. */
+    private var playOwed = false
+
     /** The gesture came. */
     fun requested() {
         since = clock()
@@ -66,18 +70,31 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         words = null
         buzzOwed = true
         answerOwed = true
+        playOwed = false
     }
 
     /**
-     * Whether to read a quick answer aloud for the page's `assist-state`:
-     * one answer a gesture, and only when the page says to (read-aloud is
-     * on). Any page of the server's origin can send the state, so without
-     * a gesture nothing is read, and a second answer is not.
+     * Whether to read a quick answer aloud, in the phone's own voice, for
+     * the page's `assist-state`: one answer a gesture, and only when the
+     * page says to (read-aloud is on). Any page of the server's origin can
+     * send the state, so without a gesture nothing is read, and a second
+     * answer is not. With `play` the page is to send the answer in the
+     * server's voice instead, which [plays] then allows.
      */
-    fun reads(state: String, speak: Boolean, text: String?): Boolean {
+    fun reads(state: String, speak: Boolean, text: String?, play: Boolean = false): Boolean {
         if (state != "answer" || !answerOwed) return false
         answerOwed = false
-        return speak && !text.isNullOrBlank()
+        if (text.isNullOrBlank()) return false
+        playOwed = play && !speak
+        return speak
+    }
+
+    /** Whether the page may play the quick answer now: once, after the gesture's answer was shown. */
+    fun plays(): Boolean = playOwed.also { playOwed = false }
+
+    /** The user is done with the quick answer, so speech that comes for it later is not played. */
+    fun answerOver() {
+        playOwed = false
     }
 
     /**
