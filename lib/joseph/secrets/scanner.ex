@@ -820,7 +820,7 @@ defmodule Joseph.Secrets.Scanner do
         false
 
       patterns ->
-        around = around(ctx.text, span)
+        around = around(ctx, span)
         Enum.any?(patterns, fn all -> Enum.all?(all, &near_match?(around, &1)) end)
     end
   end
@@ -834,14 +834,16 @@ defmodule Joseph.Secrets.Scanner do
   end
 
   # How many bytes on either side of a value are looked at, and how many
-  # lines that are not blank beside its own.
+  # lines beside its own that are neither blank nor a login code alone, of
+  # which at most this many are passed over.
   @near_bytes 600
   @near_lines 3
+  @near_codes 20
 
   # The lines round a value, trimmed and without the blank ones (a line of
   # backslashes, which a break in JSON leaves, is blank too), with a NUL
   # where the value stands.
-  defp around(text, {at, length}) do
+  defp around(%{text: text, set: set}, {at, length}) do
     from = max(at - @near_bytes, 0)
     to = at + length
 
@@ -858,14 +860,28 @@ defmodule Joseph.Secrets.Scanner do
     [own_rest | below] = rest
 
     lines =
-      (above |> not_blank() |> Enum.take(-@near_lines)) ++
-        [own <> <<0>> <> own_rest] ++ (below |> not_blank() |> Enum.take(@near_lines))
+      (above |> Enum.reverse() |> nearest(set) |> Enum.reverse()) ++
+        [own <> <<0>> <> own_rest] ++ nearest(below, set)
 
     Enum.join(lines, "\n")
   end
 
-  defp not_blank(lines) do
-    for line <- lines, line = trim_line(line), line != "", do: line
+  # The first lines that are not blank, up to the last that counts. In a
+  # list of codes the codes do not, up to a number of them, so what stands
+  # above the list is near each code in it.
+  defp nearest(lines, set) do
+    lines
+    |> Stream.map(&trim_line/1)
+    |> Stream.reject(&(&1 == ""))
+    |> Enum.reduce_while({[], @near_lines, @near_codes}, fn line, {near, left, codes} ->
+      cond do
+        left == 0 -> {:halt, {near, left, codes}}
+        codes > 0 and matches?(line, set.code_line) -> {:cont, {[line | near], left, codes - 1}}
+        true -> {:cont, {[line | near], left - 1, codes}}
+      end
+    end)
+    |> elem(0)
+    |> Enum.reverse()
   end
 
   # A line without the white space and backslashes at its ends.

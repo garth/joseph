@@ -32,9 +32,11 @@ defmodule Joseph.Secrets.Rules do
     * `:near` (optional), a map from a group's name to pairs of patterns,
       one for the value and one, or a list of which all must match, for
       what stands near it; one pair must match. The second reads the
-      value's line and the three lines that are not blank on either side
-      of it, without their indentation and with a NUL where the value
-      stands, so what it costs is bounded
+      value's line and three lines on either side of it, not counting
+      blank ones and up to 20 that hold a login code alone
+      (`code_line/0`), without their indentation and with a NUL where the
+      value stands. It reads 600 bytes on each side at most, so what it
+      costs is bounded
     * `:prose` (optional), a pattern for a value that runs to the end of
       the line and is left alone when an article stands before the name
       (`article_pattern/0`): "Fix the token: refresh on expiry"
@@ -105,6 +107,25 @@ defmodule Joseph.Secrets.Rules do
   @is_code "\\x00" <>
              @code_quote <>
              "(?i:is|was)[ \\t]+(?i:the|your|my|a|our)[ \\t]+[^\\n.;,]{0,24}?(?i:code)\\b"
+
+  # What says that a code as it is printed is one when "login" is nowhere
+  # near: "code" before it on its line (a character's code point is none),
+  # a word for handing it over straight before it ("try X", "here it is:
+  # X"), or after it that it expires, where it goes ("on the phone") or
+  # where it came from ("from Joseph").
+  @code_word "(?<![A-Za-z])(?i:codes?)(?![A-Za-z]|[ -]?(?i:point))[^\\n]{0,40}\\x00"
+  @code_handed "(?<![A-Za-z])(?i:try|use|type|enter|paste|got|get|sen[dt]|gave|give|says|shows|" <>
+                 "(?:here|it|this|that)(?:[ \\t]+it)?(?:[ \\t]+is|['\u2019]s)?)" <>
+                 "(?:[ \\t]+(?i:me|you|us|it|this|that))?[ \\t]*:?" <> @code_quote <> "\\x00"
+  @code_used "\\x00[^\\n]{0,60}?(?<![A-Za-z])(?i:expire[sd]?|valid[ \\t]+(?:for|until)|works[ \\t]+once|" <>
+               "(?:from|for|in|into|to)[ \\t]+joseph|" <>
+               "(?:on|in|into)[ \\t]+(?:the|my|your|this|that|an?)[ \\t]+(?:new[ \\t]+|other[ \\t]+)?" <>
+               "(?:i?phone|tablet|ipad|laptop|computer|browser|page|app|device))(?![A-Za-z])"
+
+  # A line of a list of codes: a code alone, after a bullet or a number.
+  # The lines near a code are counted without these (`:near`), so that the
+  # words above a list count for each code in it.
+  @code_line "\\A[^A-Za-z0-9]*(?:[0-9]{1,3}[^A-Za-z0-9-]{1,4})?(?i:#{@code_group}-#{@code_group})[^A-Za-z0-9]*\\z"
 
   # Short names. `pw` and `pwd` mark a password as a whole word or after
   # a separator (`pwd=`, `db_pw:`, `DB_PWD=`), never inside a word; `PWD`
@@ -468,13 +489,14 @@ defmodule Joseph.Secrets.Rules do
             {@code_likely, [@near_login, "(?m:^)[^A-Za-z0-9\\n]*\\x00[^A-Za-z0-9\\n]*(?m:$)"]},
             {@code_likely, [@near_login, "(?i:code)s?\\b[^\\n]{0,40}\\x00"]},
             # The shape of the codes the server makes, near "login", with
-            # nothing else in the text, after "the code is" or "type", or
-            # before "is the code".
+            # nothing else in the text, before "is the code", or beside
+            # the other words that go with a code.
             {@code_shape, @near_login},
             {@code_shape, "\\A[^A-Za-z0-9]*\\x00[^A-Za-z0-9]*\\z"},
-            {@code_shape, "(?i:code)s?\\b[^\\n.;,]{0,24}?#{@is}\\x00"},
-            {@code_shape, "(?i:\\b(?:type|enter))[ \\t]+\\x00"},
-            {@code_shape, @is_code}
+            {@code_shape, @is_code},
+            {@code_shape, @code_word},
+            {@code_shape, @code_handed},
+            {@code_shape, @code_used}
           ]
         }
       },
@@ -834,14 +856,16 @@ defmodule Joseph.Secrets.Rules do
   """
   def weak_name, do: "\\A(?i:pass|pwd|pw|token|key|credentials?)\\z"
 
+  @doc "A pattern for a line that holds a login code and nothing else, as in a list of codes."
+  def code_line, do: @code_line
+
   @doc """
   A pattern for a name of two parts or more, as code writes a variable's
   (`DB_PASSWORD`, `api_key`, `dbPassword`). It is no person's label and no
   word of a sentence, so beside such a secret's name every value is one.
   """
   def variable_name,
-    do:
-      "\\A(?:[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+|[a-z][a-z0-9]*(?:[A-Z][A-Za-z0-9]*)+)\\z"
+    do: "\\A(?:[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+|[a-z][a-z0-9]*(?:[A-Z][A-Za-z0-9]*)+)\\z"
 
   @doc """
   A pattern for a value of one word, or of words joined as code joins

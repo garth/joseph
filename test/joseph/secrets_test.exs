@@ -1070,6 +1070,31 @@ defmodule Joseph.SecretsTest do
       assert mask(Jason.encode!(%{answer: "7K3M-QX9Z"})) == ~s({"answer":"[redacted]"})
     end
 
+    # Round 3: with no "login" within three lines a printed code was raw.
+    test "a printed code is masked where the words round it go with a code" do
+      codes = for n <- 10..29, do: "7K#{n}-QX9Z"
+
+      for text <-
+            [
+              "Your code 7K3M-QX9Z expires in five minutes",
+              "try 7K3M-QX9Z on the phone",
+              "try 7K3M-QX9Z",
+              "I got 7K3M-QX9Z from joseph",
+              "the terminal gave me 7K3M-QX9Z from Joseph",
+              ~s({"text":"7K3M-QX9Z use it on the phone"}),
+              "here it is: `7K3M-QX9Z`",
+              "it's 7K3M-QX9Z",
+              "Codes (each works once): 7K3M-QX9Z",
+              "7K3M-QX9Z is valid for five minutes",
+              "Login codes:\n" <> Enum.map_join(codes, "\n", &"  #{&1}"),
+              "Login codes:\n\n" <> Enum.map_join(codes, "\n", &"- #{&1}") <> "\n",
+              Enum.join(codes, "\n") <> "\nare for the login page"
+            ],
+          shape <- shapes(text) do
+        refute mask(shape) =~ "QX9Z", shape
+      end
+    end
+
     # R4: the rule for a printed code had no context.
     test "a time, a range, a size and a model's name are no login code" do
       for text <- [
@@ -1086,6 +1111,11 @@ defmodule Joseph.SecretsTest do
             "A000-BFFF",
             "GPT4-BASE",
             "etag 6C44-30A8",
+            "the etag is 6C44-30A8 for this page",
+            "SKU 12AB-34CD, two in stock",
+            "Unicode code points 0A00-0A7F",
+            "encode 0A00-0A7F",
+            "login fixed.\nparts:\nwheel\nframe\nSKU 12AB-34CD",
             "TEST-1234",
             "2025-2026",
             "login: x509-cert, 2048-byte and 10am-12pm",
