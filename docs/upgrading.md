@@ -10,6 +10,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 - A tmux command now ends after 2 seconds, or after 10 when it starts an agent. When tmux is slower than that, the message stays queued and is tried again every 5 seconds, and the task's page shows **Message waiting** with `terminal_timeout`. Nothing fails because of it.
 - When a task or Joseph's own session does not answer within 5 seconds, a message to it is no longer lost and no longer brings down whatever sent it. A schedule that sends to a session tries again until the session answers, and its text arrives once. A schedule whose new task may or may not have started is recorded as failed, and Joseph is told to look for the task before starting another.
 - When the server is too slow to say whether it has a message you sent, the message stays in the box and a line above it says so. Send it again as it is, and it is delivered once. If you change the text first, it counts as a new message, and the first may arrive too.
+- `joseph.service` now has `OOMPolicy=continue`. When the machine runs out of memory and the kernel kills a program an agent started, the server is no longer stopped with it.
 
 ## 24 December 2026: the flake brings the harnesses, gh and the proxy
 

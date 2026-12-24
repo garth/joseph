@@ -1,7 +1,8 @@
 # Evaluation check for what services.joseph puts around the server: the
 # harness packages and gh on the PATH of the service and, with
 # installHarnesses, of the system; JOSEPH_CLAUDE_COMMAND; the nginx front,
-# with its warnings and assertion, whose configuration `nginx -t` reads.
+# with its warnings and assertion, whose configuration `nginx -t` reads;
+# and the unit's OOMPolicy.
 # Run with
 # `nix build .#checks.<system>.module`.
 { nixpkgs, pkgs }:
@@ -376,6 +377,12 @@ let
     {
       name = "another ExecStartPost is left alone";
       ok = failing { systemd.services.joseph.serviceConfig.ExecStartPost = [ "${pkgs.coreutils}/bin/true" ]; } == [ ];
+    }
+    {
+      # systemd's default, `stop`, takes the server down when the kernel
+      # kills a process of any agent.
+      name = "an agent's process that runs out of memory leaves the server up";
+      ok = (service { }).serviceConfig.OOMPolicy or "stop" == "continue";
     }
     {
       name = "the module's own unit passes its assertions";
