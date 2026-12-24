@@ -130,12 +130,15 @@ defmodule Joseph.QuickAnswers.Weather do
   @doc """
   The weather for `day` at the configured place, as a sentence:
   `{:ok, sentence}`, or `{:error, reason}` (`:no_place`, `:timeout`,
-  `:service_down`, `:service_failed` or `:bad_answer`).
+  `:service_down`, `:service_failed` or `:bad_answer`). `now` is the
+  instant it is asked at, and the day is counted from the date at the
+  place then, whenever the forecast was fetched.
   """
-  def answer(day) when day in [:today, :tomorrow] do
+  def answer(day, now \\ DateTime.utc_now()) when day in [:today, :tomorrow] do
     with {:ok, place} <- place(),
-         {:ok, forecast} <- forecast(place) do
-      sentence(day, place, forecast)
+         {:ok, forecast} <- forecast(place),
+         {:ok, figures} <- figures(forecast, day, now) do
+      sentence(day, place, forecast, figures)
     end
   end
 
@@ -166,7 +169,8 @@ defmodule Joseph.QuickAnswers.Weather do
       longitude: place.longitude,
       current: "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
       daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-      forecast_days: 2,
+      # Three, so that a forecast kept over midnight still has a tomorrow.
+      forecast_days: 3,
       timezone: "auto"
     ]
   end
@@ -251,35 +255,59 @@ defmodule Joseph.QuickAnswers.Weather do
     end
   end
 
+  # The figures for `day`, found by its date at the place.
+  defp figures(forecast, day, now) do
+    date = now |> DateTime.add(forecast.offset) |> DateTime.to_date()
+
+    case forecast.days[if(day == :today, do: date, else: Date.add(date, 1))] do
+      nil -> {:error, :bad_answer}
+      figures -> {:ok, figures}
+    end
+  end
+
   # The figures of a reply, each checked: a temperature between -90 and
-  # 60, a wind between 0 and 400, a chance between 0 and 100 and a known
-  # weather code. Anything else and there is no answer.
-  defp read(%{"current" => current, "daily" => daily}) when is_map(current) and is_map(daily) do
+  # 60, a wind between 0 and 400, a chance between 0 and 100, a known
+  # weather code, a date for each day and an offset from UTC that some
+  # place on Earth has. Anything else and there is no answer.
+  defp read(%{"current" => current, "daily" => daily, "utc_offset_seconds" => offset})
+       when is_map(current) and is_map(daily) and is_integer(offset) and abs(offset) <= 14 * 3600 do
     with {:ok, temperature} <- degrees(current["temperature_2m"]),
          {:ok, feels} <- degrees(current["apparent_temperature"]),
          {:ok, sky} <- code(current["weather_code"]),
          {:ok, wind} <- within(current["wind_speed_10m"], 0, 400),
          {:ok, days} <- days(daily) do
-      {:ok, %{temperature: temperature, feels: feels, sky: sky, wind: wind, days: days}}
+      {:ok,
+       %{
+         temperature: temperature,
+         feels: feels,
+         sky: sky,
+         wind: wind,
+         days: days,
+         offset: offset
+       }}
     end
   end
 
   defp read(_body), do: {:error, :bad_answer}
 
+  # The days of a reply by their dates.
   defp days(%{
-         "weather_code" => [_, _] = codes,
-         "temperature_2m_max" => [_, _] = highs,
-         "temperature_2m_min" => [_, _] = lows,
-         "precipitation_probability_max" => [_, _] = chances
+         "time" => [_, _, _] = dates,
+         "weather_code" => [_, _, _] = codes,
+         "temperature_2m_max" => [_, _, _] = highs,
+         "temperature_2m_min" => [_, _, _] = lows,
+         "precipitation_probability_max" => [_, _, _] = chances
        }) do
-    [codes, highs, lows, chances]
+    [dates, codes, highs, lows, chances]
     |> Enum.zip()
-    |> Enum.reduce_while({:ok, []}, fn {code, high, low, chance}, {:ok, days} ->
-      with {:ok, code} <- code(code),
+    |> Enum.reduce_while({:ok, %{}}, fn {date, code, high, low, chance}, {:ok, days} ->
+      with true <- is_binary(date),
+           {:ok, date} <- Date.from_iso8601(date),
+           {:ok, code} <- code(code),
            {:ok, high} <- degrees(high),
            {:ok, low} <- degrees(low),
            {:ok, chance} <- chance(chance) do
-        {:cont, {:ok, days ++ [%{sky: code, high: high, low: low, chance: chance}]}}
+        {:cont, {:ok, Map.put(days, date, %{sky: code, high: high, low: low, chance: chance})}}
       else
         _ -> {:halt, {:error, :bad_answer}}
       end
@@ -302,7 +330,7 @@ defmodule Joseph.QuickAnswers.Weather do
   defp code(code) when is_map_key(@skies, code), do: {:ok, code}
   defp code(_code), do: {:error, :bad_answer}
 
-  defp sentence(:today, place, %{days: [today, _tomorrow]} = forecast) do
+  defp sentence(:today, place, forecast, today) do
     feels =
       if abs(forecast.feels - forecast.temperature) >= 3,
         do: ", and feels like #{forecast.feels}",
@@ -316,7 +344,7 @@ defmodule Joseph.QuickAnswers.Weather do
        "Today has a high of #{today.high} and a low of #{today.low}#{rain(today.chance)}."}
   end
 
-  defp sentence(:tomorrow, place, %{days: [_today, tomorrow]}) do
+  defp sentence(:tomorrow, place, _forecast, tomorrow) do
     {:ok,
      "Tomorrow in #{place.name}: #{@days[tomorrow.sky]}, with a high of #{tomorrow.high} and a low of #{tomorrow.low}#{rain(tomorrow.chance)}."}
   end

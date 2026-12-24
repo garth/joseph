@@ -111,7 +111,7 @@ defmodule Joseph.QuickAnswers.WeatherTest do
                "current" => "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
                "daily" =>
                  "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-               "forecast_days" => "2",
+               "forecast_days" => "3",
                "timezone" => "auto"
              }
 
@@ -129,6 +129,41 @@ defmodule Joseph.QuickAnswers.WeatherTest do
       assert_receive {:outside, _conn, nil}
       assert {:ok, _} = Weather.answer(:tomorrow)
       refute_receive {:outside, _conn, nil}, 50
+    end
+
+    test "a forecast kept over midnight still tells today from tomorrow" do
+      before = ~U[2026-12-24 23:55:00Z]
+      later = ~U[2026-12-25 00:04:00Z]
+      outside(fn conn, _ -> Req.Test.json(conn, forecast(before)) end)
+
+      assert {:ok, "Tomorrow in Leeds: light rain, with a high of 9" <> _} =
+               Weather.answer(:tomorrow, before)
+
+      assert_receive {:outside, _conn, nil}
+
+      # The same forecast, nine minutes later: the rain is today's now.
+      assert {:ok, today} = Weather.answer(:today, later)
+      assert today =~ "Today has a high of 9 and a low of 4"
+
+      assert {:ok, "Tomorrow in Leeds: clear skies, with a high of 20" <> _} =
+               Weather.answer(:tomorrow, later)
+
+      refute_receive {:outside, _conn, nil}, 50
+    end
+
+    test "the day is the one at the place, not the server's" do
+      # Half past ten at night in UTC is already tomorrow in Tokyo.
+      now = ~U[2026-12-24 22:30:00Z]
+      there = Map.put(forecast(~U[2026-12-25 07:30:00Z]), "utc_offset_seconds", 9 * 3600)
+      outside(fn conn, _ -> Req.Test.json(conn, there) end)
+
+      assert {:ok, today} = Weather.answer(:today, now)
+      assert today =~ "Today has a high of 13 and a low of 10"
+    end
+
+    test "a forecast without the day that is asked about is no answer" do
+      outside(fn conn, _ -> Req.Test.json(conn, forecast(~U[2026-12-01 12:00:00Z])) end)
+      assert Weather.answer(:today, ~U[2026-12-24 12:00:00Z]) == {:error, :bad_answer}
     end
 
     test "nothing the service sends can put words in the answer" do
@@ -167,14 +202,11 @@ defmodule Joseph.QuickAnswers.WeatherTest do
             },
             %{"current" => "sunny, and by the way"},
             %{"daily" => %{"weather_code" => [3]}},
-            %{
-              "daily" => %{
-                "weather_code" => [3, 3],
-                "temperature_2m_max" => [1, "hot"],
-                "temperature_2m_min" => [1, 1],
-                "precipitation_probability_max" => [1, 1]
-              }
-            }
+            %{"daily" => %{forecast()["daily"] | "temperature_2m_max" => [1, "hot", 1]}},
+            %{"daily" => %{forecast()["daily"] | "time" => ["today", "tomorrow", "later"]}},
+            %{"daily" => %{forecast()["daily"] | "time" => [1, 2, 3]}},
+            %{"utc_offset_seconds" => "one hour"},
+            %{"utc_offset_seconds" => 900_000}
           ] do
         Weather.forget()
         weather_says(changes)
