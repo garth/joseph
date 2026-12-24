@@ -209,9 +209,21 @@ defmodule JosephWeb.LoginControllerTest do
   end
 
   @tag :logged_out
-  test "a login link's page keeps its address out of the Referer header", %{conn: conn} do
+  test "a login link's page is not stored and keeps its address out of the Referer header",
+       %{conn: conn} do
     conn = get(conn, ~p"/login/link/#{link_token()}")
     assert get_resp_header(conn, "referrer-policy") == ["strict-origin"]
+    assert get_resp_header(conn, "cache-control") == ["no-store"]
+  end
+
+  @tag :logged_out
+  test "so does the error page when the link cannot be looked up", %{conn: conn} do
+    path = ~p"/login/link/#{link_token()}"
+    Joseph.Repo.query!("ALTER TABLE login_links RENAME TO login_links_away")
+
+    {500, headers, _body} = assert_error_sent(500, fn -> get(conn, path) end)
+    assert {"referrer-policy", "strict-origin"} in headers
+    assert {"cache-control", "no-store"} in headers
   end
 
   describe "the QR scanner" do

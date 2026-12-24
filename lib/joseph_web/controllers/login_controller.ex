@@ -39,11 +39,7 @@ defmodule JosephWeb.LoginController do
   def create(conn, _params), do: failed(conn, "Enter the password.")
 
   def link(conn, %{"token" => token}) do
-    conn
-    # The page's address holds the token, and the browser would send it as
-    # the `Referer` of every file the page loads, which a proxy can log.
-    |> put_resp_header("referrer-policy", "strict-origin")
-    |> render(:confirm, token: token, valid?: Auth.login_link_valid?(token))
+    render(conn, :confirm, token: token, valid?: Auth.login_link_valid?(token))
   end
 
   def redeem(conn, %{"login" => %{"token" => token}}) when is_binary(token) do
