@@ -183,8 +183,13 @@ defmodule Joseph.Push.Notifier do
       logins: [],
       alert_timer: nil,
       alerted_at: nil,
-      # The batches being told of now, by the reference of their task,
-      # and the ids of every login that is in a batch, waiting or not.
+      # Every batch not done with, by its number, which is the order the
+      # batches were made in; those ready to be sent, by number; the one
+      # being sent now, by the reference of its task, to its number; and
+      # the ids of every login that is in a batch, waiting or not.
+      batches: %{},
+      numbered: 0,
+      ready: [],
       sending: %{},
       telling: MapSet.new(),
       # The ids of the logins that were looked for and found, and of
@@ -232,6 +237,7 @@ defmodule Joseph.Push.Notifier do
     batches =
       for {logins, once?} <- [{logins, false}, {once, true}], logins != [] do
         %{
+          number: nil,
           logins: logins,
           # Planned in the task, the first time.
           alerts: nil,
@@ -253,45 +259,57 @@ defmodule Joseph.Push.Notifier do
         telling: MapSet.union(state.telling, ids)
     }
 
-    {:noreply, Enum.reduce(batches, state, &tell(&2, &1))}
+    # The older logins first, so that a device told of both batches is
+    # told of them in that order.
+    batches =
+      Enum.sort_by(batches, fn batch -> Enum.min(Enum.map(batch.logins, & &1.login_seq)) end)
+
+    {:noreply, batches |> Enum.reduce(state, &tell(&2, &1)) |> send_next()}
   end
 
-  def handle_info({:tell, batch}, state), do: {:noreply, tell(state, batch)}
+  def handle_info({:tell, number}, state) when is_map_key(state.batches, number),
+    do: {:noreply, state |> ready(number) |> send_next()}
 
   # A batch's task is done, and says which alerts still have devices left
   # and which logins somebody was told of.
   def handle_info({ref, {alerts, told}}, %{sending: sending} = state)
       when is_map_key(sending, ref) do
     Process.demonitor(ref, [:flush])
-    {batch, sending} = Map.pop!(sending, ref)
+    {number, sending} = Map.pop!(sending, ref)
     state = %{state | sending: sending}
+    batch = Map.fetch!(state.batches, number)
     batch = %{batch | alerts: alerts, told: MapSet.union(batch.told, told)}
     untold = Enum.reject(batch.logins, &(&1.id in batch.told))
 
-    cond do
-      alerts != [] ->
-        {:noreply, tell_again(state, batch)}
+    state =
+      cond do
+        alerts != [] ->
+          tell_again(state, batch)
 
-      # The plan is older than the wait, in which a browser that logged in
-      # again may have taken its subscription with it. So who can be told
-      # is looked up once more before the logins are left for the hour.
-      untold != [] and batch.tries > 0 and not batch.planned_again? ->
-        {:noreply, tell(state, %{batch | alerts: nil, planned_again?: true})}
+        # The plan is older than the wait, in which a browser that logged
+        # in again may have taken its subscription with it. So who can be
+        # told is looked up once more before the logins are left for the
+        # hour.
+        untold != [] and batch.tries > 0 and not batch.planned_again? ->
+          tell(state, %{batch | alerts: nil, planned_again?: true})
 
-      mark_alerted(batch) == :ok ->
-        {:noreply, done(state, batch)}
+        mark_alerted(batch) == :ok ->
+          done(state, batch)
 
-      true ->
-        {:noreply, tell_again(state, batch)}
-    end
+        true ->
+          tell_again(state, batch)
+      end
+
+    {:noreply, send_next(state)}
   end
 
   # The task failed, so nothing is known of what it sent.
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{sending: sending} = state)
       when is_map_key(sending, ref) do
     Logger.warning("Telling of new logins failed: #{Exception.format_exit(reason)}")
-    {batch, sending} = Map.pop!(sending, ref)
-    {:noreply, tell_again(%{state | sending: sending}, batch)}
+    {number, sending} = Map.pop!(sending, ref)
+    state = %{state | sending: sending}
+    {:noreply, state |> tell_again(Map.fetch!(state.batches, number)) |> send_next()}
   end
 
   # The logins that nobody has been told of yet, by this run of the server
@@ -387,14 +405,52 @@ defmodule Joseph.Push.Notifier do
 
   defp known(state), do: MapSet.union(state.telling, MapSet.new(state.logins, & &1.id))
 
+  # Puts a batch among those ready to be sent, numbering a new one.
+  defp tell(state, %{number: nil} = batch) do
+    number = state.numbered + 1
+    tell(%{state | numbered: number}, %{batch | number: number})
+  end
+
   defp tell(state, batch) do
+    %{state | batches: Map.put(state.batches, batch.number, batch)} |> ready(batch.number)
+  end
+
+  defp ready(state, number), do: %{state | ready: Enum.sort([number | state.ready])}
+
+  # One batch is sent at a time, the oldest that is ready first, so that
+  # two batches never race to the same device. A device that an older
+  # batch has yet to reach is left out of a newer one until then (`busy`),
+  # so that it is never told of a newer login before an older one.
+  defp send_next(%{ready: [number | ready], sending: sending} = state) when sending == %{} do
+    state = %{state | ready: ready}
+    batch = Map.fetch!(state.batches, number)
     alert = state.alert
-    task = Task.Supervisor.async_nolink(Push.TaskSupervisor, fn -> send_alerts(batch, alert) end)
-    %{state | sending: Map.put(state.sending, task.ref, batch)}
+    busy = busy(state, number)
+
+    task =
+      Task.Supervisor.async_nolink(Push.TaskSupervisor, fn -> send_alerts(batch, alert, busy) end)
+
+    %{state | sending: %{task.ref => number}}
   catch
     :exit, reason ->
       Logger.warning("Telling of new logins did not start: #{Exception.format_exit(reason)}")
-      tell_again(state, batch)
+      state |> tell_again(Map.fetch!(state.batches, number)) |> send_next()
+  end
+
+  defp send_next(state), do: state
+
+  # Who the batches before `number` have yet to reach. A batch that has
+  # not been planned is not known to be waiting for anybody.
+  defp busy(state, number) do
+    for {earlier, %{alerts: alerts}} <- state.batches,
+        earlier < number,
+        alerts != nil,
+        %{to: to} <- alerts,
+        key <- [:apps, :browsers, :subscriptions],
+        id <- Map.get(to, key, []),
+        reduce: %{apps: MapSet.new(), browsers: MapSet.new(), subscriptions: MapSet.new()} do
+      busy -> Map.update!(busy, key, &MapSet.put(&1, id))
+    end
   end
 
   defp tell_again(state, batch) do
@@ -409,8 +465,9 @@ defmodule Joseph.Push.Notifier do
 
       true ->
         wait = Enum.at(state.alert_retries, batch.tries) || List.last(state.alert_retries)
-        Process.send_after(self(), {:tell, %{batch | tries: batch.tries + 1}}, wait)
-        state
+        Process.send_after(self(), {:tell, batch.number}, wait)
+        batch = %{batch | tries: batch.tries + 1}
+        %{state | batches: Map.put(state.batches, batch.number, batch)}
     end
   end
 
@@ -436,7 +493,8 @@ defmodule Joseph.Push.Notifier do
 
     %{
       state
-      | telling: MapSet.difference(state.telling, ids),
+      | batches: Map.delete(state.batches, batch.number),
+        telling: MapSet.difference(state.telling, ids),
         found: MapSet.difference(state.found, ids),
         given_up: MapSet.difference(state.given_up, batch.told)
     }
@@ -456,16 +514,20 @@ defmodule Joseph.Push.Notifier do
       :error
   end
 
-  # In the task: sends a batch's alerts, a few at a time, and returns
-  # those with devices left to try again and the ids of the logins that
-  # somebody was told of. Each send has a time limit of its own
-  # (`Joseph.Push.tell/2`), so this ends.
-  defp send_alerts(batch, alert) do
+  # In the task: sends a batch's alerts, all at once as far as
+  # `Joseph.Push.Slots` allows, and returns those with devices left to try
+  # again and the ids of the logins that somebody was told of. Each send
+  # has a time limit of its own (`Joseph.Push.tell/2`), so this ends.
+  defp send_alerts(batch, alert, busy) do
     alerts = batch.alerts || plan(batch)
+    busy = %{busy | browsers: MapSet.union(busy.browsers, holders(busy.subscriptions))}
 
     results =
       alerts
-      |> Task.async_stream(&send_alert(&1, alert), max_concurrency: 8, timeout: :infinity)
+      |> Task.async_stream(&send_alert(&1, alert, busy),
+        max_concurrency: max(length(alerts), 1),
+        timeout: :infinity
+      )
       |> Enum.map(fn {:ok, result} -> result end)
 
     {Enum.flat_map(results, &elem(&1, 0)), results |> Enum.flat_map(&elem(&1, 1)) |> MapSet.new()}
@@ -474,16 +536,44 @@ defmodule Joseph.Push.Notifier do
   # Those left are tried again by their subscriptions, which the browser
   # takes with it when it logs in again, and not by their devices, so a
   # subscription that took it is not sent it again.
-  defp send_alert(%{notification: notification, to: to, logins: logins} = entry, alert) do
-    result = alert.(notification, to)
+  defp send_alert(%{notification: notification, to: to, logins: logins} = entry, alert, busy) do
+    {later, now} = split_busy(to, busy)
+
+    result =
+      if Enum.all?(Map.values(now), &(&1 == [])),
+        do: %{told: false},
+        else: alert.(notification, now)
 
     left =
       for key <- [:apps, :browsers, :subscriptions],
           into: %{},
-          do: {key, Map.get(result, key, [])}
+          do: {key, Map.get(result, key, []) ++ Map.get(later, key, [])}
 
     left = if Enum.all?(Map.values(left), &(&1 == [])), do: [], else: [%{entry | to: left}]
     {left, if(result.told, do: logins, else: [])}
+  end
+
+  # The part of `to` that an older batch has yet to reach, and the rest.
+  defp split_busy(to, busy) do
+    holders = to |> Map.get(:subscriptions, []) |> Push.holders()
+
+    waits? = fn
+      :apps, id -> id in busy.apps
+      :browsers, id -> id in busy.browsers
+      :subscriptions, id -> id in busy.subscriptions or Map.get(holders, id) in busy.browsers
+    end
+
+    for {key, ids} <- to, reduce: {%{}, %{}} do
+      {later, now} ->
+        {wait, go} = Enum.split_with(ids, &waits?.(key, &1))
+        {Map.put(later, key, wait), Map.put(now, key, go)}
+    end
+  end
+
+  defp holders(subscriptions) do
+    if MapSet.size(subscriptions) == 0,
+      do: MapSet.new(),
+      else: subscriptions |> MapSet.to_list() |> Push.holders() |> Map.values() |> MapSet.new()
   end
 
   # Who is told what. A plan made again is only for the logins nobody has

@@ -57,6 +57,25 @@ defmodule JosephWeb.NewDeviceNoticeTest do
     assert text =~ ~r/reported as Safari on iOS \(ID [0-9a-f]{8}\)\. If one was not you/
   end
 
+  # Each login is broadcast by its own caller once it is in the database,
+  # so two at once can arrive in the other order.
+  test "logins told in the other order are listed in the order they were made",
+       %{conn: conn, device: device} do
+    {:ok, first, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Chrome on Linux")
+    {:ok, second, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Safari on iOS")
+    Auth.logins_seen(device, [first.id, second.id])
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#flash-info")
+    send(view.pid, {:device_logged_in, second})
+    send(view.pid, {:device_logged_in, first})
+
+    ids = [first.id, second.id]
+    assert_push_event view, "logins_shown", %{ids: [_]}
+    assert_push_event view, "logins_shown", %{ids: ^ids}
+    assert notice(view) =~ ~r/Chrome on Linux.*Safari on iOS/
+  end
+
   test "a page opened after a login it missed shows it, and only once it was on screen",
        %{conn: conn} do
     {:ok, chrome, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Chrome on Linux")

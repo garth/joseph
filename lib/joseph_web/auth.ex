@@ -199,7 +199,9 @@ defmodule JosephWeb.Auth do
         do: socket.assigns.new_logins,
         else: []
 
-    devices = Enum.uniq_by(shown ++ devices, & &1.id)
+    # In the order they logged in: two logins at once can be broadcast in
+    # the other order.
+    devices = (shown ++ devices) |> Enum.uniq_by(& &1.id) |> Enum.sort_by(& &1.login_seq)
     notice = new_device_notice(devices)
 
     socket

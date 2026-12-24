@@ -221,6 +221,17 @@ defmodule Joseph.Push do
     end)
   end
 
+  @doc """
+  The device that holds each of the subscriptions `ids` now, by the
+  subscription's id. A browser that logged in again holds its
+  subscription under its new device.
+  """
+  def holders([]), do: %{}
+
+  def holders(ids) do
+    Map.new(Repo.all(from s in Subscription, where: s.id in ^ids, select: {s.id, s.device_id}))
+  end
+
   defp left_on_failure(left, what, fun) do
     fun.()
   rescue

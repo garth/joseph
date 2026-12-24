@@ -1196,6 +1196,46 @@ defmodule Joseph.PushTest do
       assert count({:pushed, "/first"}) == 2
     end
 
+    # The laptop has yet to be told of the first login when the second is
+    # planned, so the second waits for it, and its app, which has the
+    # first, is told at once.
+    test "a device is not told of a login before an earlier one that it waits for" do
+      laptop = subscribed("laptop")
+      test = self()
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :order_notifier,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert_retries: [300],
+         alert: fn notification, to ->
+           send(test, {:asked, self(), notification.tag, to})
+           receive do: ({:answer, left} -> left)
+         end}
+      )
+
+      ids = [laptop.id]
+      first = device("First")
+      first_tag = "login-#{first.id}"
+      assert_receive {:asked, task, ^first_tag, %{apps: ^ids, browsers: ^ids}}
+      send(task, {:answer, %{apps: [], browsers: ids, told: true}})
+
+      second = device("Second")
+      second_tag = "login-#{second.id}"
+      assert_receive {:asked, task, ^second_tag, %{apps: ^ids, browsers: []}}
+      send(task, {:answer, %{apps: [], browsers: [], told: true}})
+
+      assert_receive {:asked, task, ^first_tag, %{apps: [], browsers: ^ids}}, 1_000
+      send(task, {:answer, %{apps: [], browsers: [], told: true}})
+      assert_receive {:asked, task, ^second_tag, %{apps: [], browsers: ^ids}}, 1_000
+      send(task, {:answer, %{apps: [], browsers: [], told: true}})
+
+      assert eventually(fn -> alerted?(first) and alerted?(second) end)
+      refute_receive {:asked, _, _, _}, 100
+    end
+
     # After a day the server tries less often, and does not take the login
     # for told.
     test "a login nobody could be told of in a day is not marked, and is told of later" do
