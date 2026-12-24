@@ -410,6 +410,90 @@ let
     export JOSEPH_SERVER_ONLY_ENV
   '';
 
+  # Agents take their environment from the tmux server, which outlives the
+  # service and keeps the environment it was started with. At each start
+  # this copies into it the variables agents get, and removes the ones
+  # copied before that are gone, so sessions started afterwards have what
+  # a new tmux server would give them. Sessions already running keep
+  # theirs.
+  #
+  # The variables are the ones the script itself is run with, so an
+  # EnvironmentFile's are among them and override Nix's as they do for the
+  # server. Those that are the server's own stay out: serverOwnPrefixes
+  # and serverOwnNames, and the names the operator has made private,
+  # whether Nix knows them or an EnvironmentFile adds them. With one of
+  # git's numbered settings private, none of the set is copied, as in
+  # Joseph.ServerEnv.own?/2: the agent's launcher gives it the others.
+  # PATH stays out too, since tmux gives a new session the PATH of
+  # whoever starts it, which is the server.
+  #
+  # tmux's client gets only what it needs to find the server, since the
+  # unit's environment holds the server's secrets, and the values go to it
+  # over a pipe, since any user can read a command line. They are written
+  # in octal, which tmux reads as it stands whatever is in them.
+  tmuxEnvironment = pkgs.writeShellScript "joseph-tmux-environment" ''
+    mapfile -d "" -t joseph_unit < <(${pkgs.coreutils}/bin/env -0)
+    keep=(HOME="''${HOME-}" PATH="''${PATH-}")
+    if [ -n "''${TMUX_TMPDIR+x}" ]; then keep+=(TMUX_TMPDIR="$TMUX_TMPDIR"); fi
+    tmux() { ${pkgs.coreutils}/bin/env -i "''${keep[@]}" ${lib.getExe pkgs.tmux} -L joseph "$@"; }
+
+    ${serverOnlyUnion}
+    private=",''${JOSEPH_SERVER_ONLY_ENV//[[:space:]]/,},"
+    case "$private" in
+      *,GIT_CONFIG_COUNT,* | *,GIT_CONFIG_KEY_[0-9]* | *,GIT_CONFIG_VALUE_[0-9]*) private_git=yes ;;
+      *) private_git=no ;;
+    esac
+    for_agents() {
+      case "$1" in
+        ${lib.concatMapStringsSep " | " (prefix: "${prefix}*") serverOwnPrefixes}) return 1 ;;
+        ${lib.concatStringsSep " | " serverOwnNames}) return 1 ;;
+        PATH | PWD | OLDPWD | SHLVL | _ | TMUX | TMUX_PANE) return 1 ;;
+        GIT_CONFIG_COUNT | GIT_CONFIG_KEY_[0-9]* | GIT_CONFIG_VALUE_[0-9]*)
+          [ "$private_git" = no ] || return 1 ;;
+      esac
+      case "$private" in *",$1,"*) return 1 ;; esac
+    }
+    octal() {
+      printf '%s' "$1" | ${pkgs.coreutils}/bin/od -An -v -to1 |
+        ${pkgs.coreutils}/bin/tr -d '\n' | ${pkgs.coreutils}/bin/tr ' ' '\\'
+    }
+
+    identifier='^[A-Za-z_][A-Za-z0-9_]*$'
+    commands=
+    declare -A copied=() gone=()
+    for entry in "''${joseph_unit[@]}"; do
+      name="''${entry%%=*}"
+      if [[ "$name" =~ $identifier ]] && for_agents "$name"; then
+        copied["$name"]=1
+        commands+="set-environment -g -- $name \"$(octal "''${entry#*=}")\""$'\n'
+      fi
+    done
+
+    # The names copied are kept, without their values, for the next start.
+    # A name leaves the list once tmux has been told that it is gone.
+    names="$STATE_DIRECTORY/tmux-environment"
+    remember() {
+      printf '%s\n' "$@" > "$names.new" && ${pkgs.coreutils}/bin/mv -f "$names.new" "$names"
+    }
+    before=()
+    if [ -r "$names" ]; then mapfile -t before < "$names"; fi
+    # Copied by the script before this one, which kept no list.
+    before+=(CLAUDE_CODE_AUTO_COMPACT_WINDOW)
+    for name in "''${before[@]}"; do
+      if [[ "$name" =~ $identifier ]] && [ -z "''${copied["$name"]-}''${gone["$name"]-}" ]; then
+        gone["$name"]=1
+        commands+="set-environment -g -u -- $name"$'\n'
+      fi
+    done
+
+    tmux has-session 2>/dev/null || exit 0
+    if printf '%s' "$commands" | tmux source-file -; then
+      remember "''${!copied[@]}" || true
+    else
+      echo "joseph: tmux did not take the variables for agents; tasks started now get the ones it had" >&2
+    fi
+  '';
+
   start = pkgs.writeShellScript "joseph-start" ''
     set -eu
     umask 077
@@ -1586,36 +1670,9 @@ in
             # Stopping the server leaves the agents running in tmux; the server
             # finds them again when it starts.
             KillMode = "process";
-            # Agents take their environment from the tmux server, which
-            # outlives the service and keeps the one it started with. Copy
-            # the auto-compact window into it at each start, so sessions
-            # started afterwards get the current value (or none, when it was
-            # taken away). Sessions already running keep theirs.
-            ExecStartPost = [
-              (pkgs.writeShellScript "joseph-tmux-auto-compact-window" ''
-                # tmux's client gets only what it needs to find the server:
-                # the unit's environment holds the server's secrets, an
-                # EnvironmentFile's too.
-                keep=(HOME="''${HOME-}" PATH="''${PATH-}")
-                if [ -n "''${TMUX_TMPDIR+x}" ]; then keep+=(TMUX_TMPDIR="$TMUX_TMPDIR"); fi
-                tmux() { env -i "''${keep[@]}" ${lib.getExe pkgs.tmux} -L joseph "$@"; }
-                name=CLAUDE_CODE_AUTO_COMPACT_WINDOW
-                tmux has-session 2>/dev/null || exit 0
-                # One the operator has made the server's alone is no
-                # agent's to have (Joseph.ServerEnv.server_only/0), whether
-                # Nix knows the name or an EnvironmentFile adds it.
-                ${serverOnlyUnion}
-                set -f
-                for own in ''${JOSEPH_SERVER_ONLY_ENV//,/ }; do
-                  if [ "$own" = "$name" ]; then unset "$name"; fi
-                done
-                if [ -n "''${!name+x}" ]; then
-                  tmux set-environment -g "$name" "''${!name}" || true
-                else
-                  tmux set-environment -g -u "$name" || true
-                fi
-              '')
-            ];
+            # The variables agents get, copied into the tmux server
+            # (tmuxEnvironment above).
+            ExecStartPost = [ tmuxEnvironment ];
           };
         };
       }

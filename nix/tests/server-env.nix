@@ -50,11 +50,36 @@ let
 
   evaluate = evaluateWith { };
 
-  # A tmux that writes down the environment it was run with.
+  # A tmux that writes down the environment and the command line it was
+  # run with.
   watchedTmux = pkgs.writeShellScriptBin "tmux" ''
     env > "$HOME/tmux-env.$$"
+    printf '%s\n' "$@" > "$HOME/tmux-args.$$"
     exec ${lib.getExe pkgs.tmux} "$@"
   '';
+
+  # Every name Joseph.ServerEnv keeps from agents, read from its source,
+  # and one for each prefix.
+  serverNames =
+    lib.concatMap
+      (
+        part:
+        lib.filter (word: word != "") (
+          lib.splitString " " (lib.replaceStrings [ "\n" ] [ " " ] (lib.elemAt part 1))
+        )
+      )
+      (
+        lib.filter lib.isList (
+          builtins.split "@(secrets|settings|runtime|unit) ~w[(]([^)]*)[)]" (
+            builtins.readFile ../../lib/joseph/server_env.ex
+          )
+        )
+      )
+    ++ [
+      "JOSEPH_MADE_UP"
+      "PHX_MADE_UP"
+      "RELEASE_MADE_UP"
+    ];
 
   # Every name of the server's own (test/joseph/server_env_test.exs checks
   # that the module's list is Joseph.ServerEnv's), some of the prefixed
@@ -87,17 +112,17 @@ let
 
   # Git exits with an error when a numbered setting is missing.
   gitSystem = evaluate {
-      environment = {
-        GIT_CONFIG_COUNT = "3";
-        GIT_CONFIG_KEY_0 = "user.name";
-        GIT_CONFIG_VALUE_0 = "Server";
-        GIT_CONFIG_KEY_1 = "http.extraHeader";
-        GIT_CONFIG_VALUE_1 = "Authorization: made-up";
-        GIT_CONFIG_KEY_2 = "user.email";
-        GIT_CONFIG_VALUE_2 = "server@example.org";
-      };
-      serverOnlyEnvironment = [ "GIT_CONFIG_VALUE_1" ];
+    environment = {
+      GIT_CONFIG_COUNT = "3";
+      GIT_CONFIG_KEY_0 = "user.name";
+      GIT_CONFIG_VALUE_0 = "Server";
+      GIT_CONFIG_KEY_1 = "http.extraHeader";
+      GIT_CONFIG_VALUE_1 = "Authorization: made-up";
+      GIT_CONFIG_KEY_2 = "user.email";
+      GIT_CONFIG_VALUE_2 = "server@example.org";
     };
+    serverOnlyEnvironment = [ "GIT_CONFIG_VALUE_1" ];
+  };
   git = gitSystem.joseph-editor.environment;
 
   watched = evaluateWith { nixpkgs.overlays = [ (_final: _prev: { tmux = watchedTmux; }) ]; } {
@@ -286,6 +311,80 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       leaked=$(cat "$HOME"/tmux-env.* | cut -d= -f1 | sort -u | grep -vxE 'HOME|PATH|TMUX_TMPDIR|PWD|SHLVL|_' || true)
       [ -z "$leaked" ] || fail "tmux's client was given $(echo $leaked)"
 
+      ! cat "$HOME"/tmux-args.* | grep -E 'made-up|250000|\\062' ||
+        fail "a value is on tmux's command line"
+      tmux -L joseph kill-server
+
+      # The rest of what agents get, copied into a tmux server that is
+      # running, as `copy NAME=value...` with the unit's whole environment.
+      rm -f "$STATE_DIRECTORY/tmux-environment"
+      env -i HOME="$HOME" PATH="$PATH" TMUX_TMPDIR="$TMUX_TMPDIR" tmux -L joseph -f /dev/null new-session -d -s check sleep 600
+      server=(${
+        lib.escapeShellArgs (
+          lib.mapAttrsToList (name: value: "${name}=${toString value}") (removeAttrs server [ "PATH" ])
+        )
+      })
+      copy() { env "''${server[@]}" "$@" ${lib.head system.joseph.serviceConfig.ExecStartPost}; }
+      has() { [ "$(tmux -L joseph show-environment -g "$1" 2>/dev/null)" = "$1=$2" ] || fail "tmux has not $1=$2 $3"; }
+      hasNot() { ! tmux -L joseph show-environment -g "$1" >/dev/null 2>&1 || fail "tmux has $1 $2"; }
+
+      copy
+      has DOCKER_HOST unix:///made/up.sock "from the unit"
+      has LANG C.UTF-8 "from the unit"
+      has "$window" 233000 "from the unit"
+
+      # None of the server's own, whatever set it, and none the operator
+      # has made private, by the option, by the variable or in a file.
+      own=()
+      for name in ${lib.escapeShellArgs serverNames}; do
+        case "$name" in STATE_DIRECTORY | RELEASE_COOKIE) ;; *) own+=("$name=made-up") ;; esac
+      done
+      [ "''${#own[@]}" -ge 45 ] || fail "only ''${#own[@]} names were read from Joseph.ServerEnv"
+      copy "''${own[@]}" RELEASE_COOKIE=made-up FROM_THE_FILE=made-up JOSEPH_SERVER_ONLY_ENV=OTHER,FROM_THE_FILE
+      for name in ${lib.escapeShellArgs (serverNames ++ lib.attrNames own)} FROM_THE_FILE; do
+        hasNot "$name" "which is the server's own"
+      done
+      ! tmux -L joseph show-environment -g | grep made-up || fail "tmux has a value of the server's own"
+      ! grep -xF -e SERVICE_API_TOKEN -e FROM_THE_FILE "$STATE_DIRECTORY/tmux-environment" ||
+        fail "a private name counts as copied"
+
+      # A name made private after it was copied goes.
+      copy LATER_PRIVATE=1
+      has LATER_PRIVATE 1 "from a file"
+      copy LATER_PRIVATE=1 JOSEPH_SERVER_ONLY_ENV=LATER_PRIVATE
+      hasNot LATER_PRIVATE "though it is private now"
+
+      # Git's numbered settings go together. With one of them private the
+      # launcher gives an agent the others, and tmux none.
+      git=(GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=Server
+        GIT_CONFIG_KEY_1=http.extraHeader GIT_CONFIG_VALUE_1=made-up)
+      copy "''${git[@]}"
+      has GIT_CONFIG_VALUE_1 made-up "with none of git's private"
+      copy "''${git[@]}" JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_1
+      for name in COUNT KEY_0 VALUE_0 KEY_1 VALUE_1; do
+        hasNot "GIT_CONFIG_$name" "with one of git's private"
+      done
+
+      # An EnvironmentFile overrides Nix for tmux as it does for the server,
+      # and one that changes reaches tmux at the next start. The values
+      # arrive as they are, whatever is in them.
+      copy DOCKER_HOST=unix:///from/the/file.sock TASK_TOKEN=first
+      has DOCKER_HOST unix:///from/the/file.sock "from the file"
+      has TASK_TOKEN first "from the file"
+      odd=$'~/it\'s "odd" $HOME #{pid} ; } \\n \\\n  second line\t# \xc3\xa9'
+      copy TASK_TOKEN="$odd" EMPTY=
+      has EMPTY "" "from the file"
+      tmux -L joseph new-session -d -s odd 'printf %s "$TASK_TOKEN" > "$HOME/odd.new"; mv "$HOME/odd.new" "$HOME/odd"'
+      for _ in $(seq 50); do [ -e "$HOME/odd" ] && break; sleep 0.1; done
+      printf '%s' "$odd" | cmp - "$HOME/odd" || fail "a session was given another value"
+      has DOCKER_HOST unix:///made/up.sock "from the unit again"
+      copy
+      hasNot TASK_TOKEN "which the file no longer sets"
+      hasNot EMPTY "which the file no longer sets"
+
+      # PATH is not copied: tmux takes it from whoever starts a session.
+      copy PATH="$PATH:/made/up"
+      ! tmux -L joseph show-environment -g PATH | grep /made/up || fail "tmux was given the unit's PATH"
       tmux -L joseph kill-server
 
       # What agents run starts an Erlang runtime that does not listen,
