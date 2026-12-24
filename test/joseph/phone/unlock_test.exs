@@ -14,7 +14,7 @@ defmodule Joseph.Phone.UnlockTest do
   setup do
     device = device()
     {public, _private} = key_pair()
-    {:ok, _key} = Phone.enrol(device, public)
+    {:ok, _key} = Phone.enrol(device, public, "0.4.0")
     {unlock, private} = key_pair()
     %{device: device, connection: public, unlock: unlock, private: private}
   end
@@ -78,7 +78,7 @@ defmodule Joseph.Phone.UnlockTest do
     test "a new connection key starts without one", %{device: device, unlock: key} do
       :ok = Phone.set_lock(device.id, key, true)
       {public, _private} = key_pair()
-      {:ok, _key} = Phone.enrol(device, public)
+      {:ok, _key} = Phone.enrol(device, public, "0.4.0")
 
       assert {:ok, nil} = Phone.unlock_key(device.id)
       assert %{unlock: false, lock_secure: nil} = Phone.status(device.id)
@@ -111,10 +111,20 @@ defmodule Joseph.Phone.UnlockTest do
     end
 
     test "an app from before the unlock key is not waited for", %{device: device} do
-      for version <- ["0.4.0", "nonsense", nil] do
+      for version <- ["0.4.0", "0.4.9-dev"] do
         {public, _private} = key_pair()
         {:ok, _key} = Phone.enrol(device, public, version)
         assert :ok = Unlock.check(device.id, "Hello", nil)
+      end
+    end
+
+    test "an app that gives no version, or none that can be read, is waited for", %{
+      device: device
+    } do
+      for version <- [nil, "nonsense"] do
+        {public, _private} = key_pair()
+        {:ok, _key} = Phone.enrol(device, public, version)
+        assert {:error, :unsaid} = Unlock.check(device.id, "Hello", nil)
       end
     end
 

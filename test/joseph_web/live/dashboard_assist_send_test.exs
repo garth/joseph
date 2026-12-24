@@ -24,7 +24,7 @@ defmodule JosephWeb.DashboardAssistSendTest do
     :ok = Sessions.signal(session.id, "ready")
 
     {public, _private} = key_pair()
-    {:ok, _key} = Phone.enrol(device, public)
+    {:ok, _key} = Phone.enrol(device, public, "0.4.0")
     {unlock, private} = key_pair()
 
     %{session: session, unlock: unlock, private: private}
@@ -193,6 +193,18 @@ defmodule JosephWeb.DashboardAssistSendTest do
 
       assert "Typed by hand" in texts(session)
       assert "With an empty mark" in texts(session)
+    end
+  end
+
+  describe "a device whose app gave no version and has not said how the lock stands" do
+    test "sends nothing with the bare mark", %{conn: conn, device: device, session: session} do
+      {public, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(device, public)
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      capture_log(fn -> send_marked(view, "With the bare mark", "1") end)
+
+      refute "With the bare mark" in texts(session)
     end
   end
 

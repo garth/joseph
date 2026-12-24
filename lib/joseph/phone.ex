@@ -321,8 +321,9 @@ defmodule Joseph.Phone do
   The unlock key of the app on `device_id`, as `set_lock/3` recorded it:
   `{:ok, key}`, `{:ok, nil}` when the device has no app or its app gave
   none, `{:error, :unsaid}` when its app is one that says how the lock
-  stands (from #{@lock_from}) and has yet to, which it does as it
-  connects, or `{:error, :unavailable}` when it could not be read.
+  stands and has yet to, which it does as it connects, or
+  `{:error, :unavailable}` when it could not be read. Every app is taken
+  to say it but one that gave a version before #{@lock_from}.
   """
   def unlock_key(device_id) when is_binary(device_id) do
     case Repo.one(
@@ -342,10 +343,10 @@ defmodule Joseph.Phone do
   defp unsaid(app_version) do
     with version when is_binary(version) <- app_version,
          {:ok, version} <- Version.parse(version),
-         true <- Version.compare(%{version | pre: []}, @lock_from) != :lt do
-      {:error, :unsaid}
+         :lt <- Version.compare(%{version | pre: []}, @lock_from) do
+      {:ok, nil}
     else
-      _ -> {:ok, nil}
+      _ -> {:error, :unsaid}
     end
   end
 
