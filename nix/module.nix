@@ -332,6 +332,40 @@ let
     Nice = 5;
   };
 
+  # Shell for the start script and the post-start script. It adds the list
+  # Nix made to JOSEPH_SERVER_ONLY_ENV, which an EnvironmentFile that sets
+  # the variable replaces. With refuse=yes it stops at a name that only
+  # such a file made private but that `environment` gives the editor,
+  # whose environment Nix worked out without knowing. `set -f` keeps a
+  # name from being taken as a pattern.
+  serverOnlyBaked = lib.concatStringsSep "," serverOnly;
+  editorNames = lib.optionals cfg.editor.enable (lib.attrNames editorEnvironment);
+  editorGit = lib.any (name: lib.hasPrefix "GIT_CONFIG_" name) editorNames;
+  serverOnlyUnion = ''
+    baked=${lib.escapeShellArg serverOnlyBaked}
+    added="''${JOSEPH_SERVER_ONLY_ENV-}"
+    set -f
+    for own_name in ''${added//,/ }; do
+      case ",$baked," in *",$own_name,"*) continue ;; esac
+      case "$own_name" in
+        ${lib.concatMapStringsSep " | " lib.escapeShellArg (editorNames ++ [ " " ])})
+          given=yes ;;
+        GIT_CONFIG_COUNT | GIT_CONFIG_KEY_[0-9]* | GIT_CONFIG_VALUE_[0-9]*)
+          given=${if editorGit then "yes" else "no"} ;;
+        *) given=no ;;
+      esac
+      if [ "''${refuse-}" = yes ] && [ "$given" = yes ]; then
+        echo "joseph: JOSEPH_SERVER_ONLY_ENV in an EnvironmentFile names $own_name, which services.joseph.environment gives the editor's terminal too. Add $own_name to services.joseph.serverOnlyEnvironment." >&2
+        exit 1
+      fi
+    done
+    set +f
+    JOSEPH_SERVER_ONLY_ENV="$baked,$added"
+    JOSEPH_SERVER_ONLY_ENV="''${JOSEPH_SERVER_ONLY_ENV#,}"
+    JOSEPH_SERVER_ONLY_ENV="''${JOSEPH_SERVER_ONLY_ENV%,}"
+    export JOSEPH_SERVER_ONLY_ENV
+  '';
+
   start = pkgs.writeShellScript "joseph-start" ''
     set -eu
     umask 077
@@ -376,6 +410,11 @@ let
       RELEASE_COOKIE=none
     fi
     export SECRET_KEY_BASE RELEASE_COOKIE
+
+    # The names that are the server's alone (Joseph.ServerEnv.server_only/0),
+    # those Nix knows with those an EnvironmentFile adds.
+    refuse=yes
+    ${serverOnlyUnion}
 
     # The MQTT broker's password, which systemd hands over as a credential
     # (services.joseph.subscriptions.mqtt.passwordFile).
@@ -1246,8 +1285,10 @@ in
         come from `environment` or, for a secret that must stay out of the
         Nix store, from an `EnvironmentFile` on the unit
         (`systemd.services.joseph.serviceConfig.EnvironmentFile`). Sets
-        `JOSEPH_SERVER_ONLY_ENV`. Agents started before the name was
-        added keep what they had.
+        `JOSEPH_SERVER_ONLY_ENV`; one that an `EnvironmentFile` sets adds
+        to the list, and the service does not start while such a file
+        names a variable that `environment` sets but this list does not.
+        Agents started before the name was added keep what they had.
       '';
     };
 
@@ -1442,7 +1483,9 @@ in
                 name=CLAUDE_CODE_AUTO_COMPACT_WINDOW
                 "$tmux" -L joseph has-session 2>/dev/null || exit 0
                 # One the operator has made the server's alone is no
-                # agent's to have (Joseph.ServerEnv.server_only/0).
+                # agent's to have (Joseph.ServerEnv.server_only/0), whether
+                # Nix knows the name or an EnvironmentFile adds it.
+                ${serverOnlyUnion}
                 set -f
                 for own in ''${JOSEPH_SERVER_ONLY_ENV//,/ }; do
                   if [ "$own" = "$name" ]; then unset "$name"; fi

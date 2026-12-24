@@ -12,6 +12,7 @@ let
   # What the start script hands to the release.
   release = pkgs.writeShellScriptBin "joseph" ''
     printf '%s' "$RELEASE_COOKIE" > "$SEEN"
+    printf '%s' "''${JOSEPH_SERVER_ONLY_ENV-}" > "$SEEN.only"
   '';
 
   evaluate =
@@ -76,8 +77,7 @@ let
   server = system.joseph.environment;
 
   # Git exits with an error when a numbered setting is missing.
-  git =
-    (evaluate {
+  gitSystem = evaluate {
       environment = {
         GIT_CONFIG_COUNT = "3";
         GIT_CONFIG_KEY_0 = "user.name";
@@ -88,7 +88,13 @@ let
         GIT_CONFIG_VALUE_2 = "server@example.org";
       };
       serverOnlyEnvironment = [ "GIT_CONFIG_VALUE_1" ];
-    }).joseph-editor.environment;
+    };
+  git = gitSystem.joseph-editor.environment;
+
+  # The auto-compact window made the server's alone by the option.
+  windowOwn = evaluate {
+    serverOnlyEnvironment = [ "CLAUDE_CODE_AUTO_COMPACT_WINDOW" ];
+  };
 
   gitSettings = lib.filterAttrs (name: _value: lib.hasPrefix "GIT_CONFIG_" name) git;
 
@@ -137,9 +143,15 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       # The cookie is on the Erlang runtime's command line, so it is only a
       # public word when nothing checks it. The release reads
       # RELEASE_DISTRIBUTION when it starts, and so must this.
+      # The unit's own JOSEPH_SERVER_ONLY_ENV comes first, as systemd gives
+      # it, and what follows stands for an EnvironmentFile.
+      unit=${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${server.JOSEPH_SERVER_ONLY_ENV}"}
+      gitUnit=${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${gitSystem.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"}
       start() {
         rm -f "$SEEN"
-        env "$@" ${system.joseph.serviceConfig.ExecStart}
+        unset=()
+        while [ "$#" -gt 0 ] && [ "''${1#-u}" != "$1" ]; do unset+=("$1"); shift; done
+        env "''${unset[@]}" "$unit" "$@" ${system.joseph.serviceConfig.ExecStart}
       }
 
       start RELEASE_DISTRIBUTION=none
@@ -182,19 +194,55 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       start RELEASE_DISTRIBUTION=none ERL_AFLAGS= ERL_CRASH_DUMP=/made/up/dump
       [ "$(cat "$SEEN")" = none ] || fail "the cookie is a secret without flags"
 
+      # An EnvironmentFile that sets JOSEPH_SERVER_ONLY_ENV replaces the
+      # unit's value, and the names Nix knows are added back to it.
+      only() { tr ', ' '\n\n' < "$SEEN.only" | grep -v '^$' | sort -u | tr '\n' ' '; }
+      start RELEASE_DISTRIBUTION=none
+      [ "$(only)" = "ALSO_THERE NAMED_IN_THE_VARIABLE SERVICE_API_TOKEN " ] || fail "the server's names: $(only)"
+      start RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=FROM_THE_FILE
+      [ "$(only)" = "ALSO_THERE FROM_THE_FILE NAMED_IN_THE_VARIABLE SERVICE_API_TOKEN " ] ||
+        fail "the names Nix knows were lost to the file's: $(only)"
+      start RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=
+      [ "$(only)" = "ALSO_THERE NAMED_IN_THE_VARIABLE SERVICE_API_TOKEN " ] || fail "an empty list from the file: $(only)"
+
+      # A name that only the file makes private, while `environment` gives
+      # it to the editor, stops the server before it starts.
+      refused() {
+        rm -f "$SEEN"
+        if env "$2" RELEASE_DISTRIBUTION=none "JOSEPH_SERVER_ONLY_ENV=$1" "$3" 2>"$TMPDIR/err"; then
+          fail "the server started with $1 private only in the file"
+        fi
+        [ ! -e "$SEEN" ] || fail "the release ran with $1 private only in the file"
+        grep -q "serverOnlyEnvironment" "$TMPDIR/err" || fail "no word of the option with $1"
+      }
+      refused "OTHER, DOCKER_HOST" "$unit" ${system.joseph.serviceConfig.ExecStart}
+      refused GIT_CONFIG_VALUE_0 "$gitUnit" ${gitSystem.joseph.serviceConfig.ExecStart}
+      refused GIT_CONFIG_VALUE_2 "$gitUnit" ${gitSystem.joseph.serviceConfig.ExecStart}
+      # Not one the editor has, nor one that is private already.
+      env "$gitUnit" RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_1 ${gitSystem.joseph.serviceConfig.ExecStart}
+      env "$unit" RELEASE_DISTRIBUTION=none JOSEPH_SERVER_ONLY_ENV=GIT_CONFIG_VALUE_0 ${system.joseph.serviceConfig.ExecStart}
+      env "$unit" RELEASE_DISTRIBUTION=none "JOSEPH_SERVER_ONLY_ENV=*" ${system.joseph.serviceConfig.ExecStart}
+
       # The tmux server gets the auto-compact window the unit has now, and
       # not one the operator has made the server's alone.
       window=CLAUDE_CODE_AUTO_COMPACT_WINDOW
       held() { tmux -L joseph show-environment -g "$window" 2>/dev/null || true; }
       tmux -L joseph -f /dev/null new-session -d -s check sleep 600
 
-      env "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env "$unit" "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
       [ "$(held)" = "$window=250000" ] || fail "tmux was not given the window: $(held)"
-      env "$window=250000" "JOSEPH_SERVER_ONLY_ENV=OTHER, $window" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env "$unit" "$window=250000" "JOSEPH_SERVER_ONLY_ENV=OTHER, $window" ${lib.head system.joseph.serviceConfig.ExecStartPost}
       [ "$(held)" = "" ] || fail "tmux was given a window that is the server's alone"
-      env "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
-      env -u "$window" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      env "$unit" "$window=250000" ${lib.head system.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "$window=250000" ] || fail "tmux was not given the window again: $(held)"
+      env -u "$window" "$unit" ${lib.head system.joseph.serviceConfig.ExecStartPost}
       [ "$(held)" = "" ] || fail "tmux kept a window the unit no longer has"
+      env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${windowOwn.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
+        "$window=250000" ${lib.head windowOwn.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "" ] || fail "tmux was given a window the option makes the server's alone"
+      env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${windowOwn.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
+        "$window=250000" JOSEPH_SERVER_ONLY_ENV=OTHER ${lib.head windowOwn.joseph.serviceConfig.ExecStartPost}
+      [ "$(held)" = "" ] || fail "tmux was given a window the option makes the server's alone when a file sets the list"
 
       tmux -L joseph kill-server
       touch $out
