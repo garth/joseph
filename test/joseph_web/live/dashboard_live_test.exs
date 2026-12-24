@@ -559,7 +559,7 @@ defmodule JosephWeb.DashboardLiveTest do
   end
 
   test "a task in a turn with no recent progress note says so on its card", %{conn: conn} do
-    Application.put_env(:joseph, :progress_reminder_after, 40)
+    Application.put_env(:joseph, :progress_reminder_after, 60_000)
     on_exit(fn -> Application.put_env(:joseph, :progress_reminder_after, nil) end)
 
     session = coordinator()
@@ -572,6 +572,9 @@ defmodule JosephWeb.DashboardLiveTest do
     line = "#task-#{task.id}-no-note"
     assert has_element?(view, "#{line}[phx-hook=NoteAge][hidden]")
 
+    # The limit is lowered here and not from the start, since a busy
+    # machine can take longer than any short one to open the page.
+    Application.put_env(:joseph, :progress_reminder_after, 40)
     Process.sleep(60)
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, line, "No progress note for 0 min")
