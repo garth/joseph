@@ -246,6 +246,23 @@ defmodule JosephWeb.EditorProxyTest do
       end
     end
 
+    test "no page of the editor may use the camera, whatever the editor says of it", %{
+      conn: conn,
+      folder: folder
+    } do
+      page = conn |> as_document() |> get("/vscode/?folder=" <> folder)
+      assert response(page, 200)
+      assert get_resp_header(page, "permissions-policy") == ["camera=()"]
+
+      worker = conn |> as_frame() |> get(@worker_host)
+      assert response(worker, 200)
+      assert get_resp_header(worker, "permissions-policy") == ["camera=()"]
+
+      headers = [{"Permissions-Policy", "camera=*"}, {"content-type", "text/html"}]
+      answer = JosephWeb.EditorProxy.Upstream.response_headers(headers, page, "_joseph_key")
+      assert for({"permissions-policy", value} <- answer, do: value) == ["camera=()"]
+    end
+
     test "nothing is kept by a cache shared with anyone else", %{conn: conn} do
       # The editor says its package files may be cached by anyone.
       package = get(conn, "/vscode/oss-dev/static/out/workbench.js")
@@ -332,6 +349,7 @@ defmodule JosephWeb.EditorProxyTest do
           assert html_response(page, 502) =~ "The editor is not answering"
           assert get_resp_header(page, "refresh") == []
           assert get_resp_header(page, "x-joseph-editor") == ["not-answering"]
+          assert get_resp_header(page, "permissions-policy") == ["camera=()"]
         end)
 
       assert log =~ "no answer from the editor"

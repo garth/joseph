@@ -205,7 +205,7 @@ After the first `nixos-rebuild switch`, as the user the service runs as:
 6. Restart the service if you installed or signed in to a harness after it started (`sudo systemctl restart joseph`), since it looks for `codex`, `copilot` and `opencode` when it starts.
 7. Check that it is up: `curl -fsS http://127.0.0.1:4000/health` (see [Health check](#health-check)).
 8. Optionally, put an `AGENTS.md` in `paths.config`. Without one the starter policy applies (see [Delegation policy: AGENTS.md](configuration.md#delegation-policy-agentsmd)).
-9. Log in from a browser: `joseph login` prints a link, a QR code and a short code (see [Log in](using.md#log-in)).
+9. Log in from a browser: `joseph login` prints a link, a QR code and a short code, and the login page can scan the QR code with the device's camera (see [Log in](using.md#log-in)).
 10. In **Settings**, set a password, so that you can log in later without the terminal, and choose the harness, model and effort for Joseph and for tasks.
 11. On each device, turn on notifications in **Settings** and install the app (see [Notifications and installing the app](using.md#notifications-and-installing-the-app)).
 12. Say something to Joseph. If it does not answer, open **Terminal and log** above the conversation and look at its terminal, which shows any sign-in or trust question the agent is waiting at.

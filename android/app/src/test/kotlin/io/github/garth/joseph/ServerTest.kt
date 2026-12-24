@@ -219,16 +219,47 @@ class ServerTest {
     }
 
     @Test
-    fun `only the server's own pages may use the microphone, and nothing else`() {
+    fun `only the server's own pages may use the microphone`() {
         val audio = Server.AUDIO_CAPTURE
-        val video = "android.webkit.resource.VIDEO_CAPTURE"
+
+        assertEquals(listOf(audio), server.capture("https://joseph.example/", arrayOf(audio)).toList())
+        assertEquals(listOf(audio), server.capture("https://Joseph.Example:443", arrayOf(audio)).toList())
+        assertRefusedElsewhere(audio)
+    }
+
+    @Test
+    fun `only the server's own pages may use the camera`() {
+        val video = Server.VIDEO_CAPTURE
+
+        assertEquals(listOf(video), server.capture("https://joseph.example/", arrayOf(video)).toList())
+        assertEquals(listOf(video), server.capture("https://Joseph.Example:443", arrayOf(video)).toList())
+        assertRefusedElsewhere(video)
+    }
+
+    @Test
+    fun `the camera comes only to a page that asks for it alone, and nothing else is granted`() {
+        val audio = Server.AUDIO_CAPTURE
+        val video = Server.VIDEO_CAPTURE
+        val media = "android.webkit.resource.PROTECTED_MEDIA_ID"
+        val midi = "android.webkit.resource.MIDI_SYSEX"
 
         assertEquals(listOf(audio), server.capture("https://joseph.example/", arrayOf(audio, video)).toList())
-        assertEquals(listOf(audio), server.capture("https://Joseph.Example:443", arrayOf(audio)).toList())
-        assertEquals(emptyList<String>(), server.capture("https://joseph.example", arrayOf(video)).toList())
-        assertEquals(emptyList<String>(), server.capture("https://elsewhere.example/", arrayOf(audio)).toList())
-        assertEquals(emptyList<String>(), server.capture("http://joseph.example/", arrayOf(audio)).toList())
-        assertEquals(emptyList<String>(), server.capture(null, arrayOf(audio)).toList())
-        assertEquals(emptyList<String>(), server.capture("not a uri", arrayOf(audio)).toList())
+        assertEquals(emptyList<String>(), server.capture("https://joseph.example/", arrayOf(video, media)).toList())
+        assertEquals(emptyList<String>(), server.capture("https://joseph.example/", arrayOf(media, midi)).toList())
+        assertEquals(emptyList<String>(), server.capture("https://joseph.example/", emptyArray()).toList())
+    }
+
+    private fun assertRefusedElsewhere(resource: String) {
+        val others = listOf(
+            "https://elsewhere.example/",
+            "https://joseph.example.evil.example/",
+            "https://joseph.example:8443/",
+            "http://joseph.example/",
+            "not a uri",
+            null,
+        )
+        for (origin in others) {
+            assertEquals(origin, emptyList<String>(), server.capture(origin, arrayOf(resource)).toList())
+        }
     }
 }

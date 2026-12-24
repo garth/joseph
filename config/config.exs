@@ -44,12 +44,15 @@ config :joseph, JosephWeb.Endpoint,
 # Configure esbuild (the version is required)
 # MIX_ESBUILD_PATH and MIX_TAILWIND_PATH name binaries to use in place of the
 # ones Mix downloads, which a build with no network needs.
+#
+# js/qr_decoder.js is a bundle of its own, which login_scan.js adds to the
+# login page when the scanner opens there.
 config :esbuild,
   version: "0.27.2",
   path: System.get_env("MIX_ESBUILD_PATH"),
   joseph: [
     args:
-      ~w(js/app.js --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
+      ~w(js/app.js js/qr_decoder.js --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
     cd: Path.expand("../assets", __DIR__),
     env: %{"NODE_PATH" => [Path.expand("../deps", __DIR__), Mix.Project.build_path()]}
   ]

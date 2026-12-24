@@ -28,8 +28,17 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
-    <!-- The camera is asked for a photo through its own app, which needs no
-         permission here. This lets the app see that there is one. -->
+    <!-- The login page scans the QR code from `joseph login` through
+         getUserMedia. Android asks the user when the scanner first opens.
+         The permission would make a camera a requirement, and it is not. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
+    <!-- A photo for a message is taken by the phone's own camera app. This
+         lets Joseph see that there is one. Because Joseph declares the CAMERA
+         permission, Android refuses to open that app until the user has
+         granted it (MainActivity.choose). -->
     <queries>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />

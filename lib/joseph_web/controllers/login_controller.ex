@@ -4,12 +4,20 @@ defmodule JosephWeb.LoginController do
   comes with a link. A login link is shown first and only used when the
   person presses the button, so a program that fetches the address to
   preview it does not spend the link.
+
+  The login page can also read the QR code from `joseph login` with the
+  device's camera (`assets/js/login_scan.js`). What it reads arrives as a
+  typed code does, at `code/2`. That page is the only one whose
+  Permissions-Policy lets it use the camera.
   """
 
   use JosephWeb, :controller
 
   alias Joseph.Auth
   alias JosephWeb.Auth, as: WebAuth
+
+  # The actions that show the login page, with or without an error.
+  plug :allow_camera when action in [:new, :create, :code]
 
   def new(conn, _params) do
     render(conn, :new, password?: Auth.password_set?(), error: nil, code_error: nil)
@@ -61,6 +69,10 @@ defmodule JosephWeb.LoginController do
   def code(conn, _params), do: failed(conn, "Enter the code.", :code)
 
   def delete(conn, _params), do: WebAuth.log_out(conn)
+
+  defp allow_camera(conn, _opts) do
+    put_resp_header(conn, "permissions-policy", "camera=(self)")
+  end
 
   # `field` is the form the message belongs to: the password or the code.
   # A throttle that did not answer is the server's fault, not the

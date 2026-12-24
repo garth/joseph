@@ -213,4 +213,74 @@ defmodule JosephWeb.LoginControllerTest do
     conn = get(conn, ~p"/login/link/#{link_token()}")
     assert get_resp_header(conn, "referrer-policy") == ["strict-origin"]
   end
+
+  describe "the QR scanner" do
+    # What login_scan.js looks for. It shows the button itself, where there
+    # is a camera.
+    @tag :logged_out
+    test "is on the page with its button hidden, and names its decoder", %{conn: conn} do
+      page = conn |> get(~p"/login") |> html_response(200) |> LazyHTML.from_document()
+      has? = fn selector -> Enum.count(LazyHTML.query(page, selector)) == 1 end
+
+      assert has?.("#scan-offer[hidden] button#scan-open[type=button]")
+      assert has?.("dialog#scan-dialog:not([open])[aria-labelledby=scan-title]")
+      for id <- ~w(scan-title scan-video scan-cancel), do: assert(has?.("#scan-dialog ##{id}"))
+      assert has?.("#scan-dialog #scan-status[role=status]")
+      assert has?.("#scan-dialog button#scan-retry[hidden]")
+      assert has?.(~s{#scan-form[action="/login/code"][method=post] input[name="_csrf_token"]})
+      assert has?.(~s{#scan-form input#scan-code[type=hidden][name="login[code]"]:not([value])})
+
+      assert [address] =
+               page |> LazyHTML.query("#scan-dialog") |> LazyHTML.attribute("data-decoder")
+
+      assert address =~ ~r"^/assets/js/qr_decoder"
+      # It is fetched when the scanner opens, and not with the page.
+      refute has?.("script[src*=qr_decoder]")
+    end
+
+    # The path is what the scanner sends for a login link.
+    @tag :logged_out
+    test "logs in with what it sends, once", %{conn: conn} do
+      code = "/login/link/" <> link_token()
+
+      assert redirected_to(post(conn, ~p"/login/code", login: %{code: code})) == "/"
+      assert [%{method: "link"}] = Auth.list_devices()
+
+      again = post(build_conn(), ~p"/login/code", login: %{code: code})
+      refute html_response(again, 401) =~ code
+      assert length(Auth.list_devices()) == 1
+    end
+
+    @tag :logged_out
+    test "may use the camera on the login page, with an error on it too", %{conn: conn} do
+      policy = &get_resp_header(&1, "permissions-policy")
+      :ok = Auth.set_password("correct horse battery")
+
+      assert policy.(get(conn, ~p"/login")) == ["camera=(self)"]
+      assert policy.(post(conn, ~p"/login", login: %{password: "nope"})) == ["camera=(self)"]
+      assert policy.(post(conn, ~p"/login/code", login: %{code: "nope"})) == ["camera=(self)"]
+      assert policy.(get(conn, ~p"/login/link/#{link_token()}")) == ["camera=()"]
+    end
+
+    test "leaves every other page without the camera", %{conn: conn} do
+      assert conn |> get(~p"/") |> get_resp_header("permissions-policy") == ["camera=()"]
+    end
+
+    @tag :logged_out
+    test "sends a code that stays out of the server's log", %{conn: conn} do
+      code = "/login/link/" <> link_token()
+      level = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :debug], fn ->
+          post(conn, ~p"/login/code", login: %{code: code})
+        end)
+
+      assert log =~ "POST /login/code"
+      assert log =~ "[FILTERED]"
+      refute log =~ code
+    end
+  end
 end

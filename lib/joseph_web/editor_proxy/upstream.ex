@@ -333,6 +333,8 @@ defmodule JosephWeb.EditorProxy.Upstream do
       {"x-frame-options", "SAMEORIGIN"},
       {"cross-origin-resource-policy", "same-origin"},
       {"referrer-policy", "no-referrer"},
+      # As on the router's pages, which the proxy's answers never reach.
+      {"permissions-policy", "camera=()"},
       {"cache-control", cache_control(passed, package? and not document?)}
     ]
 
