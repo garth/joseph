@@ -91,6 +91,7 @@ defmodule Joseph.DocsTest do
   end
 
   test "the skills are among the files checked" do
+    assert Enum.any?(@files, &String.ends_with?(&1, "audit-joseph-security/SKILL.md"))
     assert Enum.any?(@files, &String.ends_with?(&1, "run-joseph-locally/SKILL.md"))
     assert Enum.any?(@files, &String.ends_with?(&1, "finish-joseph-change/SKILL.md"))
   end

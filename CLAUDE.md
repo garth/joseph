@@ -112,6 +112,7 @@ Each kind of fact has one home, and the others link to it. Write a fact in its h
 | How to run a trial server, and how to finish a change | the skills in `.claude/skills/` (`.agents/skills` is a link to them, for Codex and Copilot) |
 | How the code works: modules, DOM ids, test helpers, what was checked by hand | `docs/architecture/`, below, and the moduledocs |
 | Rules and hazards for agents | this file |
+| How to audit a change, or the code, for security | `.claude/skills/audit-joseph-security/SKILL.md` |
 
 When a feature changes how Joseph is installed, configured or used, update the guide it belongs in and the relevant section of `docs/design-spec.md` in the same change, and add a dated note to `docs/upgrading.md` when an update needs a step or changes behaviour. When you change code that an architecture file describes, change that file too. `test/joseph/docs_test.exs` fails when this file, an architecture file or one of this repository's skills names a module, a function or a file that no longer exists. [docs/README.md](docs/README.md) lists every document.
 
