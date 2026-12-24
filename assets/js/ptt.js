@@ -47,7 +47,7 @@
 // The pure parts (chosenKey, keyEvent, holdEdge) are tested in node, in
 // assets/test/ptt.test.mjs. The rest listens on the page.
 
-import {onApp, tellApp} from "./android.js"
+import {appSince, onApp, tellApp} from "./android.js"
 import {viewers} from "./viewers.js"
 
 // Where the choice is kept, in this browser.
@@ -112,8 +112,7 @@ export function keysFor({app = false, mac = false} = {}) {
   })
 }
 
-// The first version of the Android app that catches them
-// (android/app/build.gradle.kts has its versionName).
+// The first version of the Android app that catches them.
 const APP_KEYS_SINCE = [0, 3, 0]
 
 // Whether the page is shown by an app that catches APP_KEYS, by the
@@ -122,16 +121,8 @@ const APP_KEYS_SINCE = [0, 3, 0]
 // that up only where its WebView supports WEB_MESSAGE_LISTENER
 // (MainActivity.configure), and without it the app cannot be told which
 // key to catch.
-export function appCatchesKeys(agent = navigator.userAgent, bridge = globalThis.window?.JosephAndroid) {
-  if (!bridge) return false
-  const found = /\bJosephAndroid\/(\d+)\.(\d+)\.(\d+)\b/.exec(agent)
-  if (!found) return false
-  const version = found.slice(1).map(Number)
-  for (let i = 0; i < version.length; i++) {
-    if (version[i] !== APP_KEYS_SINCE[i]) return version[i] > APP_KEYS_SINCE[i]
-  }
-  return true
-}
+export const appCatchesKeys = (agent = navigator.userAgent, bridge = globalThis.window?.JosephAndroid) =>
+  !!bridge && appSince(APP_KEYS_SINCE, agent)
 
 // Keys that may never be chosen: they type, move the focus, end or undo
 // something, or are only held with another key.

@@ -16,10 +16,13 @@ joseph login
 
 It prints a QR code, the same address as text, and a short code such as `RCNB-C2YG`. The three are one login, which works once, for five minutes.
 
-- Scan the QR code with a phone, or paste the address into a desktop browser, and press **Log in**.
+- On a device with a camera, press **Scan QR code** on the login page and point the camera at the code. The page logs in as soon as it has read it.
+- Scan the QR code with a phone's own camera, or paste the address into a desktop browser, and press **Log in**.
 - Or type the short code into the **Code** box on the login page. Capitals and the dash do not matter, and the whole address can be pasted there too.
 
-Use the short code for the installed app. A phone keeps an installed app's logins apart from its browser's, so a link opened in the browser logs in the browser and leaves the app logged out.
+In the installed app, log in from the app's own login page, with **Scan QR code** or the short code. A phone keeps an installed app's logins apart from its browser's, so a link opened in the browser logs in the browser and leaves the app logged out.
+
+**Scan QR code** shows only on a page opened over HTTPS (or on `localhost`), in a browser that has a camera to use. The browser asks the first time whether the page may use the camera. The pictures are read on the device and are not sent anywhere; only the login goes to the server. The camera turns off when a code has been read, when you cancel, and when you leave the page or switch to another app. The scanner takes a login for the address the page is at and nothing else, so when the QR code holds another address, type the short code or give `joseph login` the address you use.
 
 - With the module's default account, run it as that account: `sudo -u joseph joseph login`.
 - The address in the link is the one the server is configured with (`url`, or `host` and `port`). To use another, give it: `joseph login https://joseph.example`.
