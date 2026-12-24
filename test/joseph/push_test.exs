@@ -1457,6 +1457,32 @@ defmodule Joseph.PushTest do
       assert eventually(fn -> alerted?(phone) end)
     end
 
+    test "a notice that cannot start does not keep the notifier from its other work" do
+      _laptop = subscribed("laptop")
+
+      start_supervised!(
+        {Notifier,
+         name: :stuck_notifier,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert_retries: [60_000],
+         alert: tells(self())}
+      )
+
+      # Nothing runs tasks, so the notice is put off, once.
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          _phone = device("Phone")
+
+          assert eventually(fn ->
+                   state = :sys.get_state(:stuck_notifier, 2_000)
+                   state.batches != %{} and state.ready == [] and state.sending == %{}
+                 end)
+        end)
+
+      assert length(String.split(log, "did not start")) == 2
+    end
+
     # A server that stopped between the login and the notice tells of it
     # when it starts again, and not of what it had told.
     test "a login not told of before a restart is told of when the notifier starts" do

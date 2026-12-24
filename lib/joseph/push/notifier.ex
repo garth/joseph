@@ -432,9 +432,15 @@ defmodule Joseph.Push.Notifier do
 
     %{state | sending: %{task.ref => number}}
   catch
+    # `state` is the argument here, with the batch still among those that
+    # are ready, so it is taken out again: it waits like any other that
+    # did not go.
     :exit, reason ->
       Logger.warning("Telling of new logins did not start: #{Exception.format_exit(reason)}")
-      state |> tell_again(Map.fetch!(state.batches, number)) |> send_next()
+
+      %{state | ready: ready}
+      |> tell_again(Map.fetch!(state.batches, number))
+      |> send_next()
   end
 
   defp send_next(state), do: state
