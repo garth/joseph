@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 24 December 2026: Joseph as the phone's assistant, and replies read aloud
+
+- Each device can have Joseph's replies read aloud. It is off until you turn on "Read replies aloud on this device" in the settings; see [Reading replies aloud](using.md#reading-replies-aloud). Nothing needs doing on the server.
+- The Android app can be the phone's digital assistant, so that holding the power button starts a dictation in the conversation. It needs the app built and installed again, at version 0.4.1, and then Joseph chosen as the assistant on the phone: see [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant). An older app reads replies with the WebView's own speech, if it has any, and is not offered as an assistant. With the phone locked, your words show as you speak, and are sent three seconds after you unlock unless you stop them. The app reads nothing aloud while the phone is locked, except the reply to words just sent with the power button.
+- After a dictation, sending a message now clears the strip of corrections and learns from words you retyped just before sending. A slip in the page had stopped both, so the strip stayed after sending, and a word retyped less than two seconds before sending was not learnt.
+- A debug build of the app is now called "Joseph debug" on the phone (or "Joseph dev", after its `joseph.debug.suffix`), and a release is still "Joseph", so the copies can be told apart.
+
 ## 24 December 2026: logging out closes terminals, tasks end whole, and tokens stay out of the log
 
 - Logging a device out closes its open terminals and any dictation at once, and stops a file it is being sent. A terminal now needs a logged-in device as well as its token. A task page that was open during the update cannot open its terminal with the token it holds; it reloads by itself when it connects to the new server, and gets another.
@@ -25,7 +32,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 24 December 2026: keeping the screen on is a setting
 
 - Joseph no longer keeps the screen on by itself. Until now every page asked the browser to, with no switch. It is now a setting for each device, off by default, devices already in use included: to have it back, tick **Keep the screen on while Joseph is open** under **Screen on this device** in **Settings**. See [Keeping the screen on](using.md#keeping-the-screen-on).
-- The screen still stays on while you dictate, whichever way the setting is.
+- The screen still stays on while you dictate and while a reply is read aloud, whichever way the setting is.
 - The Android app needs no new build.
 
 ## 24 December 2026: scan the login QR code

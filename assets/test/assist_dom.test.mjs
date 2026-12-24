@@ -1,0 +1,331 @@
+// The phone's assistant gesture (assets/js/assist.js) with the real
+// Dictation hook, in a real browser that says it is the Android app: what
+// the app's screen over the lock screen is told of the words while they
+// are spoken, and what becomes of words an earlier gesture left in the
+// box. The dictation channel and the app are stand-ins: the test says what
+// the server and the app send, and reads what the page told the app. The
+// level of each frame from Chromium's fake microphone is replaced with the
+// test's: a quiet room and then clear speech, so that the words count as
+// the user's.
+//
+// It needs playwright-core in dev/screenshots/node_modules and a Chromium,
+// as dictation_dom.test.mjs does, and is skipped, saying why, without.
+import {test} from "node:test"
+import assert from "node:assert/strict"
+import {existsSync, readdirSync, readFileSync} from "node:fs"
+import {homedir} from "node:os"
+import {join} from "node:path"
+import {fileURLToPath, pathToFileURL} from "node:url"
+
+const root = fileURLToPath(new URL("../..", import.meta.url))
+const js = join(root, "assets", "js")
+const driver = join(root, "dev", "screenshots", "node_modules", "playwright-core", "index.mjs")
+
+function chromiumPath() {
+  if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH
+  const cache = join(homedir(), ".cache", "ms-playwright")
+  if (!existsSync(cache)) return null
+  return (
+    readdirSync(cache)
+      .filter(name => /^chromium-\d+$/.test(name))
+      .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]))
+      .map(name => join(cache, name, "chrome-linux64", "chrome"))
+      .find(existsSync) || null
+  )
+}
+
+const chrome = chromiumPath()
+const skip = !existsSync(driver)
+  ? "playwright-core is not installed in dev/screenshots"
+  : !chrome
+    ? "no Chromium found; set CHROMIUM_PATH"
+    : false
+
+// getUserMedia needs a secure context, which localhost is.
+const ORIGIN = "http://localhost:9"
+const AGENT = "Mozilla/5.0 (Linux; Android 17; Pixel 8 Pro) Chrome/140 Mobile Safari/537.36 JosephAndroid/0.4.1"
+
+const SOCKET = `
+const receiver = () => {
+  const handlers = {}
+  const push = {
+    receive(status, fn) {
+      handlers[status] = fn
+      return push
+    },
+  }
+  return {push, handlers}
+}
+export function userSocket() {
+  return {
+    channel(topic, params) {
+      const join = receiver()
+      const handlers = {}
+      const channel = {
+        join: () => join.push,
+        joinOk: reply => join.handlers.ok(reply),
+        on(event, fn) {
+          handlers[event] = fn
+        },
+        says: (event, payload) => handlers[event](payload),
+        onError() {},
+        push: () => receiver().push,
+        leave() {},
+      }
+      window.channels.push(channel)
+      return channel
+    },
+  }
+}
+`
+
+const PAGE = `<!doctype html>
+<html><head></head><body>
+<form id="message-form"><textarea id="message-body"></textarea></form>
+<div id="message-dictation" data-box="message-body" data-message="message-note" data-assist="message-assist">
+  <button type="button" data-dictation-button>Dictate</button>
+  <span data-dictation-status></span>
+  <span data-dictation-time></span>
+</div>
+<div id="message-assist" hidden>
+  <p data-assist-words></p>
+  <span data-assist-text></span>
+  <button type="button" data-assist-cancel>Don't send</button>
+  <button type="button" data-assist-send>Send now</button>
+</div>
+<p id="message-note" hidden></p>
+<script type="module">
+  window.channels = []
+  window.said = []
+  window.sent = []
+  window.JosephAndroid = {postMessage: text => said.push(JSON.parse(text))}
+  const box = document.getElementById("message-body")
+  // As the server does, the form's box is emptied once its message is in.
+  document.getElementById("message-form").addEventListener("submit", e => {
+    e.preventDefault()
+    sent.push(box.value)
+    box.value = ""
+  })
+  // The Composer hook brings the box's text back after a reload.
+  box.value = new URLSearchParams(location.search).get("box") || ""
+  const {watchAndroid} = await import("/js/android.js")
+  watchAndroid()
+  const {Dictation} = await import("/js/dictation.js")
+  const hook = Object.create(Dictation)
+  hook.el = document.getElementById("message-dictation")
+  hook.pushEvent = (event, payload, reply) => reply && reply({token: "token"})
+  hook.mounted()
+  // Each frame's level is the test's.
+  window.level = 0.01
+  hook.captured = function (frame) {
+    return Dictation.captured.call(this, {...frame, level: window.level})
+  }
+  window.hook = hook
+  window.fromApp = message => window.JosephAndroid.onmessage({data: JSON.stringify(message)})
+  window.states = () => said.filter(m => m.type === "assist-state")
+  window.ready = true
+</script>
+</body></html>`
+
+async function open(t) {
+  const {chromium} = await import(pathToFileURL(driver).href)
+  const browser = await chromium.launch({
+    executablePath: chrome,
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+      "--autoplay-policy=no-user-gesture-required",
+    ],
+  })
+  t.after(() => browser.close())
+  const context = await browser.newContext({userAgent: AGENT})
+  const page = await context.newPage()
+  page.setDefaultTimeout(5_000)
+  await page.route(`${ORIGIN}/**`, route => {
+    const {pathname} = new URL(route.request().url())
+    if (pathname === "/") return route.fulfill({contentType: "text/html", body: PAGE})
+    if (pathname === "/js/user_socket.js") return route.fulfill({contentType: "text/javascript", body: SOCKET})
+    if (pathname.startsWith("/js/")) {
+      const file = join(js, pathname.slice(4))
+      if (existsSync(file)) return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
+    }
+    return route.fulfill({status: 404, body: ""})
+  })
+  await load(page)
+  return page
+}
+
+async function load(page, box = "") {
+  await page.goto(`${ORIGIN}/?box=${encodeURIComponent(box)}`)
+  await page.waitForFunction(() => window.ready)
+}
+
+// The gesture comes and the user speaks.
+async function gesture(page) {
+  const before = await page.evaluate(() => {
+    said.length = 0
+    fromApp({type: "assist"})
+    return channels.length
+  })
+  await page.waitForFunction(n => channels.length > n - 1 && channels.length > 0 && hook.state === "listening", before)
+  await page.evaluate(() => channels.at(-1).joinOk({max_seconds: 120}))
+  // The room is heard first, then speech, which is still going at the end.
+  await page.waitForTimeout(400)
+  await page.evaluate(() => (window.level = 0.5))
+  await page.waitForTimeout(700)
+}
+
+// A tap on the app's screen stops it, and the server sends the words.
+async function finish(page, text, {correcting = false} = {}) {
+  await page.evaluate(() => fromApp({type: "assist-stop"}))
+  await page.evaluate(() => (window.level = 0.01))
+  await page.waitForFunction(() => hook.state === "transcribing")
+  await page.evaluate(([text, correcting]) => channels.at(-1).says("final", {text, correcting}), [text, correcting])
+}
+
+async function dictate(page, text, options) {
+  await gesture(page)
+  await finish(page, text, options)
+}
+
+const fromApp = (page, message) => page.evaluate(m => fromApp(m), message)
+const box = page => page.evaluate(() => document.getElementById("message-body").value)
+const last = page => page.evaluate(() => states().at(-1))
+
+test("the app is told the words as they are heard, and none but the gesture's", {skip}, async t => {
+  const page = await open(t)
+  await page.fill("#message-body", "A secret draft")
+  await gesture(page)
+  await page.evaluate(() => channels.at(-1).says("interim", {seq: 1, stable: "", tentative: "Remind me"}))
+  await page.evaluate(() => channels.at(-1).says("interim", {seq: 2, stable: "Remind me", tentative: "to buy"}))
+  // One that comes late is dropped, as it is on the page.
+  await page.evaluate(() => channels.at(-1).says("interim", {seq: 1, stable: "", tentative: "Remind"}))
+  assert.deepEqual(await page.evaluate(() => states()), [
+    {type: "assist-state", state: "listening"},
+    {type: "assist-state", state: "listening", text: "Remind me"},
+    {type: "assist-state", state: "listening", text: "Remind me to buy"},
+  ])
+  await page.evaluate(() => fromApp({type: "assist-stop"}))
+  await page.waitForFunction(() => hook.state === "transcribing")
+  await page.evaluate(() => channels.at(-1).says("interim", {seq: 3, stable: "Remind me to buy", tentative: "milk"}))
+  assert.deepEqual(await last(page), {type: "assist-state", state: "transcribing", text: "Remind me to buy milk"})
+  await page.evaluate(() => channels.at(-1).says("final", {text: "Remind me to buy milk", correcting: false}))
+  assert.deepEqual(await last(page), {type: "assist-state", state: "draft"})
+  assert.ok(!JSON.stringify(await page.evaluate(() => said)).includes("secret"))
+})
+
+test("a dictation by the microphone button tells the app no words", {skip}, async t => {
+  const page = await open(t)
+  await page.click("[data-dictation-button]")
+  await page.waitForFunction(() => channels.length === 1 && hook.state === "listening")
+  await page.evaluate(() => channels[0].joinOk({max_seconds: 120}))
+  await page.evaluate(() => channels[0].says("interim", {seq: 1, stable: "Private", tentative: ""}))
+  assert.deepEqual(await page.evaluate(() => states()), [])
+})
+
+test("the screen going off while the user speaks keeps the words for a later say-so", {skip}, async t => {
+  const page = await open(t)
+  await gesture(page)
+  await fromApp(page, {type: "screen-off"})
+  await finish(page, "Call the garage")
+  assert.equal(await box(page), "Call the garage")
+  assert.deepEqual(await last(page), {type: "assist-state", state: "kept", text: "Call the garage"})
+  // No unlock was asked for, so none that comes for some other reason counts.
+  assert.equal(await page.evaluate(() => said.some(m => m.type === "unlock")), false)
+  // The app's "Unlock and send" is the user's word that they may go.
+  await fromApp(page, {type: "unlocked", was: "locked"})
+  await page.waitForSelector("#message-assist:not([hidden])")
+  assert.deepEqual(await page.evaluate(() => sent), [])
+  // The next gesture starts afresh.
+  await dictate(page, "What is the time?")
+  assert.equal((await last(page)).state, "sending")
+})
+
+test("words a refused gesture left do not make the next one a draft", {skip}, async t => {
+  await t.test("after backing out of the unlock", async t => {
+    const page = await open(t)
+    await dictate(page, "Call the garage")
+    await fromApp(page, {type: "unlock-failed"})
+    assert.equal(await box(page), "Call the garage")
+    await dictate(page, "What is the time?")
+    assert.equal(await box(page), "What is the time?")
+    assert.deepEqual(await last(page), {type: "assist-state", state: "sending", text: "What is the time?"})
+    await fromApp(page, {type: "unlocked", was: "locked"})
+    await page.click("[data-assist-send]")
+    assert.deepEqual(await page.evaluate(() => sent), ["What is the time?"])
+  })
+
+  await t.test("with the first one's prompt still up", async t => {
+    const page = await open(t)
+    await dictate(page, "The first request")
+    await dictate(page, "The second request")
+    assert.equal(await box(page), "The second request")
+    assert.equal((await last(page)).state, "sending")
+  })
+
+  await t.test("after Don't send in the countdown, and a correction before it", async t => {
+    const page = await open(t)
+    await dictate(page, "Call Zara tomorrow", {correcting: true})
+    await fromApp(page, {type: "unlocked", was: "locked"})
+    const changes = [{from: "Zara", to: "Sara", at: 5}]
+    await page.evaluate(changes => channels.at(-1).says("corrections", {text: "Call Sara tomorrow", changes}), changes)
+    assert.equal(await box(page), "Call Sara tomorrow")
+    await page.click("[data-assist-cancel]")
+    await dictate(page, "What is the time?")
+    assert.equal(await box(page), "What is the time?")
+    assert.equal((await last(page)).state, "sending")
+  })
+
+  await t.test("after words that may not be the user's, and a reload", async t => {
+    const page = await open(t)
+    await dictate(page, "Thank you.")
+    assert.equal((await last(page)).state, "unsure")
+    await load(page, "Thank you.")
+    await dictate(page, "What is the time?")
+    assert.equal(await box(page), "What is the time?")
+    assert.equal((await last(page)).state, "sending")
+  })
+})
+
+test("text the user has a hand in is never cleared by a gesture", {skip}, async t => {
+  const kept = async (page, before) => {
+    await dictate(page, "And more")
+    assert.ok((await box(page)).includes(before), await box(page))
+    assert.ok((await box(page)).includes("And more"))
+    assert.deepEqual(await last(page), {type: "assist-state", state: "draft"})
+  }
+
+  await t.test("left words the user edited", async t => {
+    const page = await open(t)
+    await dictate(page, "Call the garage")
+    await fromApp(page, {type: "unlock-failed"})
+    await page.locator("#message-body").press("End")
+    await page.keyboard.type(" at ten")
+    await kept(page, "Call the garage at ten")
+  })
+
+  await t.test("the same words typed after the left ones were sent by hand", async t => {
+    const page = await open(t)
+    await dictate(page, "Call the garage")
+    await fromApp(page, {type: "unlock-failed"})
+    await page.evaluate(() => document.getElementById("message-form").requestSubmit())
+    assert.deepEqual(await page.evaluate(() => sent), ["Call the garage"])
+    await page.locator("#message-body").pressSequentially("Call the garage")
+    await kept(page, "Call the garage")
+  })
+
+  await t.test("a draft a gesture's words were added to", async t => {
+    const page = await open(t)
+    await page.fill("#message-body", "Dear Sam,")
+    await dictate(page, "thanks for the photos")
+    await kept(page, "Dear Sam, thanks for the photos")
+  })
+
+  await t.test("left words with files waiting to go with them", async t => {
+    const page = await open(t)
+    await dictate(page, "Send the photo")
+    await fromApp(page, {type: "unlock-failed"})
+    await page.evaluate(() => document.getElementById("message-form").toggleAttribute("data-has-attachments", true))
+    await kept(page, "Send the photo")
+  })
+})

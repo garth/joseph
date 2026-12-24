@@ -609,6 +609,7 @@ defmodule JosephWeb.DashboardLive do
             <.composer
               :if={@coordinator}
               id="message"
+              joseph
               form={@form}
               upload={@uploads.attachments}
               notice={@attachment_notice}

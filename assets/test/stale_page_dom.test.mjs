@@ -45,7 +45,7 @@ const PAGE = `<!doctype html>
   const {onReload, takeReloaded} = await import("/js/stale_page.js")
   const {reloaded, address} = takeReloaded(window.location.href)
   if (address) window.history.replaceState(window.history.state, "", address)
-  window.addEventListener("phx:joseph:reload", onReload(reloaded))
+  window.addEventListener("phx:joseph:reload", onReload(reloaded, () => Boolean(window.busy)))
   window.reloaded = reloaded
   window.loads = Number(sessionStorage.getItem("loads") || 0) + 1
   sessionStorage.setItem("loads", window.loads)
@@ -109,4 +109,22 @@ test("a page reloaded for a version is not reloaded for it again", {skip}, async
   await page.waitForTimeout(300)
   assert.equal(await page.evaluate(() => window.loads), 1)
   assert.equal(page.url(), `${ORIGIN}/page`)
+})
+
+test("the reload waits while the page is busy", {skip}, async t => {
+  // The assistant gesture wakes a page that slept through an update: its
+  // dictation has begun when the page reconnects and is told to reload.
+  const page = await open(t)
+  await page.goto(`${ORIGIN}/page`)
+  await page.waitForFunction(() => window.ready)
+  await page.evaluate(() => (window.busy = true))
+  await tell(page, "v2")
+  await page.waitForTimeout(2_500)
+  assert.equal(await page.evaluate(() => window.loads), 1)
+
+  await Promise.all([
+    page.waitForURL(/_reloaded=v2/, {waitUntil: "commit"}),
+    page.evaluate(() => (window.busy = false)),
+  ])
+  await page.waitForFunction(() => window.ready && window.loads === 2)
 })

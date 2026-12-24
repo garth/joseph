@@ -5,8 +5,7 @@
 //     until somebody does;
 //   * dictation: one is listening or waiting for its text
 //     (assets/js/dictation.js);
-//   * reading aloud: a reply is being read (for issue #52; nothing on the
-//     page asks for this yet).
+//   * reading aloud: a reply is being read (assets/js/read_aloud.js).
 //
 // The lock is held while any of them stands, so the end of one never drops
 // another's. With none, the device's own screen timeout applies. A reason
@@ -260,9 +259,8 @@ const SENTENCES = {
 export const sentence = state => SENTENCES[state]
 
 // The settings' checkbox (`data-keep-on`) and the line under it
-// (`data-keep-on-state`). `data-keep-on-note`, which says that the screen
-// stays on during dictation either way, is hidden in a browser that cannot
-// keep it on. The server draws the section once and leaves it alone
+// (`data-keep-on-state`). `data-keep-on-note`, which says what else
+// keeps the screen on, is hidden in a browser that cannot keep it on. The server draws the section once and leaves it alone
 // (phx-update="ignore"). `awake` is for tests.
 export const KeepScreenOnSetting = {
   mounted() {

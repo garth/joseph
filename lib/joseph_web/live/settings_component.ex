@@ -574,12 +574,14 @@ defmodule JosephWeb.SettingsComponent do
           >
           </p>
           <p
-            :if={@dictation}
-            id="keep-screen-on-dictation"
+            id="keep-screen-on-note"
             data-keep-on-note
             class="mt-1 text-sm text-ink-muted"
           >
-            Either way, the screen stays on while you dictate.
+            {if @dictation,
+              do:
+                "Either way, the screen stays on while you dictate and while a reply is read aloud.",
+              else: "Either way, the screen stays on while a reply is read aloud."}
           </p>
         </section>
 
@@ -610,6 +612,70 @@ defmodule JosephWeb.SettingsComponent do
           </div>
           <p id="push-to-talk-state" data-ptt-state role="status" class="mt-2 text-sm text-ink-muted">
           </p>
+        </section>
+
+        <%!-- Kept in this browser too, by the ReadAloudSetting hook
+             (assets/js/read_aloud.js), which says which voice reads. --%>
+        <section
+          id="settings-read-aloud"
+          phx-hook="ReadAloudSetting"
+          phx-update="ignore"
+          class="glass-solid settings-card p-5"
+        >
+          <h2 class="text-sm font-bold">Read replies aloud on this device</h2>
+          <p class="mt-1 text-sm text-ink-muted">
+            Joseph's new replies are read aloud while the conversation is open. Code blocks and web addresses are left out. Stop reading with the button above the message box, or with Escape.
+          </p>
+          <label class="mt-3 flex items-center gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              id="settings-read-aloud-on"
+              data-read-aloud-on
+              class="checkbox checkbox-sm"
+            /> Read replies aloud
+          </label>
+          <div class="mt-3 flex flex-wrap items-center gap-3">
+            <.action id="settings-read-aloud-try" type="button" data-read-aloud-try>
+              <.icon name="hero-speaker-wave" class="size-4" /> Hear the voice
+            </.action>
+          </div>
+          <p
+            id="settings-read-aloud-state"
+            data-read-aloud-state
+            role="status"
+            class="mt-2 text-sm text-ink-muted"
+          >
+          </p>
+        </section>
+
+        <%!-- Drawn in the Android app alone, from 0.4.1: the
+             AssistantSetting hook (assets/js/assist.js) asks the app
+             whether it is the phone's digital assistant and shows the
+             section. It needs dictation. --%>
+        <section
+          :if={@dictation}
+          id="settings-assistant"
+          phx-hook="AssistantSetting"
+          phx-update="ignore"
+          hidden
+          class="glass-solid settings-card p-5"
+        >
+          <h2 class="text-sm font-bold">Joseph as this phone's assistant</h2>
+          <p class="mt-1 text-sm text-ink-muted">
+            Make Joseph the phone's digital assistant, and holding the power button opens the conversation with the microphone on, over the lock screen too. Pause when you have finished, or tap, and what you said is sent. Over the lock screen, the phone asks you to unlock it first.
+          </p>
+          <p
+            id="settings-assistant-state"
+            data-assistant-state
+            role="status"
+            class="mt-2 text-sm text-ink-muted"
+          >
+          </p>
+          <div class="mt-3 flex gap-2">
+            <.action id="settings-assistant-open" type="button" data-assistant-open>
+              <.icon name="hero-cog-6-tooth" class="size-4" /> Open Android's settings
+            </.action>
+          </div>
         </section>
 
         <section id="devices" class="glass-solid settings-card p-5">
