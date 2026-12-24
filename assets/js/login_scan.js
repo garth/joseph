@@ -44,6 +44,10 @@ const PIXELS = 960 * 540
 // the bundled decoder looks at them as well.
 const EMPTY = 8
 
+// How long the browser's own detector may take over an answer, in
+// milliseconds, before it counts as broken.
+const ANSWER_WITHIN = 2000
+
 // What Joseph.Auth.create_login_link/1 makes: a token of 43 characters in
 // a link, and a code of two fours from the digits and the capitals without
 // I, L, O and U. The host part takes no user name, backslash or white space,
@@ -121,11 +125,21 @@ export function loadDecoder(address, win = window) {
   })
 }
 
+// The answer of `promise`, or an error when it has none after `limit`
+// milliseconds.
+function within(limit, promise) {
+  let timer
+  const late = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("No answer in time")), limit)
+  })
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer))
+}
+
 // The browser's own detector, when it has one that reads QR codes.
-async function ownDetector(Detector) {
+async function ownDetector(Detector, limit) {
   if (typeof Detector !== "function") return null
   try {
-    const formats = await Detector.getSupportedFormats()
+    const formats = await within(limit, Detector.getSupportedFormats())
     return formats.includes("qr_code") ? new Detector({formats: ["qr_code"]}) : null
   } catch (_error) {
     return null
@@ -135,16 +149,17 @@ async function ownDetector(Detector) {
 // Answers a function that reads the QR codes in a video's picture, as a
 // list of texts: with the browser's own detector, or with the decoder
 // `load` fetches. Android's detector is a part of Google Play services that
-// a phone may not have. It can then break, and give way to the decoder, or
-// say of every picture that there is no code in it, as a WebView's does. So
-// until the detector has found something, the decoder looks as well once
-// EMPTY pictures have had nothing.
+// a phone may not have. It can then break, or give no answer within `limit`
+// milliseconds, and give way to the decoder for the rest of the scan. Or it
+// can say of every picture that there is no code in it, as a WebView's
+// does. So until the detector has found something, the decoder looks as
+// well once EMPTY pictures have had nothing.
 //
 // The decoder is fetched while the detector goes on looking. If it cannot
 // be had, the detector is still there, so the scan goes on and the fetch is
 // tried again after twice as many pictures. Only when there is no detector
 // left does the failure end the scan.
-export async function openReader({Detector, load, doc = globalThis.document}) {
+export async function openReader({Detector, load, doc = globalThis.document, limit = ANSWER_WITHIN}) {
   let readQR = null
   let canvas = null
   let loading = null
@@ -177,7 +192,7 @@ export async function openReader({Detector, load, doc = globalThis.document}) {
     return text === null ? [] : [text]
   }
 
-  let own = await ownDetector(Detector)
+  let own = await ownDetector(Detector, limit)
   if (!own) await fetchDecoder()
 
   return async video => {
@@ -185,7 +200,7 @@ export async function openReader({Detector, load, doc = globalThis.document}) {
     if (video.readyState < 2 || !video.videoWidth) return []
     if (own) {
       try {
-        const texts = (await own.detect(video)).map(found => found.rawValue)
+        const texts = (await within(limit, own.detect(video))).map(found => found.rawValue)
         if (texts.length > 0) proven = true
         if (proven || ++empty <= patience) return texts
         if (!readQR) {

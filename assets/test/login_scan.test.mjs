@@ -281,6 +281,29 @@ test("a detector that breaks gives way to the bundled decoder", async () => {
 })
 
 // Android's detector without its Google Play services module does this.
+test("a detector that never answers gives way to the bundled decoder", {timeout: 5000}, async () => {
+  let asked = 0
+  const read = await openReader({
+    Detector: detector({detect: () => (asked++, new Promise(() => {}))}),
+    doc: canvasDoc([]),
+    load: async () => () => "text",
+    limit: 20,
+  })
+  assert.deepEqual(await read(picture), ["text"])
+  assert.deepEqual(await read(picture), ["text"])
+  assert.equal(asked, 1)
+})
+
+test("a detector that never says what it reads is passed over", {timeout: 5000}, async () => {
+  class Detector {
+    static getSupportedFormats() {
+      return new Promise(() => {})
+    }
+  }
+  const read = await openReader({Detector, doc: canvasDoc([]), load: async () => () => "text", limit: 20})
+  assert.deepEqual(await read(picture), ["text"])
+})
+
 test("a detector that never finds anything gets the bundled decoder's help", async () => {
   let loads = 0
   const read = await openReader({
