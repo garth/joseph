@@ -463,7 +463,8 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       ! logged 'logged-\|TASK_TOKEN\|DOCKER_HOST' || fail "tmux's message log has what was copied"
       [ "$(tmux -L joseph display-message -p -t check '#{pane_pid}')" = "$pane" ] || fail "the running session was disturbed"
       # Nor when tmux refuses the variables. When it cannot be told to keep
-      # no log, it is given none. The release starts either way.
+      # no log, it is given none, but one made private since still goes and
+      # the others stay as they were. The release starts either way.
       watchedCopy() { env "''${server[@]}" RELEASE_TMP="$RELEASE_TMP" "$@" ${watched.joseph.serviceConfig.ExecStart}; }
       printf 'set-environment -g TASK_TOKEN logged-before\n' | tmux -L joseph source-file -
       rm -f "$SEEN"
@@ -473,12 +474,16 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       [ -e "$SEEN" ] || fail "the release did not start when tmux refused the variables"
       tmux -L joseph set-option -s message-limit 1000
       ! logged logged- || fail "tmux's message log has values after a copy it refused"
+      copy TASK_TOKEN=was-public STAYS=as-it-was
+      tmux -L joseph set-option -s message-limit 1000
       rm -f "$SEEN"
       touch "$HOME/refuse-set-option"
-      watchedCopy TASK_TOKEN=logged-now 2>/dev/null
+      watchedCopy TASK_TOKEN=logged-now STAYS=logged-now JOSEPH_SERVER_ONLY_ENV=TASK_TOKEN 2>/dev/null
       rm "$HOME/refuse-set-option"
       [ -e "$SEEN" ] || fail "the release did not start when tmux kept its log"
       ! logged logged- || fail "tmux was given values while it kept a log"
+      hasNot TASK_TOKEN "which was made private while tmux kept its log"
+      has STAYS as-it-was "while tmux kept its log"
       copy
 
       # PATH is not copied: tmux takes it from whoever starts a session.

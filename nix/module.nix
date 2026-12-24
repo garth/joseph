@@ -520,17 +520,21 @@ let
     if [ -n "''${STATE_DIRECTORY-}" ]; then ${pkgs.coreutils}/bin/rm -f "$STATE_DIRECTORY/tmux-environment"; fi
 
     # Without a tmux server there is nothing to copy into, and the server
-    # is about to start one with these variables.
+    # is about to start one with these variables. One that is there and
+    # does not answer (`timeout` gives 124) is another matter.
     tmux has-session 2>/dev/null || exit 0
 
     # tmux logs each command it runs with its arguments, those of a
     # sourced file too, and agents can read the log. So before it is given
-    # a value it is told to keep no log, which stays so. The next command
-    # drops what the log holds, such as the values an earlier version of
-    # this script copied. Without that, nothing is copied.
+    # a value it is told to keep no log. The next command drops what the
+    # log holds, such as the values an earlier version of this script
+    # copied. Without that no value is copied, but what agents are not to
+    # get any more still goes, since that takes names only.
+    status=0
     if ! tmux set-option -s message-limit 0; then
-      echo "joseph: tmux did not turn off its message log" >&2
-      exit 1
+      echo "joseph: tmux did not turn off its message log, so it is given no values" >&2
+      commands=
+      status=1
     fi
 
     # What tmux holds and agents are not to get any more goes: what an
@@ -556,6 +560,7 @@ let
     if ! printf '%s' "$commands" | tmux source-file -; then
       echo "joseph: tmux did not take the variables for agents; tasks started now get the ones it had" >&2
     fi
+    exit "$status"
   '';
 
   start = pkgs.writeShellScript "joseph-start" ''
