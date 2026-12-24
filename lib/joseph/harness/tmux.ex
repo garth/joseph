@@ -16,7 +16,7 @@ defmodule Joseph.Harness.Tmux do
   that up. One that took too long gives `{:error, :timeout}`, which says
   nothing about whether tmux did what was asked: a tmux server that was
   only slow still does it, after the client has gone. `start/3` finds out
-  before it goes on. `submit/5` cannot, and says so.
+  before it goes on. `submit/4` cannot, and says so.
   """
 
   require Logger
