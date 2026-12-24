@@ -154,12 +154,29 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
 
       # Flags for the Erlang runtime can turn distribution on whatever
       # RELEASE_DISTRIBUTION says, and there are several ways to give them.
+      # The cookie is then a secret, but not the kept one, which would stay
+      # of use to whoever read it from the command line after the server
+      # stops: harmless flags are not told from the others.
+      fresh() {
+        cookie="$(cat "$SEEN")"
+        [ "$cookie" != none ] || fail "the cookie is public with $1"
+        [ "$cookie" != "$(cat "$STATE_DIRECTORY/release_cookie")" ] || fail "the kept cookie is given with $1"
+        [ "$(printf '%s' "$cookie" | wc -c)" -ge 64 ] || fail "a short cookie with $1"
+        [ "$cookie" != "''${last-}" ] || fail "the same cookie twice with $1"
+        last=$cookie
+      }
       for flags in ERL_AFLAGS ERL_FLAGS ERL_ZFLAGS ERL_OTP29_FLAGS ELIXIR_ERL_OPTIONS; do
+        start RELEASE_DISTRIBUTION=none "$flags=+S 2"
+        fresh "$flags"
         start RELEASE_DISTRIBUTION=none "$flags=-sname joseph"
-        [ "$(cat "$SEEN")" = "$(cat "$STATE_DIRECTORY/release_cookie")" ] || fail "the cookie is public with $flags"
+        fresh "$flags"
       done
       start RELEASE_DISTRIBUTION=none RELEASE_VM_ARGS=/made/up/vm.args
-      [ "$(cat "$SEEN")" = "$(cat "$STATE_DIRECTORY/release_cookie")" ] || fail "the cookie is public with RELEASE_VM_ARGS"
+      fresh RELEASE_VM_ARGS
+
+      # With distribution on, flags change nothing.
+      start RELEASE_DISTRIBUTION=sname "ERL_AFLAGS=+S 2"
+      [ "$(cat "$SEEN")" = "$(cat "$STATE_DIRECTORY/release_cookie")" ] || fail "not the kept cookie with flags and distribution on"
 
       # An empty one gives no flags, and the others are not flags.
       start RELEASE_DISTRIBUTION=none ERL_AFLAGS= ERL_CRASH_DUMP=/made/up/dump

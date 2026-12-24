@@ -358,17 +358,22 @@ let
     # EnvironmentFile on the unit can turn distribution on, and Nix does
     # not see what is in one. Flags for the Erlang runtime can turn it on
     # too, whatever RELEASE_DISTRIBUTION says. They are not read for which
-    # they are: with any at all, the cookie is the secret one.
+    # they are, so with any at all and distribution off the cookie is a new
+    # random one for this start alone: one read from the command line is of
+    # no use once the server stops. The kept cookie is given only when
+    # distribution is on, for `joseph remote` and `joseph rpc` to use.
     erl_flags=
     for name in "''${!ERL_@}" ELIXIR_ERL_OPTIONS RELEASE_VM_ARGS; do
       case "$name" in
         ERL_*FLAGS | ELIXIR_ERL_OPTIONS | RELEASE_VM_ARGS) erl_flags="$erl_flags''${!name-}" ;;
       esac
     done
-    if [ "''${RELEASE_DISTRIBUTION-}" = none ] && [ -z "$erl_flags" ]; then
-      RELEASE_COOKIE=none
-    else
+    if [ "''${RELEASE_DISTRIBUTION-}" != none ]; then
       RELEASE_COOKIE="$(secret release_cookie)"
+    elif [ -n "$erl_flags" ]; then
+      RELEASE_COOKIE="$(head -c 48 /dev/urandom | base64 | tr -d '\n')"
+    else
+      RELEASE_COOKIE=none
     fi
     export SECRET_KEY_BASE RELEASE_COOKIE
 
