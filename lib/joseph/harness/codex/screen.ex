@@ -17,8 +17,6 @@ defmodule Joseph.Harness.Codex.Screen do
   treats everything else as unsafe.
   """
 
-  alias Joseph.Harness.Tmux
-
   @rule ~r/^─{10,}$/u
   @marker "›"
 
@@ -60,24 +58,6 @@ defmodule Joseph.Harness.Codex.Screen do
   # `> 1. Sign in with ChatGPT` on the sign-in screen.
   @chosen ~r/^\s*[›>]\s*\d+\.\s+\S/u
   @first_option ~r/^\s*(?:[›>]\s*)?1\.\s+\S/u
-
-  @doc """
-  What the prompt box holds, from a capture with its colours: `:empty`,
-  `{:text, text}` with its rows as they show, or `:dialog` when there is
-  no prompt box. The hint in an empty prompt is not text.
-  """
-  def box(screen) when is_binary(screen) do
-    lines = screen |> Tmux.unfaint() |> String.split("\n") |> Enum.map(&String.trim_trailing/1)
-
-    case prompt_box(lines) do
-      [@marker <> first | rest] ->
-        text = Enum.join([first | rest], "\n")
-        if blank?(text), do: :empty, else: {:text, text}
-
-      _ ->
-        :dialog
-    end
-  end
 
   # How far above its answers a dialog's question is looked for.
   @question_lines 12

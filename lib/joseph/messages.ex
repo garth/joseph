@@ -2004,7 +2004,9 @@ defmodule Joseph.Messages do
             on: s.id == m.from_id,
             join: i in Input,
             on: i.session_id == m.to_id and i.seq == m.input_seq,
-            where: i.state == "delivered" and i.updated_at < ^cutoff and s.status not in ^closed,
+            where:
+              i.state in ["delivered", "dropped"] and i.updated_at < ^cutoff and
+                s.status not in ^closed,
             order_by: m.id,
             select: {m, c, s, peer, i.updated_at}
         )
@@ -2198,8 +2200,8 @@ defmodule Joseph.Messages do
             "undelivered:#{receiver_id}:#{Enum.join(refs, ",")}",
             @server_opening <>
               " Your #{count(messages, "message")} #{Enum.join(refs, ", ")} to " <>
-              "#{inspect(shown_name(receiver))} (task #{receiver_id}) were not delivered: that task " <>
-              "#{status || receiver.status} before it read them, and it can no longer be " <>
+              "#{inspect(shown_name(receiver))} (task #{receiver_id}) were not delivered, as far as the server knows: that task " <>
+              "#{status || receiver.status} before it was known to have read them, and it can no longer be " <>
               "messaged."
           )
         else

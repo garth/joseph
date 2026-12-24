@@ -122,6 +122,11 @@ defmodule Joseph.Sessions.Server do
           permissions: %{},
           # The input last written about as held back, with the reason.
           held: nil,
+          # Since when the next input, or the start of the agent, has been
+          # held back by a terminal that should have taken it.
+          waiting_since: nil,
+          # When an input was typed and got no answer, until that is told.
+          unconfirmed_since: nil,
           # Whether the agent's start ran out of time and is to be tried again.
           launch_held: false,
           # The number of the event that recorded the last change of status.
@@ -567,33 +572,36 @@ defmodule Joseph.Sessions.Server do
       nil ->
         reply({:error, :not_found}, state)
 
-      %Input{state: "cancelled"} = input ->
-        reply({:ok, input}, state)
-
-      %Input{state: "delivered"} ->
+      # The agent has it, or has it in hand whether or not it has read it.
+      %Input{state: given} when given in ["delivered", "sent"] ->
         reply({:error, :already_delivered}, state)
 
-      # The agent has it in hand, whether or not it has read it.
-      %Input{state: "sent"} ->
-        reply({:error, :already_delivered}, state)
-
-      %Input{state: "undelivered"} = input ->
-        reply({:ok, input}, state)
+      %Input{state: waiting} = input when waiting in ["queued", "unconfirmed"] ->
+        {input, state} = transact(state, &cancel_input!(&1, input, meta))
+        reply({:ok, input}, state |> calm() |> maybe_deliver())
 
       input ->
-        case take_back(state, input) do
-          :sent ->
-            {_input, state} = transact(state, &delivered_before!(&1, input))
-            reply({:error, :already_delivered}, state)
+        reply({:ok, input}, state)
+    end
+  end
 
-          # The agent most likely has it. The next check settles that.
-          :unsure ->
-            reply({:error, :already_delivered}, state)
-
-          _gone_or_later ->
-            {input, state} = transact(state, &cancel_input!(&1, input, meta))
-            reply({:ok, input}, state)
+  # What a person, or Joseph for them, chose about an input that is not
+  # known to have arrived. `hold` is the number of the event that said so,
+  # so a choice made twice, or on a page that is out of date, changes
+  # nothing about a later try.
+  def handle_call({:resolve_input, hold, action, meta}, _from, state) do
+    case unconfirmed(state) do
+      %Input{} = input when is_integer(hold) ->
+        if told(state, input) == hold do
+          {input, state} = transact(state, &resolve_input!(&1, input, action, meta))
+          state = state |> calm() |> maybe_deliver()
+          reply({:ok, Repo.get_by!(Input, session_id: input.session_id, seq: input.seq)}, state)
+        else
+          reply({:error, :settled}, state)
         end
+
+      _ ->
+        reply({:error, :settled}, state)
     end
   end
 
@@ -744,21 +752,26 @@ defmodule Joseph.Sessions.Server do
       |> check_progress()
       |> relay_progress()
       |> check_in_use()
+      |> check_unconfirmed()
 
     unless Session.closed?(state.session), do: schedule_agent_check()
 
-    cond do
-      presence == :unknown -> {:noreply, state}
-      # A start that ran out of time (`launch/1`) is tried again.
-      state.launch_held -> {:noreply, launch_again(%{state | launch_held: false})}
-      # Input the agent could not take a moment ago is tried again.
-      true -> {:noreply, maybe_deliver(state)}
-    end
+    state =
+      cond do
+        presence == :unknown -> state
+        # A start that ran out of time (`launch/1`) is tried again.
+        state.launch_held -> launch_again(%{state | launch_held: false})
+        # Input the agent could not take a moment ago is tried again.
+        true -> maybe_deliver(state)
+      end
+
+    {:noreply, check_waiting(state)}
   end
 
-  # Not if it was cancelled or launched some other way in the meantime.
+  # Not if it was cancelled or launched some other way in the meantime. An
+  # agent that started after all is taken over.
   defp launch_again(%{session: %Session{status: "starting", native_session_id: nil}} = state),
-    do: prepare_and_launch(state)
+    do: resume_launch(state)
 
   defp launch_again(state), do: maybe_deliver(state)
 
@@ -815,19 +828,14 @@ defmodule Joseph.Sessions.Server do
         hold_peer_message(state)
 
       input ->
-        {given, state} = after_others(state, input, &hand_over(&1, input))
-
-        case given do
+        case hand_over(state, input) do
           :ok ->
             {_session, state} = transact(state, &deliver!(&1, input))
             # More can follow it, in a harness that takes input mid-turn.
             maybe_deliver(%{state | held: nil})
 
-          # It was sent by a try that got no answer, so no turn starts now:
-          # the one it started has said so itself.
-          :already ->
-            {_input, state} = transact(state, &delivered_before!(&1, input))
-            maybe_deliver(%{state | held: nil})
+          :unsure ->
+            not_confirmed(state, input)
 
           {:hold, reason} ->
             note_held(state, input, reason)
@@ -849,17 +857,18 @@ defmodule Joseph.Sessions.Server do
     with %Input{} = input <- next_queued(state),
          {:ok, adapter} <- Harness.fetch(state.session.harness),
          true <- Harness.mid_turn_input?(adapter) do
-      {given, state} =
-        after_others(state, input, fn state ->
-          if launched_with?(state, input),
-            do: :ok,
-            else: adapter.interject(state.session, input.body)
-        end)
+      given =
+        if launched_with?(state, input),
+          do: :ok,
+          else: type_in(input, &adapter.interject(state.session, &1))
 
       case given do
-        given when given in [:ok, :already] ->
+        :ok ->
           {_input, state} = transact(state, &mark_sent!(&1, input))
           maybe_deliver(%{state | held: nil})
+
+        :unsure ->
+          not_confirmed(state, input)
 
         {:hold, reason} ->
           note_held(state, input, reason)
@@ -877,54 +886,144 @@ defmodule Joseph.Sessions.Server do
 
   defp maybe_deliver(state), do: state
 
-  defp after_others(state, input, give) do
-    case settle_others(state, input) do
-      {:ok, state} -> {give.(state), state}
-      not_now -> {not_now, state}
+  # Has `give` type the input into the agent's terminal. That it may have
+  # arrived is written down first, so that a server that stops in the
+  # middle holds the input (`not_confirmed/2`) and does not send it twice.
+  # An answer that says it was not typed puts it back.
+  defp type_in(input, give) do
+    set_input!(input, "unconfirmed")
+
+    case give.(input.body) do
+      given when given in [:ok, :unsure] ->
+        given
+
+      not_typed ->
+        set_input!(input, "queued")
+        not_typed
     end
   end
 
-  # What a try to give the agent another queued input left behind, when it
-  # ran out of time and this one now goes first, as an answer goes ahead of
-  # a peer's message. One that was sent after all must not be sent again
-  # when its turn comes, and until that is known nothing else is typed.
-  defp settle_others(state, input) do
-    others =
-      Repo.all(
-        from i in queued_inputs(state.session.id),
-          where: i.seq != ^input.seq and i.body != ^input.body
-      )
-
-    Enum.reduce_while(others, {:ok, state}, fn other, {:ok, state} ->
-      case Harness.retract(state.session, other.body) do
-        :none ->
-          {:cont, {:ok, state}}
-
-        :removed ->
-          {:halt, {:ok, state}}
-
-        :sent ->
-          {_input, state} = transact(state, &delivered_before!(&1, other))
-          {:halt, {:ok, state}}
-
-        {:hold, reason} ->
-          {:halt, {:hold, reason}}
-
-        _not_known ->
-          {:halt, {:error, :timeout}}
-      end
-    end)
+  defp set_input!(input, to) do
+    Repo.update_all(
+      from(i in Input, where: i.session_id == ^input.session_id and i.seq == ^input.seq),
+      set: [state: to, updated_at: DateTime.utc_now()]
+    )
   end
 
-  # Takes an input that is cancelled out of the agent's input box, if a try
-  # to send it ran out of time. The harness knows it by its text, so of two
-  # with the same text it is the older one.
-  defp take_back(state, input) do
-    older =
-      from i in queued_inputs(state.session.id),
-        where: i.seq < ^input.seq and i.body == ^input.body
+  # Not known whether the agent has the input. Nothing is typed until
+  # somebody chooses, or the agent itself says that it has it
+  # (`confirm_by_prompt/2`). A hook that says so may be on its way, so
+  # nobody is told at once: the check on the agent does it
+  # (`check_unconfirmed/1`).
+  defp not_confirmed(state, input) do
+    Logger.warning(
+      "The terminal of #{state.session.id} did not answer while input #{input.seq} was typed, " <>
+        "so it is not known whether it arrived"
+    )
 
-    if Repo.exists?(older), do: :none, else: Harness.retract(state.session, input.body)
+    %{state | held: nil, unconfirmed_since: now_ms()}
+  end
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
+
+  defp unconfirmed(state), do: state |> inputs_in(["unconfirmed"]) |> List.first()
+
+  # The number of the event that said the input is not known to have
+  # arrived, if nothing has been chosen about it since.
+  defp told(state, input) do
+    case Sessions.last_doubt(state.session.id, input.seq) do
+      %Event{type: "input_unconfirmed", seq: seq} -> seq
+      _ -> nil
+    end
+  end
+
+  # Says, once for each try, that it is not known whether an input arrived:
+  # in the log, which is what the page shows it from, and upstream.
+  defp check_unconfirmed(state) do
+    grace = Application.get_env(:joseph, :unconfirmed_grace, 5_000)
+    input = unconfirmed(state)
+
+    cond do
+      input == nil or told(state, input) != nil ->
+        state
+
+      # The server stopped while it was typed.
+      state.unconfirmed_since == nil ->
+        check_unconfirmed(%{state | unconfirmed_since: now_ms()})
+
+      now_ms() - state.unconfirmed_since < grace ->
+        state
+
+      # A reminder of the server's own is not worth a question, and one
+      # that was lost does no harm.
+      progress_reminder?(input) ->
+        {_input, state} = transact(state, &cancel_input!(&1, input, %{reason: "not_confirmed"}))
+        %{state | unconfirmed_since: nil}
+
+      true ->
+        {event, state} =
+          transact(state, fn state ->
+            state = set_attention!(state, "message_unconfirmed")
+
+            insert_event!(state, %{
+              type: "input_unconfirmed",
+              sender: input.sender,
+              device: input.device,
+              payload: %{input_seq: input.seq, body: input.body}
+            })
+          end)
+
+        Joseph.Tasks.report_unconfirmed(state.session, input, event.seq)
+        %{state | unconfirmed_since: nil}
+    end
+  end
+
+  # An agent's hook that gives the text of the prompt it has taken settles
+  # an input it was not known to have, also one that waits to be sent
+  # again. Where the session has had the same text twice, the hook may be
+  # about the other one, so it settles nothing.
+  defp confirm_by_prompt(state, %{"prompt" => prompt}) when is_binary(prompt) do
+    with %Input{} = input <- unconfirmed(state) || next_queued(state),
+         %Input{state: "unconfirmed"} <- Sessions.known(input),
+         true <- same_text?(input.body, prompt),
+         [_only] <- Enum.filter(bodies(state), &same_text?(&1, prompt)) do
+      {_input, state} =
+        transact(state, &mark_delivered!(&1, input, %{body: input.body, reason: "seen_by_agent"}))
+
+      calm(%{state | unconfirmed_since: nil})
+    else
+      _ -> state
+    end
+  end
+
+  defp confirm_by_prompt(state, _data), do: state
+
+  defp bodies(state),
+    do: Repo.all(from i in Input, where: i.session_id == ^state.session.id, select: i.body)
+
+  defp same_text?(a, b), do: plain_text(a) == plain_text(b)
+  defp plain_text(text), do: text |> String.replace(["\r\n", "\r"], "\n") |> String.trim()
+
+  # Takes the mark off a session that no longer waits for that choice.
+  defp calm(%{session: %Session{attention: "message_unconfirmed"}} = state),
+    do: set_attention!(state, nil)
+
+  defp calm(state), do: state
+
+  defp resolve_input!(state, input, "drop", meta), do: cancel_input!(state, input, meta)
+
+  defp resolve_input!(state, input, "send_again", meta) do
+    input = input |> Ecto.Changeset.change(state: "queued") |> Repo.update!()
+
+    {_event, state} =
+      insert_event!(state, %{
+        type: "input_requeued",
+        sender: meta[:sender] || "server",
+        device: meta[:device],
+        payload: %{input_seq: input.seq, reason: "send_again"}
+      })
+
+    {input, state}
   end
 
   # Whether the agent was started with this input already, by a launch that
@@ -935,8 +1034,11 @@ defmodule Joseph.Sessions.Server do
   # A message from a peer task (`Joseph.Messages`) is not delivered to a
   # task that waits for the answer to its own question, so that it is not
   # taken for the answer: inputs from anyone else go first, and the
-  # message waits until the question has been answered.
-  defp next_queued(%{session: %Session{status: "waiting_input"} = session} = state) do
+  # message waits until the question has been answered. Nothing goes past
+  # an input that is not known to have arrived.
+  defp next_queued(state), do: if(unconfirmed(state), do: nil, else: next_in_line(state))
+
+  defp next_in_line(%{session: %Session{status: "waiting_input"} = session} = state) do
     query = queued_inputs(state.session.id)
 
     query =
@@ -947,7 +1049,7 @@ defmodule Joseph.Sessions.Server do
     Repo.one(limit(query, 1))
   end
 
-  defp next_queued(state), do: Repo.one(state.session.id |> queued_inputs() |> limit(1))
+  defp next_in_line(state), do: Repo.one(state.session.id |> queued_inputs() |> limit(1))
 
   defp peer_message do
     from m in Joseph.Messages.Message,
@@ -1045,14 +1147,68 @@ defmodule Joseph.Sessions.Server do
     %{state | held: {input.seq, reason}}
   end
 
+  # An input is tried again for as long as it takes, and so is a start, but
+  # not in silence. One held back for `:waiting_after` by a terminal that
+  # does not answer, or by text in the box of an agent that has nothing to
+  # do, is reported upstream, once. During a turn a box with text in it, or
+  # a dialog, is no trouble: the input waits for the turn to end.
+  defp check_waiting(state) do
+    limit = Application.get_env(:joseph, :waiting_after, :timer.minutes(2))
+    told? = state.session.attention == "message_waiting"
+
+    case kept_waiting(state) do
+      nil ->
+        state = if told?, do: set_attention!(state, nil), else: state
+        %{state | waiting_since: nil}
+
+      _ when told? or limit == nil ->
+        state
+
+      {input, reason} ->
+        since = state.waiting_since || now_ms()
+        waited = now_ms() - since
+
+        if waited >= limit,
+          do: tell_waiting(state, input, reason, waited),
+          else: %{state | waiting_since: since}
+    end
+  end
+
+  defp kept_waiting(%{launch_held: true} = state),
+    do: {Repo.one(state.session.id |> queued_inputs() |> limit(1)), :not_started}
+
+  defp kept_waiting(%{held: {seq, reason}, session: %Session{status: status}} = state)
+       when reason == :terminal_timeout or (status in @ready and reason != :open_question) do
+    case next_queued(state) do
+      %Input{seq: ^seq} = input -> unless progress_reminder?(input), do: {input, reason}
+      _ -> nil
+    end
+  end
+
+  defp kept_waiting(_state), do: nil
+
+  defp tell_waiting(state, input, reason, waited) do
+    payload = %{
+      input_seq: input && input.seq,
+      reason: to_string(reason),
+      minutes: div(waited, 60_000)
+    }
+
+    {event, state} =
+      transact(state, fn state ->
+        state = set_attention!(state, "message_waiting")
+        insert_event!(state, %{type: "input_waiting", payload: payload})
+      end)
+
+    Joseph.Tasks.report_waiting(state.session, input, payload, event.seq)
+    state
+  end
+
   # The agent was waiting and has been given the input, which starts a turn.
   defp deliver!(state, input) do
     {_input, state} = mark_delivered!(state, input, %{body: input.body})
     change_status!(state, "running", %{reason: "input_delivered"})
   end
-
-  defp delivered_before!(state, input),
-    do: mark_delivered!(state, input, %{body: input.body, reason: "sent_before"})
 
   defp mark_delivered!(state, input, payload) do
     input = input |> Ecto.Changeset.change(state: "delivered") |> Repo.update!()
@@ -1138,7 +1294,7 @@ defmodule Joseph.Sessions.Server do
   # session that is ending without them. Returns them as they were, so the
   # caller can say which had been sent and which had not.
   defp lose_inputs!(state, reason) do
-    inputs = outstanding(state)
+    inputs = state |> outstanding() |> Enum.map(&Sessions.known/1)
 
     state =
       Enum.reduce(inputs, state, fn input, state ->
@@ -1247,6 +1403,7 @@ defmodule Joseph.Sessions.Server do
         else: state
 
     state = if event in @signals, do: note_in_use(state, data), else: state
+    state = if event == "turn_started", do: confirm_by_prompt(state, data), else: state
     status = state.session.status
 
     cond do
@@ -2294,8 +2451,9 @@ defmodule Joseph.Sessions.Server do
     state
   end
 
-  # A launch the server stopped in the middle of. An agent that did start
-  # is taken over with the brief it was given, never started a second time.
+  # A launch the server stopped in the middle of, or that ran out of time.
+  # An agent that did start is taken over with the brief it was given,
+  # never started a second time.
   defp resume_launch(state) do
     case Harness.last_launch(state.session) do
       {:ran, %{native_session_id: native_id, input_seq: seq}} when is_binary(native_id) ->
@@ -2304,9 +2462,26 @@ defmodule Joseph.Sessions.Server do
 
         state |> launched(native_id, brief) |> recover_status()
 
-      _ ->
+      # An agent runs, and nothing says what it was started with
+      # (`Joseph.Harness.Tmux.last_launch/1`). It was given the oldest
+      # input, if any, as its brief or not at all.
+      {:ran, _nothing_known} ->
+        adopted(state)
+
+      {:error, _reason} ->
+        %{state | launch_held: true}
+
+      :none ->
         prepare_and_launch(state)
     end
+  end
+
+  defp adopted(state) do
+    brief = next_queued(state)
+    if brief, do: set_input!(brief, "unconfirmed")
+    to = if(brief || unconfirmed(state), do: "running", else: "idle")
+
+    state |> launched(nil, nil) |> signal_status(to, "agent_adopted")
   end
 
   # Gives an input to an agent that is waiting for one. An agent whose
@@ -2346,7 +2521,7 @@ defmodule Joseph.Sessions.Server do
             {:error, :timeout}
 
           _alive ->
-            adapter.send(session, input.body)
+            type_in(input, &adapter.send(session, &1))
         end
 
       :error ->
@@ -2747,7 +2922,7 @@ defmodule Joseph.Sessions.Server do
   defp cancel!(state, meta) do
     {session, state} =
       transact(state, fn state ->
-        inputs = outstanding(state)
+        inputs = state |> outstanding() |> Enum.map(&Sessions.known/1)
 
         state =
           Enum.reduce(inputs, state, fn input, state ->
@@ -2834,7 +3009,12 @@ defmodule Joseph.Sessions.Server do
   end
 
   # Whatever the session needed looking at for belongs to the status it
-  # is leaving.
+  # is leaving, except that an input still waits for a choice.
+  defp kept_attention(state, to) do
+    input = if to not in Session.closed_statuses(), do: unconfirmed(state)
+    if input && told(state, input), do: "message_unconfirmed"
+  end
+
   defp change_status!(state, to, meta) do
     from = state.session.status
     now = DateTime.utc_now()
@@ -2852,7 +3032,10 @@ defmodule Joseph.Sessions.Server do
       end
 
     changeset =
-      Ecto.Changeset.change(state.session, Map.merge(changes, %{status: to, attention: nil}))
+      Ecto.Changeset.change(
+        state.session,
+        Map.merge(changes, %{status: to, attention: kept_attention(state, to)})
+      )
 
     session = Repo.update!(changeset)
 
@@ -2888,7 +3071,7 @@ defmodule Joseph.Sessions.Server do
   # has reached the agent, and one still queued never will.
   defp settle_reminders!(state) do
     state
-    |> inputs_in(["queued", "sent"])
+    |> inputs_in(Input.outstanding_states())
     |> Enum.filter(&progress_reminder?/1)
     |> Enum.reduce(state, fn
       %Input{state: "sent"} = input, state ->
@@ -2906,12 +3089,15 @@ defmodule Joseph.Sessions.Server do
 
   defp await_final_turn(state, _from), do: state
 
+  # An input the agent may have is `dropped`: that it was cancelled before
+  # the agent had it is not known. The terminal is left as it is.
   defp cancel_input!(state, input, meta) do
-    input = input |> Ecto.Changeset.change(state: "cancelled") |> Repo.update!()
+    to = if Sessions.known(input).state == "unconfirmed", do: "dropped", else: "cancelled"
+    input = input |> Ecto.Changeset.change(state: to) |> Repo.update!()
 
     {_event, state} =
       insert_event!(state, %{
-        type: "input_cancelled",
+        type: "input_" <> to,
         sender: meta[:sender] || "server",
         device: meta[:device],
         payload: %{

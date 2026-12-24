@@ -39,6 +39,8 @@ defmodule JosephWeb.JosephComponents do
   defp attention_label("blocked"), do: "waiting at a prompt"
   defp attention_label("awaiting_peer"), do: "waiting for a peer"
   defp attention_label("peer_no_reply"), do: "no reply from its peer"
+  defp attention_label("message_unconfirmed"), do: "did a message arrive?"
+  defp attention_label("message_waiting"), do: "cannot take a message"
   defp attention_label(_attention), do: nil
 
   defp attention_title("stopped_without_report"),
@@ -61,6 +63,13 @@ defmodule JosephWeb.JosephComponents do
   defp attention_title("peer_no_reply"),
     do:
       "The task waited for another task's reply, which did not come in time. It waits for a message."
+
+  defp attention_title("message_unconfirmed"),
+    do:
+      "It isn't known whether a message arrived. Choose on this session's page whether to send it again."
+
+  defp attention_title("message_waiting"),
+    do: "A message, or the start, has been waiting for some time. The server keeps trying."
 
   defp attention_title(_attention), do: nil
 
@@ -1060,6 +1069,104 @@ defmodule JosephWeb.JosephComponents do
       />
     </svg>
     """
+  end
+
+  @doc """
+  A message that may or may not have arrived, with buttons to send it again
+  or drop it. `input` and `hold` are what `Joseph.Sessions.unconfirmed_input/1`
+  gives, and `who` is the agent it was for, as the text names it. With
+  `terminal?` the text links to the session's page, where the terminal is.
+  """
+  attr :input, :map, required: true
+  attr :hold, :integer, required: true
+  attr :who, :string, default: "the task"
+  attr :terminal?, :boolean, default: false
+
+  def unconfirmed_message(assigns) do
+    ~H"""
+    <section
+      id={"unconfirmed-#{@input.session_id}"}
+      aria-labelledby={"unconfirmed-#{@input.session_id}-heading"}
+      class="glass glass-card glass-warm space-y-2.5 p-3.5 text-sm"
+    >
+      <h2
+        id={"unconfirmed-#{@input.session_id}-heading"}
+        class="flex items-center gap-2 font-semibold text-warning"
+      >
+        <.icon name="hero-question-mark-circle-mini" class="size-4 shrink-0" />
+        This message may not have arrived
+      </h2>
+      <pre
+        id={"unconfirmed-#{@input.session_id}-body"}
+        tabindex="0"
+        aria-label="The message"
+        class="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
+      >{@input.body}</pre>
+      <p class="text-ink">
+        The terminal gave no answer when it was typed in, so it isn't known whether {@who} got it.
+        The text may still be in the terminal's input box, and sending it again could repeat it.
+        Later messages wait until you choose.
+      </p>
+      <.link
+        :if={@terminal?}
+        id={"unconfirmed-#{@input.session_id}-terminal"}
+        navigate={"/sessions/#{@input.session_id}"}
+        class="inline-block underline decoration-ink-faint underline-offset-2"
+      >Look at the terminal</.link>
+      <div class="flex flex-wrap gap-2">
+        <.action
+          id={"send-again-#{@input.session_id}"}
+          variant="primary"
+          phx-click="resolve_message"
+          phx-value-session={@input.session_id}
+          phx-value-hold={@hold}
+          phx-value-action="send_again"
+        >
+          <.icon name="hero-arrow-path" class="size-4" /> Send again
+        </.action>
+        <.action
+          id={"drop-#{@input.session_id}"}
+          variant="danger"
+          phx-click="resolve_message"
+          phx-value-session={@input.session_id}
+          phx-value-hold={@hold}
+          phx-value-action="drop"
+        >
+          <.icon name="hero-x-mark" class="size-4" /> Drop
+        </.action>
+      </div>
+    </section>
+    """
+  end
+
+  @doc """
+  Settles a message from the buttons of `unconfirmed_message/1`, on behalf
+  of the logged-in `device`. Returns `{:ok, message}` or `{:error, message}`.
+  """
+  def resolve_message(%{"session" => id, "hold" => hold, "action" => action}, device)
+      when action in ["send_again", "drop"] do
+    hold = String.to_integer(hold)
+    meta = %{sender: "user", device: device.id}
+
+    case Joseph.Sessions.answered(fn ->
+           Joseph.Sessions.resolve_input(id, hold, action, meta)
+         end) do
+      {:ok, _input} when action == "send_again" ->
+        {:ok, "The message is sent again as soon as the terminal can take it."}
+
+      {:ok, _input} ->
+        {:ok, "Dropped. Any text left in the terminal's input box is still there."}
+
+      {:error, :settled} ->
+        {:error, "That message has already been settled."}
+
+      {:error, :unanswered} ->
+        {:error,
+         "The session did not answer in time. If the message is still here in a moment, choose again."}
+
+      {:error, _} ->
+        {:error, "The message could not be settled."}
+    end
   end
 
   @doc """

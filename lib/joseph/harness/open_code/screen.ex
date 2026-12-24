@@ -29,7 +29,7 @@ defmodule Joseph.Harness.OpenCode.Screen do
 
   @border ~r/^\s*╹▀{10,}\s*$/u
   @bar "┃"
-  # What an empty composer says before the first message.
+  # What OpenCode draws in an empty composer before the first message.
   @hint "Ask anything…"
 
   # A control sequence: colours, bold, faint and the rest.
@@ -43,25 +43,11 @@ defmodule Joseph.Harness.OpenCode.Screen do
   def state(screen) when is_binary(screen) do
     case composer(lines(screen)) do
       nil -> :dialog
-      rows -> if Enum.all?(rows, &(&1 == "")), do: :prompt, else: :draft
+      rows -> if Enum.all?(rows, &empty?/1), do: :prompt, else: :draft
     end
   end
 
-  @doc """
-  What the composer holds, from a capture with its colours: `:empty`,
-  `{:text, text}` with its rows as they show, or `:dialog` when the
-  composer is not on the screen.
-  """
-  def box(screen) when is_binary(screen) do
-    case composer(lines(screen)) do
-      nil ->
-        :dialog
-
-      rows ->
-        text = rows |> Enum.reverse() |> Enum.join("\n") |> String.trim()
-        if text == "" or String.starts_with?(text, @hint), do: :empty, else: {:text, text}
-    end
-  end
+  defp empty?(row), do: row == "" or String.starts_with?(String.trim(row), @hint)
 
   @doc """
   What a dialog on the screen asks, as `%{kind: kind, message: text}`, or

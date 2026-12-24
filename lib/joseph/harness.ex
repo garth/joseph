@@ -73,42 +73,33 @@ defmodule Joseph.Harness do
   take it at this moment: nothing was given to it, the message stays
   queued and the server tries again.
 
-  `{:error, :timeout}` means that the terminal did not answer in time, so
-  the agent may have the message or may still get it. The server tries
-  again here as well, with the same message, and the adapter must not give
-  it to the agent twice. A try that finds that the agent has it after all
-  gives `:already`, and the server then waits for no turn to begin with it.
-  It is the same for `c:interject/2`.
+  `:unsure` means that the adapter began to give the message to the agent
+  and cannot tell whether it arrived. The adapter does nothing more about
+  it, and the server holds it until a person says whether to send it
+  again (`Joseph.Sessions.resolve_input/4`). After `{:error, :timeout}`
+  the agent does not have the message for certain, and the server tries
+  again. Both are the same for `c:interject/2`.
 
-  From `c:start/3` and `c:resume/3` it means something firmer: no agent
-  runs from that launch, and none will. One that did start, however late
-  the terminal was to say so, is `{:ok, native_session_id}` or `:ok`.
+  From `c:start/3` and `c:resume/3` `{:error, :timeout}` means that no
+  agent runs from that launch, and none will. One that did start, however
+  late the terminal was to say so, is `{:ok, native_session_id}` or `:ok`.
   """
   @callback send(Session.t(), input :: String.t()) ::
-              :ok | :already | {:hold, reason :: atom()} | {:error, term()}
-
-  @doc """
-  Takes back a message that `c:send/2` or `c:interject/2` ran out of time
-  with, because it was cancelled or because another goes first. `:none`
-  when it had not run out of time, `:removed` when the agent does not have
-  it and will not get it, `:sent` when the agent has it, and `:unsure` when
-  it most likely does. `{:hold, reason}` and `{:error, reason}` when nothing
-  could be done: the adapter must then see to it that the next message it
-  gives the agent is not joined to this one. Without this callback nothing
-  has to be taken back.
-  """
-  @callback retract(Session.t(), input :: String.t()) ::
-              :none | :removed | :sent | :unsure | {:hold, reason :: atom()} | {:error, term()}
+              :ok | {:hold, reason :: atom()} | :unsure | {:error, term()}
 
   @doc """
   What became of the last launch of the session's agent, for a server that
   may have stopped in the middle of it: `{:ran, note}` when it started the
   agent, with the `:native_session_id` and `:input_seq` of its context, or
-  `:none`, after which that launch never will. Without this callback a
-  launch that was cut short is made again.
+  `:none`, after which that launch never will. A note with nothing in it is
+  for an agent that runs and that nothing is known about. `{:error, reason}`
+  when it could not be found out yet. Without this callback a launch that
+  was cut short is made again.
   """
   @callback last_launch(Session.t()) ::
-              {:ran, %{native_session_id: String.t() | nil, input_seq: integer() | nil}} | :none
+              {:ran, %{native_session_id: String.t() | nil, input_seq: integer() | nil}}
+              | :none
+              | {:error, term()}
 
   @doc """
   Gives a message to an agent that is in the middle of a turn, to be read
@@ -122,9 +113,9 @@ defmodule Joseph.Harness do
   sure of that: text that reaches a dialog can answer it.
   """
   @callback interject(Session.t(), input :: String.t()) ::
-              :ok | :already | {:hold, reason :: atom()} | {:error, term()}
+              :ok | {:hold, reason :: atom()} | :unsure | {:error, term()}
 
-  @optional_callbacks interject: 2, retract: 2, last_launch: 1
+  @optional_callbacks interject: 2, last_launch: 1
 
   @doc "Pauses the current turn."
   @callback interrupt(Session.t()) :: :ok | {:error, term()}
@@ -349,15 +340,6 @@ defmodule Joseph.Harness do
 
   @doc "Whether `adapter` can give its agent a message in the middle of a turn."
   def mid_turn_input?(adapter), do: Map.get(adapter.capabilities(), :mid_turn_input, false)
-
-  @doc "Takes back a message as the `retract/2` callback does, `:none` without one."
-  def retract(%Session{harness: harness} = session, input) do
-    with {:ok, adapter} <- fetch(harness), true <- exports?(adapter, :retract, 2) do
-      adapter.retract(session, input)
-    else
-      _ -> :none
-    end
-  end
 
   @doc "What became of the last launch, as the `last_launch/1` callback says."
   def last_launch(%Session{harness: harness} = session) do

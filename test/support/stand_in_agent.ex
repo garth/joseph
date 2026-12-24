@@ -7,11 +7,8 @@ defmodule Joseph.StandInAgent do
   its line breaks as `|`, and one to `starts` each time it is started. The
   message on its command line, the argument after `--`, counts as one. While
   there is a file `dialog` it shows a dialog in place of the box, and an
-  Enter then writes `APPROVED` to `heard`. A file `fold` makes it draw what
-  is in the box as Claude Code draws a long paste, with the text of the
-  file. While there is a file `frozen` it neither reads nor draws. (A process
-  that is stopped with a signal is woken by tmux.) What the box holds is in
-  the file `box`.
+  Enter then writes `APPROVED` to `heard`. What the box holds is in the
+  file `box`.
   """
 
   @doc "Writes the program, a bash script, in `dir` and returns its path."
@@ -34,7 +31,6 @@ defmodule Joseph.StandInAgent do
         body="Do you want to create x?\\r\\n ❯ 1. Yes\\r\\n   2. No\\r\\n"
       else
         inside=${text//$'\\n'/\\\\r\\\\n  }
-        [ -n "$text" ] && [ -e "$dir/fold" ] && inside=$(cat "$dir/fold")
         [ -z "$text" ] && inside='\\e[2mTry "write a test"\\e[0m'
         body="$rule\\r\\n❯\\u00a0$inside\\r\\n$rule\\r\\n  ? for shortcuts\\r\\n"
       fi
@@ -46,7 +42,6 @@ defmodule Joseph.StandInAgent do
     }
     draw
     while :; do
-      while [ -e "$dir/frozen" ]; do sleep 0.05; done
       if IFS= read -r -t 0.05 -N 1 key; then
         case $key in
           $'\\e')

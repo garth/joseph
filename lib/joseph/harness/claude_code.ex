@@ -137,11 +137,10 @@ defmodule Joseph.Harness.ClaudeCode do
 
   @impl true
   def send(session, input) do
-    Tmux.submit(session, input, runtime(session), &Screen.box/1)
+    # The suggestion Claude Code draws faint in an empty prompt is no draft.
+    state = &(&1 |> Tmux.unfaint() |> Screen.state())
+    Tmux.submit(session, input, runtime(session), state)
   end
-
-  @impl true
-  def retract(session, input), do: Tmux.retract(session, input, runtime(session), &Screen.box/1)
 
   @impl true
   def last_launch(session), do: Tmux.last_launch(session)
@@ -151,12 +150,9 @@ defmodule Joseph.Harness.ClaudeCode do
   # Claude Code takes a message typed while it works and reads it at its
   # next step. The message is typed only when the prompt is on the screen
   # and empty; in a dialog the Enter that sends it would answer the dialog.
-  # One that ran out of time before may be in the prompt already, and
-  # `Tmux.submit/4` looks for it there.
   @impl true
   def interject(session, input) do
-    with :look <- if(Tmux.unsent?(runtime(session)), do: send(session, input), else: :look),
-         {:ok, screen} <- Tmux.capture(session) do
+    with {:ok, screen} <- Tmux.capture(session) do
       case Screen.state(screen) do
         :prompt -> send(session, input)
         other -> {:hold, other}
@@ -254,6 +250,18 @@ defmodule Joseph.Harness.ClaudeCode do
   # time tmux last saw the pane change says whether it is still going.
   @impl true
   def last_output(session), do: Tmux.last_output(session)
+
+  # The server gives Claude Code its ID at launch. Only an agent that was
+  # taken over with nothing written about its start has to say it itself.
+  @impl true
+  def native_session_id(%{native_session_id: nil}, %{"session_id" => id}) when is_binary(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> id
+      :error -> nil
+    end
+  end
+
+  def native_session_id(_session, _data), do: nil
 
   # The `StopFailure` hook gives the kind of error as `error`, sometimes
   # more as `error_details`, and the text Claude Code showed for it as

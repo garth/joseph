@@ -565,6 +565,8 @@ defmodule Joseph.Tasks do
   Sends `body` to a task as input. Returns the input, whose `state` says
   how far it has got: `delivered` to an agent that was waiting, `sent` to
   one in the middle of a turn, or `queued` until the agent can take it.
+  `unconfirmed` means that the terminal gave no answer when it was typed,
+  so nobody knows whether the agent has it (`resolve_message/5`).
 
   Whatever the state, the input is not dropped: the task cannot complete
   without its agent being shown it, and if the task fails or is cancelled
@@ -585,6 +587,17 @@ defmodule Joseph.Tasks do
         idempotency_key: opts[:idempotency_key],
         attachments: attachments
       })
+    end
+  end
+
+  @doc """
+  Settles a task's message that may or may not have arrived, as the user
+  chose: `"send_again"` or `"drop"`. `hold` is the number its
+  `input_unconfirmed` report gives.
+  """
+  def resolve_message(%Session{} = caller, id, hold, action, opts \\ %{}) do
+    with {:ok, task} <- fetch_task(id) do
+      Sessions.resolve_input(task.id, hold, action, meta(caller, opts))
     end
   end
 
@@ -1193,6 +1206,46 @@ defmodule Joseph.Tasks do
   end
 
   @doc """
+  Tells the session upstream of `session` that a message was typed into the
+  task's terminal and that nobody knows whether it arrived. The task gets
+  nothing more until somebody chooses (`Joseph.Sessions.resolve_input/4`),
+  with `seq`, the number of the event that said so, as `hold`.
+  """
+  def report_unconfirmed(%Session{} = session, input, seq) do
+    payload = Map.put(told_input(session, input), :hold, seq)
+    notify_upstream(session, "input_unconfirmed", payload, "unconfirmed:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that a message, or the start of
+  the task, has been held back for a while and is still tried. `payload`
+  has `:reason` and `:minutes`, and `seq` is the number of the event that
+  recorded it.
+  """
+  def report_waiting(%Session{} = session, input, payload, seq) do
+    payload = Map.merge(payload, told_input(session, input))
+    notify_upstream(session, "input_waiting", payload, "waiting:#{session.id}:#{seq}")
+    :ok
+  end
+
+  # What the session upstream is told of an input: its text as it is when
+  # that session sent it, and masked otherwise.
+  defp told_input(_session, nil), do: %{}
+
+  defp told_input(session, input) do
+    target = upstream(session)
+    fields = %{sender: input.sender, body: input.body}
+
+    fields =
+      if target && input.sender == sender(target),
+        do: fields,
+        else: Secrets.masked_strings(fields)
+
+    Map.put(fields, :input_seq, input.seq)
+  end
+
+  @doc """
   Tells the session upstream of `session` that the task is busy in a long
   turn and has written no progress note, even after the server reminded
   it to. `payload` has `:quiet_since`, when the last note was written or
@@ -1301,7 +1354,7 @@ defmodule Joseph.Tasks do
                   do: fields,
                   else: Secrets.masked_strings(fields)
 
-              # `sent` inputs were typed into the session and may have been read.
+              # `sent` and `unconfirmed` inputs may have been read.
               Map.merge(fields, %{seq: input.seq, was: input.state})
             end
         }

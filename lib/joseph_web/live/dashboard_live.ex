@@ -654,7 +654,7 @@ defmodule JosephWeb.DashboardLive do
           so on the same level it was drawn over the requests and blurred
           them. Below the scrim of the phone's task sheet (z-30). --%>
           <section
-            :if={@permissions != []}
+            :if={@permissions != [] or @unconfirmed}
             id="permissions"
             phx-hook="Underlay"
             data-underlay="--permissions-space"
@@ -663,6 +663,13 @@ defmodule JosephWeb.DashboardLive do
           >
             <div class="pointer-events-auto -m-1 max-h-[40dvh] space-y-2 overflow-y-auto overscroll-contain p-1">
               <h2 class="glass-strip">Needs your decision</h2>
+              <.unconfirmed_message
+                :if={@unconfirmed}
+                input={elem(@unconfirmed, 0)}
+                hold={elem(@unconfirmed, 1)}
+                who="Joseph"
+                terminal?
+              />
               <.permission
                 :for={{event, name, topics} <- @permissions}
                 event={event}
@@ -2017,6 +2024,16 @@ defmodule JosephWeb.DashboardLive do
     {:noreply, load_coordinator(socket)}
   end
 
+  def handle_event("resolve_message", params, socket) do
+    socket =
+      case resolve_message(params, socket.assigns.current_device) do
+        {:ok, message} -> put_flash(socket, :info, message)
+        {:error, message} -> put_flash(socket, :error, message)
+      end
+
+    {:noreply, load_unconfirmed(socket)}
+  end
+
   def handle_event(decision, params, socket) when decision in ["allow", "deny"] do
     socket =
       case answer_permission(decision, params, socket.assigns.current_device) do
@@ -2050,6 +2067,9 @@ defmodule JosephWeb.DashboardLive do
       if String.starts_with?(event.type, "permission_") or event.type == "status_changed",
         do: load_permissions(socket),
         else: socket
+
+    socket =
+      if String.starts_with?(event.type, "input_"), do: load_unconfirmed(socket), else: socket
 
     {:noreply, socket}
   end
@@ -2908,8 +2928,15 @@ defmodule JosephWeb.DashboardLive do
         {event, session_title(session), task_topics(session.id, socket.assigns.coordinator)}
       end
 
-    assign(socket, :permissions, permissions)
+    socket |> assign(:permissions, permissions) |> load_unconfirmed()
   end
+
+  # Joseph's own message that may or may not have arrived. No other agent
+  # is told of it, so the conversation asks the user itself.
+  defp load_unconfirmed(%{assigns: %{coordinator: %Session{id: id}}} = socket),
+    do: assign(socket, :unconfirmed, Sessions.unconfirmed_input(id))
+
+  defp load_unconfirmed(socket), do: assign(socket, :unconfirmed, nil)
 
   # Whether a message is shown in `view`: every message when there is no
   # filter. Under a task, Joseph's messages about the task. Under a topic,

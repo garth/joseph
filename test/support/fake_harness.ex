@@ -38,8 +38,8 @@ defmodule Joseph.Harness.Fake do
   @doc "Makes `send/2` answer `{:hold, reason}`, or stops that with `nil`."
   def hold_send(reason), do: put(:hold_send, reason)
 
-  @doc "Makes `send/2` answer that the agent has the message already."
-  def already(already?), do: put(:already, already?)
+  @doc "Makes `send/2` and `interject/2` answer that nobody knows whether it arrived."
+  def unsure(unsure?), do: put(:unsure, unsure?)
 
   @doc """
   Sets what `transcript/2` reads: a list of entries, as an adapter gives
@@ -68,7 +68,7 @@ defmodule Joseph.Harness.Fake do
     with :ok <- record(:send, session, input) do
       cond do
         reason = config()[:hold_send] -> {:hold, reason}
-        config()[:already] -> :already
+        config()[:unsure] -> :unsure
         true -> :ok
       end
     end
@@ -77,7 +77,11 @@ defmodule Joseph.Harness.Fake do
   @impl true
   def interject(session, input) do
     with :ok <- record(:interject, session, input) do
-      if reason = config()[:hold], do: {:hold, reason}, else: :ok
+      cond do
+        reason = config()[:hold] -> {:hold, reason}
+        config()[:unsure] -> :unsure
+        true -> :ok
+      end
     end
   end
 
@@ -86,19 +90,6 @@ defmodule Joseph.Harness.Fake do
 
   @impl true
   def last_launch(_session), do: config()[:last_launch] || :none
-
-  @doc "Sets what `retract/2` answers."
-  def retracts(answer), do: put(:retract, answer)
-
-  @impl true
-  def retract(session, input) do
-    if answer = config()[:retract] do
-      record(:retract, session, input)
-      answer
-    else
-      :none
-    end
-  end
 
   @impl true
   def interrupt(session), do: record(:interrupt, session, nil)

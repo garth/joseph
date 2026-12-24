@@ -193,7 +193,7 @@ defmodule Joseph.TerminalTest do
       File.mkdir_p!(dir)
       on_exit(fn -> File.rm_rf!(dir) end)
 
-      :ok = Tmux.submit(session, "echo typed-$((2 + 3))", dir)
+      :ok = Tmux.submit(session, "echo typed-$((2 + 3))", dir, fn _screen -> :prompt end)
 
       output_with(id, "typed-5")
       refute_receive {:terminal_clipboard, ^id, _text}, 300

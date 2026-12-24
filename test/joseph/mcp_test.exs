@@ -69,7 +69,7 @@ defmodule Joseph.MCPTest do
            coordinator: coordinator
          } do
       assert tool_names(coordinator) ==
-               ~w(start_task list_tasks get_task read_task_log send_to_task cancel_task archive_task
+               ~w(start_task list_tasks get_task read_task_log send_to_task resolve_message cancel_task archive_task
                   notify_user react_to_user list_topics rename_topic move_messages tag_messages
                   promote_workspace list_repos get_phone_location get_usage list_artefacts
                   create_schedule list_schedules get_schedule pause_schedule delete_schedule

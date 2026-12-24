@@ -1,8 +1,8 @@
 defmodule Joseph.SlowTerminalTest do
   @moduledoc """
   A session with a real tmux that is slow, or stopped, at the wrong moment:
-  its agent is never ended for it, each message arrives once, and no key
-  is pressed at a dialog. The agent is a stand-in with an input box like
+  its agent is never ended for it, and a message that got no answer waits
+  for somebody to choose, with nothing typed or erased. The agent is a stand-in with an input box like
   Claude Code's (`Joseph.StandInAgent`).
   """
   use Joseph.DataCase, async: false
@@ -29,11 +29,12 @@ defmodule Joseph.SlowTerminalTest do
     wrapper = SlowTmux.write!(dir)
 
     set = fn changes ->
-      base = [socket: socket, command: wrapper, timeout: @patient, blank_after: 300]
+      base = [socket: socket, command: wrapper, timeout: @patient]
       Application.put_env(:joseph, Tmux, config |> Keyword.merge(base) |> Keyword.merge(changes))
     end
 
     set.([])
+    Application.put_env(:joseph, :unconfirmed_grace, 0)
     Application.put_env(:joseph, :harnesses, %{"claude-code" => ClaudeCode})
 
     Application.put_env(:joseph, ClaudeCode,
@@ -43,6 +44,8 @@ defmodule Joseph.SlowTerminalTest do
 
     on_exit(fn ->
       stop_sessions()
+      Application.delete_env(:joseph, :unconfirmed_grace)
+      Application.put_env(:joseph, :waiting_after, nil)
       System.cmd(real, ["-L", socket, "kill-server"], stderr_to_stdout: true)
       %File.Stat{uid: uid} = File.stat!(dir)
       File.rm(Path.join([System.get_env("TMUX_TMPDIR") || "/tmp", "tmux-#{uid}", socket]))
@@ -100,6 +103,39 @@ defmodule Joseph.SlowTerminalTest do
   defp server_pid(ctx) do
     {pid, 0} = System.cmd(ctx.real, ["-L", ctx.socket, "display-message", "-p", "\#{pid}"])
     String.trim(pid)
+  end
+
+  defp attention(ctx), do: Sessions.get_session(ctx.session.id).attention
+
+  # What Joseph has been told, by type.
+  defp told(ctx) do
+    for input <- Sessions.list_inputs(ctx.parent.id),
+        [_, type] = Regex.run(~r/"type":\s*"(\w+)"/, input.body) || [nil, input.body],
+        do: type
+  end
+
+  # What a person types into the task's terminal.
+  defp type(ctx, keys) do
+    target = "=" <> Tmux.name(ctx.session) <> ":"
+    {_, 0} = System.cmd(ctx.real, ["-L", ctx.socket, "send-keys", "-t", target | keys])
+  end
+
+  # A message whose `command` tmux gave no answer to, once that is told.
+  defp unanswered(ctx, text, command, at) do
+    slow(ctx, command, at)
+    ctx.set.(timeout: 1_000)
+    {:ok, input} = say(ctx, text)
+    ctx.set.([])
+    check(ctx)
+    assert {%{state: "unconfirmed"}, hold} = Sessions.unconfirmed_input(ctx.session.id)
+    {input, hold}
+  end
+
+  defp restart(ctx) do
+    pid = GenServer.whereis(Server.via(ctx.session.id))
+    Process.exit(pid, :kill)
+    assert wait_for(fn -> GenServer.whereis(Server.via(ctx.session.id)) not in [nil, pid] end)
+    :sys.get_state(GenServer.whereis(Server.via(ctx.session.id)), 60_000)
   end
 
   # A session whose agent has had its brief and waits for a message.
@@ -242,80 +278,262 @@ defmodule Joseph.SlowTerminalTest do
     end
   end
 
-  describe "a message whose Enter got no answer" do
+  describe "an agent that runs with no claim file" do
+    # As the release before leaves one when it is updated in the middle of
+    # a start.
     setup ctx do
-      idle(ctx)
-      slow(ctx, "send-keys", "after")
-      ctx.set.(timeout: 1_000)
-      {:ok, input} = say(ctx, "write x")
-      assert heard?(ctx, ["the brief", "write x"])
-      ctx.set.([])
-      %{input: input}
+      {:ok, _} = say(ctx, "the brief")
+      slow(ctx, "new-session", "after")
+      ctx.set.(start_timeout: 20_000)
+      runtime = Path.join(Joseph.Paths.get(:runtime), ctx.session.id)
+
+      unclaimed? = fn ->
+        heard(ctx) != [] and not File.exists?(Path.join(runtime, "launch.sh")) and
+          runtime |> Path.join("launch-*") |> Path.wildcard() |> Enum.each(&File.rm!/1) == :ok
+      end
+
+      stop_during(ctx, unclaimed?, fn -> Sessions.start(ctx.session.id) end)
+      :ok
     end
 
-    test "is delivered, and no turn is waited for that will not come", ctx do
-      settled(ctx, "write x", "delivered")
-      assert status(ctx) == "idle"
-      assert heard(ctx) == ["the brief", "write x"]
-
-      {:ok, _} = say(ctx, "and y")
-      assert heard?(ctx, ["the brief", "write x", "and y"])
+    test "is taken over, and its brief is not known to have arrived", ctx do
+      for _ <- 1..3, do: check(ctx)
       assert status(ctx) == "running"
+      assert StandInAgent.starts(ctx.dir) == 1
+      assert Tmux.status(ctx.session) == :running
+      refute "harness_error" in types(ctx)
+      assert input(ctx, "the brief") == "unconfirmed"
+      assert told(ctx) == ["input_unconfirmed"]
     end
 
-    test "approves nothing in the dialog that its turn opened", ctx do
-      File.write!(Path.join(ctx.dir, "dialog"), "")
-      assert wait_for(fn -> Tmux.capture(ctx.session) |> elem(1) =~ "Do you want to" end)
-
+    test "tells its own ID and what it got when it takes the brief", ctx do
+      native = Ecto.UUID.generate()
+      data = %{"session_id" => native, "prompt" => "the brief"}
+      :ok = Sessions.signal(ctx.session.id, "turn_started", data)
       check(ctx)
-      check(ctx)
-      assert heard(ctx) == ["the brief", "write x"]
-      assert input(ctx, "write x") == "queued"
 
-      File.rm!(Path.join(ctx.dir, "dialog"))
-      settled(ctx, "write x", "delivered")
-      assert heard(ctx) == ["the brief", "write x"]
-    end
-
-    test "cannot be cancelled", ctx do
-      assert Sessions.cancel_input(ctx.session.id, ctx.input.seq, %{}) ==
-               {:error, :already_delivered}
+      assert input(ctx, "the brief") == "delivered"
+      assert Sessions.get_session(ctx.session.id).native_session_id == native
+      assert StandInAgent.starts(ctx.dir) == 1
+      assert told(ctx) == []
     end
   end
 
-  describe "a message whose paste got no answer" do
-    setup ctx do
-      idle(ctx)
-      slow(ctx, "paste-buffer", "after")
-      ctx.set.(timeout: 1_000)
-      {:ok, input} = say(ctx, "delete the branch.")
-      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "delete the branch." end)
-      ctx.set.([])
-      %{input: input}
+  test "an agent whose launcher is slow to go on is not ended", ctx do
+    bin = Path.join(ctx.dir, "bin")
+    File.mkdir_p!(bin)
+    rm = Path.join(bin, "rm")
+    File.write!(rm, "#!/bin/sh\nsleep 2\nexec #{System.find_executable("rm")} \"$@\"\n")
+    File.chmod!(rm, 0o755)
+    path = System.get_env("PATH")
+    System.put_env("PATH", bin <> ":" <> path)
+    on_exit(fn -> System.put_env("PATH", path) end)
+
+    ctx.set.(launch_wait: 500)
+    {:ok, _} = say(ctx, "the brief")
+    {:ok, _} = Sessions.start(ctx.session.id)
+    assert status(ctx) == "running"
+    assert heard?(ctx, ["the brief"])
+    one_healthy_agent(ctx)
+  end
+
+  test "a start that never gets an answer is told, once", ctx do
+    Application.put_env(:joseph, :waiting_after, 0)
+    {:ok, _} = say(ctx, "the brief")
+    ctx.set.(start_timeout: 200)
+    slow(ctx, "new-session", "before")
+    {:ok, _} = Sessions.start(ctx.session.id)
+
+    for _ <- 1..4 do
+      slow(ctx, "new-session", "before")
+      check(ctx)
     end
 
-    test "does not reach the agent once it is cancelled", ctx do
-      assert {:ok, %{state: "cancelled"}} =
-               Sessions.cancel_input(ctx.session.id, ctx.input.seq, %{})
+    assert status(ctx) == "starting"
+    assert attention(ctx) == "message_waiting"
+    assert told(ctx) == ["input_waiting"]
 
+    File.rm(Path.join(ctx.dir, "slow-new-session"))
+    ctx.set.([])
+    settled(ctx, "the brief", "delivered")
+    assert attention(ctx) == nil
+    assert heard?(ctx, ["the brief"])
+  end
+
+  describe "a message that got no answer" do
+    setup ctx do
+      idle(ctx)
+      Application.put_env(:joseph, :waiting_after, 0)
+    end
+
+    for {command, at} <- [
+          {"paste-buffer", "before"},
+          {"paste-buffer", "after"},
+          {"send-keys", "before"},
+          {"send-keys", "after"}
+        ] do
+      test "at #{command} (#{at} it was done) is held, and nothing more is typed", ctx do
+        {_input, _hold} = unanswered(ctx, "write x", unquote(command), unquote(at))
+        {:ok, _} = say(ctx, "and y")
+        Process.sleep(300)
+        before = {heard(ctx), StandInAgent.box(ctx.dir)}
+
+        for _ <- 1..3, do: check(ctx)
+        Process.sleep(200)
+
+        assert {heard(ctx), StandInAgent.box(ctx.dir)} == before
+        assert input(ctx, "write x") == "unconfirmed"
+        assert input(ctx, "and y") == "queued"
+        assert attention(ctx) == "message_unconfirmed"
+        assert told(ctx) == ["input_unconfirmed"]
+      end
+    end
+
+    test "is held after a restart too, and told once", ctx do
+      {_input, hold} = unanswered(ctx, "write x", "send-keys", "after")
+      restart(ctx)
+      for _ <- 1..2, do: check(ctx)
+
+      assert {%{state: "unconfirmed"}, ^hold} = Sessions.unconfirmed_input(ctx.session.id)
+      assert told(ctx) == ["input_unconfirmed"]
+      assert heard(ctx) == ["the brief", "write x"]
+    end
+
+    test "is held when the server stopped while it was typed", ctx do
+      slow(ctx, "send-keys", "after")
+      ctx.set.(timeout: 20_000)
+      sent? = fn -> "write x" in heard(ctx) end
+      stop_during(ctx, sent?, fn -> say(ctx, "write x") end)
+      check(ctx)
+
+      assert input(ctx, "write x") == "unconfirmed"
+      assert told(ctx) == ["input_unconfirmed"]
+      assert heard(ctx) == ["the brief", "write x"]
+    end
+
+    test "is delivered once the agent says that it has it", ctx do
+      {_input, hold} = unanswered(ctx, "write x", "send-keys", "after")
+      {:ok, _} = say(ctx, "and y")
+      :ok = Sessions.signal(ctx.session.id, "turn_started", %{"prompt" => "write x\n"})
+
+      assert input(ctx, "write x") == "delivered"
+      assert attention(ctx) == nil
+      assert Sessions.resolve_input(ctx.session.id, hold, "send_again") == {:error, :settled}
+
+      :ok = Sessions.signal(ctx.session.id, "turn_ended")
+      settled(ctx, "and y", "delivered")
+      assert heard?(ctx, ["the brief", "write x", "and y"])
+    end
+
+    test "is not settled by a prompt with other words, or by words sent twice", ctx do
+      unanswered(ctx, "write x", "paste-buffer", "before")
+      :ok = Sessions.signal(ctx.session.id, "turn_started", %{"prompt" => "write xy"})
+      :ok = Sessions.signal(ctx.session.id, "turn_started")
+      assert input(ctx, "write x") == "unconfirmed"
+
+      {:ok, _} = say(ctx, "write x")
+      :ok = Sessions.signal(ctx.session.id, "turn_started", %{"prompt" => "write x"})
+      assert Enum.count(Sessions.list_inputs(ctx.session.id), &(&1.state == "unconfirmed")) == 1
+    end
+
+    test "goes in again when that is chosen, before what came after it", ctx do
+      {_input, hold} = unanswered(ctx, "write x", "paste-buffer", "before")
+      {:ok, _} = say(ctx, "and y")
+
+      assert {:ok, %{state: "delivered"}} =
+               Sessions.resolve_input(ctx.session.id, hold, "send_again")
+
+      assert heard?(ctx, ["the brief", "write x"])
+      assert attention(ctx) == nil
+      :ok = Sessions.signal(ctx.session.id, "turn_ended")
+      settled(ctx, "and y", "delivered")
+      assert heard?(ctx, ["the brief", "write x", "and y"])
+
+      # A second tap, or one on a page that is out of date.
+      assert Sessions.resolve_input(ctx.session.id, hold, "send_again") == {:error, :settled}
+      assert Sessions.resolve_input(ctx.session.id, hold, "drop") == {:error, :settled}
+      assert length(heard(ctx)) == 3
+    end
+
+    test "is asked about again when sending it again gets no answer either", ctx do
+      {_input, hold} = unanswered(ctx, "write x", "paste-buffer", "before")
+      slow(ctx, "paste-buffer", "before")
+      ctx.set.(timeout: 1_000)
+      {:ok, _} = Sessions.resolve_input(ctx.session.id, hold, "send_again")
+      ctx.set.([])
+      check(ctx)
+
+      assert {_input, again} = Sessions.unconfirmed_input(ctx.session.id)
+      assert again > hold
+      assert Sessions.resolve_input(ctx.session.id, hold, "drop") == {:error, :settled}
+      assert told(ctx) == ["input_unconfirmed", "input_unconfirmed"]
+    end
+
+    test "is dropped when that is chosen, and the terminal is left alone", ctx do
+      {_input, hold} = unanswered(ctx, "write x", "paste-buffer", "after")
+      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "write x" end)
+
+      assert {:ok, %{state: "dropped"}} = Sessions.resolve_input(ctx.session.id, hold, "drop")
+      assert "input_dropped" in types(ctx)
+      refute "input_cancelled" in types(ctx)
+
+      # The next one does not join what is still in the box, and Joseph
+      # hears that it waits.
       {:ok, _} = say(ctx, "how are you?")
+      for _ <- 1..3, do: check(ctx)
+      assert StandInAgent.box(ctx.dir) == "write x"
+      assert heard(ctx) == ["the brief"]
+      assert input(ctx, "how are you?") == "queued"
+      assert told(ctx) == ["input_unconfirmed", "input_waiting"]
+
+      type(ctx, ["C-u"])
       settled(ctx, "how are you?", "delivered")
       assert heard?(ctx, ["the brief", "how are you?"])
     end
 
-    test "does not either when it was cancelled while a dialog hid the box", ctx do
+    test "is never said to be cancelled before the agent had it", ctx do
+      {input, _hold} = unanswered(ctx, "write x", "send-keys", "after")
+
+      assert {:ok, %{state: "dropped"}} = Sessions.cancel_input(ctx.session.id, input.seq)
+      refute "input_cancelled" in types(ctx)
+      assert heard(ctx) == ["the brief", "write x"]
+    end
+
+    test "leaves what a person types as it is", ctx do
+      {input, _hold} = unanswered(ctx, "hi", "paste-buffer", "before")
+      type(ctx, ["-l", "my own words"])
+      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "my own words" end)
+
+      for _ <- 1..3, do: check(ctx)
+      {:ok, _} = Sessions.cancel_input(ctx.session.id, input.seq)
+      {:ok, _} = say(ctx, "next")
+      for _ <- 1..3, do: check(ctx)
+      Process.sleep(200)
+
+      assert StandInAgent.box(ctx.dir) == "my own words"
+      assert heard(ctx) == ["the brief"]
+    end
+
+    test "approves nothing in a dialog that opened since", ctx do
+      {_input, hold} = unanswered(ctx, "write x", "send-keys", "after")
       File.write!(Path.join(ctx.dir, "dialog"), "")
       assert wait_for(fn -> Tmux.capture(ctx.session) |> elem(1) =~ "Do you want to" end)
 
-      assert {:ok, %{state: "cancelled"}} =
-               Sessions.cancel_input(ctx.session.id, ctx.input.seq, %{})
+      check(ctx)
+      {:ok, %{state: "queued"}} = Sessions.resolve_input(ctx.session.id, hold, "send_again")
+      check(ctx)
+      assert heard(ctx) == ["the brief", "write x"]
+    end
 
-      {:ok, _} = say(ctx, "how are you?")
-      assert input(ctx, "how are you?") == "queued"
+    test "does not go to an agent that has gone and is brought back", ctx do
+      unanswered(ctx, "write x", "send-keys", "after")
+      :ok = Tmux.kill(ctx.session)
+      {:ok, _} = say(ctx, "and y")
+      for _ <- 1..3, do: check(ctx)
 
-      File.rm!(Path.join(ctx.dir, "dialog"))
-      settled(ctx, "how are you?", "delivered")
-      assert heard?(ctx, ["the brief", "how are you?"])
+      assert StandInAgent.starts(ctx.dir) == 1
+      assert input(ctx, "write x") == "unconfirmed"
+      assert input(ctx, "and y") == "queued"
     end
   end
 

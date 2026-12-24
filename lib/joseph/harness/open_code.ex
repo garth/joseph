@@ -109,10 +109,6 @@ defmodule Joseph.Harness.OpenCode do
 
   @permissions ~w(auto ask)
 
-  # How many times a draft left in the composer is cleared before a
-  # message is typed over it.
-  @clear_tries 3
-
   @external_resource Path.expand("../../../priv/opencode/plugin.js", __DIR__)
   @plugin File.read!(Path.expand("../../../priv/opencode/plugin.js", __DIR__))
 
@@ -176,49 +172,18 @@ defmodule Joseph.Harness.OpenCode do
   def resume(_session, _input, _context), do: {:error, :no_native_session_id}
 
   # A message goes into an empty composer. OpenCode can put the text of a
-  # turn that failed back in it, which would be sent at the head of the
-  # next message, so a draft is cleared first. While a dialog is on the
-  # screen, or the screen cannot be read, nothing is typed: Enter would
-  # answer the dialog. The message is held, and the server tries again.
-  # A draft left by a try that ran out of time is not cleared here:
-  # `Tmux.submit/4` looks whether it is the message, and goes on from there.
+  # turn that failed back in it, and a person can have typed there, so what
+  # is in it holds the message and is never cleared. While a dialog is on
+  # the screen Enter would answer it. The server tries again.
   @impl true
   def send(session, input) do
-    hold = if Tmux.unsent?(runtime(session)), do: :ok, else: clear_draft(session, @clear_tries)
-    with :ok <- hold, do: submit(session, input)
+    Tmux.submit(session, input, runtime(session), &Screen.state/1)
   end
-
-  defp submit(session, input),
-    do: Tmux.submit(session, input, runtime(session), &Screen.box/1)
-
-  @impl true
-  def retract(session, input), do: Tmux.retract(session, input, runtime(session), &Screen.box/1)
 
   @impl true
   def last_launch(session), do: Tmux.last_launch(session)
 
   defp runtime(session), do: Paths.session_dir(:runtime, session.id)
-
-  defp clear_draft(session, tries) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} ->
-        case Screen.state(screen) do
-          :draft when tries > 0 ->
-            Tmux.send_key(session, "C-u")
-            Process.sleep(100)
-            clear_draft(session, tries - 1)
-
-          :dialog ->
-            {:hold, :dialog}
-
-          _prompt_or_draft ->
-            :ok
-        end
-
-      {:error, _reason} ->
-        {:hold, :unreadable}
-    end
-  end
 
   # OpenCode takes a message typed while it works and gives it to the
   # agent in the same turn. It is typed only when the composer is on the
@@ -226,13 +191,7 @@ defmodule Joseph.Harness.OpenCode do
   # be a person's.
   @impl true
   def interject(session, input) do
-    with :look <- if(Tmux.unsent?(runtime(session)), do: submit(session, input), else: :look),
-         {:ok, screen} <- Tmux.capture(session, escapes: true) do
-      case Screen.state(screen) do
-        :prompt -> submit(session, input)
-        other -> {:hold, other}
-      end
-    end
+    Tmux.submit(session, input, runtime(session), &Screen.state/1)
   end
 
   @impl true

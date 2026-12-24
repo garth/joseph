@@ -19,7 +19,6 @@ defmodule Joseph.SlowSessionTest do
   setup do
     stop_sessions_on_exit()
     Schedules.reload()
-    Application.put_env(:joseph, Sessions, call_timeout: 100)
 
     on_exit(fn ->
       Application.delete_env(:joseph, Sessions)
@@ -36,10 +35,16 @@ defmodule Joseph.SlowSessionTest do
   defp suspend(session) do
     pid = GenServer.whereis(Server.via(session.id))
     :sys.suspend(pid)
+    short_wait()
     pid
   end
 
+  # Only while a session is held still: a busy machine can take this long
+  # over a call that is answered.
+  defp short_wait, do: Application.put_env(:joseph, Sessions, call_timeout: 100)
+
   defp resume(pid) do
+    Application.delete_env(:joseph, Sessions)
     :sys.resume(pid)
     :sys.get_state(pid)
   end
@@ -70,6 +75,7 @@ defmodule Joseph.SlowSessionTest do
       {:ok, task} = Tasks.start_task(joseph, %{brief: "The brief", name: "work"})
       :ok = Sessions.signal(task.id, "turn_ended")
       Fake.slow_send(400)
+      short_wait()
 
       message = %{body: "Hello", sender: "user", idempotency_key: "one"}
       assert {:ok, %{body: "Hello"}} = Sessions.send_input(task.id, message)

@@ -980,9 +980,75 @@ defmodule Joseph.Sessions do
       nil
   end
 
-  @doc "Cancels an input that has not been delivered yet."
+  @doc """
+  Cancels an input that is not known to have been delivered. It comes back
+  `cancelled` when the agent never had it, and `dropped` when it was typed
+  in and nobody knows whether it arrived. Nothing is taken out of the
+  agent's terminal.
+  """
   def cancel_input(session_id, input_seq, meta \\ %{}) do
     call(session_id, {:cancel_input, input_seq, meta})
+  end
+
+  @doc """
+  The input that holds up the session, because it was typed into the
+  terminal and nobody knows whether it arrived: `{input, hold}`, or `nil`.
+  `hold` is the number that `resolve_input/4` takes.
+  """
+  def unconfirmed_input(session_id) do
+    with %Input{} = input <-
+           Repo.one(
+             from i in Input,
+               where: i.session_id == ^session_id and i.state == "unconfirmed",
+               order_by: i.seq,
+               limit: 1
+           ),
+         %Event{type: "input_unconfirmed", seq: hold} <- last_doubt(session_id, input.seq) do
+      {input, hold}
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Settles the input that `unconfirmed_input/1` gives: `"send_again"` queues
+  it once more, and the agent then gets it twice if it had arrived, and
+  `"drop"` leaves it. `{:error, :settled}` when `hold` is no longer what
+  holds up the session, because somebody chose already or the agent turned
+  out to have the input.
+  """
+  def resolve_input(session_id, hold, action, meta \\ %{})
+      when action in ["send_again", "drop"] do
+    call(session_id, {:resolve_input, hold, action, meta})
+  end
+
+  @doc """
+  An input as it stands with the agent. One that is queued again after it
+  was typed in is not known to be new to the agent, so its state here is
+  `unconfirmed`.
+  """
+  def known(%Input{state: "queued"} = input) do
+    if last_doubt(input.session_id, input.seq),
+      do: %{input | state: "unconfirmed"},
+      else: input
+  end
+
+  def known(%Input{} = input), do: input
+
+  @doc """
+  The last event that left open whether the agent has an input
+  (`input_unconfirmed`) or that put it back in the queue after it was
+  typed in (`input_requeued`), or `nil`.
+  """
+  def last_doubt(session_id, input_seq) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^session_id,
+        where: e.type in ["input_unconfirmed", "input_requeued"],
+        where: fragment("json_extract(?, '$.input_seq')", e.payload) == ^input_seq,
+        order_by: [desc: e.seq],
+        limit: 1
+    )
   end
 
   @doc "Lists a session's inputs in arrival order, optionally only those in `:state`."

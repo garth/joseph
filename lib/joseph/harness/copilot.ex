@@ -250,11 +250,8 @@ defmodule Joseph.Harness.Copilot do
 
   @impl true
   def send(session, input) do
-    Tmux.submit(session, input, runtime(session), &Screen.box/1)
+    Tmux.submit(session, input, runtime(session), &Screen.state/1)
   end
-
-  @impl true
-  def retract(session, input), do: Tmux.retract(session, input, runtime(session), &Screen.box/1)
 
   @impl true
   def last_launch(session), do: Tmux.last_launch(session)
@@ -263,17 +260,10 @@ defmodule Joseph.Harness.Copilot do
 
   # Copilot queues a message typed while it works and gives it to the
   # agent. It is typed only when the prompt is on the screen and empty;
-  # in a dialog the Enter that sends it would answer the dialog. One that
-  # ran out of time before is looked for there by `Tmux.submit/4`.
+  # in a dialog the Enter that sends it would answer the dialog.
   @impl true
   def interject(session, input) do
-    with :look <- if(Tmux.unsent?(runtime(session)), do: send(session, input), else: :look),
-         {:ok, screen} <- Tmux.capture(session, escapes: true) do
-      case Screen.state(screen) do
-        :prompt -> send(session, input)
-        other -> {:hold, other}
-      end
-    end
+    Tmux.submit(session, input, runtime(session), &Screen.state/1)
   end
 
   @impl true

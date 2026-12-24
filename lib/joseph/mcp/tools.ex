@@ -209,8 +209,11 @@ defmodule Joseph.MCP.Tools do
           "and that now waits for a message, blocked for a task whose agent was waiting " <>
           "at a prompt in its terminal when last heard from, stalled for a task in a " <>
           "turn that has gone quiet, awaiting_peer for a task that waits, idle, for " <>
-          "the reply to a message it sent a peer, or peer_no_reply for one whose reply " <>
-          "did not come in time and that now waits for a message. For a task on a repository, workspace.lane is " <>
+          "the reply to a message it sent a peer, peer_no_reply for one whose reply " <>
+          "did not come in time and that now waits for a message, message_unconfirmed for " <>
+          "one with a message that may or may not have arrived (resolve_message), or " <>
+          "message_waiting for one that has not been able to take a message, or to " <>
+          "start, for some time. For a task on a repository, workspace.lane is " <>
           "branch (a branch of its own, in workspace.branch, and a pull request) or " <>
           "direct (the repository's default branch, with no pull request), and " <>
           "workspace.mode is the repository's git mode. started_at is when the task's " <>
@@ -238,7 +241,8 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator, :ops],
       description:
         "Get one task with its most recent events and the state of each message sent " <>
-          "to it (the newest #{@max_inputs}; earlier_inputs counts the rest). The task gives its harness, model and effort as list_tasks does, and " <>
+          "to it (the newest #{@max_inputs}; earlier_inputs counts the rest). " <>
+          "unconfirmed_message is one that may or may not have arrived (resolve_message). The task gives its harness, model and effort as list_tasks does, and " <>
           "started_at, ended_at and duration_seconds in the same way. Anything in the " <>
           "events that looks like a password, token or key reads as [redacted], though " <>
           "the task was given it as it was written; an event that could not be checked " <>
@@ -335,8 +339,11 @@ defmodule Joseph.MCP.Tools do
       description:
         "Send a message to a task. The result's input.state says how far it has got: " <>
           "delivered (the task was waiting and has it), sent (typed into the task's " <>
-          "session while it works, to be read at its next step) or queued (held until " <>
-          "the task's turn ends or the prompt it is showing closes). In every case the " <>
+          "session while it works, to be read at its next step), queued (held until " <>
+          "the task's turn ends, the prompt it is showing closes or the messages before it " <>
+          "are settled), unconfirmed (typed in, but the terminal gave no answer, so it may " <>
+          "or may not have arrived; resolve_message settles it) or dropped (it was " <>
+          "unconfirmed and given up). Until it is dropped or cancelled the " <>
           "message is kept: a task cannot complete without being shown it, and if the " <>
           "task fails or is cancelled first you get an input_undelivered report that " <>
           "names it. A call with the same idempotency_key sends nothing more and " <>
@@ -352,6 +359,31 @@ defmodule Joseph.MCP.Tools do
           idempotency_key: @key
         },
         required: ["task_id", "body"]
+      }
+    },
+    %{
+      name: "resolve_message",
+      roles: [:coordinator, :ops],
+      description:
+        "Settle a task's message that may or may not have arrived, as an input_unconfirmed " <>
+          "report told you. Only the user chooses: ask them first, and call this with their " <>
+          "answer. send_again types the message in once more, so the task gets it twice " <>
+          "if it had arrived. drop gives it up, which takes nothing back: the task may have it " <>
+          "already, or its text may still be in the terminal's input box. The messages " <>
+          "behind it then go on. The result has the input's state, as for send_to_task.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          task_id: @string,
+          hold: %{
+            type: "integer",
+            description:
+              "The hold the report gave, or get_task's unconfirmed_message. A message that " <>
+                "is in doubt again after send_again has a new one."
+          },
+          action: %{type: "string", enum: ["send_again", "drop"]}
+        },
+        required: ["task_id", "action"]
       }
     },
     %{
@@ -973,6 +1005,13 @@ defmodule Joseph.MCP.Tools do
     )
   end
 
+  defp run(caller, "resolve_message", %{"hold" => hold, "action" => action} = args)
+       when is_integer(hold) and action in ["send_again", "drop"],
+       do: Tasks.resolve_message(caller, args["task_id"], hold, action, opts(args))
+
+  defp run(_caller, "resolve_message", _args),
+    do: {:error, "hold must be a whole number, and action send_again or drop"}
+
   defp run(caller, "cancel_task", args),
     do: Tasks.cancel_task(caller, args["task_id"], opts(args))
 
@@ -1190,6 +1229,17 @@ defmodule Joseph.MCP.Tools do
 
     earlier = total - length(inputs)
     result = if earlier > 0, do: Map.put(result, :earlier_inputs, earlier), else: result
+
+    result =
+      case Joseph.Sessions.unconfirmed_input(task.id) do
+        {input, hold} ->
+          message = Secrets.masked_strings(%{sender: input.sender, body: input.body})
+          held = Map.merge(message, %{input_seq: input.seq, hold: hold})
+          Map.put(result, :unconfirmed_message, held)
+
+        nil ->
+          result
+      end
 
     # A task Joseph linked to others has its peers and its messages too.
     case Joseph.Messages.for_task(task.id) do
@@ -1648,11 +1698,16 @@ defmodule Joseph.MCP.Tools do
   defp message({:git, output}), do: "git failed: #{output}"
   defp message(:already_delivered), do: "the input has already been delivered"
 
+  defp message(:settled),
+    do:
+      "Nothing was done: that message is no longer waiting for a choice. Somebody chose " <>
+        "already, or the task turned out to have it. get_task shows how it stands."
+
   defp message(:unanswered),
     do:
       "The server took too long to answer, so it is not known whether the message was taken, " <>
         "and it may still arrive. Look with list_tasks or get_task before you repeat this. A " <>
-        "send_to_task repeated with the same idempotency_key is never delivered twice."
+        "send_to_task repeated with the same idempotency_key does not add a second message."
 
   defp message({:invalid_transition, from, to}),
     do: "a session that is #{from} cannot become #{to}"

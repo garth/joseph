@@ -198,11 +198,8 @@ defmodule Joseph.Harness.Codex do
 
   @impl true
   def send(session, input) do
-    Tmux.submit(session, input, runtime(session), &Screen.box/1)
+    Tmux.submit(session, input, runtime(session), &Screen.state/1)
   end
-
-  @impl true
-  def retract(session, input), do: Tmux.retract(session, input, runtime(session), &Screen.box/1)
 
   @impl true
   def last_launch(session), do: Tmux.last_launch(session)
@@ -211,13 +208,7 @@ defmodule Joseph.Harness.Codex do
 
   @impl true
   def interject(session, input) do
-    with :look <- if(Tmux.unsent?(runtime(session)), do: send(session, input), else: :look),
-         {:ok, screen} <- Tmux.capture(session, escapes: true) do
-      case Screen.state(screen) do
-        :prompt -> send(session, input)
-        other -> {:hold, other}
-      end
-    end
+    Tmux.submit(session, input, runtime(session), &Screen.state/1)
   end
 
   @impl true

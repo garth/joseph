@@ -15,8 +15,6 @@ defmodule Joseph.Harness.ClaudeCode.Screen do
   wait for the end of the turn as they would in any other harness.
   """
 
-  alias Joseph.Harness.Tmux
-
   @rule ~r/^─{10,}$/u
   @marker "❯"
 
@@ -44,25 +42,6 @@ defmodule Joseph.Harness.ClaudeCode.Screen do
 
       [first | _] ->
         if String.starts_with?(first, @marker), do: :draft, else: :dialog
-
-      _ ->
-        :dialog
-    end
-  end
-
-  @doc """
-  What the prompt box holds, from a capture with its colours
-  (`tmux capture-pane -e`): `:empty`, `{:text, text}` with its rows as
-  they show, or `:dialog` when there is no prompt box. The suggestion
-  Claude Code draws faint in an empty prompt is not text.
-  """
-  def box(screen) when is_binary(screen) do
-    lines = screen |> Tmux.unfaint() |> String.split("\n") |> Enum.map(&String.trim_trailing/1)
-
-    case prompt_box(lines) do
-      [@marker <> first | rest] ->
-        text = Enum.join([first | rest], "\n")
-        if blank?(text), do: :empty, else: {:text, text}
 
       _ ->
         :dialog

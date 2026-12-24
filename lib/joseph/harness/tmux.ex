@@ -8,16 +8,15 @@ defmodule Joseph.Harness.Tmux do
   (the tmux binary), `:socket` (the tmux server's socket name),
   `:timeout` (how many milliseconds a command may take, 2,000 by default),
   `:start_timeout` (the same for the command that starts an agent, 10,000
-  by default), `:launch_wait` (how long an agent's launcher then has to
-  show that it ran, 10,000 by default) and `:blank_after` (see
-  `submit/4`, 30,000 by default).
+  by default) and `:launch_wait` (how long an agent's launcher then has to
+  show that it ran, 10,000 by default).
 
   Every command has a time limit, since most of them run inside a
   session's process, and a tmux server that does not answer must not hold
   that up. One that took too long gives `{:error, :timeout}`, which says
   nothing about whether tmux did what was asked: a tmux server that was
-  only slow still does it, after the client has gone. `start/3` and
-  `submit/4` find out before they go on.
+  only slow still does it, after the client has gone. `start/3` finds out
+  before it goes on. `submit/5` cannot, and says so.
   """
 
   require Logger
@@ -28,12 +27,6 @@ defmodule Joseph.Harness.Tmux do
   # before the Enter that submits it.
   @paste_settle_ms 300
 
-  # How long an input box may stay empty before it is taken to mean that
-  # the text in it was sent, and how often a box is cleared before the text
-  # in it is left alone.
-  @blank_after_ms 30_000
-  @clear_rounds 5
-
   # The limits on a tmux command. The client has nothing to tidy up, so it
   # is killed soon after it was asked to end.
   @timeout_ms 2_000
@@ -41,7 +34,6 @@ defmodule Joseph.Harness.Tmux do
   @kill_after_ms 250
 
   @launcher "launch.sh"
-  @unsent "unsent"
 
   @doc "The tmux session name for a Joseph session."
   def name(%Session{id: id}), do: "joseph-" <> id
@@ -70,9 +62,6 @@ defmodule Joseph.Harness.Tmux do
   to end, or this launcher's own agent.
   """
   def start(%Session{} = session, argv, cwd) do
-    # What was half typed into an agent went with it.
-    File.rm(Path.join([Joseph.Paths.get(:runtime), session.id, @unsent]))
-
     args =
       ["new-session", "-d", "-s", name(session), "-x", "200", "-y", "50", "-c", cwd] ++ argv
 
@@ -128,32 +117,41 @@ defmodule Joseph.Harness.Tmux do
   @no_file [{:error, :enoent}, {:error, :enotdir}]
 
   # The launcher removes itself as it starts. One still there after the
-  # wait holds the session's token and is removed. If its claim is still
-  # free and its shell is still there, the machine is only slow: nothing
-  # has run, so the shell is ended and the caller may try again. Any other
-  # launcher could not remove itself and ran nothing (`launcher/3`), or
-  # never could run, and the start has failed. A file that cannot be
-  # looked for is not taken to be gone.
+  # wait has taken its claim or not. If it has, and its shell is there, it
+  # is only slow to remove itself and the agent is about to run, or runs:
+  # it is left alone. If the claim is still free, nothing has run and the
+  # shell is ended, and the caller may try again when there was one. Any
+  # other launcher could not remove itself and ran nothing (`launcher/3`),
+  # or never could run, and the start has failed; it holds the session's
+  # token and is removed. A file that cannot be looked for is not taken to
+  # be gone.
   defp launched(session, path) do
     wait = Keyword.get(config(), :launch_wait, @launch_wait_ms)
 
-    if within?(fn -> File.lstat(path) in @no_file end, wait, @launch_poll_ms) do
-      :ok
-    else
-      slow? = void(Path.dirname(path)) == :void and presence(session) != :gone
-      kill_session(session, 2)
-      give_up(Path.dirname(path))
-      discard(path)
+    gone? = within?(fn -> File.lstat(path) in @no_file end, wait, @launch_poll_ms)
+    claim = if gone?, do: :gone, else: void(Path.dirname(path))
 
-      if slow? do
-        {:error, :timeout}
-      else
-        Logger.error(
-          "The launcher of #{name(session)} did not remove itself, so the agent was not started"
-        )
+    case if(gone?, do: :gone, else: {claim, presence(session)}) do
+      :gone ->
+        :ok
 
-        {:error, :launcher_left}
-      end
+      {{:ran, _note}, presence} when presence != :gone ->
+        :ok
+
+      {claim, presence} ->
+        kill_session(session, 2)
+        give_up(Path.dirname(path))
+        discard(path)
+
+        if claim == :void and presence != :gone do
+          {:error, :timeout}
+        else
+          Logger.error(
+            "The launcher of #{name(session)} did not remove itself, so the agent was not started"
+          )
+
+          {:error, :launcher_left}
+        end
     end
   end
 
@@ -222,11 +220,25 @@ defmodule Joseph.Harness.Tmux do
   when no agent runs from it. One that has not run by now never will, so
   the caller may start another. This is how a server that stopped in the
   middle of a start finds out whether the agent got its brief.
+
+  A session with an agent and no claim at all was started by a server that
+  wrote none. That agent is healthy, so it is `{:ran, note}` too, with
+  nothing in the note.
   """
-  def last_launch(%Session{id: id}) do
+  def last_launch(%Session{id: id} = session) do
     case void(Path.join(Joseph.Paths.get(:runtime), id)) do
-      {:ran, note} -> {:ran, note}
-      _ -> :none
+      {:ran, note} ->
+        {:ran, note}
+
+      :none ->
+        case presence(session) do
+          :alive -> {:ran, %{native_session_id: nil, input_seq: nil}}
+          :gone -> :none
+          error -> error
+        end
+
+      _ ->
+        :none
     end
   end
 
@@ -737,256 +749,36 @@ defmodule Joseph.Harness.Tmux do
   Types `text` into the session and presses Enter. The text goes in as one
   paste, so line breaks in it do not submit it early.
 
-  After `{:error, :timeout}` the text may be in the agent's input box, may
-  get there when tmux catches up, or may have been sent. How far it got is
-  kept in `runtime_dir`, without the text, so call this again with the
-  same text, before any other. A call that finds such a note types nothing
-  and presses nothing blindly. It looks at the screen first, with `box`, an
-  adapter's reader of its input box, which gives `:dialog`, `:empty` or
-  `{:text, text}` for a capture with its colours:
+  `state` is the adapter's reader of the screen, which gives `:prompt`,
+  `:draft` or `:dialog` for a capture with its colours. For a draft or a
+  dialog nothing is typed and the answer is `{:hold, state}`: Enter would
+  send the draft along with the text, or answer the dialog. What is in the
+  box is never cleared: it may be a person's.
 
-    * the box holds the text the note is about, and nothing else: Enter is
-      pressed;
-    * the box is empty and Enter was pressed before: the agent has the
-      message, and the answer is `:already`. No turn begins with it now.
-      An agent that is held up may only not have drawn the text yet, so
-      this waits until the note is `:blank_after` old (30 seconds, in the
-      configuration), and is `{:error, :timeout}` until then;
-    * the box is empty and Enter was never pressed: the paste went to
-      something else, such as a dialog, and is done again, and looked for
-      before Enter is pressed;
-    * anything else, such as a dialog, someone's draft or a screen that
-      cannot be read: nothing is pressed, and the answer is
-      `{:hold, reason}`.
-
-  With no `box` nothing can be told, and a text that ran out of time is
-  held. The look and the key are two tmux commands, so a dialog that opens
-  in the few milliseconds between them still gets the Enter.
-
-  A note about another text, one that was cancelled, say, is dealt with
-  first, as `retract/4` does, so that the two are never joined.
+  `{:error, reason}` means that the agent does not have the text, which may
+  be given again. `:unsure` means that tmux did not answer when the text
+  was pasted or when Enter was pressed. The text may then be in the agent's
+  input box, may get there when tmux catches up, or may have been sent. The
+  screen cannot say which: a box is empty after a message was sent, and
+  also before a slow agent has drawn it. So nothing more is typed, and the
+  text must not be sent again unless a person chooses that.
   """
-  def submit(%Session{} = session, text, runtime_dir, box \\ &unreadable/1) do
-    digest = digest(text)
-
-    case unsent(runtime_dir) do
-      nil ->
-        type(session, text, runtime_dir)
-
-      %{"digest" => ^digest} = note ->
-        resume_submit(session, text, runtime_dir, box, note)
-
-      note ->
-        case retract_note(session, runtime_dir, box, note) do
-          result when result in [:sent, :removed] -> type(session, text, runtime_dir)
-          :unsure -> {:error, :timeout}
-          other -> other
-        end
-    end
-  end
-
-  # Without a reader of the agent's input box.
-  defp unreadable(_screen), do: :unreadable
-
-  # A text nothing is known about: no try to send it has run out of time.
-  defp type(session, text, runtime_dir) do
-    result =
-      with :ok <- paste(session, text, runtime_dir) do
-        note_unsent(:enter, note(text), runtime_dir)
-        Process.sleep(@paste_settle_ms)
-        send_key(session, "Enter")
-      end
-
-    forget_unless_timeout(result, runtime_dir)
-  end
-
-  defp resume_submit(session, text, runtime_dir, box, note) do
-    result =
-      case look(session, box, note) do
-        :ours ->
-          press(session, runtime_dir, note)
-
-        :empty ->
-          case {pasted(session, note), note} do
-            {{:error, :timeout}, _} -> {:error, :timeout}
-            {:not_pasted, _} -> paste_again(session, text, runtime_dir, box, note)
-            {:ok, %{"step" => "clear"}} -> paste_again(session, text, runtime_dir, box, note)
-            {:ok, %{"step" => "enter", "old" => true}} -> :already
-            {:ok, %{"old" => true}} -> paste_again(session, text, runtime_dir, box, note)
-            {:ok, _recent} -> {:error, :timeout}
-          end
-
-        other ->
-          other
-      end
-
-    forget_unless_timeout(result, runtime_dir)
-  end
-
-  # Enter is pressed only for a text that has just been seen in the box.
-  defp press(session, runtime_dir, note) do
-    note_unsent(:enter, note, runtime_dir)
-    send_key(session, "Enter")
-  end
-
-  defp paste_again(session, text, runtime_dir, box, note) do
-    with :ok <- paste(session, text, runtime_dir) do
+  def submit(%Session{} = session, text, runtime_dir, state) do
+    with {:ok, screen} <- capture(session, escapes: true),
+         :prompt <- state.(screen),
+         :ok <- paste(session, text, runtime_dir) do
       Process.sleep(@paste_settle_ms)
 
-      case look(session, box, note) do
-        :ours -> press(session, runtime_dir, note)
-        # Not drawn yet: the next try looks again.
-        :empty -> {:error, :timeout}
-        other -> other
+      case send_key(session, "Enter") do
+        :ok -> :ok
+        {:error, :timeout} -> :unsure
+        # The text is in the box, unless the agent has gone with it.
+        error -> if presence(session) == :gone, do: error, else: :unsure
       end
+    else
+      shown when shown in [:draft, :dialog] -> {:hold, shown}
+      not_typed -> not_typed
     end
-  end
-
-  # What is known of a text goes with it, unless it is still to be settled.
-  defp forget_unless_timeout(result, runtime_dir) do
-    unless result == {:error, :timeout} or match?({:hold, _}, result),
-      do: File.rm(Path.join(runtime_dir, @unsent))
-
-    result
-  end
-
-  @doc """
-  Whether a text given to `submit/4` ran out of time and is not settled, so
-  that what is in the agent's input box may be that text.
-  """
-  def unsent?(runtime_dir), do: unsent(runtime_dir) != nil
-
-  @doc """
-  Takes back `text`, which `submit/4` ran out of time with, before
-  anything else is done with the message: `:none` when there is no note of
-  it, `:removed` when the agent does not have it and will not get it,
-  `:sent` when it does, and `:unsure` when Enter was pressed and nothing
-  can be said yet of what became of it. `{:hold, reason}` and
-  `{:error, :timeout}` are for a text that was not sent and may still be
-  in the box, and the next `submit/4` takes it out before it types.
-  """
-  def retract(%Session{} = session, text, runtime_dir, box) do
-    digest = digest(text)
-
-    case unsent(runtime_dir) do
-      %{"digest" => ^digest, "step" => step} = note ->
-        case retract_note(session, runtime_dir, box, note) do
-          result when result in [:removed, :sent] -> result
-          # What is on the screen now may be what came of the Enter.
-          _not_settled when step == "enter" -> :unsure
-          other -> other
-        end
-
-      _ ->
-        :none
-    end
-  end
-
-  defp retract_note(session, runtime_dir, box, note) do
-    result =
-      case pasted(session, note) do
-        {:error, :timeout} ->
-          {:error, :timeout}
-
-        # tmux still holds the text and never typed it.
-        :not_pasted ->
-          case tmux(["delete-buffer", "-b", name(session)]) do
-            {:error, :timeout} -> {:error, :timeout}
-            _ -> retract_seen(session, runtime_dir, box, Map.put(note, "old", true))
-          end
-
-        :ok ->
-          retract_seen(session, runtime_dir, box, note)
-      end
-
-    if result in [:sent, :removed], do: File.rm(Path.join(runtime_dir, @unsent))
-    result
-  end
-
-  defp retract_seen(session, runtime_dir, box, note) do
-    case {look(session, box, note), note} do
-      {:ours, _} -> clear(session, runtime_dir, box, note, @clear_rounds)
-      {:empty, %{"step" => "clear"}} -> :removed
-      {:empty, %{"step" => "enter", "old" => true}} -> :sent
-      {:empty, %{"step" => "enter"}} -> :unsure
-      {:empty, %{"old" => true}} -> :removed
-      {:empty, _} -> {:error, :timeout}
-      {other, _} -> other
-    end
-  end
-
-  # Empties the input box of the server's own text. `C-u` takes a line and
-  # Backspace the break before it, in all four harnesses; neither does
-  # anything in an empty box. Each round looks at what it left.
-  defp clear(session, runtime_dir, box, note, rounds) do
-    note_unsent(:clear, note, runtime_dir)
-    keys = List.duplicate(["C-u", "BSpace"], 60) |> List.flatten()
-
-    with {:ok, _} <- tmux(["send-keys", "-t", pane(session)] ++ keys) do
-      Process.sleep(@paste_settle_ms)
-
-      case look(session, box, note) do
-        :empty ->
-          :removed
-
-        result when result in [:ours, {:hold, :draft}] and rounds > 1 ->
-          clear(session, runtime_dir, box, note, rounds - 1)
-
-        :ours ->
-          {:hold, :draft}
-
-        other ->
-          other
-      end
-    end
-  end
-
-  # What the agent's input box holds now, next to the text a note is about.
-  defp look(session, box, note) do
-    case capture(session, escapes: true) do
-      {:ok, screen} ->
-        case box.(screen) do
-          :empty -> :empty
-          {:text, shown} -> if shown?(shown, note), do: :ours, else: {:hold, :draft}
-          :dialog -> {:hold, :dialog}
-          _ -> {:hold, :unreadable}
-        end
-
-      {:error, :timeout} ->
-        {:error, :timeout}
-
-      {:error, _reason} ->
-        {:hold, :unreadable}
-    end
-  end
-
-  # How each harness draws a long paste: Claude Code, Codex, Copilot and
-  # OpenCode, with the number of line breaks, characters, lines and lines.
-  @folded [
-    {~r/\A\[Pasted text #\d+\]\z/, :short},
-    {~r/\A\[Pasted text #\d+ \+(\d+) lines?\]\z/, :breaks},
-    {~r/\A\[Pasted Content (\d+) chars\]\z/, :chars},
-    {~r/\A\[Paste #\d+ - (\d+) lines?\]\z/, :lines},
-    {~r/\A\[Pasted ~(\d+) lines?\]\z/, :lines}
-  ]
-
-  # Whether the box shows the note's text and nothing else: the same text
-  # but for the white space, which a box wraps and indents, or the one line
-  # a harness draws for a paste that long.
-  defp shown?(shown, note) do
-    digest(squeeze(shown)) == note["squeezed"] or folded?(String.trim(shown), note)
-  end
-
-  defp folded?(shown, %{"breaks" => breaks, "chars" => chars}) do
-    Enum.any?(@folded, fn {pattern, counts} ->
-      case {Regex.run(pattern, shown), counts} do
-        {nil, _} -> false
-        {_, :short} -> breaks <= 2
-        {[_, n], :breaks} -> String.to_integer(n) == breaks
-        {[_, n], :chars} -> String.to_integer(n) == chars
-        {[_, n], :lines} -> String.to_integer(n) in [breaks, breaks + 1]
-      end
-    end)
   end
 
   # Faint text, up to the sequence that ends it or the end of the line, and
@@ -1003,72 +795,21 @@ defmodule Joseph.Harness.Tmux do
     screen |> String.replace(@faint, "") |> String.replace(@sequence, "")
   end
 
-  defp squeeze(text), do: String.replace(text, ~r/[\s\x{00A0}]+/u, "")
-
   defp paste(session, text, runtime_dir) do
     buffer = name(session)
     file = Path.join(runtime_dir, "input")
     File.write!(file, text)
 
-    with {:ok, _} <- tmux(["load-buffer", "-b", buffer, file]),
-         :ok <- note_unsent(:paste, note(text), runtime_dir),
-         {:ok, _} <- tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]) do
-      :ok
+    with {:ok, _} <- tmux(["load-buffer", "-b", buffer, file]) do
+      case tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]) do
+        {:ok, _} -> :ok
+        {:error, :timeout} -> :unsure
+        error -> error
+      end
     end
   after
     File.rm(Path.join(runtime_dir, "input"))
   end
-
-  # Whether a paste that got no answer was done after all. It takes the
-  # buffer with it (`-d`), and tmux answers this only after it.
-  defp pasted(_session, %{"step" => step}) when step != "paste", do: :ok
-
-  defp pasted(session, _note) do
-    case tmux(["show-buffer", "-b", name(session)]) do
-      {:error, {:tmux, "no buffer" <> _}} -> :ok
-      {:error, :timeout} -> {:error, :timeout}
-      _still_there -> :not_pasted
-    end
-  end
-
-  # What a text looks like in an agent's input box, without the text: the
-  # file it goes in outlives the message.
-  defp note(text) do
-    %{
-      "digest" => digest(text),
-      "squeezed" => digest(squeeze(text)),
-      "breaks" => text |> String.graphemes() |> Enum.count(&(&1 in ["\n", "\r\n"])),
-      "chars" => String.length(text)
-    }
-  end
-
-  # The step of `submit/4` that is about to be taken and when, with the
-  # note of the text it is for, in a file, so that it outlives the server.
-  defp note_unsent(step, note, runtime_dir) do
-    note =
-      note
-      |> Map.delete("old")
-      |> Map.merge(%{"step" => to_string(step), "at" => System.os_time(:millisecond)})
-
-    File.write!(Path.join(runtime_dir, @unsent), Jason.encode!(note))
-  end
-
-  # The note there is, if any, with `"old"` when an agent that was only
-  # slow would have drawn the text by now.
-  defp unsent(runtime_dir) do
-    with {:ok, data} <- File.read(Path.join(runtime_dir, @unsent)),
-         {:ok, %{"digest" => _, "at" => at} = note} when is_integer(at) <- Jason.decode(data) do
-      age = System.os_time(:millisecond) - at
-
-      if age >= Keyword.get(config(), :blank_after, @blank_after_ms),
-        do: Map.put(note, "old", true),
-        else: note
-    else
-      _ -> nil
-    end
-  end
-
-  defp digest(text), do: :sha256 |> :crypto.hash(text) |> Base.encode16(case: :lower)
 
   def send_key(%Session{} = session, key) do
     with {:ok, _} <- tmux(["send-keys", "-t", pane(session), key]), do: :ok

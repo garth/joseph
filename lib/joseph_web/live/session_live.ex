@@ -219,7 +219,7 @@ defmodule JosephWeb.SessionLive do
         />
 
         <section
-          :if={@session.attention && @session.attention != "awaiting_peer"}
+          :if={@session.attention not in [nil, "awaiting_peer", "message_unconfirmed"]}
           id="attention"
           role="status"
           class="glass glass-card glass-warm p-3.5 text-sm"
@@ -235,6 +235,13 @@ defmodule JosephWeb.SessionLive do
             class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
           >{@attention_message}</pre>
         </section>
+
+        <.unconfirmed_message
+          :if={@unconfirmed}
+          input={elem(@unconfirmed, 0)}
+          hold={elem(@unconfirmed, 1)}
+          who={if @session.kind == "coordinator", do: "Joseph", else: "the task"}
+        />
 
         <%!-- The tasks Joseph linked this one to, which it can message. --%>
         <section :if={@peers != []} id="peers" class="glass glass-card p-3.5 text-sm">
@@ -370,7 +377,7 @@ defmodule JosephWeb.SessionLive do
                 placeholder="Message the agent: logged, and delivered when it is ready"
               />
               <p id="input-help" class="px-1.5 pb-0.5 text-xs text-ink-muted">
-                A message here is queued, recorded in the log and never dropped. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
+                A message here is queued, recorded in the log and dropped only if you say so. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
               </p>
             </div>
             <.attach_form
@@ -588,6 +595,17 @@ defmodule JosephWeb.SessionLive do
     {:noreply, assign(socket, :files, Joseph.Files.list(socket.assigns.session.id))}
   end
 
+  def handle_event("resolve_message", params, socket) do
+    {kind, message} =
+      case resolve_message(params, socket.assigns.current_device) do
+        {:ok, message} -> {:info, message}
+        {:error, message} -> {:error, message}
+      end
+
+    {:noreply,
+     socket |> put_flash(kind, message) |> load(Sessions.get_session(socket.assigns.session.id))}
+  end
+
   def handle_event(decision, params, socket) when decision in ["allow", "deny"] do
     socket =
       case answer_permission(decision, params, socket.assigns.current_device) do
@@ -663,6 +681,7 @@ defmodule JosephWeb.SessionLive do
     |> assign_code()
     |> assign_topics(session)
     |> assign(:permissions, Sessions.open_permissions(session.id))
+    |> assign(:unconfirmed, Sessions.unconfirmed_input(session.id))
     |> assign(:peers, Messages.page_links(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
   end
@@ -727,7 +746,22 @@ defmodule JosephWeb.SessionLive do
     last_event(id, "blocked", fn event -> get(event, "screen") || get(event, "message") end)
   end
 
+  # Why the start or the next message waits.
+  defp attention_message(%Session{attention: "message_waiting", id: id}),
+    do: last_event(id, "input_waiting", &waiting_reason(get(&1, "reason")))
+
   defp attention_message(_session), do: nil
+
+  defp waiting_reason("not_started"),
+    do: "It isn't known whether the agent started, because the terminal gave no answer."
+
+  defp waiting_reason("terminal_timeout"), do: "The terminal gives no answer."
+  defp waiting_reason("draft"), do: "There is text in the terminal's input box."
+
+  defp waiting_reason("dialog"),
+    do: "The terminal shows a prompt, or a screen the server does not know."
+
+  defp waiting_reason(_reason), do: nil
 
   defp last_event(id, type, fun) do
     id
@@ -744,6 +778,7 @@ defmodule JosephWeb.SessionLive do
   defp attention_heading("turn_failed"), do: "Stopped on an error"
   defp attention_heading("blocked"), do: "Waiting at a prompt in its terminal"
   defp attention_heading("peer_no_reply"), do: "No reply from its peer"
+  defp attention_heading("message_waiting"), do: "Not able to take a message"
   defp attention_heading(_attention), do: "Needs a look"
 
   defp attention_advice("stopped_without_report"),
@@ -772,6 +807,11 @@ defmodule JosephWeb.SessionLive do
       "The task sent another task a question and stopped to wait for the reply, which " <>
         "did not come in time. Joseph has been told. The task does nothing until it gets " <>
         "a message."
+
+  defp attention_advice("message_waiting"),
+    do:
+      "A message, or the task's start, has been waiting for some time. Nothing is lost, and " <>
+        "the server keeps trying. If something is in the way in the terminal, clear it there."
 
   defp attention_advice(_attention), do: nil
 
@@ -803,7 +843,14 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "input_sent"}), do: "Message typed in during the turn"
   defp event_title(%{type: "input_held"}), do: "Message waiting"
   defp event_title(%{type: "input_undelivered"}), do: "Message not delivered"
+
+  defp event_title(%{type: "input_requeued", payload: %{"reason" => "send_again"}}),
+    do: "Message to be sent again"
+
   defp event_title(%{type: "input_requeued"}), do: "Message queued again"
+  defp event_title(%{type: "input_unconfirmed"}), do: "Message may not have arrived"
+  defp event_title(%{type: "input_waiting"}), do: "Still waiting"
+  defp event_title(%{type: "input_dropped"}), do: "Message dropped, though it may have arrived"
   defp event_title(%{type: "user_notified"}), do: "Said to the user"
   defp event_title(%{type: "policy_decision"} = event), do: "Policy: #{get(event, "decision")}"
 
@@ -847,7 +894,7 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp event_detail(%{type: type} = event)
-       when type in ~w(input_queued input_sent input_undelivered),
+       when type in ~w(input_queued input_sent input_undelivered input_unconfirmed),
        do: get(event, "body")
 
   # An input that was delivered when the turn ended has no body here: the
@@ -858,6 +905,7 @@ defmodule JosephWeb.SessionLive do
   defp event_detail(%{type: type} = event) when type in ~w(input_held input_requeued),
     do: get(event, "reason")
 
+  defp event_detail(%{type: "input_waiting"} = event), do: waiting_reason(get(event, "reason"))
   defp event_detail(%{type: "user_notified"} = event), do: get(event, "message")
 
   defp event_detail(%{type: "reacted_to_user"} = event),
