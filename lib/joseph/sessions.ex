@@ -12,6 +12,7 @@ defmodule Joseph.Sessions do
   """
 
   import Ecto.Query
+  require Logger
 
   alias Joseph.Repo
   alias Joseph.Sessions.{CrashBudget, Event, Input, Server, Session}
@@ -936,8 +937,9 @@ defmodule Joseph.Sessions do
   A session that is slow, or whose process stops in the middle of the
   call, gives no answer. The input is then looked up by its key, and is
   returned if the session had queued it. `{:error, :unanswered}` means it
-  is not there, or has no key to find it by. The session may still take
-  it, so send it again only with the same key.
+  is not there, has no key to find it by, or could not be looked up,
+  since what slows a session can be the database. The session may still
+  take it, or have it, so send it again only with the same key.
   """
   def send_input(session_id, attrs) do
     call(
@@ -970,8 +972,13 @@ defmodule Joseph.Sessions do
 
   defp input_with_key(_session_id, sender, key) when is_nil(sender) or is_nil(key), do: nil
 
-  defp input_with_key(session_id, sender, key),
-    do: Repo.get_by(Input, session_id: session_id, sender: sender, idempotency_key: key)
+  defp input_with_key(session_id, sender, key) do
+    Repo.get_by(Input, session_id: session_id, sender: sender, idempotency_key: key)
+  rescue
+    error in [Exqlite.Error, DBConnection.ConnectionError] ->
+      Logger.warning("An input could not be looked up: #{Joseph.Failure.name(error)}")
+      nil
+  end
 
   @doc "Cancels an input that has not been delivered yet."
   def cancel_input(session_id, input_seq, meta \\ %{}) do

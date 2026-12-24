@@ -89,6 +89,25 @@ defmodule Joseph.SlowSessionTest do
       assert Sessions.send_input(task.id, %{body: "Hello", sender: "user"}) ==
                {:error, :unanswered}
     end
+
+    test "gives no answer, and does not raise, when the database fails too" do
+      task = running_session()
+      message = %{body: "Hello", sender: "user", idempotency_key: "one"}
+      pid = suspend(task)
+      Repo.query!("ALTER TABLE inputs RENAME TO inputs_away")
+
+      log =
+        capture_log(fn ->
+          assert Sessions.send_input(task.id, message) == {:error, :unanswered}
+        end)
+
+      assert log =~ "could not be looked up"
+
+      Repo.query!("ALTER TABLE inputs_away RENAME TO inputs")
+      resume(pid)
+      assert {:ok, _} = Sessions.send_input(task.id, message)
+      assert bodies(task) == ["Hello"]
+    end
   end
 
   test "Joseph is told that a message to a slow task may still arrive", %{coordinator: joseph} do
