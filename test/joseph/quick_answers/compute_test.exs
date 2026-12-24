@@ -25,6 +25,14 @@ defmodule Joseph.QuickAnswers.ComputeTest do
     test "is not guessed for a place it does not know" do
       assert ask("What time is it in the kitchen?") == :none
     end
+
+    test "is not told for a zone that is no place anyone means" do
+      for place <- ~w(Christmas Easter east eastern central general universal north) do
+        assert ask("What time is it in #{place}?") == :none, place
+      end
+
+      assert ask("What time is it in Mauritius?") == {:ok, :time, "In Mauritius it's 18:32."}
+    end
   end
 
   describe "the date" do
@@ -89,6 +97,41 @@ defmodule Joseph.QuickAnswers.ComputeTest do
       assert ask("What is the square root of 144") == {:ok, :sum, "The square root of 144 is 12."}
     end
 
+    test "a part of a number is worked out before what is done with it" do
+      assert ask("what is 20 divided by half of 10") ==
+               {:ok, :sum, "20 divided by half of 10 is 4."}
+
+      assert ask("what is 20 divided by a quarter of 20") ==
+               {:ok, :sum, "20 divided by a quarter of 20 is 4."}
+
+      assert ask("what is 60 divided by a third of 9") ==
+               {:ok, :sum, "60 divided by a third of 9 is 20."}
+
+      assert ask("what is 20 divided by twice 5") == {:ok, :sum, "20 divided by twice 5 is 2."}
+
+      assert ask("what is 20 over 10 percent of 50") ==
+               {:ok, :sum, "20 divided by 10% of 50 is 4."}
+
+      assert ask("what is double 8 plus 1") == {:ok, :sum, "Double 8 plus 1 is 17."}
+
+      assert ask("what is half of 10 divided by zero") ==
+               {:ok, :sum, "Nothing can be divided by zero."}
+    end
+
+    test "number words that are not one number are left alone" do
+      for text <- [
+            "nineteen eighty four plus one",
+            "twenty twenty six minus nineteen ninety",
+            "one two three plus one",
+            "one hundred two hundred plus one",
+            "five thousand six thousand plus one",
+            "two point five fifteen plus one",
+            "forty zero plus one"
+          ] do
+        assert ask(text) == :none, text
+      end
+    end
+
     test "dividing by zero is said, and a sum too large is nothing" do
       assert ask("what's 7 divided by 0") == {:ok, :sum, "Nothing can be divided by zero."}
       assert ask("what is 10 to the power of 100000") == :none
@@ -146,6 +189,11 @@ defmodule Joseph.QuickAnswers.ComputeTest do
   test "numbers in words become figures" do
     assert Compute.numbers("twenty five") == "25"
     assert Compute.numbers("two hundred and six point five") == "206.5"
+    assert Compute.numbers("nineteen hundred and eighty four") == "1984"
+    assert Compute.numbers("two million and fifty thousand") == "2050000"
+    assert Compute.numbers("a hundred and one") == "a 101"
+    assert Compute.numbers("zero point five and two") == "0.5 and 2"
+    assert Compute.numbers("nineteen eighty four") == "nineteen eighty four"
     assert Compute.numbers("what is three thousand and one plus nine") == "what is 3001 plus 9"
   end
 end

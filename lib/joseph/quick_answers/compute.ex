@@ -111,20 +111,33 @@ defmodule Joseph.QuickAnswers.Compute do
     end
   end
 
+  # The parts of the world whose zones are named after cities and islands.
+  # Others are names such as Etc/GMT+1, US/Eastern and Brazil/West.
+  @regions ~w(Africa America Asia Atlantic Australia Europe Indian Pacific)
+
+  # Zones in those that nobody would mean by the word: Christmas and
+  # Easter are islands, and the rest are compass points and other words.
+  @no_place ~w(christmas easter north south west act lhi wake midway center)
+
   # A place's zone: one of the few names above, or the city an IANA zone
   # is named after (Europe/Paris, America/New_York).
   defp zone_of(place) do
-    case @places[place] do
-      nil ->
+    cond do
+      zone = @places[place] ->
+        if Zone.valid?(zone), do: zone
+
+      place in @no_place ->
+        nil
+
+      true ->
         wanted = String.replace(place, " ", "_")
 
         Enum.find(Zone.names(), fn name ->
-          String.contains?(name, "/") and
-            name |> String.split("/") |> List.last() |> String.downcase() == wanted
-        end)
+          [region | rest] = String.split(name, "/")
 
-      zone ->
-        if Zone.valid?(zone), do: zone
+          region in @regions and rest != [] and
+            rest |> List.last() |> String.downcase() == wanted
+        end)
     end
   end
 
@@ -413,7 +426,8 @@ defmodule Joseph.QuickAnswers.Compute do
   @sum_opening ~r/^(?:what is|what does|what are|how much is|calculate|compute|work out|what do you get for) /
   @sum_closing ~r/ (?:equal|equals|make|makes|come to|comes to|is)$/
 
-  # The words of a sum, as what they mean. Longer phrases come first.
+  # The words of a sum, as what they mean. Longer phrases come first. A
+  # `:part` is of what follows it: "20 divided by half of 10" is 4.
   @operators [
     {"the square root of", [:sqrt]},
     {"square root of", [:sqrt]},
@@ -421,13 +435,13 @@ defmodule Joseph.QuickAnswers.Compute do
     {"multiplied by", [:times]},
     {"divided by", [:over]},
     {"percent of", [:percent_of]},
-    {"a quarter of", [0.25, :times]},
-    {"a third of", [1 / 3, :times]},
-    {"half of", [0.5, :times]},
+    {"a quarter of", [{:part, 0.25, "a quarter of"}]},
+    {"a third of", [{:part, 1 / 3, "a third of"}]},
+    {"half of", [{:part, 0.5, "half of"}]},
     {"squared", [:power, 2.0]},
     {"cubed", [:power, 3.0]},
-    {"double", [2.0, :times]},
-    {"twice", [2.0, :times]},
+    {"double", [{:part, 2.0, "double"}]},
+    {"twice", [{:part, 2.0, "twice"}]},
     {"times", [:times]},
     {"over", [:over]},
     {"plus", [:plus]},
@@ -443,7 +457,7 @@ defmodule Joseph.QuickAnswers.Compute do
       |> String.replace(@sum_closing, "")
 
     with {:ok, tokens} <- tokens(body),
-         true <- Enum.any?(tokens, &is_atom/1),
+         true <- Enum.any?(tokens, &(not is_float(&1))),
          {:ok, value} <- evaluate(tokens),
          spoken when is_binary(spoken) <- say(value) do
       {:ok, :sum, "#{echo(tokens)} is #{spoken}."}
@@ -483,8 +497,9 @@ defmodule Joseph.QuickAnswers.Compute do
     end
   end
 
-  # Powers and roots bind closest, then times, over and "percent of", then
-  # plus and minus, each from left to right.
+  # Powers and roots bind closest, then "half of" and "percent of" with
+  # what they are of, then times and over, then plus and minus, the last
+  # two pairs from left to right.
   defp evaluate(tokens) do
     case additive(tokens) do
       {:ok, value, []} -> {:ok, value}
@@ -506,14 +521,13 @@ defmodule Joseph.QuickAnswers.Compute do
   defp additive(left, rest), do: {:ok, left, rest}
 
   defp multiplicative(tokens) do
-    with {:ok, left, rest} <- power(tokens), do: multiplicative(left, rest)
+    with {:ok, left, rest} <- share(tokens), do: multiplicative(left, rest)
   end
 
-  defp multiplicative(left, [operator | rest]) when operator in [:times, :over, :percent_of] do
-    with {:ok, right, rest} <- power(rest) do
+  defp multiplicative(left, [operator | rest]) when operator in [:times, :over] do
+    with {:ok, right, rest} <- share(rest) do
       case operator do
         :times -> multiplicative(left * right, rest)
-        :percent_of -> multiplicative(left / 100 * right, rest)
         :over when right == 0 -> :divided_by_zero
         :over -> multiplicative(left / right, rest)
       end
@@ -521,6 +535,17 @@ defmodule Joseph.QuickAnswers.Compute do
   end
 
   defp multiplicative(left, rest), do: {:ok, left, rest}
+
+  defp share([{:part, part, _words} | rest]) do
+    with {:ok, value, rest} <- share(rest), do: {:ok, part * value, rest}
+  end
+
+  defp share(tokens) do
+    with {:ok, value, [:percent_of | rest]} <- power(tokens),
+         {:ok, whole, rest} <- share(rest) do
+      {:ok, value / 100 * whole, rest}
+    end
+  end
 
   defp power(tokens) do
     with {:ok, base, rest} <- single(tokens) do
@@ -563,6 +588,7 @@ defmodule Joseph.QuickAnswers.Compute do
       :power -> "to the power of"
       :percent_of -> "percent of"
       :sqrt -> "the square root of"
+      {:part, _part, words} -> words
     end)
     |> Enum.join(" ")
     |> String.replace(~r/(\d) percent of /, "\\1% of ")
@@ -579,7 +605,9 @@ defmodule Joseph.QuickAnswers.Compute do
   @doc """
   The request with its numbers in figures: "twenty five" is "25" and
   "two hundred and six point five" is "206.5". Other words are left as
-  they are, so this is only for the parsers here.
+  they are, so this is only for the parsers here. So are number words
+  that are not one number, such as a year said in two halves ("nineteen
+  eighty four") or digits said one by one: no parser takes them.
   """
   def numbers(plain) do
     plain |> String.split() |> figures([]) |> Enum.join(" ")
@@ -588,57 +616,107 @@ defmodule Joseph.QuickAnswers.Compute do
   defp figures([], done), do: Enum.reverse(done)
 
   defp figures([word | rest] = words, done) do
-    if small(word) || word in ["hundred" | Map.keys(@scales)] do
-      {value, rest} = spoken(words)
-      figures(rest, [value | done])
+    if number_word?(word) do
+      {said, rest} = run(words, [])
+
+      with value when is_integer(value) <- cardinal(said),
+           {:ok, number, rest} <- decimals("#{value}", rest) do
+        figures(rest, [number | done])
+      else
+        _ -> figures(rest, Enum.reverse(said) ++ done)
+      end
     else
       figures(rest, [word | done])
     end
   end
 
-  # The words of one number, taken from the front of the list.
-  defp spoken(words) do
-    {total, part, rest} = whole(words, 0, 0, false)
-    value = total + part
+  defp number_word?(word), do: small(word) != nil or magnitude?(word)
+
+  defp magnitude?(word), do: word == "hundred" or is_map_key(@scales, word)
+
+  # The number words at the front of the list. An "and" belongs to them
+  # where one is said inside a number: "two hundred and six".
+  defp run(["and", next | rest], [last | _] = said) do
+    if magnitude?(last) and small(next),
+      do: run([next | rest], said),
+      else: {Enum.reverse(said), ["and", next | rest]}
+  end
+
+  defp run([word | rest] = words, said) do
+    if number_word?(word), do: run(rest, [word | said]), else: {Enum.reverse(said), words}
+  end
+
+  defp run([], said), do: {Enum.reverse(said), []}
+
+  # The whole number that the words are, or `nil` when they are not one.
+  defp cardinal(["zero"]), do: 0
+  defp cardinal(words), do: cardinal(words, 0, nil)
+
+  # Each scale said is smaller than the one before: thousands, then what
+  # is left over.
+  defp cardinal([], total, _above), do: total
+
+  defp cardinal(words, total, above) do
+    {part, rest} = below_thousand(words)
 
     case rest do
-      ["point" | digits] ->
-        {decimals, rest} =
-          Enum.split_while(digits, &(&1 in Enum.take(@ones, 10) or Regex.match?(~r/^\d$/, &1)))
+      [] when part != nil ->
+        total + part
 
-        if decimals == [] do
-          {"#{value}", rest}
-        else
-          digits = Enum.map_join(decimals, &"#{small(&1) || &1}")
-          {"#{value}.#{digits}", rest}
+      [word | rest] when is_map_key(@scales, word) ->
+        scale = @scales[word]
+
+        if (part != nil or total == 0) and (above == nil or scale < above),
+          do: cardinal(rest, total + (part || 1) * scale, scale)
+
+      _ ->
+        nil
+    end
+  end
+
+  # "Two hundred six", "forty two", or `nil` when no such number comes first.
+  defp below_thousand(words) do
+    case below_hundred(words) do
+      {hundreds, ["hundred" | rest]} ->
+        {units, rest} = below_hundred(rest)
+        {(hundreds || 1) * 100 + (units || 0), rest}
+
+      number ->
+        number
+    end
+  end
+
+  defp below_hundred([word | rest] = words) do
+    case small(word) do
+      number when number in 1..19 ->
+        {number, rest}
+
+      number when is_integer(number) and number >= 20 ->
+        case Enum.map(Enum.take(rest, 1), &small/1) do
+          [unit] when unit in 1..9 -> {number + unit, tl(rest)}
+          _ -> {number, rest}
         end
 
-      rest ->
-        {"#{value}", rest}
+      _ ->
+        {nil, words}
     end
   end
 
-  defp whole([word | rest] = words, total, part, started) do
+  defp below_hundred([]), do: {nil, []}
+
+  # "Point five six" after a whole number.
+  defp decimals(whole, ["point" | digits] = words) do
+    {decimals, rest} =
+      Enum.split_while(digits, &(&1 in Enum.take(@ones, 10) or Regex.match?(~r/^\d$/, &1)))
+
     cond do
-      number = small(word) ->
-        whole(rest, total, part + number, true)
-
-      word == "hundred" ->
-        whole(rest, total, max(part, 1) * 100, true)
-
-      scale = @scales[word] ->
-        whole(rest, total + max(part, 1) * scale, 0, true)
-
-      # "two hundred and six"
-      word == "and" and started and rest != [] and (small(hd(rest)) || false) ->
-        whole(rest, total, part, true)
-
-      true ->
-        {total, part, words}
+      decimals == [] -> {:ok, whole, words}
+      rest != [] and number_word?(hd(rest)) -> :none
+      true -> {:ok, "#{whole}.#{Enum.map_join(decimals, &"#{small(&1) || &1}")}", rest}
     end
   end
 
-  defp whole([], total, part, _started), do: {total, part, []}
+  defp decimals(whole, rest), do: {:ok, whole, rest}
 
   defp small(word) do
     cond do
