@@ -127,6 +127,7 @@ defmodule Joseph.Secrets.RuleSet do
       token_value: compile!(Joseph.Secrets.Rules.token_value()),
       label_value: compile!(Joseph.Secrets.Rules.label_value()),
       weak_name: compile!(Joseph.Secrets.Rules.weak_name()),
+      variable_name: compile!(Joseph.Secrets.Rules.variable_name()),
       article: compile!(Joseph.Secrets.Rules.article_pattern()),
       word_value: compile!(Joseph.Secrets.Rules.word_value()),
       header_value: compile!(Joseph.Secrets.Rules.header_value()),

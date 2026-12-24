@@ -835,6 +835,15 @@ defmodule Joseph.Secrets.Rules do
   def weak_name, do: "\\A(?i:pass|pwd|pw|token|key|credentials?)\\z"
 
   @doc """
+  A pattern for a name of two parts or more, as code writes a variable's
+  (`DB_PASSWORD`, `api_key`, `dbPassword`). It is no person's label and no
+  word of a sentence, so beside such a secret's name every value is one.
+  """
+  def variable_name,
+    do:
+      "\\A(?:[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+|[a-z][a-z0-9]*(?:[A-Z][A-Za-z0-9]*)+)\\z"
+
+  @doc """
   A pattern for a value of one word, or of words joined as code joins
   them (`refresh`, `test_login_2`, `TestLogin`).
   """

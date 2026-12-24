@@ -121,21 +121,36 @@ defmodule Joseph.Secrets.Scanner do
   def secret_value?(_value), do: false
 
   @doc """
-  Whether `value` looks like a secret beside `name`, where the name may be
-  a person's label (`{"label": "Token", "value": "12.4k left"}`) or one
-  word of a pair (`["PASS", "FAIL"]`): it is no value
+  Whether `value` is a secret beside the secret's name `name`, where the
+  name may be a person's label (`{"label": "Token", "value": "12.4k
+  left"}`) or one word of a pair (`["PASS", "FAIL"]`).
+
+  Beside a variable's name (`DB_PASSWORD`, see
+  `Joseph.Secrets.Rules.variable_name/0`) every value is, but another such
+  name in capitals (`["DB_PASSWORD", "API_KEY"]`, a list of names). Beside
+  any other, the value must look like one: it is no value
   `Joseph.Secrets.Rules.label_value/0` matches, nor, beside a word that
   may name something else (`PASS`, `TOKEN`), a word or an identifier.
   """
   def labelled_value?(name, value) when is_binary(name) and is_binary(value) do
     set = RuleSet.get()
+    name = String.trim(name)
     value = String.trim(value)
 
-    value != "" and not matches?(value, set.label_value) and
-      not (matches?(String.trim(name), set.weak_name) and matches?(value, set.word_value))
+    cond do
+      value == "" -> false
+      matches?(name, set.variable_name) -> not secret_variable?(value, set)
+      matches?(value, set.label_value) -> false
+      true -> not (matches?(name, set.weak_name) and matches?(value, set.word_value))
+    end
   end
 
   def labelled_value?(_name, _value), do: false
+
+  defp secret_variable?(value, set) do
+    value == String.upcase(value) and matches?(value, set.variable_name) and
+      (secret_name?(value) or short_name?(value))
+  end
 
   @doc "Whether `value`, as a whole, is itself the name of an HTTP header (`Content-Type`)."
   def header_value?(value) when is_binary(value),

@@ -22,10 +22,12 @@ defmodule Joseph.Secrets.Json do
       (`{"name": "Cookie", "value": "..."}`, as a HAR file has it). A
       `label` and a `content` are often a person's words, so with either
       of them the value must look like a secret
-      (`{"label": "Token", "value": "12.4k left"}` stays);
+      (`{"label": "Token", "value": "12.4k left"}` stays), unless the name
+      is a variable's of two parts or more (`DB_PASSWORD`);
     * in an array of two strings, the second is the value the first
-      names, as in such an object (`[["DB_PASS", "..."]]`), when it
-      looks like a secret (`["PASS", "FAIL"]` and `["Authorization",
+      names, as in such an object (`[["DB_PASSWORD", "..."]]`): any value
+      after such a variable's name, and after another name one that looks
+      like a secret (`["PASS", "FAIL"]` and `["Authorization",
       "Content-Type"]` stay);
     * a string under a session's name (`{"session": "..."}`,
       `Joseph.Secrets.Scanner.string_secret_name?/1`) is replaced when it
@@ -331,7 +333,8 @@ defmodule Joseph.Secrets.Json do
 
   # What the names of a record say of the value of its `value_key`, or
   # nil. Under a `label`, or a `content`, the value must look like a
-  # secret too.
+  # secret too, but beside a variable's name
+  # (`Joseph.Secrets.Scanner.labelled_value?/2`).
   defp record_kind(names, value_key, value) do
     Enum.find_value(names, fn {kind, member, name} ->
       if (member != "label" and String.downcase(value_key) != "content") or

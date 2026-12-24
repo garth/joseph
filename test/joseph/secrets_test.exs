@@ -948,6 +948,35 @@ defmodule Joseph.SecretsTest do
       end
     end
 
+    # Round 3: the value beside a variable's name had to look like a secret
+    # too, so a password of digits, of plain words or with a bracket stayed.
+    test "any value beside a variable that names a secret is masked in a pair and a label" do
+      for name <- ["DB_PASSWORD", "API_KEY", "GITHUB_TOKEN"],
+          value <- [
+            "12345678",
+            "HUNTER",
+            "correct horse battery staple",
+            "Pa(ss)w0rd!",
+            "/aB3dE5fG7hJ9",
+            "9 lives cat x7#q",
+            "Xk9mQ2.Vl7pR4tY",
+            "Xk9mQ2.Vl7pR4",
+            "required"
+          ],
+          text <- [
+            ~s(["#{name}","#{value}"]),
+            ~s({"env":[["#{name}","#{value}"],["PORT","80"]]}),
+            ~s({"name":"#{name}","content":"#{value}"}),
+            ~s({"label":"#{name}","value":"#{value}"}),
+            ~s({"label":"#{String.downcase(name)}","value":"#{value}"})
+          ],
+          shape <- [text, "it gave #{text} back", Jason.encode!(%{o: "it gave #{text} back"})] do
+        masked = mask(shape)
+        refute masked =~ value, shape
+        assert masked =~ "[redacted]", shape
+      end
+    end
+
     # R9: smaller faults in the value rules.
     test "a value is masked whole, and what follows it stays" do
       for {text, expected} <- [
