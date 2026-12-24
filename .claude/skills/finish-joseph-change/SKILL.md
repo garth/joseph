@@ -25,7 +25,7 @@ done
 
 Generate the file, then rename it to a day after the latest of these, at `090000`. Check again just before the pull request is merged: whichever branch comes second has to rename, and that is safe only while the migration has run nowhere but in development and test databases.
 
-- The server migrates its own database when it starts, so the migration runs against real rows on the first start. Try it on a database with rows in it: seed an isolated server on master, then start your branch on the same folder.
+- The installed service migrates its database when it starts, so your migration meets real rows with nobody watching. Try it on a database with rows in it: seed an isolated server's folder from master, then run `mix ecto.migrate` on the same folder from your branch. A development server does not migrate by itself, and every page is a 503 until you do.
 - Never run a migration, or a query of your own, against the live database.
 - After you edit or rename a migration that has already run in your checkout, delete `joseph_test.db` and its `-shm` and `-wal` files. Otherwise the tests go on with the old table.
 - The event log is the source of truth. A new table that is a projection of it needs a way to be rebuilt.
@@ -83,6 +83,7 @@ for i in $(seq 10); do mix test test/path/to_test.exs:42 > _build/one.log 2>&1 &
 uptime
 ```
 
+- Run its whole file too. On its own a test with a limit of a few milliseconds can fail every time, because the first page it opens has all the code to load, and pass after the others in the file.
 - If it always fails, see whether master fails too, in a checkout of its own: `git worktree add --detach /path/to/folder origin/master`, then `mix deps.get` there. Remove it with `git worktree remove`.
 - If it fails sometimes, look for a time limit or a sleep in the test, and compare the load average with the number of cores. Then run it again when the machine is quieter.
 - Report the count, the load and whether master does the same. Fix a race your change made. Do not raise a time limit just to get a pass.
@@ -91,9 +92,9 @@ uptime
 
 The table under "Where things are written down" in [CLAUDE.md](../../../CLAUDE.md#where-things-are-written-down) says which file each kind of fact belongs in. Before the pull request:
 
-- Update the guide the change belongs in, the section of `docs/design-spec.md`, and the file in `docs/architecture/` for code it describes.
+- Update the guide the change belongs in, the section of `docs/design-spec.md`, and the file in `docs/architecture/` for code it describes. Those files have one sentence to a line.
 - Add a note to `docs/upgrading.md` when an update needs a step or changes behaviour. The heading is `## 24 December 2026: what changed`, with the date of the merge, so correct it if the merge comes later.
-- Put a plan in `docs/<name>-plan.md`, with a row in `docs/README.md`.
+- Put a plan in `docs/<name>-plan.md`, with an italic status line at the top and a row in `docs/README.md`.
 - Name a Kotlin member as `FILES_PATH` in `Server.kt`. Written with a dot between them, the docs test takes the two for an Elixir module.
 - Run everything a person or an agent reads through the `humanizer` skill, the commit messages and the pull request included.
 

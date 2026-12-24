@@ -38,10 +38,12 @@ until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2
 
 ## A real phone
 
-- Installing a test build and driving the phone are different things. Before you open an app, tap, type or take a screenshot, ask the user (`request_input` in a Joseph task) and say what you will do and for how long. Permission for one task does not carry over to the next.
+- Ask the user every time (`request_input` in a Joseph task) before you open an app, tap, type or take a screenshot, and say what you will do and for how long. A yes covers that one session, never a later task or a second go. Have the server and the build ready before you ask, so that the phone is not kept waiting.
 - Drive the test app only, `io.github.garth.joseph.dev`, logged in to the isolated server with a one-time code. Never the app in use, and never real credentials.
-- Before **every** input, run the `front` check below. If it fails, stop: the user has picked the phone up or it has locked.
-- `joseph phone adb-connect`, run without `dev/isolated-env.sh`, connects to the phone the live server knows. It only reads an address from that server. Then set `ANDROID_SERIAL` to the phone's line in `adb devices`, and leave `ANDROID_ADB_SERVER_PORT` unset.
+- Before **every** input, run the `front` check below. If it fails, stop: the user has picked the phone up or it has locked. Do not try to unlock it; ask.
+- Change no setting on the phone, the network included, unless the user agreed to that change.
+- A screenshot can catch a notification or something else of the user's. Delete one that does, and do not describe it.
+- `joseph phone adb-connect`, run without `dev/isolated-env.sh`, connects to the phone the live server knows. It only reads an address from that server. If it cannot connect, ask the user to check Wireless debugging. Then set `ANDROID_SERIAL` to the phone's line in `adb devices`, and leave `ANDROID_ADB_SERVER_PORT` unset.
 - Keep the phone's address and name out of commits, pull requests and this repository.
 
 ## Install and log in
