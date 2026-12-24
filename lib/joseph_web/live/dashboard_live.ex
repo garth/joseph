@@ -59,6 +59,8 @@ defmodule JosephWeb.DashboardLive do
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
 
+  require Logger
+
   # The groups of the list by the names the address gives them. Archived
   # starts closed.
   @group_names Map.new(Sessions.groups(), &{Atom.to_string(&1), &1})
@@ -609,6 +611,7 @@ defmodule JosephWeb.DashboardLive do
             <.composer
               :if={@coordinator}
               id="message"
+              joseph
               form={@form}
               upload={@uploads.attachments}
               notice={@attachment_notice}
@@ -1784,57 +1787,30 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
-  def handle_event("send", %{"message" => %{"body" => body}}, socket) do
+  def handle_event("send", %{"message" => %{"body" => body} = message}, socket) do
     # A browser may send a line break as a carriage return and a line feed.
     # The line breaks inside the message are kept. White space around it is
     # dropped, and white space alone is not a message, unless files are
     # attached to it.
     text = body |> String.replace("\r\n", "\n") |> String.trim()
 
-    if text == "" and not AttachmentUploads.pending?(socket) do
-      {:noreply, socket}
-    else
-      device = socket.assigns.current_device.id
+    cond do
+      text == "" and not AttachmentUploads.pending?(socket) ->
+        {:noreply, socket}
 
-      # A message sent while a topic is in view is filed under it, if the
-      # topic belongs to the conversation the message goes to.
-      send = fn session, attachments ->
-        topic =
-          with %{id: id} <- socket.assigns.topic,
-               %Topics.Topic{name: name} <- Topics.get(session.id, id),
-               do: name
+      # Words the phone's assistant gesture is sending go only with proof
+      # that the phone is unlocked, where its app can give one.
+      reason = gesture_refusal(message["assist"], text, socket) ->
+        Logger.warning(
+          "Assistant gesture: a send from device #{socket.assigns.current_device.id} " <>
+            "was refused (#{reason})"
+        )
 
-        Coordinator.send_message(text, %{
-          device: device,
-          attachments: attachments,
-          topic: topic,
-          reply_to: socket.assigns.reply_to && socket.assigns.reply_to.message
-        })
-      end
+        # Nothing was sent, and the box keeps the words.
+        {:noreply, put_flash(socket, :error, not_sent(reason))}
 
-      # The files are stored for the session the message goes to, which is
-      # started first if it has gone.
-      delivery =
-        case Coordinator.ensure_started() do
-          {:ok, session} ->
-            AttachmentUploads.deliver(socket, session.id, device, &send.(session, &1))
-
-          {:error, reason} ->
-            {:failed, put_flash(socket, :error, "Not sent: #{inspect(reason)}")}
-        end
-
-      case delivery do
-        # Nothing was sent, and the box keeps what was typed.
-        {:held, socket} ->
-          {:noreply, socket}
-
-        {_sent_or_failed, socket} ->
-          {:noreply,
-           socket
-           |> assign(:form, message_form())
-           |> assign(:reply_to, nil)
-           |> push_event("composer:clear", %{})}
-      end
+      true ->
+        deliver_message(text, socket)
     end
   end
 
@@ -2041,6 +2017,87 @@ defmodule JosephWeb.DashboardLive do
         else: socket
 
     {:noreply, socket}
+  end
+
+  # The mark a send of the assistant gesture carries (assets/js/assist.js):
+  # "1", or the proof the app gave as JSON. Anything else in the field
+  # counts as a mark with no proof. A send with no mark is the user's own.
+  # Returns why the send is refused, or nil. The proof is of the words
+  # alone, so files do not go with them; the page holds such a send back
+  # itself.
+  defp gesture_refusal(mark, text, socket) when is_binary(mark) and mark != "" do
+    proof =
+      case Jason.decode(mark) do
+        {:ok, %{} = proof} -> proof
+        _ -> nil
+      end
+
+    device_id = socket.assigns.current_device.id
+
+    with false <- AttachmentUploads.pending?(socket),
+         :ok <- Joseph.Phone.Unlock.check(device_id, text, proof) do
+      nil
+    else
+      true -> :files
+      {:error, reason} -> reason
+    end
+  end
+
+  defp gesture_refusal(_mark, _text, _socket), do: nil
+
+  # The phone may well have shown it was unlocked, only after the server
+  # had let go of the nonce: five minutes on, or at a restart.
+  defp not_sent(:stale),
+    do: "Not sent: that took too long. Your words are still in the box, so you can send them."
+
+  defp not_sent(:files),
+    do: "Not sent: files are attached. Send them with your words from the box."
+
+  defp not_sent(_reason),
+    do: "Not sent: the phone did not show that it was unlocked. Your words are still in the box."
+
+  defp deliver_message(text, socket) do
+    device = socket.assigns.current_device.id
+
+    # A message sent while a topic is in view is filed under it, if the
+    # topic belongs to the conversation the message goes to.
+    send = fn session, attachments ->
+      topic =
+        with %{id: id} <- socket.assigns.topic,
+             %Topics.Topic{name: name} <- Topics.get(session.id, id),
+             do: name
+
+      Coordinator.send_message(text, %{
+        device: device,
+        attachments: attachments,
+        topic: topic,
+        reply_to: socket.assigns.reply_to && socket.assigns.reply_to.message
+      })
+    end
+
+    # The files are stored for the session the message goes to, which is
+    # started first if it has gone.
+    delivery =
+      case Coordinator.ensure_started() do
+        {:ok, session} ->
+          AttachmentUploads.deliver(socket, session.id, device, &send.(session, &1))
+
+        {:error, reason} ->
+          {:failed, put_flash(socket, :error, "Not sent: #{inspect(reason)}")}
+      end
+
+    case delivery do
+      # Nothing was sent, and the box keeps what was typed.
+      {:held, socket} ->
+        {:noreply, socket}
+
+      {_sent_or_failed, socket} ->
+        {:noreply,
+         socket
+         |> assign(:form, message_form())
+         |> assign(:reply_to, nil)
+         |> push_event("composer:clear", %{})}
+    end
   end
 
   # The events of Joseph's session that can file a message or make, rename

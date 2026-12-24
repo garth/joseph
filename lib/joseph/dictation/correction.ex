@@ -52,7 +52,21 @@ defmodule Joseph.Dictation.Correction do
     end
   end
 
-  defp run(raw, backend, context) do
+  @doc """
+  `raw` with every term it may have meant put in, the doubtful ones too,
+  and whichever backend is set. Nothing is asked of a model and nothing is
+  logged. The quick lane looks for private names in it
+  (`Joseph.QuickAnswers`), and it is shown to nobody.
+  """
+  def likely(raw, context \\ %{}) do
+    %{aliased: aliased, sure: sure, doubtful: doubtful} = matches(raw, context)
+    {text, _changes} = apply_changes(raw, aliased ++ sure ++ doubtful)
+    text
+  end
+
+  # What the glossary and the matcher find, in three lists: misheard
+  # forms, matches it is sure of and doubtful ones.
+  defp matches(raw, context) do
     terms = context[:terms] || Vocabulary.match_terms(context)
     rejected = context[:rejected] || Learned.rejected()
 
@@ -70,6 +84,11 @@ defmodule Joseph.Dictation.Correction do
       sure |> Enum.filter(&(free?.(&1) and keep.(&1))) |> Enum.map(&Map.put(&1, :by, "matcher"))
 
     doubtful = Enum.filter(doubtful, &(free?.(&1) and keep.(&1)))
+    %{terms: terms, aliased: aliased, sure: sure, doubtful: doubtful}
+  end
+
+  defp run(raw, backend, context) do
+    %{terms: terms, aliased: aliased, sure: sure, doubtful: doubtful} = matches(raw, context)
 
     {accepted, checked, fallback} =
       if backend == "local" and doubtful != [] and enabled?(:local),

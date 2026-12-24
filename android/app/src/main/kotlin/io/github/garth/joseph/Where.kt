@@ -3,6 +3,7 @@ package io.github.garth.joseph
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.Location
 import android.location.LocationManager
 import android.location.LocationRequest
 import android.os.CancellationSignal
@@ -26,8 +27,12 @@ import android.os.CancellationSignal
  * app. The connection runs while the app is closed, so Android has to
  * allow the location "all the time", which the user sets on the app's
  * page in the phone's settings.
+ *
+ * It is also the phone [Nearby] asks for the weather, which has other
+ * rules: the app is on the screen then, so the location "while using the
+ * app" is enough, and no notification is shown.
  */
-class Where(private val context: Context, private val notices: Notices) : Locator.Phone, Locator.Store {
+class Where(private val context: Context, private val notices: Notices) : Locator.Phone, Locator.Store, Nearby.Phone {
     private val preferences = context.applicationContext.getSharedPreferences(STORE, Context.MODE_PRIVATE)
     private val manager = context.getSystemService(LocationManager::class.java)
 
@@ -69,6 +74,23 @@ class Where(private val context: Context, private val notices: Notices) : Locato
 
     override fun problem(): String? = standing()?.word
 
+    override fun barred(): String? = when {
+        !allowed -> Problem.OFF.word
+        !granted(Manifest.permission.ACCESS_COARSE_LOCATION) -> Problem.PERMISSION.word
+        !manager.isLocationEnabled -> Problem.DISABLED.word
+        else -> null
+    }
+
+    override fun last(): Nearby.Place? = try {
+        manager.getLastKnownLocation(LocationManager.FUSED_PROVIDER)?.let(::place)
+    } catch (_: SecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun place(fix: Location) = Nearby.Place(fix.latitude, fix.longitude, fix.elapsedRealtimeAgeMillis)
+
     /** How the page is told it stands: "off", "on", or what is in the way. */
     fun state(): String = when (val problem = standing()) {
         null -> "on"
@@ -84,21 +106,25 @@ class Where(private val context: Context, private val notices: Notices) : Locato
      * or null when none came within [SECONDS]. The caller has seen that
      * [problem] is null. What it answers stops Android looking.
      */
-    override fun find(then: (Locator.Fix?) -> Unit): () -> Unit {
+    override fun find(then: (Locator.Fix?) -> Unit): () -> Unit =
+        current(LocationRequest.QUALITY_HIGH_ACCURACY, SECONDS * 1000) { fix ->
+            then(
+                fix?.let {
+                    Locator.Fix(it.latitude, it.longitude, if (it.hasAccuracy()) it.accuracy else null, it.time, it.provider)
+                }
+            )
+        }
+
+    /** As [find], for the weather: roughly is enough, and the user is waiting. */
+    override fun look(then: (Nearby.Place?) -> Unit): () -> Unit =
+        current(LocationRequest.QUALITY_BALANCED_POWER_ACCURACY, Nearby.WAIT_MS) { fix -> then(fix?.let(::place)) }
+
+    private fun current(quality: Int, wait: Long, then: (Location?) -> Unit): () -> Unit {
         val executor = context.mainExecutor
         val signal = CancellationSignal()
-        val request = LocationRequest.Builder(0)
-            .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
-            .setDurationMillis(SECONDS * 1000)
-            .build()
+        val request = LocationRequest.Builder(0).setQuality(quality).setDurationMillis(wait).build()
         try {
-            manager.getCurrentLocation(LocationManager.FUSED_PROVIDER, request, signal, executor) { fix ->
-                then(
-                    fix?.let {
-                        Locator.Fix(it.latitude, it.longitude, if (it.hasAccuracy()) it.accuracy else null, it.time, it.provider)
-                    }
-                )
-            }
+            manager.getCurrentLocation(LocationManager.FUSED_PROVIDER, request, signal, executor) { fix -> then(fix) }
         } catch (_: SecurityException) {
             executor.execute { then(null) }
         } catch (_: IllegalArgumentException) {

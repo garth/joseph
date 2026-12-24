@@ -20,6 +20,15 @@ defmodule JosephWeb.DictationChannel do
       server -> page  "interim" %{seq: n, stable: text, tentative: text},
                                live text while the user speaks (see
                                below), never after "final" or "error"
+      page -> server  "quiet"  %{"seq" => n, "ms" => quiet}: a dictation
+                               that a pause ends has heard a short quiet
+                               after speech, this many milliseconds so
+                               far (see below)
+      server -> page  "turn"   %{seq: n, verdict: verdict, wait: ms}:
+                               how long that quiet is to last before the
+                               dictation ends, when the server acts on
+                               its verdicts
+      page -> server  "speech" speech began again after a "quiet"
       page -> server  "stopping"  the user has stopped: no more live
                                passes, so none holds up the final one;
                                %{"why" => what stopped it, "trace" =>
@@ -28,7 +37,15 @@ defmodule JosephWeb.DictationChannel do
       server -> page  "limit"  the dictation has reached its longest: the
                                server transcribes what it has and takes no
                                more audio
-      server -> page  "final"  %{text: text}
+      server -> page  "final"  %{text: text}, with `proof`, a nonce, for
+                               a dictation of the assistant gesture on a
+                               phone that can show it is unlocked (see
+                               below)
+      page -> server  "quick"  after "final", for a request spoken at a
+                               locked phone: may it be answered without
+                               an unlock? Answered %{lane: "quick",
+                               kind: kind, answer: answer} or
+                               %{lane: "unlock"} (see below)
       page -> server  "cancel"
       server -> page  "error"  %{reason: reason}
 
@@ -50,14 +67,44 @@ defmodule JosephWeb.DictationChannel do
   `stopping`, a `stop` or the limit ends live passes, and a pass still
   running at `stop` is stopped.
 
+  The end of speech: when `Joseph.Dictation.Turn.enabled?/0`, the join's
+  reply has `turn: true`, and the page of a dictation that a pause ends
+  sends `quiet` when it has heard a short quiet after speech, with a
+  number of its own that counts up. The last eight seconds of the audio
+  before that quiet go to the turn model, and the live text may veto an end
+  (`Joseph.Dictation.Turn`). When the server acts on verdicts it pushes
+  `turn` with the page's number, the verdict (`"finished"`, `"unsure"`
+  or `"unfinished"`) and the quiet to wait in all, in milliseconds, or
+  `nil` for the page's own. In shadow mode it pushes nothing. Either way
+  one line is logged for each verdict once what followed is known: the
+  page's `speech`, or the end of the dictation. A `quiet` while the model
+  still works on the one before replaces it, and one the model cannot
+  answer in time gets the verdict `"unsure"`.
+
+  The quick lane: when `Joseph.QuickAnswers.enabled?/0`, the join's reply
+  has `quick: true`, and after `final` the page may ask `quick` once. The
+  question carries no text: the lane is given the words this channel got
+  from Whisper, so that nothing a page sends can be answered in their
+  place. The reply is the answer, or `%{lane: "unlock"}` for everything
+  the lane refuses, cannot do or does not finish in nine seconds, with no
+  reason given. The exchange is kept nowhere.
+
+  Proof of unlock: a page that joins with `assist: true` says the phone's
+  assistant gesture started the dictation. If the device's app has given
+  an unlock key, the final text then carries `proof`, a nonce from
+  `Joseph.Phone.Unlock.issue/1`, which the app signs once the phone is
+  unlocked and the page sends with the words. A page that leaves `assist`
+  out gets no nonce, and a send it then marks as the gesture's is
+  refused.
+
   The audio is kept in this process's memory and dropped when it ends.
   Nothing here writes it to disk or logs the words.
   """
 
   use JosephWeb, :channel
 
-  alias Joseph.{Auth, Dictation}
-  alias Joseph.Dictation.{Checker, Correction, Interim, Vocabulary}
+  alias Joseph.{Auth, Dictation, QuickAnswers}
+  alias Joseph.Dictation.{Checker, Correction, Interim, Turn, Vocabulary}
 
   @salt "dictation"
   @max_age 300
@@ -76,6 +123,11 @@ defmodule JosephWeb.DictationChannel do
   @trace_max 32
   @trace_word ~r/\A[a-z0-9_-]{1,32}\z/
   @trace_entry ~r/\A[a-z0-9_-]{1,32}@-?\d{1,7}\z/
+  # The page may ask about a quiet this often at the most, over the
+  # longest dictation: a quiet needs speech before it and 300 ms of its own.
+  @turns_per_second 2
+  # Milliseconds of the quiet left on the audio the turn model hears.
+  @quiet_kept 60
 
   require Logger
 
@@ -111,14 +163,25 @@ defmodule JosephWeb.DictationChannel do
           interim_seq: 0,
           interim_text: %{stable: "", tentative: ""},
           prompt: nil,
-          stopping: false
+          stopping: false,
+          turn?: Turn.enabled?(),
+          turn_task: nil,
+          turn: nil,
+          turns: 0,
+          final: nil,
+          quick: nil,
+          # Whether the page says the phone's assistant gesture started
+          # this dictation.
+          assist?: params["assist"] == true
         )
 
       {:ok,
        %{
          sample_rate: Dictation.sample_rate(),
          max_seconds: Dictation.max_seconds(),
-         interim: socket.assigns.interim?
+         interim: socket.assigns.interim?,
+         turn: socket.assigns.turn?,
+         quick: QuickAnswers.enabled?()
        }, socket}
     else
       {:error, {:already_registered, _pid}} -> {:error, %{reason: "busy"}}
@@ -237,12 +300,83 @@ defmodule JosephWeb.DictationChannel do
 
   def handle_in("stopping", params, socket) do
     log_stop(params, socket)
-    {:noreply, assign(socket, stopping: true)}
+    {:noreply, socket |> settle_turn({:ended, ended(params["why"])}) |> assign(stopping: true)}
   end
 
   def handle_in("cancel", _params, socket) do
+    socket = settle_turn(socket, {:ended, :cancel})
     {:stop, :normal, :ok, assign(stop_interim(socket), frames: [], state: :done)}
   end
+
+  # A short quiet after speech, in a dictation that a pause ends: the turn
+  # model is asked whether the speaker has finished.
+  def handle_in("quiet", %{"seq" => seq} = params, %{assigns: %{state: :recording}} = socket)
+      when is_integer(seq) and seq >= 0 do
+    %{assigns: assigns} = socket = settle_turn(socket, {:ended, :superseded})
+    heard = assigns.bytes - quiet_bytes(params["ms"], assigns.bytes)
+
+    if assigns.turn? and not assigns.stopping and heard > 0 and
+         assigns.turns < @turns_per_second * Dictation.max_seconds() do
+      # The model hears the audio up to where the speech stopped: it was
+      # trained on speech that ends at the last word, and with the quiet
+      # left on it took more unfinished sentences for finished ones.
+      size = min(heard, Turn.window_bytes())
+      pcm = binary_part(window(assigns.frames, size + assigns.bytes - heard), 0, size)
+
+      task =
+        Task.Supervisor.async_nolink(Joseph.Dictation.TaskSupervisor, fn ->
+          Turn.probability(pcm)
+        end)
+
+      asked = %{
+        seq: seq,
+        at: System.monotonic_time(:millisecond),
+        at_ms: div(assigns.bytes * 1000, Dictation.bytes_per_second())
+      }
+
+      {:noreply, assign(socket, turn_task: {task, asked}, turns: assigns.turns + 1)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_in("quiet", _params, socket), do: {:noreply, socket}
+
+  # Speech began again: what the verdict was worth is known now.
+  def handle_in("speech", _params, socket) do
+    since =
+      case socket.assigns.turn do
+        %{at: at} -> System.monotonic_time(:millisecond) - at
+        nil -> 0
+      end
+
+    {:noreply, settle_turn(socket, {:resumed, since})}
+  end
+
+  # The quick lane, once for a dictation: whether its words can be
+  # answered without an unlock. The words are the ones this channel got
+  # from Whisper and sent as "final", and nothing in the question is read.
+  def handle_in("quick", _params, %{assigns: %{final: text, quick: nil}} = socket)
+      when is_binary(text) do
+    %{device: device, context: context} = socket.assigns
+
+    if QuickAnswers.enabled?() and Auth.active_device?(device) do
+      task =
+        Task.Supervisor.async_nolink(Joseph.Dictation.TaskSupervisor, fn ->
+          QuickAnswers.answer(text, device: device, context: context)
+        end)
+
+      # The page waits a second longer than this before it asks for the
+      # unlock by itself.
+      timer = Process.send_after(self(), :quick_late, QuickAnswers.config()[:wait])
+      {:noreply, assign(socket, quick: {task, socket_ref(socket), timer})}
+    else
+      {:reply, {:ok, %{lane: "unlock"}}, assign(socket, quick: :asked)}
+    end
+  end
+
+  # Before the final text, or a second time.
+  def handle_in("quick", _params, socket), do: {:reply, {:ok, %{lane: "unlock"}}, socket}
 
   def handle_in(_event, _params, socket), do: {:reply, {:error, %{reason: "bad_request"}}, socket}
 
@@ -280,7 +414,8 @@ defmodule JosephWeb.DictationChannel do
     case result do
       {:ok, text} ->
         correcting = text != "" and Correction.enabled?()
-        push(socket, "final", %{text: text, correcting: correcting})
+        push(socket, "final", final(socket, text, correcting))
+        socket = assign(socket, final: text)
         # The device may start its next dictation while this one is
         # corrected.
         Registry.unregister(Joseph.Dictation.Registry, socket.assigns.device)
@@ -329,13 +464,67 @@ defmodule JosephWeb.DictationChannel do
       ),
       do: fail(socket, "engine_failed")
 
+  def handle_info(
+        {ref, result},
+        %{assigns: %{turn_task: {%Task{ref: ref}, asked}}} = socket
+      ) do
+    Process.demonitor(ref, [:flush])
+    socket = assign(socket, turn_task: nil)
+
+    if socket.assigns.state == :recording and not socket.assigns.stopping do
+      {:noreply, turn(socket, asked, result)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _reason},
+        %{assigns: %{turn_task: {%Task{ref: ref}, _asked}}} = socket
+      ),
+      do: {:noreply, assign(socket, turn_task: nil)}
+
+  def handle_info({ref, result}, %{assigns: %{quick: {%Task{ref: ref}, from, timer}}} = socket) do
+    Process.demonitor(ref, [:flush])
+    Process.cancel_timer(timer)
+
+    answer =
+      case result do
+        {:quick, kind, answer} -> %{lane: "quick", kind: to_string(kind), answer: answer}
+        _unlock -> %{lane: "unlock"}
+      end
+
+    reply(from, {:ok, answer})
+    {:noreply, assign(socket, quick: :asked)}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _reason},
+        %{assigns: %{quick: {%Task{ref: ref}, _from, _timer}}} = socket
+      ),
+      do: {:noreply, quick_unlock(socket)}
+
+  def handle_info(:quick_late, socket), do: {:noreply, quick_unlock(socket)}
+
   def handle_info(:too_long, %{assigns: %{state: :recording}} = socket), do: at_limit(socket)
 
-  def handle_info(:linger, socket), do: {:stop, :normal, socket}
+  def handle_info(:linger, socket), do: {:stop, :normal, quick_unlock(socket)}
 
   # A newer dictation of the same device has started.
   def handle_info(:replaced, socket), do: fail(socket, "replaced")
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # The gesture's words are sent to Joseph only with proof that the phone
+  # is unlocked, when the device's app can give it: the nonce to sign goes
+  # with the text (`Joseph.Phone.Unlock`).
+  defp final(%{assigns: %{assist?: true, device: device}}, text, correcting) when text != "" do
+    case Joseph.Phone.Unlock.issue(device) do
+      nil -> %{text: text, correcting: correcting}
+      nonce -> %{text: text, correcting: correcting, proof: nonce}
+    end
+  end
+
+  defp final(_socket, text, correcting), do: %{text: text, correcting: correcting}
 
   defp corrections(%{text: text, changes: changes} = result) do
     %{
@@ -350,9 +539,87 @@ defmodule JosephWeb.DictationChannel do
     # A dictation cancelled or cut off while Whisper works: the work stops
     # too. The GPU queue drops the job if it has not started.
     if task = socket.assigns[:task], do: Task.shutdown(task, :brutal_kill)
+
+    with {%Task{} = quick, _from, _timer} <- socket.assigns[:quick],
+         do: Task.shutdown(quick, :brutal_kill)
+
+    if socket.assigns[:turn?] != nil, do: settle_turn(socket, {:ended, :closed})
     stop_interim(socket)
     :ok
   end
+
+  # The quick lane has no answer, or none in time: the page is told to
+  # ask for the unlock, and the work stops.
+  defp quick_unlock(%{assigns: %{quick: {%Task{} = task, from, timer}}} = socket) do
+    Process.cancel_timer(timer)
+    Task.shutdown(task, :brutal_kill)
+    reply(from, {:ok, %{lane: "unlock"}})
+    assign(socket, quick: :asked)
+  end
+
+  defp quick_unlock(socket), do: socket
+
+  # The model's answer to a quiet. The live text can only make the wait
+  # longer: its last word may veto an end, and nothing in it brings one
+  # nearer. With no answer the verdict is "unsure", the page's own wait.
+  defp turn(socket, asked, result) do
+    probability =
+      case result do
+        {:ok, probability} -> probability
+        _error -> nil
+      end
+
+    %{stable: stable, tentative: tentative} = socket.assigns.interim_text
+    veto = Turn.veto?(stable <> " " <> tentative)
+    verdict = Turn.verdict(probability, veto)
+    now = System.monotonic_time(:millisecond)
+
+    if Turn.acting?() do
+      push(socket, "turn", %{
+        seq: asked.seq,
+        verdict: Atom.to_string(verdict),
+        wait: Turn.wait_ms(verdict)
+      })
+    end
+
+    assign(socket,
+      turn: %{
+        at: now,
+        at_ms: asked.at_ms,
+        probability: probability,
+        veto: veto,
+        verdict: verdict,
+        took_ms: now - asked.at
+      }
+    )
+  end
+
+  # What followed a quiet is known: the verdict is logged with it, and a
+  # question the model has not answered yet is dropped.
+  defp settle_turn(socket, outcome) do
+    case socket.assigns[:turn_task] do
+      {task, _asked} -> Task.shutdown(task, :brutal_kill)
+      nil -> :ok
+    end
+
+    if pending = socket.assigns[:turn], do: Turn.log(pending, outcome)
+    assign(socket, turn_task: nil, turn: nil)
+  end
+
+  # The bytes of quiet at the end of the audio, from the page's count of
+  # its milliseconds: a little less, so that the last word keeps its end,
+  # a second at the most, and whole samples.
+  defp quiet_bytes(ms, bytes) when is_integer(ms) and ms > @quiet_kept do
+    quiet = div((min(ms, 1000) - @quiet_kept) * Dictation.bytes_per_second(), 1000)
+    min(quiet - rem(quiet, 2), bytes)
+  end
+
+  defp quiet_bytes(_ms, _bytes), do: 0
+
+  # What ended the dictation, of the page's causes, for the verdict's line.
+  defp ended("pause"), do: :pause
+  defp ended("assist_limit"), do: :limit
+  defp ended(_why), do: :stopped
 
   # A live pass, when one is due: live text is on, the user has not
   # stopped, none is running, and enough new audio has come since the last.

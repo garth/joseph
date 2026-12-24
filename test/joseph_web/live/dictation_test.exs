@@ -132,23 +132,25 @@ defmodule JosephWeb.DictationLiveTest do
   end
 
   describe "keeping the screen on, in the settings" do
-    test "says the screen stays on during dictation either way, where it is set up", %{
+    test "says what else keeps the screen on, with dictation only where it is set up", %{
       conn: conn
     } do
       {:ok, view, _html} = live(conn, ~p"/?settings=1")
       render(view)
 
       assert found?(view, "settings", "#screen")
-      refute found?(view, "settings", "#keep-screen-on-dictation")
+
+      assert JosephWeb.OverlayHelpers.text(view, "settings", "#keep-screen-on-note") =~
+               "Either way, the screen stays on while a reply is read aloud."
 
       enable_dictation()
       {:ok, view, _html} = live(conn, ~p"/?settings=1")
       render(view)
 
-      assert found?(view, "settings", "#screen p#keep-screen-on-dictation[data-keep-on-note]")
+      assert found?(view, "settings", "#screen p#keep-screen-on-note[data-keep-on-note]")
 
-      assert JosephWeb.OverlayHelpers.text(view, "settings", "#keep-screen-on-dictation") =~
-               "Either way, the screen stays on while you dictate."
+      assert JosephWeb.OverlayHelpers.text(view, "settings", "#keep-screen-on-note") =~
+               "Either way, the screen stays on while you dictate and while a reply is read aloud."
     end
   end
 

@@ -2,4 +2,6 @@
 <resources>
     <!-- The page's colour in the dark theme, as theme-color. -->
     <color name="surface">#2b2547</color>
+    <!-- The assistant screen's words on it: 14.4:1. -->
+    <color name="cover_ink">#ffffff</color>
 </resources>

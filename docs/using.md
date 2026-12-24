@@ -73,6 +73,8 @@ With it on, the screen stays on only while Joseph is in front. The web app lets 
 
 Whether it is ticked or not, the screen stays on while you dictate: while Joseph is listening, and while it works out the text. As soon as the dictation ends, is cancelled or fails, your device's own timeout applies again. This needs the same browser support, and a browser that refuses, as it may in battery saver, can still let the screen turn off. A dictation then stops on a phone or tablet, and what was said up to then goes into the box, unsent. No message is shown for that unless the setting is ticked, and then only under the setting.
 
+The screen also stays on while a reply is [read aloud](#reading-replies-aloud), until the reading ends or you stop it. The same goes for a quick answer over the lock screen: the screen stays on while Joseph's server works it out and while the app reads it to you.
+
 With the setting off, a screen that times out at any other time does what locking the phone does. A push-to-talk button that the app or the page catches works only while Joseph is on screen.
 
 Any browser that supports it offers to install Joseph as an app.
@@ -199,7 +201,17 @@ The agent has a folder for this, apart from the folder it works in, so nothing i
 
 With dictation turned on, the message box on the dashboard and on a task's page has a microphone beside the paperclip. Tap it, speak and tap again, or hold it while you speak and let go. On a phone a panel above the box shows while it records, says which of the two will stop it, and stops it when tapped. The words go into the box where the caret was, for you to read and send; nothing is sent by itself. While you speak, a row above the box shows what a small, quick model hears, in faint ink, until the final text takes its place. Escape throws a dictation away. A key can be held to dictate too, once you choose one for the device under "Push-to-talk on this device" in the settings; Right Option on a Mac, Right Control on other computers and Volume down in the Android app are suggested (see [Push-to-talk from a key or a button](dictation.md#push-to-talk-from-a-key-or-a-button)). The audio is turned into text on the server and is never kept. Misheard names are then put right, and a strip of chips above the box shows each change: press one to put the words back. Dictation learns from that, and from words you retype.
 
+In the Android app, holding the phone's power button can start a dictation in the conversation and send it, once Joseph is chosen as the phone's digital assistant: see [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant). With the phone locked and quick answers turned on, a short request that needs nothing of yours, such as the time, a sum, the weather or a question of general knowledge, is answered on the lock screen by the server, without an unlock. Joseph has no hand in such an answer, and neither the question nor the answer is in the conversation; **Ask Joseph** on that screen unlocks and sends the question. See [Quick answers at the lock screen](dictation.md#quick-answers-at-the-lock-screen).
+
 It is off until `services.joseph.dictation.enable = true;` is set (without the module, until `JOSEPH_WHISPER_URL` is), and it needs a GPU to be quick. [Dictation](dictation.md) has how it works, the options, the hardware it needs and what to do without a GPU. Words it should know go in `dictation/glossary.md` in the vault, one list item each; what it learns is in `learned.md` and `rejected.md` beside it.
+
+### Reading replies aloud
+
+Each device can have Joseph's replies read aloud: turn on **Read replies aloud on this device** in the settings. It is off until you do, and the choice is kept by that browser or app alone. **Hear the voice** plays a sentence, and the line under it says which voice reads.
+
+While it is on, each new reply from Joseph is read when it arrives in the conversation on the dashboard. Replies already there when the page opened, and those shown again when you change topic or load earlier ones, are not read. Code blocks, pictures and web addresses are left out (bare ones such as `example.com/reset?token=…` too), and so are keys, tokens and commit hashes; a link is read by its words. Changing topic or task stops what is being read. A **Stop reading** button shows above the message box while it reads, and Escape stops it too. Starting a dictation stops it, and what arrives while you speak is read once you have finished.
+
+The Android app, from version 0.4.1, uses the phone's own text-to-speech, the engine and voice chosen in Android's settings (**Settings**, **System**, **Languages**, **Text-to-speech output**), and stops when the screen goes off, as when you lock the phone. The screen does not time out [while a reply is read](#keeping-the-screen-on). While the phone is locked it reads nothing, except the reply to words you have just sent with the power button, which it reads even if you lock the phone, and a quick answer on the lock screen (from version 0.5.0), which stops when the screen goes off. A browser uses its own speech, with a voice for the page's language that is on the device where there is one, and otherwise one from the browser maker's speech service, which then gets the text. A browser with no speech says so in the settings.
 
 ### Attaching files
 

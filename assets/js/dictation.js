@@ -21,6 +21,11 @@
 // button the Android app hears (assets/js/ptt.js, which calls holdDown and
 // holdUp here).
 //
+// The phone's assistant gesture starts one in the conversation's box
+// (assets/js/assist.js, which calls assist here). Nothing says when that
+// gesture ends, so a pause ends such a dictation (assets/js/pause.js), as
+// does a tap, and its words are then sent if the box held nothing else.
+//
 // On a touch screen a panel over the box says which of the two it is
 // ("Tap to stop", "Release to stop"), with the time and the level, and is
 // a stop button itself while a tap would stop (assets/js/dictation_panel.js).
@@ -58,9 +63,12 @@ import {inApp, watchRelease, unwatchRelease} from "./android.js"
 import {follow, intact, replace, undo, retyped} from "./segment.js"
 import {panelText} from "./dictation_panel.js"
 import {pressEnd} from "./press.js"
+import {requestToken} from "./token_request.js"
 import {accept, render as renderLive, clear as clearLive} from "./live_text.js"
 import {createHold} from "./mic_hold.js"
 import {holdEdge, holdMounted, holdDestroyed} from "./ptt.js"
+import {pauseWatch} from "./pause.js"
+import {assistMounted, assistDestroyed, assistFinished, report, QUICK_WAIT_MS} from "./assist.js"
 import {screenReason, DICTATION} from "./wake_lock.js"
 
 const HOLD_MS = 300
@@ -82,6 +90,8 @@ export const fallbackHint = fallback =>
 const CORRECTIONS_MS = 20000
 // How many of the latest events a stop reports.
 const TRACE_MAX = 24
+// The verdicts the server may give on the end of speech (Joseph.Dictation.Turn).
+const TURN_VERDICTS = ["finished", "unsure", "unfinished"]
 
 let workletUrl = null
 const worklet = () =>
@@ -333,10 +343,15 @@ export const Dictation = {
     // Push-to-talk from a key or the app (assets/js/ptt.js).
     this.holder = null
     holdMounted(this)
+
+    // The assistant gesture, in the box of Joseph's conversation only.
+    this.assisting = null
+    if (this.el.dataset.assist) assistMounted(this)
   },
 
   destroyed() {
     holdDestroyed(this)
+    assistDestroyed(this)
     document.removeEventListener("keydown", this.escape, true)
     const box = this.box()
     if (box && this.onInput) box.removeEventListener("input", this.onInput)
@@ -389,6 +404,30 @@ export const Dictation = {
     }
   },
 
+  // The phone's assistant gesture (assist.js): a dictation that a pause
+  // ends. One already going on is left as it is.
+  assist({locked = false} = {}) {
+    if (this.state !== "idle" && this.state !== "error") return
+    const box = this.box()
+    this.assisting = {wasEmpty: !box || box.value.trim() === "", locked: locked === true}
+    this.pause = pauseWatch({}, {quiet: ms => this.askTurn(ms), speech: () => this.spokeAgain()})
+    this.forgetLift()
+    this.pressedAt = null
+    this.startedByPress = false
+    this.liftPending = false
+    this.mode = "assist"
+    this.start()
+    this.note("assist")
+  },
+
+  // The assistant's dictation is over without words to send.
+  unassist(state, text) {
+    if (!this.assisting) return
+    this.assisting = null
+    this.pause = null
+    report(this, state, text)
+  },
+
   // Asks the Android app to say when the finger of a cancelled press
   // leaves the screen.
   watchLift() {
@@ -407,6 +446,9 @@ export const Dictation = {
     this.keepScreenOn(state === "listening" || state === "transcribing")
     // A dictation that has ended is held by nothing.
     if (state === "idle" || state === "error") this.holder = null
+    // Reading aloud (read_aloud.js) stops while the microphone is open.
+    window.dispatchEvent(new CustomEvent("joseph:dictation", {detail: {state}}))
+    if (this.assisting && (state === "listening" || state === "transcribing")) report(this, state)
     this.button.dataset.state = state
     const label =
       state === "listening" || state === "starting"
@@ -465,6 +507,7 @@ export const Dictation = {
   // time to follow the instructions in it.
   showError(reason) {
     const text = MESSAGES[reason] || reason
+    this.unassist("error", text)
     this.setState("error")
     this.say(text)
     if (this.message) {
@@ -488,15 +531,23 @@ export const Dictation = {
     window.clearInterval(this.tick)
   },
 
+  // The token for the dictation's channel, asked for over the LiveView
+  // and asked for again if the LiveView reconnects meanwhile
+  // (token_request.js).
   token() {
-    return new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => reject(new Error("connection")), TOKEN_MS)
-      this.pushEvent("dictation_token", {}, reply => {
-        window.clearTimeout(timer)
-        if (reply && reply.token) resolve(reply.token)
-        else reject(new Error((reply && reply.error) || "unauthorised"))
-      })
+    if (this.tokenRequest) this.tokenRequest.drop()
+    const request = requestToken(reply => this.pushEvent("dictation_token", {}, reply), {timeoutMs: TOKEN_MS})
+    this.tokenRequest = request
+    return request.promise.finally(() => {
+      if (this.tokenRequest === request) this.tokenRequest = null
     })
+  },
+
+  reconnected() {
+    if (this.tokenRequest) {
+      this.note("token-again")
+      this.tokenRequest.again()
+    }
   },
 
   resumeAudio() {
@@ -519,9 +570,12 @@ export const Dictation = {
     const current = () => this.attempt === attempt
     this.setState("starting")
     this.frames = []
-    this.sent = 0
+    this.framesSent = 0
     this.samples = 0
     this.joined = false
+    this.turns = false
+    this.turnSeq = 0
+    this.afterJoin = []
     this.stopSent = false
     this.selection = this.selectionOf(this.box())
     this.liveSeq = 0
@@ -569,13 +623,13 @@ export const Dictation = {
       return stream
     })
 
-    let token
-    try {
-      ;[token] = await Promise.all([this.token(), media])
-      if (!current()) return
-      this.resumeAudio()
-      await this.context.audioWorklet.addModule(worklet())
-    } catch (error) {
+    // The token is asked for while the microphone opens, and the
+    // recording starts without it: the frames wait in this.frames until
+    // the channel has joined, so the first words are kept however long the
+    // token takes. A token that does not come fails the dictation.
+    const token = this.token()
+    const giveUp = error => {
+      if (current() && this.state !== "starting") return this.failed(error.message || "connection")
       // Whichever came first, the other is let go too.
       media.then(stopTracks, () => {})
       if (!current()) return
@@ -583,7 +637,16 @@ export const Dictation = {
       if (error.name === "NotAllowedError" || error.name === "SecurityError") this.showError(deniedMessage())
       else if (error.name === "NotFoundError" || error.name === "OverconstrainedError") this.showError("no_microphone")
       else this.showError(error.message || "connection")
-      return
+    }
+    token.catch(giveUp)
+    try {
+      await media
+      if (!current()) return
+      this.resumeAudio()
+      await this.context.audioWorklet.addModule(worklet())
+    } catch (error) {
+      if (this.tokenRequest) this.tokenRequest.drop()
+      return giveUp(error)
     }
     if (!current()) return
 
@@ -597,40 +660,13 @@ export const Dictation = {
     // A node that leads nowhere may not be run; this one writes silence.
     this.node.connect(this.context.destination)
 
-    const channel = userSocket().channel(`dictation:${newId()}`, () => ({
-      token,
-      session: this.el.dataset.session || null,
-    }))
-    this.channel = channel
-    const dictation = {channel}
-    channel.on("final", payload => current() && this.finished(dictation, payload))
-    channel.on("corrections", payload => this.corrected(dictation, payload))
-    channel.on("error", ({reason}) => current() && this.failed(reason))
-    channel.on("interim", payload => current() && this.interim(payload))
-    // The server took all a dictation may hold and is transcribing it.
-    channel.on("limit", () => current() && this.atLimit())
-    // A dropped connection loses what the server held: the channel would
-    // come back as a new dictation that has none of it.
-    channel.onError(() => {
-      if (current() && this.state !== "starting") this.failed("connection")
-    })
-    channel
-      .join()
-      .receive("ok", ({max_seconds}) => {
-        if (!current()) return
-        this.joined = true
-        this.note("joined")
-        this.maxSeconds = max_seconds
-        this.frames.slice(this.sent).forEach(f => this.send(f))
-      })
-      .receive("error", ({reason}) => current() && this.failed(reason))
-      .receive("timeout", () => current() && this.failed("connection"))
-
     this.startedAt = performance.now()
     this.note("listening")
     this.setState("listening")
     this.say("Listening")
-    buzz(15)
+    // The Android app buzzes for the assistant's dictation itself, when it
+    // hears "listening" (assist.js), as a page cannot over the lock screen.
+    if (!(this.assisting && inApp())) buzz(15)
     const showTime = () => {
       const text = clock((performance.now() - this.startedAt) / 1000)
       if (this.time) this.time.textContent = text
@@ -638,6 +674,53 @@ export const Dictation = {
     }
     showTime()
     this.tick = window.setInterval(showTime, 250)
+
+    token.then(key => {
+      if (!current()) return
+      // The server is told when the assistant gesture started this
+      // dictation: its words then come with a nonce for the app to sign
+      // once the phone is unlocked (assist.js).
+      const assist = Boolean(this.assisting)
+      const channel = userSocket().channel(`dictation:${newId()}`, () => ({
+        token: key,
+        session: this.el.dataset.session || null,
+        assist,
+      }))
+      this.channel = channel
+      const dictation = {channel}
+      channel.on("final", payload => current() && this.finished(dictation, payload))
+      channel.on("corrections", payload => this.corrected(dictation, payload))
+      channel.on("error", ({reason}) => current() && this.failed(reason))
+      channel.on("interim", payload => current() && this.interim(payload))
+      channel.on("turn", payload => current() && this.turned(payload))
+      // The server took all a dictation may hold and is transcribing it.
+      channel.on("limit", () => current() && this.atLimit())
+      // A dropped connection loses what the server held: the channel would
+      // come back as a new dictation that has none of it.
+      // Before the join there is nothing to lose, and the join's own
+      // timeout covers a connection that does not come.
+      channel.onError(() => {
+        if (current() && this.joined) this.failed("connection")
+      })
+      channel
+        .join()
+        .receive("ok", ({max_seconds, turn, quick}) => {
+          if (!current()) return
+          this.joined = true
+          this.note("joined")
+          this.maxSeconds = max_seconds
+          this.turns = turn === true
+          // Whether the server offers a quick answer over the lock screen
+          // (assist.js).
+          dictation.quick = quick === true
+          this.frames.slice(this.framesSent).forEach(f => this.send(f))
+          const waiting = this.afterJoin
+          this.afterJoin = []
+          waiting.forEach(fn => fn())
+        })
+        .receive("error", ({reason}) => current() && this.failed(reason))
+        .receive("timeout", () => current() && this.failed("connection"))
+    }, () => {})
     if (this.stopWhenListening) {
       this.stopWhenListening = false
       this.stop("early_release")
@@ -656,11 +739,50 @@ export const Dictation = {
       this.frames.push(f)
       this.samples += samples.length
       if (this.joined) this.send(f)
+      // The assistant's dictation ends at a pause.
+      if (this.pause && this.state === "listening") {
+        const heard = this.pause.feed(value, (samples.length / RATE) * 1000)
+        if (heard === "pause") this.stop("pause")
+        else if (heard === "nothing") {
+          this.noteHeard()
+          this.cancel("Nothing was heard")
+        }
+        else if (heard === "limit") {
+          this.assisting.limited = true
+          this.stop("assist_limit")
+        }
+      }
     }
     // The length is counted in samples, which a slow or hidden tab cannot
     // make late.
     if (this.maxSeconds && this.samples >= (this.maxSeconds - 0.5) * RATE && this.state === "listening") this.stop("max_length")
     if (last) this.sendStop()
+  },
+
+  // A short quiet after speech in a dictation that a pause ends: the
+  // server is asked whether the sentence sounded finished, when it has a
+  // turn model (the join said so). The quiet's length goes with it, so
+  // that the model hears the speech and not the quiet after it.
+  askTurn(quietMs) {
+    if (!this.turns || !this.joined || this.state !== "listening") return
+    this.turnSeq++
+    this.channel.push("quiet", {seq: this.turnSeq, ms: Math.round(quietMs)})
+    this.note(`quiet-${this.turnSeq}`)
+  },
+
+  // Speech began again after such a quiet. The server only logs it, as
+  // what became of its verdict.
+  spokeAgain() {
+    if (!this.turns || !this.joined || this.turnSeq === 0) return
+    this.channel.push("speech", {})
+  },
+
+  // The server's verdict on the latest quiet: how long this pause must
+  // last. Without one the pause is as long as it always was.
+  turned({seq, verdict, wait}) {
+    if (!this.pause || this.state !== "listening" || seq !== this.turnSeq) return
+    if (!TURN_VERDICTS.includes(verdict)) return
+    if (this.pause.setQuiet(wait ?? null)) this.note(`turn-${verdict}`)
   },
 
   // Live text: newer than what is shown, and only until the final text.
@@ -673,7 +795,7 @@ export const Dictation = {
 
   send(buffer) {
     this.channel.push("audio", buffer)
-    this.sent++
+    this.framesSent++
   },
 
   // What ended the recording, and what the button and the page saw
@@ -686,8 +808,27 @@ export const Dictation = {
     if (this.trace.length > TRACE_MAX) this.trace.shift()
   },
 
+  // Runs fn once the channel has joined, which it may not have yet: the
+  // recording starts before the token comes.
+  whenJoined(fn) {
+    if (this.joined) fn()
+    else this.afterJoin.push(fn)
+  },
+
+  // What the pause watch heard, for the trace: the speech and how much of
+  // it was clear, in milliseconds, and the room's level and the loudest
+  // frame's, in thousandths. It is how its levels can be checked against
+  // a real phone's.
+  noteHeard() {
+    if (!this.pause) return
+    const {speechMs, clearMs, floor, peak} = this.pause.heard()
+    const milli = level => Math.round(level * 1000)
+    this.note(`heard-s${Math.round(speechMs)}-c${Math.round(clearMs)}-f${milli(floor)}-p${milli(peak)}`)
+  },
+
   stop(why) {
     if (this.state !== "listening") return
+    this.noteHeard()
     this.note(`stop-${why}`)
     this.forgetLift()
     window.clearInterval(this.tick)
@@ -698,7 +839,7 @@ export const Dictation = {
     this.say("Transcribing")
     // The server starts no more live passes, so none holds up the final
     // one while the last of the audio comes.
-    if (this.channel && this.joined) this.channel.push("stopping", {why, trace: this.trace})
+    this.whenJoined(() => this.channel.push("stopping", {why, trace: this.trace}))
     this.later("tail", TAIL_MS, () => {
       if (this.node) {
         this.node.port.postMessage("flush")
@@ -737,8 +878,7 @@ export const Dictation = {
         .push("stop", {last: this.frames.length - 1})
         .receive("error", ({reason}) => this.failed(reason || "frames_missing"))
         .receive("timeout", () => this.failed("connection"))
-    if (this.joined) push()
-    else this.channel.joinPush.receive("ok", push)
+    this.whenJoined(push)
     this.waitForText()
   },
 
@@ -749,7 +889,7 @@ export const Dictation = {
     this.later("final", 45000 + seconds * 1000, () => this.failed("timeout"))
   },
 
-  finished(dictation, {text, correcting}) {
+  finished(dictation, {text, correcting, proof}) {
     const box = this.box()
     text = (text || "").trim()
     if (box && text) {
@@ -770,15 +910,51 @@ export const Dictation = {
       window.clearTimeout(this.correctionsTimer)
       this.correctionsTimer = window.setTimeout(() => this.corrected(dictation, {}), CORRECTIONS_MS)
     }
+    const assisting = this.assisting
+    const faint = this.pause ? this.pause.heard().faint : false
+    // A gesture over the lock screen may ask the server for a quick answer
+    // (assist.js), on this dictation's channel, which stays open for it.
+    const quick = assisting && assisting.locked && dictation.quick && text ? () => this.askQuick(dictation) : null
+    if (quick) this.channel = null
+    this.assisting = null
+    this.pause = null
     this.abandon()
     this.setState("idle")
+    if (assisting) {
+      assistFinished(this, {text, wasEmpty: assisting.wasEmpty, limited: assisting.limited, faint, quick, proof})
+    }
+    // The channel was kept and nothing was asked on it.
+    if (quick && !dictation.asking && this.correcting !== dictation) dictation.channel.leave()
+  },
+
+  // Asks the server whether it may answer the dictation's words over the
+  // lock screen (Joseph.QuickAnswers). It judges the text it wrote down
+  // itself, so no words go with the question. Resolves to its reply,
+  // {lane: "quick", answer} or {lane: "unlock"}, or to null when none
+  // comes in time.
+  askQuick(dictation) {
+    dictation.asking = true
+    return new Promise(resolve => {
+      const done = reply => {
+        if (!dictation.asking) return
+        dictation.asking = false
+        if (this.correcting !== dictation) dictation.channel.leave()
+        resolve(reply)
+      }
+      dictation.channel
+        .push("quick", {}, QUICK_WAIT_MS)
+        .receive("ok", done)
+        .receive("error", () => done(null))
+        .receive("timeout", () => done(null))
+    })
   },
 
   corrected(dictation, {text, changes, fallback}) {
     if (this.correcting !== dictation) return
     this.correcting = null
     window.clearTimeout(this.correctionsTimer)
-    dictation.channel.leave()
+    // A quick question still waiting for its answer keeps the channel.
+    if (!dictation.asking) dictation.channel.leave()
     if (fallback) this.hint(fallbackHint(fallback))
     const box = this.box()
     const tracked = this.tracked
@@ -945,6 +1121,7 @@ export const Dictation = {
 
   cancel(said) {
     if (this.channel && this.joined) this.channel.push("cancel", {})
+    this.unassist(said === "Nothing was heard" ? "nothing" : "idle")
     this.abandon()
     this.setState("idle")
     if (said) this.say(said)
@@ -953,6 +1130,9 @@ export const Dictation = {
   // Everything of this dictation goes, its audio first.
   abandon() {
     this.attempt = null
+    if (this.tokenRequest) this.tokenRequest.drop()
+    this.tokenRequest = null
+    this.afterJoin = []
     this.forgetLift()
     this.clearTimers()
     clearLive(this.live)

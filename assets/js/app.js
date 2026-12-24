@@ -39,6 +39,8 @@ import {GlassRefract} from "./glass"
 import {Underlay} from "./underlay"
 import {Dictation} from "./dictation"
 import {PushToTalkSetting} from "./ptt"
+import {ReadAloud, ReadAloudSetting} from "./read_aloud"
+import {AssistantSetting, assistBusy} from "./assist"
 import {UsagePanel} from "./usage_panel"
 import {TopicPicker} from "./topic_picker"
 import {WidgetsArrange, WidgetsPanel, WidgetTime} from "./widgets"
@@ -67,14 +69,16 @@ if (scheduleAddress) window.history.replaceState(window.history.state, "", sched
 // page is not reloaded again if it still has the old files.
 const {reloaded, address: unmarked} = takeReloaded(window.location.href)
 if (unmarked) window.history.replaceState(window.history.state, "", unmarked)
-// The server says when this page's files are out of date.
-window.addEventListener("phx:joseph:reload", onReload(reloaded))
+// The server says when this page's files are out of date. The assistant
+// gesture often wakes a page that then reconnects and hears this, so the
+// reload waits until its words are sent or kept.
+window.addEventListener("phx:joseph:reload", onReload(reloaded, assistBusy))
 
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone(), reloaded}),
-  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, KeepScreenOnSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, KeepScreenOnSetting, ReadAloud, ReadAloudSetting, AssistantSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits

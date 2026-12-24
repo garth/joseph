@@ -115,6 +115,13 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |
 | `JOSEPH_DICTATION_INTERIM` | `0` or `false` turns live text off even with `JOSEPH_WHISPER_INTERIM_URL` set. |
 | `JOSEPH_DICTATION_INTERIM_EVERY` | Milliseconds of new audio between live passes, at least 200. `1000` by default. |
+| `JOSEPH_VOICE_URL` | The address of `joseph-voice`, the turn model that judges the end of speech in a dictation that a pause ends, such as `http://127.0.0.1:8784`. Without it no pause is judged. See [The end of speech](dictation.md#the-end-of-speech). |
+| `JOSEPH_DICTATION_TURN` | `shadow` (the default) logs the turn model's verdicts and acts on none, `on` acts on them, and `off` asks for none. |
+| `JOSEPH_QUICK` | `1` or `true` turns on quick answers at the lock screen: a short request spoken at the locked phone that needs nothing of the user's is answered without an unlock and without Joseph. Off without it. See [Quick answers at the lock screen](dictation.md#quick-answers-at-the-lock-screen). |
+| `JOSEPH_QUICK_ANSWERS` | What answers a question of general knowledge there: `local` (the default), the model at `JOSEPH_LLM_URL`, or `anthropic`, Anthropic's API. |
+| `JOSEPH_QUICK_MODEL` | The model asked with `anthropic`. `claude-haiku-5-5` by default. |
+| `JOSEPH_QUICK_KEY_FILE` | A file holding an Anthropic API key, for `anthropic`. The server reads the file at each request, and the key itself is never in the environment or the log. |
+| `JOSEPH_QUICK_PLACE`, `JOSEPH_QUICK_LATITUDE`, `JOSEPH_QUICK_LONGITUDE` | Optional: the place a quick answer gives the weather for when the phone cannot say where it is. Its name as the answer says it, and its coordinates in degrees, all three or none. |
 | `JOSEPH_LLM_URL` | The address of the local model's `llama-server`, for dictation's correction pass. |
 | `JOSEPH_LLM_RESTART_FILE` | A file the server writes when the local model needs a restart; the module watches it with a systemd path unit. |
 | `JOSEPH_WHISPER_RESTART_FILE` | The same for `whisper-server`, written when its text looks like a broken GPU's output. |

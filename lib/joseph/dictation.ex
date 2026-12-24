@@ -36,6 +36,9 @@ defmodule Joseph.Dictation do
       1000 by default (`JOSEPH_DICTATION_INTERIM_EVERY`).
     * `:max_seconds`: the longest dictation, 120 by default.
     * `:language`: the language Whisper is told, `"en"` by default.
+    * `:turn_url`, `:turn` and the other `:turn_*` keys: the end of
+      speech in a dictation that a pause ends (`JOSEPH_VOICE_URL`,
+      `JOSEPH_DICTATION_TURN`); see `Joseph.Dictation.Turn`.
     * `:req_options`: options merged into every request to the engines,
       for tests.
   """
@@ -65,6 +68,13 @@ defmodule Joseph.Dictation do
       interim_every: 1000,
       max_seconds: 120,
       language: "en",
+      turn_url: nil,
+      turn: "shadow",
+      turn_finished: 0.8,
+      turn_unfinished: 0.3,
+      turn_short_ms: 600,
+      turn_long_ms: 3000,
+      turn_timeout: 400,
       req_options: []
     ]
 

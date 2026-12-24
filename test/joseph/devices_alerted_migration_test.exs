@@ -99,7 +99,7 @@ defmodule Joseph.DevicesAlertedMigrationTest do
     device("b", 7_000)
     device("d", 30)
 
-    assert migrate(repo, :up, all: true) == [
+    assert migrate(repo, :up, to: @numbered) == [
              @alerted,
              20_270_112_090_000,
              20_270_113_090_000,
