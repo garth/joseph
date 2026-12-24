@@ -26,9 +26,11 @@ defmodule Joseph.Secrets.Rules do
     * `:reject` (optional), a pattern a masked value must not match: a
       value that does is left alone (a count after `pass:`, a type in a
       table)
-    * `:record` (optional), true for a rule that finds a name/value
-      record, whose groups `nk`, `pn` and `vk` are the member that holds
-      the name, the name and the member that holds the value
+    * `:record` (optional), how a rule finds a name/value record, whose
+      groups `nk`, `pn` and `vk` are the member that holds the name, the
+      name and the member that holds the value: `:json` or `:yaml` for a
+      rule that finds one member and has the scanner look for the other,
+      `:pair` or `:plain` for one that finds both (see `records/0`)
     * `:near` (optional), a map from a group's name to pairs of patterns,
       one for the value and one, or a list of which all must match, for
       what stands near it; one pair must match. The second reads the
@@ -680,8 +682,23 @@ defmodule Joseph.Secrets.Rules do
     end)
   end
 
-  # A name/value record is found by its layout alone: which member holds
-  # the name (`nk`), what it is (`pn`), and which holds the value (`vk`).
+  # Name/value records in a text that is not one whole JSON document,
+  # which `Joseph.Secrets.Json` reads: in prose, in a JSON string, in a
+  # text of several documents. A rule finds one member of the record, the
+  # one that holds the name (`nk`, and `pn` for what it is) or, where the
+  # value may come first, the one that holds the value (`vk`), and
+  # `:record` says how the scanner looks for the other:
+  #
+  #   * `:json`: among the members after it, with any value between
+  #     (`Joseph.Secrets.Members`), from `at`, where its own value begins;
+  #   * `:yaml`: among the lines round it that belong to its mapping
+  #     (`Joseph.Secrets.Yaml`), as `kubectl get -o yaml` prints a
+  #     container's environment;
+  #   * `:pair`: the rule holds both, a pair of strings
+  #     (`["DB_PASSWORD", "..."]`);
+  #   * `:plain`: the same for a name and a value with no quotes on one
+  #     line (`name: DB_PASSWORD, value: ...`).
+  #
   # `Joseph.Secrets.Json.record?/4` then says whether the name makes the
   # value a secret, as it does in a whole JSON document.
   @record_name_key "(?<![A-Za-z0-9_])(?<nk>(?i:name|key|variable|label))"
@@ -694,82 +711,69 @@ defmodule Joseph.Secrets.Rules do
 
   @record_name "\\\\*[\"'](?<pn>[^\"'\\\\\\r\\n]{1,80})\\\\*[\"']"
 
-  # The comma between two members, with any line breaks round it (written
-  # as breaks by the scanner when JSON escaped them, after what is left of
-  # the backslashes), then up to four members with a plain value. White
-  # space is never given back, and a member's name and value are bounded,
-  # so each record costs a bounded amount of work.
+  # The comma of a pair, with any line breaks round it (written as breaks
+  # by the scanner when JSON escaped them, after what is left of the
+  # backslashes). White space is never given back.
   @record_comma "[\\s\\\\]*+,(?:\\s|\\\\(?!\\\\*[\"'`]))*+"
-  @record_between @record_comma <>
-                    "(?:\\\\*[\"'`]?[\\w$.@-]{1,40}" <>
-                    @record_colon <>
-                    "(?:\\\\*\"[^\"\\r\\n]{0,200}\"|\\\\*'[^'\\r\\n]{0,200}'|\\{\\}|\\[\\]|" <>
-                    "[^\\s\"',{}\\[\\]\\\\]{1,64})" <> @record_comma <> "){0,4}?\\\\*[\"'`]?"
 
-  # The same in YAML: a name that ends its line, but for a comment, and
-  # up to three lines of members between, none of which begins another
-  # record or names one.
+  # A name in YAML that ends its line, but for a comment, or the JSON
+  # string the YAML stands in.
   @yaml_name "(?<![A-Za-z0-9_.-])(?<nk>(?i:name|key|variable|label))[ \\t]*:[ \\t]*" <>
                "(?<yq>\\\\*[\"']|)(?<pn>[^\\s\"'#,{}\\[\\]\\\\][^\"'#,{}\\[\\]\\\\\\r\\n]{0,79}?)\\k<yq>"
   @yaml_end "[ \\t\\\\]*(?:#[^\\r\\n]*)?"
-  @yaml_between "\\r?\\n(?:[ \\t]*(?!(?i:name|key|variable|label|value|val|content)[ \\t]*:)" <>
-                  "[A-Za-z_][\\w./-]{0,40}:[^\\r\\n]{0,200}\\r?\\n){0,3}?[ \\t]*"
 
-  # Name/value records in a text that is not one whole JSON document,
-  # which `Joseph.Secrets.Json` reads: in prose, in a JSON string, in a
-  # text of several documents (`{"name": "DB_PASS", "value": "..."}`, on
-  # one line or several, the value first too), a pair
-  # (`["DB_PASSWORD", "..."]`), and in YAML as `kubectl get -o yaml`
-  # prints a container's environment (`- name: DB_PASSWORD` and
-  # `value: ...` under it), wherever the record begins.
   defp records do
     string = "(?:" <> @double <> "|" <> @single <> ")"
 
-    for {form, regex, keywords, gate} <- [
-          {"json",
-           @record_name_key <>
-             @record_colon <>
-             @record_name <> @record_between <> @record_value_key <> @record_colon <> string,
+    for {form, record, regex, keywords, gate} <- [
+          {"json", :json, @record_name_key <> @record_colon <> "(?<at>)" <> @record_name,
            ["val", "content"],
            "(?i:name|key|variable|label)\\\\*[\"'`]?[ \\t]*(?::|=>)[ \\t]*\\\\*[\"']"},
-          {"json-value-first",
-           @record_value_key <>
-             @record_colon <>
-             string <> @record_between <> @record_name_key <> @record_colon <> @record_name,
-           ["val", "content"],
-           "(?i:value|val|content)\\\\*[\"'`]?[ \\t]*(?::|=>)[ \\t]*\\\\*[\"']"},
-          {"pair",
-           "\\[[\\s\\\\]*+" <> @record_name <> @record_comma <> string <> "[\\s\\\\]*+\\]",
+          {"json-value-first", :json,
+           @record_value_key <> @record_colon <> "(?<at>)(?=[^\\s,}\\]])", ["val", "content"],
+           "(?i:value|val|content)\\\\*[\"'`]?[ \\t]*(?::|=>)[ \\t]*[^\\s,}\\]]"},
+          {"pair", :pair,
+           "[\\[{][\\s\\\\]*+" <>
+             @record_name <> @record_comma <> string <> "[\\s\\\\]*+[\\]}]",
            ~w(pass pw secret token credential key authori cookie session sessid sid login),
            "[\"'][\\s\\\\nrt]*+,[\\s\\\\nrt]*+[\"']"},
-          {"yaml",
-           @yaml_name <>
-             @yaml_end <>
-             @yaml_between <>
-             "(?<vk>(?i:value|val|content))[ \\t]*:[ \\t]*(?:" <>
-             @double <> "|" <> @single <> "|" <> @line <> ")", ["val", "content"],
-           "(?i:value|val|content)[ \\t]*:"},
-          {"yaml-value-first",
-           "(?<![A-Za-z0-9_.-])(?<vk>(?i:value|val|content))[ \\t]*:[ \\t]*(?:" <>
-             "[|>][-+0-9]*[ \\t\\\\]*(?:#[^\\r\\n]*)?\\r?\\n[ \\t]++(?<bl>[^\\r\\n]*(?:\\r?\\n[ \\t]++[^\\r\\n]*){0,20}?)|" <>
-             "(?<vq>\\\\*[\"'])(?<v>(?:(?!\\k<vq>)[^\\r\\n]){1,400})\\k<vq>" <>
-             @yaml_end <>
-             "|(?<l>[^\\s\"'|>][^\\r\\n]{0,400}))" <>
-             @yaml_between <> @yaml_name <> @yaml_end <> "(?=[\"'\\r\\n]|\\z)",
-           ["val", "content"], "(?i:value|val|content)[ \\t]*:"}
+          {"plain", :plain,
+           @record_name_key <>
+             "[ \\t]*:[ \\t]*(?<pn>[A-Za-z][\\w.-]{0,79}),[ \\t]*" <>
+             "(?<vk>(?i:value|val))[ \\t]*:[ \\t]*(?:" <>
+             string <> "|(?<l>[^\\s\"'`,{}\\[\\]\\\\]+))", ["val"],
+           ",[ \\t]*(?i:value|val)[ \\t]*:"},
+          {"yaml", :yaml, @yaml_name <> @yaml_end <> "(?=[\"'\\r\\n]|\\z)", ["val", "content"],
+           "(?i:value|val|content)[ \\t]*:"}
         ] do
       %{
         id: "joseph-record-#{form}",
         regex: regex,
         keywords: keywords,
         gate: gate,
-        record: true,
-        extend: if(form == "yaml", do: :named),
-        secret: ["q", "qt", "s", "bl", "v", "l"],
+        record: record,
+        secret: ["q", "qt", "s", "l"],
         allow: :empty
       }
     end
   end
+
+  @doc """
+  The pattern for a record's value where the member that holds it was
+  found, by how the record is written (`:json` or `:yaml`). In JSON a
+  value with no quotes counts when a digit is in it, so that a variable of
+  a program does not.
+  """
+  def record_value(:json),
+    do: "(?:#{@double}|#{@single}|(?<l>(?=[^\\s,{}]*[0-9])[^\\s\"'`,{}\\[\\]()\\\\]+)(?!\\())"
+
+  def record_value(:yaml),
+    do:
+      "(?<vk>(?i:value|val|content))\\\\*[\"']?[ \\t]*:[ \\t]*" <>
+        "(?:(?<e>)#{@yaml_end}(?=[\\r\\n]|\\z)|#{@double}|#{@single}|#{@line})"
+
+  @doc "The pattern for a record's name where the member that holds it was found in JSON."
+  def record_name, do: @record_name
 
   # The named-secret pattern after `name`, which is the group `nm`.
   defp named(name) do

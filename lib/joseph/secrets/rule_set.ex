@@ -48,7 +48,7 @@ defmodule Joseph.Secrets.RuleSet do
   # limit such as the match limit or the levels of JSON, or the logic,
   # makes every masked copy stale and the history is masked again.
   @sources Enum.map(
-             ~w(rules.ex rule_set.ex rule.ex scanner.ex json.ex ../secrets.ex),
+             ~w(rules.ex rule_set.ex rule.ex scanner.ex json.ex yaml.ex members.ex ../secrets.ex),
              &Path.expand(&1, __DIR__)
            )
   for source <- @sources, do: @external_resource(source)
@@ -128,6 +128,11 @@ defmodule Joseph.Secrets.RuleSet do
       label_value: compile!(Joseph.Secrets.Rules.label_value()),
       weak_name: compile!(Joseph.Secrets.Rules.weak_name()),
       variable_name: compile!(Joseph.Secrets.Rules.variable_name()),
+      record_values:
+        Map.new([:json, :yaml], fn form ->
+          {form, named(bytes!(Joseph.Secrets.Rules.record_value(form)))}
+        end),
+      record_name: named(bytes!(Joseph.Secrets.Rules.record_name())),
       code_line: compile!(Joseph.Secrets.Rules.code_line()),
       article: compile!(Joseph.Secrets.Rules.article_pattern()),
       word_value: compile!(Joseph.Secrets.Rules.word_value()),
@@ -141,8 +146,8 @@ defmodule Joseph.Secrets.RuleSet do
   @doc """
   What the version is a hash of: the gitleaks rules as read, Joseph's
   rule definitions, the source of the modules that apply them
-  (`rules.ex`, `rule_set.ex`, `rule.ex`, `scanner.ex`, `json.ex` and
-  `secrets.ex`, so their patterns, limits and logic), and the versions of
+  (`rules.ex`, `rule_set.ex`, `rule.ex`, `scanner.ex`, `json.ex`,
+  `yaml.ex`, `members.ex` and `secrets.ex`, so their patterns, limits and logic), and the versions of
   what they run on: PCRE, the Unicode tables and Jason.
   """
   def fingerprint(raw, definitions) do
@@ -201,8 +206,7 @@ defmodule Joseph.Secrets.RuleSet do
   defp token_end(source, _id), do: String.replace(source, @terminator, @token_end)
 
   defp joseph_rule(definition) do
-    regex = compile!(definition.regex)
-    {:namelist, names} = :re.inspect(regex, :namelist)
+    {regex, names} = named(compile!(definition.regex))
 
     %Rule{
       id: definition.id,
@@ -222,6 +226,19 @@ defmodule Joseph.Secrets.RuleSet do
       keywords: Enum.map(definition.keywords, &fold/1),
       marker: definition[:marker] || :plain
     }
+  end
+
+  # A pattern that is run at many places of one text. It reads bytes: each
+  # run of a Unicode pattern checks the whole text first.
+  defp bytes!(source) do
+    {:ok, regex} = :re.compile(source)
+    regex
+  end
+
+  # A pattern with the names of its groups.
+  defp named(regex) do
+    {:namelist, names} = :re.inspect(regex, :namelist)
+    {regex, names}
   end
 
   # An allowlist as gitleaks applies it to a finding, or nil when it can

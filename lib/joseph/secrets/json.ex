@@ -278,6 +278,16 @@ defmodule Joseph.Secrets.Json do
 
   defp header(_value), do: @marker
 
+  @doc "Whether an object's member `key` may hold a record's value."
+  def value_member?(key), do: String.downcase(key) in @value_names
+
+  @doc "Whether an object's member `key` may hold a record's name."
+  def name_member?(key), do: String.downcase(key) in @record_names
+
+  @doc "Whether `name`, in the member `key`, names something whose value may be a secret."
+  def secret_record?(key, name),
+    do: record_name?(String.downcase(key), name) and paired_kind(name) != nil
+
   @doc """
   Whether a name/value record found in a text that is no document holds a
   secret, as it would in one: `name_key` is the member that holds the

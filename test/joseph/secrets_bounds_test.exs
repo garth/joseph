@@ -5,7 +5,7 @@ defmodule Joseph.SecretsBoundsTest do
   use ExUnit.Case, async: false
 
   alias Joseph.Secrets
-  alias Joseph.Secrets.Scanner
+  alias Joseph.Secrets.{RuleSet, Scanner}
 
   defp token(prefix, length) do
     :rand.seed(:exsss, {length, byte_size(prefix), 7})
@@ -20,6 +20,9 @@ defmodule Joseph.SecretsBoundsTest do
 
   describe "time" do
     test "a dotted name is read in time that grows with the text, not its square" do
+      # The first use compiles the rules, which is no part of the reading.
+      RuleSet.get()
+
       {micros, _} =
         :timer.tc(fn ->
           for count <- [64, 256, 1024] do
@@ -198,6 +201,17 @@ defmodule Joseph.SecretsBoundsTest do
             "value: |\n  a\n",
             "value: x\n",
             "key: a\nval: b\nc: d\n",
+            ~s("value":"x","name":"p",),
+            ~s("name":"DB_PASSWORD",[),
+            ~s("name":"DB_PASSWORD",) <> String.duplicate("\\", 40),
+            ~s({"DB_PASSWORD",),
+            "name: DB_PASSWORD, value: ",
+            "name: DB_PASSWORD\n  #\n",
+            "name: DB_PASSWORD\n key: DB_PASSWORD\n",
+            "a: 1\nname: DB_PASSWORD\nb:\n c: 1\n",
+            "name: DB_PASSWORD\" ",
+            "- name: DB_PASSWORD\n  value: \"x\n",
+            "- name: DB_PASSWORD\n  value: |\n",
             "login 7K3M-QX9Z ",
             "login code 7k3mqx9z ",
             "login\n        \n",
@@ -205,7 +219,10 @@ defmodule Joseph.SecretsBoundsTest do
             "?sid=a1b2c3d4)",
             "--skip-password "
           ] do
-        text = String.duplicate(unit, div(200_000, byte_size(unit)))
+        # The last lines hold the words that a record rule waits for.
+        text =
+          String.duplicate(unit, div(200_000, byte_size(unit))) <> "\nvalue: x\n\"value\": \"x\""
+
         {micros, result} = :timer.tc(fn -> Scanner.mask(text) end)
         assert {:ok, _masked} = result, unit
         assert micros < 2_000_000, "#{inspect(unit)} took #{micros} µs"

@@ -17,7 +17,7 @@ defmodule Joseph.Secrets.Scanner do
   `{:error, :match_limit}`: the caller withholds the text.
   """
 
-  alias Joseph.Secrets.{Json, Rule, RuleSet}
+  alias Joseph.Secrets.{Json, Members, Rule, RuleSet, Yaml}
 
   @marker "[redacted]"
   @key_marker "[private key redacted]"
@@ -558,6 +558,15 @@ defmodule Joseph.Secrets.Scanner do
     |> elem(0)
   end
 
+  defp findings(%Rule{source: :joseph, record: form} = rule, ctx) when form in [:json, :yaml] do
+    ctx.text
+    |> run(rule.regex, rule.names)
+    |> Enum.reduce({[], 0}, fn values, acc ->
+      rule.names |> Enum.zip(values) |> Map.new() |> record(rule, ctx, acc)
+    end)
+    |> elem(0)
+  end
+
   defp findings(%Rule{source: :joseph} = rule, ctx) do
     ctx.text
     |> run(rule.regex, rule.names)
@@ -588,17 +597,135 @@ defmodule Joseph.Secrets.Scanner do
 
   defp query_parameter?(_rule, _groups, _text), do: false
 
+  # The value of the record one of whose members a rule found, where its
+  # name is a secret's, and how far the values found reach: a value inside
+  # one already taken adds nothing.
+  defp record(%{"nk" => {at, _length}} = groups, %Rule{record: :yaml} = rule, ctx, acc) do
+    {spans, covered} = acc
+    {key, name} = {group(groups, "nk", ctx.text), group(groups, "pn", ctx.text)}
+    variable? = matches?(name, ctx.set.variable_name)
+
+    with true <- Json.secret_record?(key, name),
+         {value_at, column} when value_at >= covered <- Yaml.value(ctx, at, key, not variable?),
+         %{} = value <- match_at(ctx.text, ctx.set.record_values.yaml, value_at) do
+      case yaml_spans(rule, value, column, ctx) do
+        [{from, to, _marker} | _] = found ->
+          text = binary_part(ctx.text, from, to - from)
+
+          if Json.record?(key, name, group(value, "vk", ctx.text), text) and
+               (variable? or not count?(text)),
+             do: {found ++ spans, max(covered, to)},
+             else: acc
+
+        [] ->
+          acc
+      end
+    else
+      _ -> acc
+    end
+  end
+
+  defp record(%{"nk" => _, "at" => {at, _length}} = groups, rule, ctx, acc) do
+    {key, name} = {group(groups, "nk", ctx.text), group(groups, "pn", ctx.text)}
+
+    # The first value of the object, unless another record begins before it.
+    value =
+      if Json.secret_record?(key, name) do
+        ctx.text
+        |> Members.following(at)
+        |> Stream.take_while(fn {member, _at} -> member != String.downcase(key) end)
+        |> Enum.find(fn {member, _at} -> Json.value_member?(member) end)
+      end
+
+    case value do
+      {value_key, value_at} -> json_value(rule, {key, name, value_key}, value_at, ctx, acc)
+      nil -> acc
+    end
+  end
+
+  defp record(%{"vk" => _, "at" => {at, _length}} = groups, rule, ctx, {_spans, covered} = acc)
+       when at >= covered do
+    value_key = group(groups, "vk", ctx.text)
+
+    ctx.text
+    |> Members.following(at)
+    |> Stream.take_while(fn {member, _at} -> member != String.downcase(value_key) end)
+    |> Enum.find_value(acc, fn {key, name_at} ->
+      with true <- Json.name_member?(key),
+           %{} = groups <- match_at(ctx.text, ctx.set.record_name, name_at),
+           name = group(groups, "pn", ctx.text),
+           {_, _} = found when found != acc <-
+             json_value(rule, {key, name, value_key}, at, ctx, acc) do
+        found
+      else
+        _ -> nil
+      end
+    end)
+  end
+
+  defp record(_groups, _rule, _ctx, acc), do: acc
+
+  defp json_value(rule, {key, name, value_key}, at, ctx, {spans, covered} = acc) do
+    with true <- at >= covered,
+         %{} = groups <- match_at(ctx.text, ctx.set.record_values.json, at),
+         [_ | _] = found <- joseph_spans(rule, groups, ctx),
+         value = Enum.find_value(rule.secret, "", &group(groups, &1, ctx.text)),
+         true <- Json.record?(key, name, value_key, value) do
+      {found ++ spans,
+       Enum.reduce(found, covered, fn {_from, to, _marker}, to_ -> max(to, to_) end)}
+    else
+      _ -> acc
+    end
+  end
+
+  # The value of a member in YAML: what stands on its line, or the block
+  # under it for a block indicator or an empty value.
+  defp yaml_spans(rule, groups, column, ctx) do
+    line = group(groups, "l", ctx.text)
+
+    if line == nil or Regex.match?(@block_indicator, String.trim(line)) do
+      {at, _length} = groups["vk"]
+
+      case {joseph_spans(rule, groups, ctx), Yaml.block(ctx, at, column)} do
+        {[], {from, to}} -> [{from, to, rule.marker}]
+        {found, _block} -> found
+      end
+    else
+      joseph_spans(rule, groups, ctx)
+    end
+  end
+
+  # A count or a flag (`3`), which is no password beside a name that may
+  # be a thing's own (`name: secret`).
+  defp count?(value), do: String.match?(value, ~r/\A[0-9]{1,3}(?=[\s\\"'}]|\z)/)
+
+  # What `pattern` matches at the byte `at`, as the span of each group.
+  defp match_at(text, {regex, names}, at) do
+    options = [
+      :anchored,
+      {:offset, at},
+      {:capture, names, :index},
+      {:match_limit, @match_limit},
+      :report_errors
+    ]
+
+    case :re.run(text, regex, options) do
+      {:match, values} -> Map.new(Enum.zip(names, values))
+      :nomatch -> nil
+      {:error, reason} -> throw({__MODULE__, reason})
+    end
+  end
+
   # Whether what a record rule found is no secret's record, by its name
   # and by its value (`Joseph.Secrets.Json.record?/4`).
-  defp no_record?(%Rule{record: true} = rule, groups, text) do
+  # With no quotes round either (`:plain`) the two may be words of a
+  # sentence, so the value must look like a secret.
+  defp no_record?(%Rule{record: form} = rule, groups, text) when form in [:pair, :plain] do
     value = Enum.find_value(rule.secret, "", &group(groups, &1, text))
+    name = group(groups, "pn", text)
 
-    not Json.record?(
-      group(groups, "nk", text),
-      group(groups, "pn", text),
-      group(groups, "vk", text),
-      value
-    )
+    not Json.record?(group(groups, "nk", text), name, group(groups, "vk", text), value) or
+      (form == :plain and not labelled_value?(name, value))
   end
 
   defp no_record?(_rule, _groups, _text), do: false
@@ -1066,19 +1193,21 @@ defmodule Joseph.Secrets.Scanner do
     end
   end
 
-  defp lines?(%Rule{extend: extend}) when extend != nil, do: true
+  defp lines?(%Rule{extend: extend, record: record}) when extend != nil or record == :yaml,
+    do: true
+
   defp lines?(%Rule{allowlists: lists}), do: Enum.any?(lists, &(&1.target == :line))
 
-  # Where the line holding byte `at` begins, and the newline that ends it
-  # (or the end of the text).
-  defp line_start(%{newlines: newlines}, at) do
+  @doc "Where the line that holds the byte `at` of a text with its `newlines` begins."
+  def line_start(%{newlines: newlines}, at) do
     case last_before(newlines, at, 0, tuple_size(newlines)) do
       nil -> 0
       index -> elem(newlines, index) + 1
     end
   end
 
-  defp line_end(%{newlines: newlines, text: text}, at) do
+  @doc "The newline that ends the line that holds the byte `at`, or the end of the text."
+  def line_end(%{newlines: newlines, text: text}, at) do
     case first_from(newlines, at, 0, tuple_size(newlines)) do
       nil -> byte_size(text)
       index -> elem(newlines, index)

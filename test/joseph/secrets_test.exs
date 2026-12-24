@@ -608,7 +608,8 @@ defmodule Joseph.SecretsTest do
     test "covers every module that decides what is masked" do
       names = Enum.map(RuleSet.sources(), &Path.basename/1)
 
-      for module <- ~w(rules.ex rule_set.ex rule.ex scanner.ex json.ex secrets.ex) do
+      for module <-
+            ~w(rules.ex rule_set.ex rule.ex scanner.ex json.ex yaml.ex members.ex secrets.ex) do
         assert module in names
       end
 
@@ -907,6 +908,59 @@ defmodule Joseph.SecretsTest do
             ~s(got {"value": "80"}, {"name": "DB_PASSWORD"}),
             # R9: the value's member had no boundary before it.
             ~s(interval: "5s", name: "token")
+          ],
+          shape <- shapes(text) do
+        assert mask(shape) == shape
+      end
+    end
+
+    # Round 3: a comment, a blank line, a list or an object between the two
+    # hid the value, and so did a value on the line after its name's.
+    test "a record's value is masked whatever stands between its two members" do
+      secret = "hunter2x9"
+
+      for text <- [
+            "- name: DB_PASSWORD\n  # the database\n  value: #{secret}\n",
+            "- name: DB_PASSWORD\n\n  value: #{secret}\n",
+            "- name: DB_PASSWORD\n  a: 1\n  b: 2\n  c: 3\n  d: 4\n  e: 5\n  value: #{secret}\n",
+            "- name: DB_PASSWORD\n  value:\n    #{secret}\n",
+            "- name: DB_PASSWORD\n  labels:\n    name: x\n    list:\n    - a\n  value: #{secret}\n",
+            "- value: #{secret}\n  # a comment\n\n  name: DB_PASSWORD\n",
+            "- value: |\n    abc9def\n\n    #{secret}\n  name: DB_PASSWORD\n",
+            "+- name: DB_PASSWORD\n+  # a comment\n+  value: #{secret}\n",
+            "> - name: DB_PASSWORD\n>   value: #{secret}\n",
+            "- name: password\n  value: #{secret}\n",
+            ~s(got {"name": "DB_PASSWORD", "tags": ["a", {"b": 1}], "value": "#{secret}"} back),
+            ~s(got {"name": "DB_PASSWORD", "note": "a \\"b\\" c", "value": "#{secret}"} back),
+            ~s(got {"name": "DB_PASSWORD", "a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": null, ) <>
+              ~s("value": "#{secret}"} back),
+            ~s(got {"value": "#{secret}", "tags": {"x": ["]"]}, "name": "DB_PASSWORD"} back),
+            ~s(got {"name": "DB_PASSWORD", "value": #{secret}} back),
+            ~s(got {"DB_PASSWORD", "#{secret}"} back),
+            "name: DB_PASSWORD, value: #{secret}",
+            "{name: DB_PASSWORD, value: #{secret}}"
+          ],
+          shape <- shapes(text) do
+        masked = mask(shape)
+        refute masked =~ secret, masked
+        assert masked =~ "[redacted]", masked
+      end
+
+      assert mask("-- name: DB_PASSWORD\n-  value: #{secret}\n") ==
+               "-- name: DB_PASSWORD\n-  value: [redacted]\n"
+    end
+
+    # Round 3: the YAML rule read on into the next mapping.
+    test "a value of another mapping, or a count beside a thing's name, stays" do
+      for text <- [
+            "secretKeyRef:\n  name: db-secret\n  key: password\nenv:\n  value: production\n",
+            "secretKeyRef:\nname: db-secret\nkey: password\nenv:\nvalue: production\n",
+            "- secretKeyRef:\n    name: db-secret\n    key: password\n- env: x\n  value: production\n",
+            "name: secret\ndescription: x\nvalue: 3\n",
+            "name: token, value: refresh",
+            ~s(got {"name": "DB_PASSWORD", "tags": ["a"]}, {"name": "PORT", "value": "80"}),
+            ~s(x = %{name: "token", value: value}),
+            ~s({"PASS", "FAIL"} and {"ok", "fail"})
           ],
           shape <- shapes(text) do
         assert mask(shape) == shape
