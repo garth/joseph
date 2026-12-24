@@ -137,9 +137,12 @@ defmodule Joseph.Harness.Copilot.TrustTest do
   test "changes made at the same time are all kept", %{config: file} do
     File.write!(file, ~s({"firstLaunchAt": "x", "trustedFolders": []}))
 
+    # Each change waits for the ones before it, at times drawn at random,
+    # so on a busy machine the last may wait for longer than the five
+    # seconds an await gives. ExUnit's own limit ends a change that hangs.
     1..12
     |> Enum.map(fn n -> Task.async(fn -> Trust.acquire("/srv/task-#{n}", "s#{n}", file) end) end)
-    |> Enum.each(&assert(Task.await(&1) == :ok))
+    |> Enum.each(&assert(Task.await(&1, :infinity) == :ok))
 
     config = Jason.decode!(File.read!(file))
     assert config["firstLaunchAt"] == "x"
@@ -147,7 +150,7 @@ defmodule Joseph.Harness.Copilot.TrustTest do
 
     1..12
     |> Enum.map(fn n -> Task.async(fn -> Trust.release("s#{n}", file) end) end)
-    |> Enum.each(&assert(Task.await(&1) == :ok))
+    |> Enum.each(&assert(Task.await(&1, :infinity) == :ok))
 
     assert folders(file) == []
   end
