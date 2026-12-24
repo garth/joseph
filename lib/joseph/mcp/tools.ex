@@ -855,7 +855,10 @@ defmodule Joseph.MCP.Tools do
   Runs a tool for `caller`.
 
   Returns `{:ok, result}`, `{:error, message}` when the tool ran and
-  refused, or `:unknown_tool` when the caller has no tool of that name.
+  refused, or `:unknown_tool` when the caller has no tool of that name. A
+  `complete_task` refused for messages the agent may not have read gives
+  `{:unread_input, message, seqs}`, with their numbers for
+  `Joseph.Sessions.refusal_sent/3` once the agent has been sent the message.
   """
   def call(%Session{} = caller, name, args) when is_map(args) do
     role = MCP.role(caller)
@@ -1309,6 +1312,9 @@ defmodule Joseph.MCP.Tools do
 
   defp result({:ok, {:tasks, tasks, false}}),
     do: {:ok, %{tasks: Enum.map(tasks, &listed/1)}}
+
+  defp result({:error, {:unread_input, inputs} = reason}),
+    do: {:unread_input, message(reason), Enum.map(inputs, & &1.seq)}
 
   defp result({:error, reason}), do: {:error, message(reason)}
 

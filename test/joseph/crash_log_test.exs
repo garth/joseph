@@ -211,6 +211,77 @@ defmodule Joseph.CrashLogTest do
     end
   end
 
+  defmodule CannotListen do
+    use Supervisor
+    def start_link(socket), do: Supervisor.start_link(__MODULE__, socket)
+
+    @impl true
+    def init(socket),
+      do: Supervisor.init([{Joseph.MCP.Server, socket: socket}], strategy: :one_for_one)
+  end
+
+  test "an application that cannot start names the child and the reason" do
+    Process.flag(:trap_exit, true)
+    capture_log(fn -> send(self(), CannotListen.start_link("/nope/a-token/mcp.sock")) end)
+    assert_received {:error, reason}
+
+    report = %{
+      label: {:application_controller, :exit},
+      report: [
+        application: :joseph,
+        exited: {reason, {Joseph.Application, :start, [:normal, []]}}
+      ]
+    }
+
+    event = %{level: :error, msg: {:report, report}, meta: %{}}
+    assert %{msg: {:string, text}} = CrashLog.filter(event, [])
+    text = IO.chardata_to_string(text)
+    assert text =~ "Joseph.MCP.Server did not start: "
+    assert text =~ "{:mcp_socket, …, :e"
+    refute text =~ "a-token"
+  end
+
+  test "a telemetry handler that fails is named, without what it was given" do
+    id = {__MODULE__, "a handler"}
+    event = [:crash_log_test, :event]
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    for fail <- [
+          fn conn -> apply(Joseph.Failure, :name, [conn, conn]) end,
+          fn conn -> exit({:bad, conn}) end,
+          fn conn -> throw(conn) end
+        ] do
+      :ok = :telemetry.attach(id, event, &__MODULE__.fail/4, fail)
+      log = capture_log(fn -> :telemetry.execute(event, %{}, %{conn: @secret}) end)
+
+      assert log =~
+               "Telemetry handler Joseph.CrashLogTest has failed and has been detached"
+
+      assert log =~ "crash_log_test.exs"
+      refute log =~ "a-token-no-log-may-hold"
+      refute log =~ "withheld"
+    end
+  end
+
+  def fail(_event, _measurements, %{conn: conn}, fail), do: fail.(conn)
+
+  test "a message a supervisor did not expect is not printed" do
+    {:ok, plain} = Supervisor.start_link([], strategy: :one_for_one, name: __MODULE__.Plain)
+    {:ok, dynamic} = DynamicSupervisor.start_link(strategy: :one_for_one)
+
+    log =
+      capture_log(fn ->
+        for pid <- [plain, dynamic] do
+          send(pid, {:hello, @secret})
+          Supervisor.count_children(pid)
+        end
+      end)
+
+    assert log =~ "Supervisor Joseph.CrashLogTest.Plain received a message it did not expect"
+    assert log =~ "DynamicSupervisor #{inspect(dynamic)} received a message it did not expect"
+    refute log =~ "a-token-no-log-may-hold"
+  end
+
   test "a report it cannot read is withheld, and the filter stays" do
     log =
       capture_log(fn ->

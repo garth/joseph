@@ -102,11 +102,11 @@ defmodule Joseph.MCP.WidgetReviewTest do
   end
 
   defp rpc(caller, method, params) do
-    %{jsonrpc: "2.0", id: 1, method: method, params: params}
-    |> Jason.encode!()
-    |> Protocol.handle_line(caller)
-    |> IO.iodata_to_binary()
-    |> Jason.decode!()
+    line = Jason.encode!(%{jsonrpc: "2.0", id: 1, method: method, params: params})
+    test = self()
+    :ok = Protocol.serve(line, caller, &(send(test, {:reply, &1}) && :ok))
+    assert_received {:reply, reply}
+    reply |> IO.iodata_to_binary() |> Jason.decode!()
   end
 
   defp call(caller, name, args) do

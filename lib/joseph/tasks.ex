@@ -897,8 +897,10 @@ defmodule Joseph.Tasks do
   Once that check has passed, the session server makes its own. The answer
   is `{:error, {:unread_input, inputs}}`, and the session stays as it was,
   when inputs arrived that the agent may not have read. The caller shows
-  them to the agent, after which they count as delivered and a second call
-  completes the task.
+  them to the agent and then says so (`Joseph.Sessions.refusal_sent/3`),
+  after which a second call completes the task. Without that a second call
+  is refused with them too, so an answer that never reached the agent
+  cannot bury a message.
   """
   def complete_task(%Session{} = caller, summary) do
     case Sessions.get_session(caller.id) do

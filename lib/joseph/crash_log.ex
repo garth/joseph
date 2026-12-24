@@ -15,7 +15,11 @@ defmodule Joseph.CrashLog do
 
     * the reports of a `GenServer`, a `gen_statem`, a `gen_event`, a task,
       a supervisor and any `proc_lib` process that crashes;
-    * the report of a message a `GenServer` had no clause for;
+    * the report of a message a `GenServer` had no clause for, and a
+      supervisor's of a message it did not expect;
+    * telemetry's report of a handler it has detached because it failed,
+      which quotes the error and the arguments of the call that failed:
+      Phoenix's and LiveView's handlers are given the request;
     * the emulator's report of a plain process that crashes;
     * any other event with a `crash_reason` in its metadata, which is how
       Bandit and DBConnection mark theirs.
@@ -92,7 +96,8 @@ defmodule Joseph.CrashLog do
 
   defp words({:report, %{label: {:application_controller, :exit}, report: report}}, _meta) do
     # An application's exit has the reason inside `{reason, {module, :start, args}}`
-    # when it could not start.
+    # when it could not start. `Joseph.Failure.name/1` names the child that
+    # failed and why.
     ["Application ", inspect(report[:application]), " exited" | crash(report[:exited])]
   end
 
@@ -108,6 +113,22 @@ defmodule Joseph.CrashLog do
     "#{inspect(module)} received a message it has no clause for in handle_info/2"
   end
 
+  defp words({:report, %{label: {DynamicSupervisor, :unexpected_msg}}}, meta),
+    do: unexpected("DynamicSupervisor", meta)
+
+  # Telemetry's. A handler's name can hold a reference or a process, and
+  # says which one it was.
+  defp words(
+         {:report, %{handler_id: id, kind: kind, reason: reason, stacktrace: stacktrace}},
+         _meta
+       ) do
+    {what, lines} = Failure.crash({reason, stacktrace})
+    what = if kind == :error, do: what, else: Failure.describe(kind, reason)
+
+    ["Telemetry handler ", handler_name(id), " has failed and has been detached\n** ", what] ++
+      for(line <- lines, do: ["\n    ", line])
+  end
+
   defp words({:report, _report}, %{crash_reason: reason}), do: caught(reason)
 
   # From the emulator: a process with no `proc_lib` around it.
@@ -117,8 +138,28 @@ defmodule Joseph.CrashLog do
   defp words({~c"** Generic server " ++ _, [name, _last, _state, reason | _]}, _meta),
     do: ["GenServer ", inspect(name), " terminating" | crash(reason)]
 
+  defp words({~c"Supervisor received unexpected message" ++ _, _args}, meta),
+    do: unexpected("Supervisor", meta)
+
   defp words(_msg, %{crash_reason: reason}), do: caught(reason)
   defp words(_msg, _meta), do: nil
+
+  # The filter runs in the process that logs, which is the supervisor.
+  defp unexpected(kind, meta) do
+    name =
+      case is_pid(meta[:pid]) and Process.info(meta.pid, :registered_name) do
+        {:registered_name, name} when is_atom(name) -> name
+        _ -> meta[:pid]
+      end
+
+    "#{kind} #{inspect(name)} received a message it did not expect"
+  end
+
+  # Most are strings or tuples of modules and strings that the code chose.
+  # Anything else in one is left out.
+  defp handler_name(id) when is_binary(id) or is_atom(id), do: inspect(id)
+  defp handler_name(id) when is_tuple(id), do: inspect(elem(id, 0), limit: 1, printable_limit: 80)
+  defp handler_name(_id), do: "with no plain name"
 
   defp caught(reason), do: ["An error was caught" | crash(reason)]
 

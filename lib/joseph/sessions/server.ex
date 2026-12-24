@@ -390,11 +390,11 @@ defmodule Joseph.Sessions.Server do
 
       # A session does not complete while it has input the agent may not
       # have read. The caller gets those inputs back to show to the agent,
-      # which is a delivery that needs nothing from the harness, so they
-      # count as delivered and the next attempt goes through.
+      # which is a delivery that needs nothing from the harness. They stay
+      # as they are until the caller says that it has shown them
+      # (`:refusal_sent`), since this answer can come too late for it.
       to == "completed" and outstanding?(state) ->
-        {inputs, state} = transact(state, &refuse_completion!(&1, meta))
-        reply({:error, {:unread_input, inputs}}, state)
+        reply({:error, {:unread_input, outstanding(state)}}, state)
 
       true ->
         case run_before(before) do
@@ -420,28 +420,49 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  def handle_call({:artefacts_stored, rows}, _from, state) do
-    {stored, state} =
+  # Only what was shown counts: more may have arrived since, and the
+  # session may have closed.
+  def handle_call({:refusal_sent, seqs, meta}, _from, state) do
+    case Enum.filter(outstanding(state), &(&1.seq in seqs)) do
+      [] ->
+        reply(:ok, state)
+
+      inputs ->
+        {_inputs, state} = transact(state, &refused_completion!(&1, inputs, meta))
+        reply(:ok, state)
+    end
+  end
+
+  def handle_call(:last_turn_ended, _from, state) do
+    session = state.session
+
+    if Session.closed?(session) and session.status != "archived",
+      do: reply(:ok, stop_harness(state)),
+      else: reply(:ok, state)
+  end
+
+  def handle_call({:artefacts_stored, outcome}, _from, state) do
+    owed = outcome.owed
+
+    {answer, state} =
       transact(state, fn state ->
-        if Endings.owed?(state.session.id, "artefacts") do
-          stored = Joseph.Artefacts.insert!(rows)
-          fields = [:id, :kind, :path, :vault_path, :summary]
+        case Endings.owed(state.session.id, "artefacts") do
+          nil ->
+            {{:ok, []}, state}
 
-          {_event, state} =
-            insert_event!(state, %{
-              type: "artefacts_stored",
-              sender: "server",
-              payload: %{artefacts: Enum.map(stored, &Map.take(&1, fields))}
-            })
+          ^owed ->
+            stored = Joseph.Artefacts.insert!(outcome.rows)
+            state = artefacts_event!(state, stored, outcome.given_up)
+            Endings.report_given_up!(state.session.id, outcome.given_up)
+            Endings.leave_artefacts!(state.session.id, outcome.left)
+            {{:ok, stored}, state}
 
-          Endings.cross_off!(state.session.id, "artefacts")
-          {stored, state}
-        else
-          {[], state}
+          _other ->
+            {{:error, :changed}, state}
         end
       end)
 
-    reply({:ok, stored}, state)
+    reply(answer, state)
   end
 
   # Asks the harness once what the session's agent runs with, or ran with.
@@ -993,11 +1014,29 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # Hands every input the agent may not have read back to the caller, and
-  # counts it as delivered by that.
-  defp refuse_completion!(state, meta) do
+  # A try that copied nothing and gave nothing up has nothing to say.
+  defp artefacts_event!(state, [], []), do: state
+
+  defp artefacts_event!(state, stored, given_up) do
+    fields = [:id, :kind, :path, :vault_path, :summary]
+    payload = %{artefacts: Enum.map(stored, &Map.take(&1, fields))}
+
+    payload =
+      if given_up == [],
+        do: payload,
+        else: Map.put(payload, :not_copied, Enum.map(given_up, &Map.take(&1, ~w(path reason))))
+
+    {_event, state} =
+      insert_event!(state, %{type: "artefacts_stored", sender: "server", payload: payload})
+
+    state
+  end
+
+  # The inputs were shown to the agent in the answer that refused its
+  # completion, and are delivered by that.
+  defp refused_completion!(state, inputs, meta) do
     {inputs, state} =
-      Enum.map_reduce(outstanding(state), state, fn input, state ->
+      Enum.map_reduce(inputs, state, fn input, state ->
         mark_delivered!(state, input, %{body: input.body, reason: "completion_refused"})
       end)
 

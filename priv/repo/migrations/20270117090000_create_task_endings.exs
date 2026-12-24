@@ -14,5 +14,9 @@ defmodule Joseph.Repo.Migrations.CreateTaskEndings do
     end
 
     create unique_index(:task_endings, [:session_id])
+
+    # To ask whether a report was sent, whatever session it was sent to
+    # (Joseph.Sessions.sent?/2). The index there is begins with the session.
+    create index(:inputs, [:sender, :idempotency_key])
   end
 end

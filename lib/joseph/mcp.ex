@@ -12,7 +12,10 @@ defmodule Joseph.MCP do
   archived, or ten minutes after it completed, failed or was cancelled.
   In those minutes an agent whose reply was lost can repeat the call that
   finished its task, and the harness's hook can report the end of the
-  turn (`Joseph.MCP.Tools.call/3` refuses everything else). The signature
+  turn (`Joseph.MCP.Tools.call/3` refuses everything else). After them the
+  token of a session that is not archived does one thing: a hook's word
+  that the turn has ended stops the session's own agent, since a last turn
+  can go on for longer than that (`Joseph.MCP.Protocol`). The signature
   has no date of its own: the session's row decides, and it is read when
   a bridge connects and again on every request.
   """
@@ -36,8 +39,10 @@ defmodule Joseph.MCP do
   end
 
   @doc """
-  Returns the session a token was issued for, `{:error, :ended}` when that
-  session is over, or `{:error, :unauthorised}`.
+  Returns the session a token was issued for or, when the token no longer
+  works, `{:error, {:ended, session_id}}` for a session that has closed,
+  `{:error, :ended}` for one that is archived and `{:error,
+  :unauthorised}` for a token that was never good.
   """
   def authenticate(token) when is_binary(token) do
     case Phoenix.Token.verify(secret(), @salt, token, max_age: :infinity) do
@@ -50,11 +55,13 @@ defmodule Joseph.MCP do
 
   @doc """
   Whether a connection may still act as `session`, which it presented the
-  token of earlier: `:ok` or `{:error, :ended}`.
+  token of earlier: `:ok`, `{:error, {:ended, session_id}}` or `{:error,
+  :ended}`, as for `authenticate/1`.
   """
   def check(%Session{id: id}) do
     case id |> Sessions.get_session() |> in_time() do
       {:ok, _session} -> :ok
+      {:error, {:ended, _id}} = ended -> ended
       {:error, _reason} -> {:error, :ended}
     end
   end
@@ -66,7 +73,7 @@ defmodule Joseph.MCP do
     cond do
       not Session.closed?(session) -> {:ok, session}
       ended_at && DateTime.diff(DateTime.utc_now(), ended_at) < @grace -> {:ok, session}
-      true -> {:error, :ended}
+      true -> {:error, {:ended, session.id}}
     end
   end
 

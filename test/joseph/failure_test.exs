@@ -77,6 +77,73 @@ defmodule Joseph.FailureTest do
     assert Failure.name({@secret, 1}) == "unnamed"
   end
 
+  test "name/1 keeps the atoms and numbers beside a tag" do
+    assert Failure.name({:copilot_config, @secret, :changed}) == "{:copilot_config, …, :changed}"
+    assert Failure.name({:http_error, 502, @secret}) == "{:http_error, 502, …}"
+
+    assert Failure.name({:badarg, [{:erlang, :hd, [@secret], [file: ~c"x"]}]}) == ":badarg"
+  end
+
+  test "name/1 says which child did not start, and why" do
+    socket = {:mcp_socket, "/a/" <> @secret, :enoent}
+
+    failed =
+      {:shutdown,
+       {:failed_to_start_child, Joseph.MCP.Server,
+        {:shutdown, {:failed_to_start_child, Joseph.MCP.Listener, socket}}}}
+
+    assert Failure.name(failed) ==
+             ":shutdown: Joseph.MCP.Server did not start: " <>
+               "Joseph.MCP.Listener did not start: {:mcp_socket, …, :enoent}"
+
+    raised = {%RuntimeError{message: @secret}, [{Worker, :init, 1, []}]}
+    failed = {:failed_to_start_child, {Worker, @secret}, {:EXIT, raised}}
+    assert Failure.name(failed) == "Worker did not start: RuntimeError"
+  end
+
+  test "a refused subscription is logged without what the broker's client gave" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        reason = {:access_denied, @secret}
+        Joseph.Subscriptions.Handler.subscription({:error, reason}, "home/ups", %{})
+      end)
+
+    assert log =~ "refused the subscription to home/ups: :access_denied"
+    refute log =~ @secret
+  end
+
+  # The words for a caught error in a line of the log come from
+  # Joseph.Failure. What this finds is the plain mistake, a reason printed
+  # whole, in any call of Logger's.
+  test "no line of the log prints a caught error whole" do
+    found =
+      for file <- Path.wildcard("lib/**/*.ex"),
+          {_, printed} =
+            file |> File.read!() |> Code.string_to_quoted!() |> Macro.prewalk([], &logged/2),
+          line <- printed,
+          do: "#{file}:#{line}"
+
+    assert found == []
+  end
+
+  defp logged({{:., _, [{:__aliases__, _, [:Logger]}, _]}, _, args} = call, found) do
+    {_, lines} = Macro.prewalk(args, [], &printed/2)
+    {call, lines ++ found}
+  end
+
+  defp logged(node, found), do: {node, found}
+
+  @caught [:reason, :error, :exception, :other]
+
+  defp printed({:inspect, meta, [{name, _, context} | _]} = node, lines)
+       when name in @caught and is_atom(context),
+       do: {node, [meta[:line] | lines]}
+
+  defp printed({{:., meta, [{:__aliases__, _, [:Exception]}, _]}, _, _} = node, lines),
+    do: {node, [meta[:line] | lines]}
+
+  defp printed(node, lines), do: {node, lines}
+
   test "SQLite's own words are kept, unless they quote the query" do
     assert Failure.name(%Exqlite.Error{message: "database is locked"}) =~ "database is locked"
     refute Failure.name(%Exqlite.Error{message: ~s(near "#{@secret}": syntax error)}) =~ @secret

@@ -80,7 +80,9 @@ defmodule Joseph.ArtefactsTest do
       {:ok, _input} = Tasks.send_to_task(coordinator, task.id, "one more thing")
 
       assert {:error, {:unread_input, _inputs}} =
-               Tasks.complete_task(task, %{outcome: "done", artefacts: ["report.md"]})
+               task
+               |> Tasks.complete_task(%{outcome: "done", artefacts: ["report.md"]})
+               |> shown(task)
 
       assert Artefacts.list(session_id: task.id) == []
 

@@ -462,7 +462,7 @@ defmodule Joseph.Push do
         "Push not sent to one subscription, whose push service's address " <>
           if(reason in [:not_public, :private_address],
             do: "is not on the public internet",
-            else: "could not be looked up: #{inspect(reason)}"
+            else: "could not be looked up: #{Joseph.Failure.name(reason)}"
           )
       )
 

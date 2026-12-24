@@ -1,4 +1,9 @@
 defmodule Joseph.Tasks.Endings do
+  # How often a copy that fails is tried, and the seconds after the end of
+  # a task that its report waits for one.
+  @copy_tries 5
+  @report_wait 5 * 60
+
   @moduledoc """
   Sees to it that a session which has closed also gets its artefacts
   stored, its report sent and the senders of its lost inputs told.
@@ -23,6 +28,13 @@ defmodule Joseph.Tasks.Endings do
   session.
 
   A task's report waits here while there is nobody to send it to.
+
+  An artefact that could not be copied is tried again at every check, up
+  to #{@copy_tries} times in all, and its task's files stay meanwhile. The
+  report waits for that, #{div(@report_wait, 60)} minutes at most, so that it can say what became of
+  the artefact. One that is given up is recorded as a `note`, with the
+  reason in the `artefacts_stored` event, and the report names it under
+  what needs attention.
   """
 
   import Ecto.Query
@@ -138,20 +150,32 @@ defmodule Joseph.Tasks.Endings do
     session = Sessions.get_session(session_id)
 
     # Each is tried whatever became of the one before, so that artefacts
-    # that cannot be stored do not hold back the report. They come first,
-    # so that whoever reads the report can usually list what it names.
-    problems =
-      for {key, step} <- [
-            {"artefacts", &store_artefacts/2},
-            {"report", &send_report/2},
-            {"inputs", &report_inputs/2}
-          ],
-          {:error, problem} <- [step(session, key, step)],
-          uniq: true,
-          do: problem
+    # that cannot be recorded do not hold back the report. They come first,
+    # so that whoever reads the report can usually list what it names. One
+    # that could not be copied does hold the report back for a while.
+    {stored, uncopied} =
+      case step(session, "artefacts", &store_artefacts/2) do
+        {:uncopied, problem, paths} -> {{:error, problem}, paths}
+        result -> {result, []}
+      end
 
-    if problems == [], do: :ok, else: {:error, problems}
+    reported =
+      if uncopied != [] and waiting?(session),
+        do: :ok,
+        else: step(session, "report", &send_report(&1, &2, uncopied))
+
+    results = [stored, reported, step(session, "inputs", &report_inputs/2)]
+
+    case Enum.uniq(for {:error, problem} <- results, do: problem) do
+      [] -> :ok
+      problems -> {:error, problems}
+    end
   end
+
+  defp waiting?(%Session{ended_at: nil}), do: false
+
+  defp waiting?(%Session{ended_at: ended_at}),
+    do: DateTime.diff(DateTime.utc_now(), ended_at) < @report_wait
 
   defp step(session, key, step) do
     case Repo.one(owed_by(session.id)) do
@@ -186,24 +210,113 @@ defmodule Joseph.Tasks.Endings do
     :ok
   end
 
-  @doc "Whether `key` is still owed about the session."
-  def owed?(session_id, key) do
-    match?(%Ending{owed: %{^key => _}}, Repo.one(owed_by(session_id)))
+  @doc "What is still owed about the session under `key`, or `nil`."
+  def owed(session_id, key) do
+    with %Ending{owed: owed} <- Repo.one(owed_by(session_id)), do: owed[key]
   end
 
   # Dated by the end of the task, so that a later attempt writes to the
-  # same folder.
+  # same folder. What was copied is recorded at once, and what was not
+  # stays owed with the number of tries.
   defp store_artefacts(session, artefacts) do
-    rows = Artefacts.copy(session, artefacts, session.ended_at || DateTime.utc_now())
+    {rows, failed} =
+      Artefacts.copy(session, artefacts, session.ended_at || DateTime.utc_now())
 
-    case Sessions.artefacts_stored(session.id, rows) do
-      {:ok, _rows} -> :ok
-      {:error, reason} -> {:error, "the artefacts were not recorded (#{inspect(reason)})"}
+    {given_up, left} = Enum.split_with(failed, &(&1["tries"] >= @copy_tries))
+    rows = rows ++ Enum.map(given_up, &Artefacts.given_up(session, &1))
+    outcome = %{owed: artefacts, rows: rows, given_up: given_up, left: left}
+
+    recorded = record(session, outcome)
+    if recorded == :ok, do: log_given_up(session, given_up)
+    # Until it is recorded that they are given up, they are tried again.
+    uncopied = if recorded == :ok, do: left, else: failed
+
+    case {recorded, uncopied} do
+      {recorded, []} -> recorded
+      {:ok, _} -> {:uncopied, uncopied_problem(uncopied), paths(uncopied)}
+      {{:error, problem}, _} -> {:uncopied, problem, paths(uncopied)}
     end
   end
 
-  defp send_report(session, %{"type" => type, "payload" => payload}),
-    do: session |> Tasks.report_end(type, payload) |> sent(session)
+  defp record(session, outcome) do
+    case Sessions.artefacts_stored(session.id, outcome) do
+      {:ok, _rows} -> :ok
+      {:error, reason} -> {:error, "the artefacts were not recorded (#{Failure.name(reason)})"}
+    end
+  catch
+    kind, reason -> {:error, Failure.describe(kind, reason, __STACKTRACE__)}
+  end
+
+  defp uncopied_problem(failed), do: "an artefact could not be copied (#{reasons(failed)})"
+
+  defp log_given_up(_session, []), do: :ok
+
+  defp log_given_up(session, given_up) do
+    Logger.warning(
+      "#{Tasks.count(length(given_up), "artefact")} of #{session.id} could not be copied " <>
+        "in #{@copy_tries} tries and will not be tried again: #{reasons(given_up)}"
+    )
+  end
+
+  defp reasons(failed), do: failed |> Enum.map(& &1["reason"]) |> Enum.uniq() |> Enum.join("; ")
+  defp paths(failed), do: Enum.map(failed, & &1["path"])
+
+  @doc """
+  Adds to the report the session still owes, if it does, that these
+  artefacts could not be stored. The session's own process calls it in the
+  transaction that records them.
+  """
+  def report_given_up!(_session_id, []), do: :ok
+
+  def report_given_up!(session_id, given_up) do
+    with %Ending{owed: %{"report" => report}} = ending <- Repo.one(owed_by(session_id)) do
+      text =
+        "The server could not copy #{named(paths(given_up))} to the artefact store, and has " <>
+          "stopped trying (#{reasons(given_up)}). What is left of it is only where the task " <>
+          "worked, and goes when those files are cleaned up."
+
+      report = Map.update!(report, "payload", &attention(&1, text))
+      ending |> Ecto.Changeset.change(owed: %{ending.owed | "report" => report}) |> Repo.update!()
+    end
+
+    :ok
+  end
+
+  defp attention(payload, text) do
+    Map.update(payload, "needs_attention", [text], &(List.wrap(&1) ++ [text]))
+  end
+
+  defp named(paths), do: Enum.map_join(paths, ", ", &"`#{&1}`")
+
+  @doc """
+  Leaves `entries` as the artefacts still owed about the session, or
+  crosses the artefacts off when there are none.
+  """
+  def leave_artefacts!(session_id, []), do: cross_off!(session_id, "artefacts")
+
+  def leave_artefacts!(session_id, entries) do
+    ending = Repo.one!(owed_by(session_id))
+    owed = %{ending.owed | "artefacts" => entries}
+    ending |> Ecto.Changeset.change(owed: owed) |> Repo.update!()
+    :ok
+  end
+
+  # A report that has waited long enough goes without the artefacts that
+  # are still being tried, and says so.
+  defp send_report(session, %{"type" => type, "payload" => payload}, uncopied) do
+    payload =
+      if uncopied == [] do
+        payload
+      else
+        attention(
+          payload,
+          "The server has not been able to copy #{named(uncopied)} to the artefact store " <>
+            "yet. It is still trying, and keeps the task's files until it stops."
+        )
+      end
+
+    session |> Tasks.report_end(type, payload) |> sent(session)
+  end
 
   defp report_inputs(session, %{"lost" => lost, "reason" => reason} = owed) do
     was = Map.new(lost, &{&1["seq"], &1["was"]})

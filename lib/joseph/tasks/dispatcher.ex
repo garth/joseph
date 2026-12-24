@@ -76,7 +76,7 @@ defmodule Joseph.Tasks.Dispatcher do
     # sandbox's ownership error, which only the tests raise between one
     # test and the next, stays out of their output.
     error in DBConnection.OwnershipError ->
-      Logger.debug("Dispatch failed: #{Exception.message(error)}")
+      Logger.debug("Dispatch failed: " <> Failure.describe(:error, error, __STACKTRACE__))
 
     error ->
       Logger.warning("Dispatch failed: " <> Failure.describe(:error, error, __STACKTRACE__))

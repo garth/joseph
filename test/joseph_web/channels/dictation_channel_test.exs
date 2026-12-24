@@ -74,6 +74,21 @@ defmodule JosephWeb.DictationChannelTest do
     assert_receive {:DOWN, ^ref, :process, _pid, :normal}
   end
 
+  test "a logout whose broadcast never came is found out by the next look",
+       %{socket: socket, device: device} do
+    channel = JosephWeb.DictationChannel
+    Application.put_env(:joseph, channel, recheck: 30)
+    on_exit(fn -> Application.delete_env(:joseph, channel) end)
+    {:ok, _reply, dictation} = start(socket, device)
+    Process.unlink(dictation.channel_pid)
+    ref = Process.monitor(dictation.channel_pid)
+    refute_receive {:DOWN, ^ref, :process, _pid, _reason}, 100
+
+    device |> Ecto.Changeset.change(revoked_at: DateTime.utc_now()) |> Joseph.Repo.update!()
+    assert_push "error", %{reason: "unauthorised"}, 1_000
+    assert_receive {:DOWN, ^ref, :process, _pid, :normal}
+  end
+
   describe "a dictation" do
     test "is sent to Whisper with the vocabulary prompt when it stops", %{
       socket: socket,
