@@ -238,7 +238,11 @@ let
               services.nginx.virtualHosts."joseph.example".locations."/" = {
                 proxyPass = "http://127.0.0.1:4001";
                 basicAuthFile = "/run/credentials/nginx.service/users";
-                extraConfig = "allow 10.0.0.0/8; deny all; proxy_read_timeout 2h;";
+                extraConfig = ''
+                  allow 10.0.0.0/8; deny all;
+                  error_log /var/log/nginx/app.log warn;
+                  proxy_read_timeout 2h; error_log syslog:server=unix:/dev/log;
+                '';
               };
             }
           );
@@ -250,6 +254,10 @@ let
         && changed.proxyPass == "http://127.0.0.1:4001"
         && changed.basicAuthFile == "/run/credentials/nginx.service/users"
         && lib.hasInfix "deny all;" changed.extraConfig
+        && lib.hasInfix "proxy_read_timeout 2h;" changed.extraConfig
+        && lib.hasInfix "error_log /dev/null;" changed.extraConfig
+        && !lib.hasInfix "app.log" changed.extraConfig
+        && !lib.hasInfix "syslog" changed.extraConfig
         && lib.hasInfix "access_log off;" changed.extraConfig;
     }
     {
