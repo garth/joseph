@@ -68,6 +68,24 @@ defmodule Joseph.PushTest do
 
   defp tasks, do: start_supervised!({Task.Supervisor, name: Joseph.Push.TaskSupervisor})
 
+  # Waits until the tasks that send have ended.
+  defp done do
+    eventually(fn ->
+      Process.sleep(50)
+      Task.Supervisor.children(Joseph.Push.TaskSupervisor) == []
+    end)
+  end
+
+  defp worker do
+    {:ok, session} = Joseph.Sessions.create_session(%{kind: "worker", name: "builder"})
+    session
+  end
+
+  defp event(session, type, payload) do
+    {:ok, event} = Joseph.Sessions.append_event(session.id, %{type: type, payload: payload})
+    event
+  end
+
   defp count(message, n \\ 0) do
     receive do
       ^message -> count(message, n + 1)
@@ -675,6 +693,63 @@ defmodule Joseph.PushTest do
   end
 
   describe "Notifier" do
+    # With the waits the server uses, the first of which is two seconds.
+    test "a push service that is down for a moment still gets the notification, once" do
+      for name <- ~w(laptop tablet), do: subscribed(name)
+      {:ok, down} = Agent.start_link(fn -> true end)
+      tasks()
+
+      push_service(self(), fn path ->
+        if path == "/laptop" and Agent.get_and_update(down, &{&1, false}), do: 503, else: 201
+      end)
+
+      start_supervised!({Notifier, name: :retrying_notifier})
+      event(worker(), "user_notified", %{"message" => "The build is done."})
+
+      assert_receive {:pushed, "/tablet"}, 1_000
+      assert_receive {:pushed, "/laptop"}, 1_000
+      assert_receive {:pushed, "/laptop"}, 5_000
+      assert done()
+      refute_received {:pushed, _}
+    end
+
+    test "a request decided before the next try is not sent again" do
+      subscribed("laptop")
+      tasks()
+      push_service(self(), 503)
+      start_supervised!({Notifier, name: :decided_notifier, retries: [500, 0]})
+
+      session = worker()
+      asked = event(session, "permission_requested", %{"tool_name" => "Bash", "input" => %{}})
+      assert_receive {:pushed, "/laptop"}, 1_000
+      event(session, "permission_answered", %{"request" => asked.seq, "decision" => "allow"})
+      assert done()
+      refute_received {:pushed, _}
+
+      # One that is still open is tried until the waits run out.
+      event(session, "permission_requested", %{"tool_name" => "Bash", "input" => %{}})
+      assert done()
+      assert count({:pushed, "/laptop"}) == 3
+    end
+
+    test "a device that shows the conversation by the next try is left out of it" do
+      laptop = subscribed("laptop")
+      subscribed("tablet")
+      tasks()
+      push_service(self(), 503)
+      start_supervised!({Notifier, name: :looked_notifier, retries: [500]})
+
+      event(worker(), "user_notified", %{"message" => "The build is done."})
+      assert_receive {:pushed, "/laptop"}, 1_000
+      assert_receive {:pushed, "/tablet"}, 1_000
+
+      # On screen, and not in use, or nobody would be sent it.
+      {:ok, _} = JosephWeb.Presence.track_page(laptop.id, "dashboard")
+      assert done()
+      assert_received {:pushed, "/tablet"}
+      refute_received {:pushed, _}
+    end
+
     test "what Joseph says to the user is a notification" do
       event = %Joseph.Sessions.Event{
         session_id: "s",

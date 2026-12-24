@@ -144,8 +144,12 @@ defmodule Joseph.Push do
 
   `opts[:retries]` is a list of waits in milliseconds: a push service
   that could not be reached, or answered 429 or 5xx, is tried again
-  after each in turn. Without it each is sent once. The apps need none,
-  since their outbox keeps a notification until the app has it.
+  after each in turn, and so is a database that did not answer. Without
+  it each is sent once. The apps need none, since their outbox keeps a
+  notification until the app has it. Before each further try,
+  `opts[:wanted]`, a function of no arguments, says whether the
+  notification still matters, and a device that now shows one of the
+  views in `opts[:seen_in]`, or has been logged out, is left out.
 
   Returns how many were accepted, by a push service or for an app.
   """
@@ -175,11 +179,8 @@ defmodule Joseph.Push do
   before any was, which is logged.
   """
   def to_browsers(notification, opts \\ []) do
-    web_push(notification, opts)
-  rescue
-    error ->
-      Logger.warning("Push not sent: #{Exception.message(error)}")
-      0
+    notification = encode(notification)
+    send_all(:everyone, notification, opts, opts[:retries] || [], 0)
   end
 
   @doc """
@@ -289,14 +290,52 @@ defmodule Joseph.Push do
   defp encode(notification),
     do: notification |> Map.take([:title, :body, :url, :tag]) |> Jason.encode!()
 
-  defp web_push(notification, opts) do
-    payload = encode(notification)
+  # Sends to each, and again to those whose push service may answer
+  # later, for as long as there are waits left. `left` is `:everyone` or
+  # the ids of the subscriptions to send to.
+  defp send_all(left, payload, opts, retries, sent) do
+    {sent_now, again} = send_once(left, payload, opts)
+    sent = sent + sent_now
 
+    case {again, retries} do
+      {[], _} ->
+        sent
+
+      {again, [wait | later]} ->
+        Process.sleep(wait)
+
+        if Keyword.get(opts, :wanted, fn -> true end).(),
+          do: send_all(again, payload, opts, later, sent),
+          else: sent
+
+      {:everyone, []} ->
+        sent
+
+      {again, []} ->
+        Logger.warning("Push not sent to #{length(again)} device(s) after retrying")
+        sent
+    end
+  end
+
+  # What raises here is the database, before anything was sent, so all of
+  # them are left.
+  defp send_once(left, payload, opts) do
+    {sent, again} = left |> subscriptions(opts) |> deliver_each(payload)
+    {sent, Enum.map(again, & &1.id)}
+  rescue
+    error ->
+      Logger.warning("Push not sent: #{Exception.message(error)}")
+      {0, left}
+  end
+
+  defp subscriptions(left, opts) do
     query =
       from s in Subscription,
         join: d in Device,
         on: d.id == s.device_id,
         where: is_nil(d.revoked_at)
+
+    query = if left == :everyone, do: query, else: where(query, [s], s.id in ^left)
 
     query =
       case opts[:device] do
@@ -309,26 +348,6 @@ defmodule Joseph.Push do
     query
     |> Repo.all()
     |> Enum.reject(&JosephWeb.Presence.looking_at?(&1.device_id, seen_in))
-    |> deliver_all(payload, opts[:retries] || [], 0)
-  end
-
-  # Sends to each, and again to those whose push service may answer
-  # later, for as long as there are waits left.
-  defp deliver_all(subscriptions, payload, retries, sent) do
-    {sent_now, again} = deliver_each(subscriptions, payload)
-
-    case {again, retries} do
-      {[], _} ->
-        sent + sent_now
-
-      {again, [wait | later]} ->
-        Process.sleep(wait)
-        deliver_all(again, payload, later, sent + sent_now)
-
-      {again, []} ->
-        Logger.warning("Push not sent to #{length(again)} device(s) after retrying")
-        sent + sent_now
-    end
   end
 
   # The most one send may take, from looking the push service up to the

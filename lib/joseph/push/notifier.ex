@@ -29,7 +29,11 @@ defmodule Joseph.Push.Notifier do
   What goes to the apps, and what is taken back from them, is written to
   their outbox by this process itself, one after another, so a
   withdrawal never comes before the notification it is for. Only the
-  browsers' part, which waits on push services, runs in a task.
+  browsers' part, which waits on push services, runs in a task. A push
+  service that cannot be reached, or says to come back later, is tried
+  again after each of `@retries`, unless the notification no longer
+  matters by then: the request was decided, or a page in use shows the
+  conversation.
 
   A third thing is never held back for a page in use: a new device has
   logged in (`Joseph.Auth.subscribe/0`), because the person at a page is
@@ -108,6 +112,10 @@ defmodule Joseph.Push.Notifier do
 
   @generic_body "New message from Joseph"
 
+  # The waits before a push service that could not be reached is tried
+  # again.
+  @retries [2_000, 10_000, 30_000]
+
   # The waits before the devices not told of a login yet are tried again,
   # the last of them repeated for as long as `@alert_for`.
   @alert_retries [2_000, 10_000, 30_000, 120_000, 600_000]
@@ -125,7 +133,8 @@ defmodule Joseph.Push.Notifier do
   Starts the notifier. `opts[:deliver]` is the function that sends a
   notification, given the notification and the views it can be seen in;
   by default it queues it for the apps (`Joseph.Push.to_apps/2`) and
-  sends it to the browsers in a task (`Joseph.Push.to_browsers/2`).
+  sends it to the browsers in a task (`Joseph.Push.to_browsers/2`), with
+  `opts[:retries]` for the waits before each further try.
   `opts[:withdraw]` is the function that takes notifications back, given
   `{:tag, tag}` or `{:category, category}`; by default it is
   `Joseph.Push.withdraw/1`. `opts[:prune_every]` is how often what the
@@ -160,7 +169,8 @@ defmodule Joseph.Push.Notifier do
     config = Application.get_env(:joseph, :login_alert, [])
 
     state = %{
-      deliver: Keyword.get(opts, :deliver, &deliver/2),
+      deliver: Keyword.get(opts, :deliver),
+      retries: Keyword.get(opts, :retries, @retries),
       withdraw: Keyword.get(opts, :withdraw, &Push.withdraw/1),
       prune_every: prune_every,
       alert: Keyword.get(opts, :alert, &Push.tell/2),
@@ -653,7 +663,7 @@ defmodule Joseph.Push.Notifier do
   defp decide(item, state) do
     case Presence.activity() do
       :away ->
-        state.deliver.(item.notification, seen_in(item.event))
+        send_out(state, item.notification, seen_in(item.event), [item])
         sent(state, item.notification)
 
       {:active, views, until} ->
@@ -679,7 +689,7 @@ defmodule Joseph.Push.Notifier do
               state
 
             {notification, seen_in} ->
-              state.deliver.(notification, seen_in)
+              send_out(state, notification, seen_in, state.held)
               state |> sent(notification) |> standing_for(notification, state.held)
           end
 
@@ -872,13 +882,35 @@ defmodule Joseph.Push.Notifier do
   # The apps' part is a row in their outbox, written here and now, so
   # that what this process does next, a withdrawal among it, comes after
   # it. The browsers' part waits on push services, so it happens away
-  # from this process.
-  defp deliver(notification, seen_in) do
+  # from this process. `items` are what the notification is about.
+  defp send_out(%{deliver: nil, retries: retries}, notification, seen_in, items) do
     Push.to_apps(notification, seen_in: seen_in)
 
-    Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
-      Push.to_browsers(notification, seen_in: seen_in)
+    Task.Supervisor.start_child(Push.TaskSupervisor, fn ->
+      Push.to_browsers(notification,
+        seen_in: seen_in,
+        retries: retries,
+        wanted: fn -> wanted?(items) end
+      )
     end)
+  end
+
+  defp send_out(%{deliver: deliver}, notification, seen_in, _items),
+    do: deliver.(notification, seen_in)
+
+  # Whether a notification is still worth sending late: one of the things
+  # it is about is neither decided nor on a page in use. A database that
+  # does not answer is no reason to drop it.
+  defp wanted?(items) do
+    views =
+      case Presence.activity() do
+        {:active, views, _until} -> views
+        :away -> []
+      end
+
+    Enum.any?(items, &(still_relevant?(&1) and not seen?(&1, views)))
+  rescue
+    _error -> true
   end
 
   @doc """
