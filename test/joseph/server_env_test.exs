@@ -579,6 +579,27 @@ defmodule Joseph.ServerEnvTest do
       for {name, _} <- @task, do: assert(name in names, name)
     end
 
+    # tmux logs each command it runs with its arguments, and any agent can
+    # read that log.
+    test "starting an agent turns off the message log of a tmux server that has one, and empties it",
+         %{socket: socket, session: session, cwd: cwd} do
+      tmux_holding(socket, @task)
+      {_, 0} = tmux(socket, ["set-environment", "-g", "LATER_PRIVATE", "made-up-value"])
+      assert {logged, 0} = tmux(socket, ["show-messages"])
+      assert logged =~ "made-up-value"
+      holder = ["display-message", "-p", "-t", "holder", "\#{pane_pid}"]
+      {pid, 0} = tmux(socket, holder)
+
+      :ok = Tmux.start(session, ["sleep", "600"], cwd)
+
+      assert {"0\n", 0} = tmux(socket, ["show-options", "-sv", "message-limit"])
+      # A log that is only hidden would show again.
+      {_, 0} = tmux(socket, ["set-option", "-s", "message-limit", "1000"])
+      {logged, 0} = tmux(socket, ["show-messages"])
+      refute logged =~ "made-up-value"
+      assert {^pid, 0} = tmux(socket, holder)
+    end
+
     # What a scrub cannot reach, found so that the boot can say so: the
     # tmux server's process and an agent from before keep the variables.
     test "holders/1 names the processes that still hold them, and no clean agent",

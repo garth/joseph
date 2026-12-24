@@ -18,11 +18,19 @@ defmodule Joseph.Harness.Tmux do
 
   @launcher "launch.sh"
 
+  # tmux logs every command it runs, arguments and all, and shows the log to
+  # anyone who can reach its server. What the user types in a task's terminal
+  # goes to tmux as such commands. With a limit of 0 it keeps none, and
+  # drops those it has with the next command.
+  @no_message_log ["set-option", "-s", "message-limit", "0", ";"]
+
   @doc "The tmux session name for a Joseph session."
   def name(%Session{id: id}), do: "joseph-" <> id
 
   @doc """
-  Starts `argv` in a new detached tmux session, in directory `cwd`.
+  Starts `argv` in a new detached tmux session, in directory `cwd`. The
+  same command turns off the tmux server's message log, whether it starts
+  that server or finds it running.
 
   Nothing is passed in tmux's own environment options: what goes on
   tmux's command line can be read by anyone on the machine while it runs,
@@ -31,7 +39,8 @@ defmodule Joseph.Harness.Tmux do
   """
   def start(%Session{} = session, argv, cwd) do
     args =
-      ["new-session", "-d", "-s", name(session), "-x", "200", "-y", "50", "-c", cwd] ++ argv
+      @no_message_log ++
+        ["new-session", "-d", "-s", name(session), "-x", "200", "-y", "50", "-c", cwd] ++ argv
 
     case tmux(args) do
       {:ok, _} ->

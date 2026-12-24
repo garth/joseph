@@ -65,6 +65,21 @@ defmodule Joseph.TerminalTest do
     assert later =~ "hello-42"
   end
 
+  # What is typed goes to tmux as commands, which it would log for any agent
+  # to read, a password at a prompt that does not show it included.
+  test "tmux keeps no log of what is typed", %{id: id} do
+    {:ok, _} = Terminal.attach(id, "a")
+    assert :ok = Terminal.input(id, "a", "echo é-$((40 + 2))\r")
+    assert output_with(id, "é-42") =~ "é-42"
+
+    assert {logged, 0} =
+             System.cmd(Tmux.executable(), ["-L", Tmux.socket(), "show-messages"],
+               stderr_to_stdout: true
+             )
+
+    refute logged =~ "send-keys"
+  end
+
   test "the terminal process tags its log lines with the session", %{id: id} do
     {:ok, _} = Terminal.attach(id, "a")
     [{pid, _}] = Registry.lookup(Joseph.Terminal.Registry, id)

@@ -523,6 +523,16 @@ let
     # is about to start one with these variables.
     tmux has-session 2>/dev/null || exit 0
 
+    # tmux logs each command it runs with its arguments, those of a
+    # sourced file too, and agents can read the log. So before it is given
+    # a value it is told to keep no log, which stays so. The next command
+    # drops what the log holds, such as the values an earlier version of
+    # this script copied. Without that, nothing is copied.
+    if ! tmux set-option -s message-limit 0; then
+      echo "joseph: tmux did not turn off its message log" >&2
+      exit 1
+    fi
+
     # What tmux holds and agents are not to get any more goes: what an
     # earlier start copied, what a script of the host's copied, and what
     # the tmux server took from the server that started it, such as the
