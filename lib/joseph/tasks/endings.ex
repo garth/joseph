@@ -59,7 +59,7 @@ defmodule Joseph.Tasks.Endings do
   def record!(%Session{} = session, owed) do
     owed =
       %{}
-      |> put("artefacts", owed[:artefacts])
+      |> put("artefacts", owed[:artefacts] && Enum.map(owed[:artefacts], &named_by_task/1))
       |> put("report", report(owed[:report]))
       |> put("inputs", inputs(session, owed[:lost], owed[:except]))
 
@@ -69,6 +69,13 @@ defmodule Joseph.Tasks.Endings do
 
   defp put(owed, _key, nothing) when nothing in [nil, []], do: owed
   defp put(owed, key, value), do: Map.put(owed, key, value)
+
+  # Only what the task has to say of an artefact. The rest of an entry,
+  # such as its tries, is the server's own.
+  defp named_by_task(%{} = artefact),
+    do: Map.take(artefact, [:path, :summary, "path", "summary"])
+
+  defp named_by_task(artefact), do: artefact
 
   defp report(nil), do: nil
   defp report({type, payload}), do: %{"type" => type, "payload" => payload}

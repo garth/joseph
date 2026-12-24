@@ -351,6 +351,37 @@ defmodule Joseph.Tasks.EndingsTest do
       assert length(reports(coordinator, "task_completed")) == 1
     end
 
+    test "is tried as often whatever number of tries the task writes beside it",
+         %{coordinator: coordinator, task: task} do
+      for tries <- ["x", -1_000, 4], do: assert_counted_from_none(coordinator, tries)
+
+      capture_log(fn ->
+        artefacts = [%{"path" => "report.md", "tries" => "x", "reason" => "mine"}]
+        {:ok, _} = Tasks.complete_task(task, %{outcome: "Done.", artefacts: artefacts})
+        for _ <- 1..4, do: Endings.check()
+      end)
+
+      assert [%Artefact{kind: "note"}] = artefacts(task)
+      assert owed(task) == []
+    end
+
+    defp assert_counted_from_none(coordinator, tries) do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "b", name: "Another"})
+      path = Path.join(Workspaces.get(task.workspace_id).path, "report.md")
+      File.write!(path, "# Burrs\n")
+      File.chmod!(path, 0o000)
+
+      capture_log(fn ->
+        artefacts = [%{"path" => "report.md", "tries" => tries}]
+        {:ok, _} = Tasks.complete_task(task, %{outcome: "Done.", artefacts: artefacts})
+      end)
+
+      assert [%{"tries" => 1}] = Endings.owed(task.id, "artefacts")
+      readable(path)
+      Endings.check()
+      assert [%Artefact{kind: "file"}] = artefacts(task)
+    end
+
     test "does not hold back the ones that can be",
          %{task: task, dir: dir, path: path} do
       File.write!(Path.join(dir, "data.csv"), "a,b")
