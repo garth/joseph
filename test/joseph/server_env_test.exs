@@ -609,6 +609,76 @@ defmodule Joseph.ServerEnvTest do
       assert wait_for(fn -> match?({:ok, [%{pid: ^daemon}], _}, Tmux.holders()) end)
     end
 
+    # A private setting for git is known by its key and value together,
+    # under whatever number the program has it, even when the operator
+    # listed only its key, and a cookie by either of the server's: the one
+    # it runs with and the one its state directory keeps, which a server
+    # from before ran with whether distribution was on or not.
+    test "holders/1 names a program left with a private git setting or a cookie",
+         %{socket: socket, dir: dir} do
+      File.write!(Path.join(dir, "release_cookie"), "made-up-kept-cookie-of-before\n")
+
+      put_env(%{
+        "JOSEPH_SERVER_ONLY_ENV" => "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_COUNT" => "2",
+        "GIT_CONFIG_KEY_0" => "http.extraHeader",
+        "GIT_CONFIG_VALUE_0" => "Authorization: Bearer made-up-git-token",
+        "GIT_CONFIG_KEY_1" => "user.name",
+        "GIT_CONFIG_VALUE_1" => "someone-made-up",
+        "RELEASE_COOKIE" => "made-up-cookie-of-now",
+        "STATE_DIRECTORY" => dir
+      })
+
+      left = fn name, env ->
+        path = Path.join(dir, name)
+        script = ~s(setsid -f sh -c 'echo $$ > "$1"; exec sleep 600' sh "$1"; exec sleep 600)
+        argv = ["env" | env] ++ ["sh", "-c", script, "sh", path]
+        {_, 0} = tmux(socket, ["new-session", "-d", "-s", name] ++ argv)
+
+        pid =
+          wait_for(fn ->
+            with {:ok, pid} <- File.read(path),
+                 {n, _} <- Integer.parse(pid),
+                 do: n,
+                 else: (_ -> nil)
+          end)
+
+        on_exit(fn -> System.cmd("kill", ["-KILL", to_string(pid)], stderr_to_stdout: true) end)
+        {_, 0} = tmux(socket, ["kill-session", "-t", name])
+        pid
+      end
+
+      # The private setting as git is passed it by a later process, after
+      # the one that is passed on.
+      git =
+        left.("git", [
+          "GIT_CONFIG_COUNT=2",
+          "GIT_CONFIG_KEY_0=user.name",
+          "GIT_CONFIG_VALUE_0=someone-made-up",
+          "GIT_CONFIG_KEY_1=http.extraHeader",
+          "GIT_CONFIG_VALUE_1=Authorization: Bearer made-up-git-token"
+        ])
+
+      now = left.("now", ["RELEASE_COOKIE=made-up-cookie-of-now"])
+      before = left.("before", ["RELEASE_COOKIE=made-up-kept-cookie-of-before"])
+
+      clean =
+        left.("clean", [
+          "GIT_CONFIG_COUNT=1",
+          "GIT_CONFIG_KEY_0=user.name",
+          "GIT_CONFIG_VALUE_0=someone-made-up",
+          "RELEASE_COOKIE=a-cookie-of-its-own-entirely"
+        ])
+
+      assert {:ok, holders, []} = Tmux.holders()
+      names = Map.new(holders, &{&1.pid, &1.names})
+
+      assert names[git] == ["GIT_CONFIG_VALUE_1"]
+      assert names[now] == ["RELEASE_COOKIE"]
+      assert names[before] == ["RELEASE_COOKIE"]
+      refute Map.has_key?(names, clean)
+    end
+
     test "holders/1 finds tmux's own process when it has no sessions", %{socket: socket} do
       env = ["-i", "JOSEPH_SOME_SETTING=made-up"] ++ bare()
       args = [Tmux.executable(), "-L", socket, "-f", "/dev/null"]

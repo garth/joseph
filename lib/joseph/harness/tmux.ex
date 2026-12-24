@@ -261,7 +261,11 @@ defmodule Joseph.Harness.Tmux do
   The first two hold a variable when they have its name. An agent also
   starts programs that have such names of their own, such as `joseph mcp`
   or a project's development server, so a `:program` counts only for a
-  variable that has the value this server has now.
+  variable that has the value this server has now. For git's numbered
+  settings that is a private setting's key and value together, under any
+  number, and for `RELEASE_COOKIE` the cookie this server runs with or the
+  one kept in its state directory, which a server from before had with
+  distribution off.
 
   Gives `{:ok, holders, unread}`, where `unread` are the process IDs under
   tmux whose environment could not be read, or `{:error, reason}`.
@@ -362,7 +366,7 @@ defmodule Joseph.Harness.Tmux do
 
         case place || if(ours?(env["TMUX"]), do: {:program, nil}) do
           nil -> {nil, nil, []}
-          {:program, session} -> {:program, session, same(env, current)}
+          {:program, session} -> {:program, session, Enum.sort(same(env, current))}
           {kind, session} -> {kind, session, named(env, server_only)}
         end
 
@@ -411,25 +415,76 @@ defmodule Joseph.Harness.Tmux do
   @telling 8
 
   # The server's variables as they are now, for telling whether a program
-  # has them from the server. The release's are left out, since the
-  # `joseph` command has the same ones, and so are git's numbered settings
-  # that are passed on.
+  # has them from the server: the values by name, the private settings for
+  # git as `{key, value}`, and the cookies. The release's other variables
+  # are left out, since the `joseph` command has the same ones, and so are
+  # git's numbered variables, whose numbers change when one is private.
   defp current(server_only) do
     key = Application.get_env(:joseph, JosephWeb.Endpoint, [])[:secret_key_base]
+    env = System.get_env()
 
-    for {name, value} <- Map.put(System.get_env(), "SECRET_KEY_BASE", key || ""),
-        byte_size(value) >= @telling,
-        name not in @agent_names,
-        name not in Joseph.ServerEnv.runtime(),
-        not String.starts_with?(name, "RELEASE_"),
-        name in server_only or
-          (not Joseph.ServerEnv.git?(name) and Joseph.ServerEnv.own?(name, server_only)),
-        into: %{},
-        do: {name, value}
+    values =
+      for {name, value} <- Map.put(env, "SECRET_KEY_BASE", key || ""),
+          byte_size(value) >= @telling,
+          name not in @agent_names,
+          name not in Joseph.ServerEnv.runtime(),
+          not String.starts_with?(name, "RELEASE_"),
+          not Joseph.ServerEnv.git?(name),
+          Joseph.ServerEnv.own?(name, server_only),
+          into: %{},
+          do: {name, value}
+
+    cookies =
+      for cookie <- [env["RELEASE_COOKIE"], kept_cookie()],
+          is_binary(cookie),
+          cookie != "none",
+          byte_size(cookie) >= @telling,
+          into: MapSet.new(),
+          do: cookie
+
+    %{values: values, git: private_git_settings(env, server_only), cookies: cookies}
+  end
+
+  # The settings for git that the server has and passes on to nothing.
+  defp private_git_settings(env, server_only) do
+    if Enum.any?(server_only, &Joseph.ServerEnv.git?/1) do
+      passed_on = Joseph.ServerEnv.git_settings(env)
+
+      for {"GIT_CONFIG_VALUE_" <> n, value} <- env,
+          key = env["GIT_CONFIG_KEY_" <> n],
+          key not in [nil, "core.hooksPath"],
+          {key, value} not in passed_on,
+          into: MapSet.new(),
+          do: {key, value}
+    else
+      MapSet.new()
+    end
+  end
+
+  # The cookie the start script keeps in the state directory. A server
+  # from before ran with it whether distribution was on or not, so a
+  # program left from then may have it.
+  defp kept_cookie do
+    with [dir | _] <- String.split(System.get_env("STATE_DIRECTORY") || "", ":", trim: true),
+         {:ok, cookie} <- File.read(Path.join(dir, "release_cookie")) do
+      String.trim(cookie)
+    else
+      _ -> nil
+    end
   end
 
   defp same(env, current) do
-    for {name, value} <- env, current[name] == value, do: name
+    values = for {name, value} <- env, current.values[name] == value, do: name
+
+    git =
+      for {"GIT_CONFIG_VALUE_" <> n = name, value} <- env,
+          MapSet.member?(current.git, {env["GIT_CONFIG_KEY_" <> n], value}),
+          do: name
+
+    cookie =
+      if MapSet.member?(current.cookies, env["RELEASE_COOKIE"]), do: ["RELEASE_COOKIE"], else: []
+
+    values ++ git ++ cookie
   end
 
   # `show-environment` prints `NAME=value`, and `-NAME` for a variable
