@@ -35,9 +35,9 @@ android {
         // Android 14, the first with Health Connect built in.
         minSdk = 34
         targetSdk = 36
-        // 6 is 0.4.0 as built from master for the QR scanner, and Android
-        // installs only a higher one over it.
-        versionCode = 7
+        // Android installs only a higher code over the app that is there: 6
+        // is 0.4.0, built from master, and 7 is 0.4.1.
+        versionCode = 8
         // The page offers what an app can do only from the version that
         // does it: from 0.3.0 the app catches push-to-talk keys
         // (appCatchesKeys in assets/js/ptt.js), and from 0.4.0 it reads
