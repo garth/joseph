@@ -10,6 +10,8 @@ Joseph is source-available under the [PolyForm Noncommercial 1.0.0](LICENSE.md) 
 - grant the maintainer a perpetual, irrevocable licence to use, modify, sublicense and relicense it, including commercially;
 - keep your copyright. Everyone else receives your contribution under the project's licence.
 
+One file has another licence: `nix/speech/joseph_speech.py`, the program that reads replies aloud, is under the GNU General Public License, version 3 or later, because it imports Piper, which is under that licence. The text is in [nix/speech/COPYING](nix/speech/COPYING). Do not copy code between that file and the rest of the repository, and import nothing of the server into it.
+
 Exceptions can be agreed case by case; ask in the issue or pull request.
 
 ### Signing

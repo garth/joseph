@@ -1,6 +1,6 @@
 # The Python that runs nix/speech/joseph_speech.py: Piper
-# (https://github.com/OHF-Voice/piper1-gpl, GPL-3.0) without the parts the
-# service has no use for. The package as nixpkgs has it brings the tools
+# (https://github.com/OHF-Voice/piper1-gpl, GPL-3.0-or-later) without the
+# parts the service has no use for. The package as nixpkgs has it brings the tools
 # for training a voice, and PyTorch with them, over 4 GB.
 { pkgs }:
 let
