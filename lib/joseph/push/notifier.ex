@@ -461,7 +461,7 @@ defmodule Joseph.Push.Notifier do
   # somebody was told of. Each send has a time limit of its own
   # (`Joseph.Push.tell/2`), so this ends.
   defp send_alerts(batch, alert) do
-    alerts = batch.alerts || login_alerts(batch.logins, reachable(batch.logins), batch.found)
+    alerts = batch.alerts || plan(batch)
 
     results =
       alerts
@@ -484,6 +484,15 @@ defmodule Joseph.Push.Notifier do
 
     left = if Enum.all?(Map.values(left), &(&1 == [])), do: [], else: [%{entry | to: left}]
     {left, if(result.told, do: logins, else: [])}
+  end
+
+  # Who is told what. A plan made again is only for the logins nobody has
+  # been told of, so that what was told is not told twice.
+  defp plan(batch) do
+    case Enum.reject(batch.logins, &(&1.id in batch.told)) do
+      [] -> []
+      logins -> login_alerts(logins, reachable(logins), batch.found)
+    end
   end
 
   # The devices that were there for one of the logins and that a

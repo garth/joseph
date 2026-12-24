@@ -1172,6 +1172,30 @@ defmodule Joseph.PushTest do
       assert count({:pushed, "/laptop"}) == 1
     end
 
+    # The first is the device that logged in before the second, so it is
+    # told of the second, and nobody is there to be told of the first.
+    test "a batch that looks again for whom to tell does not tell again what it told" do
+      tasks()
+      {:ok, down} = Agent.start_link(fn -> true end)
+
+      push_service(self(), fn
+        "/first" -> if Agent.get_and_update(down, &{&1, false}), do: 503, else: 201
+        _ -> 201
+      end)
+
+      start_supervised!(
+        {Notifier,
+         name: :replan_notifier, alert_grace: 200, alert_interval: 0, alert_retries: [50]}
+      )
+
+      first = subscribed("first")
+      second = device("second")
+      assert eventually(fn -> alerted?(second) end)
+      assert eventually(fn -> idle?(:replan_notifier) end)
+      refute alerted?(first)
+      assert count({:pushed, "/first"}) == 2
+    end
+
     # After a day the server tries less often, and does not take the login
     # for told.
     test "a login nobody could be told of in a day is not marked, and is told of later" do
