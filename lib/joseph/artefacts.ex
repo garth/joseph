@@ -285,14 +285,36 @@ defmodule Joseph.Artefacts do
     kind, reason -> {:error, Failure.describe(kind, reason, __STACKTRACE__)}
   end
 
+  # Takes away what an earlier try left of a directory. No artefact has the
+  # name (`free/3`). Without this, a copy made in several tries could hold
+  # files the task had removed in between.
+  defp clear(target) do
+    with {:ok, path} <- Vault.resolve(:artefacts, target) do
+      Vault.locked(:artefacts, fn ->
+        case File.rm_rf(path) do
+          {:ok, _removed} -> :ok
+          {:error, reason, path} -> {:error, {:file, path, reason}}
+        end
+      end)
+    end
+  end
+
   defp copy_to(:file, {base, segments}, target) do
     with {:ok, _path} <- Vault.copy(:artefacts, target, base, segments),
          do: {:ok, MapSet.new([target])}
   end
 
   defp copy_to(:directory, source, target) do
+    copied = copy_directory(source, target)
+    # Part of a directory is not kept: this may have been the last try.
+    if match?({:error, _}, copied), do: clear(target)
+    copied
+  end
+
+  defp copy_directory(source, target) do
     # An empty directory is kept too, as a directory.
     with {:ok, files} <- regular_files(dir(source), ""),
+         :ok <- clear(target),
          :ok <- copy_each(files, source, target),
          {:ok, path} <- Vault.resolve(:artefacts, target),
          :ok <- File.mkdir_p(path) do
@@ -313,7 +335,8 @@ defmodule Joseph.Artefacts do
   # `report-2.md`. Two artefacts of one task can have the same name when
   # one is in the workspace and one in the files area. A file that is
   # there and belongs to no artefact was left by an attempt that was cut
-  # short, and is written over.
+  # short, and is written over. Inside a directory that is an artefact,
+  # what is there belongs to it.
   defp free(target, taken, n \\ 1) do
     candidate =
       if n == 1 do
@@ -322,9 +345,17 @@ defmodule Joseph.Artefacts do
         Path.rootname(target) <> "-" <> Integer.to_string(n) <> Path.extname(target)
       end
 
-    if Enum.any?(taken, &(&1 == candidate or String.starts_with?(&1, candidate <> "/"))),
-      do: free(target, taken, n + 1),
-      else: candidate
+    if Enum.any?(taken, &(&1 == candidate or String.starts_with?(&1, candidate <> "/"))) or
+         (Enum.any?(taken, &String.starts_with?(candidate, &1 <> "/")) and stored?(candidate)),
+       do: free(target, taken, n + 1),
+       else: candidate
+  end
+
+  defp stored?(name) do
+    case Vault.resolve(:artefacts, name) do
+      {:ok, path} -> match?({:ok, _stat}, File.lstat(path))
+      _ -> false
+    end
   end
 
   # `{:ok, paths}`, or the error of a directory that cannot be read, since

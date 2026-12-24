@@ -17,6 +17,7 @@ defmodule Joseph.Tasks.EndingsTest do
   alias Joseph.Sessions.{Cleanup, Input, Server, Session}
   alias Joseph.Tasks
   alias Joseph.Tasks.{Ending, Endings}
+  alias Joseph.Vault
   alias Joseph.Workspaces
 
   setup do
@@ -449,6 +450,69 @@ defmodule Joseph.Tasks.EndingsTest do
 
       assert artefacts(task) == []
       assert owed(task) == ["artefacts", "report"]
+    end
+
+    test "leaves nothing of a directory in the store until the whole of it can be copied",
+         %{task: task, dir: dir} do
+      site = Path.join(dir, "site")
+      File.mkdir_p!(site)
+      File.write!(Path.join(site, "a.html"), "a")
+      closed = Path.join(site, "b.html")
+      File.write!(closed, "b")
+      File.chmod!(closed, 0o000)
+
+      capture_log(fn ->
+        {:ok, _} = Tasks.complete_task(task, %{outcome: "Done.", artefacts: ["site"]})
+      end)
+
+      assert in_store() == []
+
+      # As a server that stopped in the middle of a copy would leave it.
+      left = Path.join([Vault.dir(:artefacts), store_folder(task), "site", "a.html"])
+      File.mkdir_p!(Path.dirname(left))
+      File.write!(left, "a")
+
+      File.rm!(Path.join(site, "a.html"))
+      readable(closed)
+      Endings.check()
+
+      assert [%Artefact{kind: "directory"} = artefact] = artefacts(task)
+      assert File.ls!(Artefacts.location(artefact)) == ["b.html"]
+      assert in_store() == ["b.html"]
+    end
+
+    test "leaves alone a directory it is part of that has been copied",
+         %{task: task, dir: dir} do
+      sub = Path.join(dir, "site/sub")
+      File.mkdir_p!(sub)
+      File.write!(Path.join(sub, "a.html"), "first")
+
+      capture_log(fn ->
+        {:ok, _} = Tasks.complete_task(task, %{outcome: "Done.", artefacts: ["site"]})
+      end)
+
+      assert [site] = artefacts(task)
+
+      # The part comes later, as one that could not be copied at first does.
+      File.write!(Path.join(sub, "a.html"), "second")
+      session = Sessions.get_session(task.id)
+      assert {[part], []} = Artefacts.copy(session, ["site/sub"], session.ended_at)
+
+      assert File.read!(Path.join(Artefacts.location(site), "sub/a.html")) == "first"
+      assert File.read!(Path.join(Artefacts.location(part), "a.html")) == "second"
+    end
+
+    defp in_store do
+      Vault.dir(:artefacts)
+      |> Path.join("**")
+      |> Path.wildcard(match_dot: true)
+      |> Enum.filter(&File.regular?/1)
+      |> Enum.map(&Path.basename/1)
+    end
+
+    defp store_folder(task) do
+      date = task.id |> Sessions.get_session() |> Map.fetch!(:ended_at) |> DateTime.to_date()
+      "#{date}/Grinder-report-#{String.slice(task.id, 0, 8)}"
     end
 
     test "keeps the scratch area it is in past the area's own time",
