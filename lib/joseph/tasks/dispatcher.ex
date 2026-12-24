@@ -21,6 +21,7 @@ defmodule Joseph.Tasks.Dispatcher do
 
   require Logger
 
+  alias Joseph.Failure
   alias Joseph.Policy
   alias Joseph.Repo
   alias Joseph.Sessions
@@ -67,7 +68,7 @@ defmodule Joseph.Tasks.Dispatcher do
   defp run do
     case Policy.load() do
       {:ok, policy} -> Enum.each(waiting(), &maybe_start(&1, policy))
-      {:error, reason} -> Logger.warning("No tasks started: #{inspect(reason_kind(reason))}")
+      {:error, reason} -> Logger.warning("No tasks started: #{Failure.name(reason)}")
     end
   rescue
     # The next pass picks up whatever this one missed, but a dispatcher
@@ -75,27 +76,14 @@ defmodule Joseph.Tasks.Dispatcher do
     # sandbox's ownership error, which only the tests raise between one
     # test and the next, stays out of their output.
     error in DBConnection.OwnershipError ->
-      Logger.debug("Dispatch failed: #{Exception.message(error)}")
+      Logger.debug("Dispatch failed: " <> Failure.describe(:error, error, __STACKTRACE__))
 
     error ->
-      # Only the kind of failure at warning: a message can carry a task's
-      # brief or a call's arguments.
-      Logger.warning("Dispatch failed: #{inspect(error.__struct__)}")
-      Logger.debug("Dispatch failed: #{Exception.message(error)}")
+      Logger.warning("Dispatch failed: " <> Failure.describe(:error, error, __STACKTRACE__))
   catch
     :exit, reason ->
-      Logger.warning("Dispatch failed: exit #{exit_shape(reason)}")
-      Logger.debug("Dispatch failed: #{inspect(reason, limit: 20, printable_limit: 200)}")
+      Logger.warning("Dispatch failed: " <> Failure.describe(:exit, reason, __STACKTRACE__))
   end
-
-  defp exit_shape({reason, {mod, fun, _}}) when is_atom(mod) and is_atom(fun),
-    do: "#{inspect(reason_kind(reason))} in #{inspect(mod)}.#{fun}"
-
-  defp exit_shape(reason), do: inspect(reason_kind(reason))
-
-  defp reason_kind(reason) when is_atom(reason), do: reason
-  defp reason_kind(reason) when is_tuple(reason), do: elem(reason, 0) |> reason_kind()
-  defp reason_kind(_), do: :other
 
   defp maybe_start(task, policy) do
     if waiting_for(task, policy) == nil do
@@ -104,8 +92,7 @@ defmodule Joseph.Tasks.Dispatcher do
           :ok
 
         {:error, reason} ->
-          Logger.warning("Task #{task.id} not started: #{inspect(reason_kind(reason))}")
-          Logger.debug("Task #{task.id} not started: #{inspect(reason, limit: 20)}")
+          Logger.warning("Task #{task.id} not started: #{Failure.name(reason)}")
       end
     end
   end

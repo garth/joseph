@@ -9,6 +9,9 @@ defmodule Joseph.Application do
 
   @impl true
   def start(_type, _args) do
+    # Before anything can crash with a token in its state.
+    Joseph.CrashLog.install()
+
     # The configuration has read the server's secrets by now. Nothing the
     # server starts from here on is to inherit them (`Joseph.ServerEnv`).
     Joseph.ServerEnv.forget_secrets()
@@ -84,6 +87,7 @@ defmodule Joseph.Application do
         usage() ++
         widget_stale() ++
         messages_watch() ++
+        endings_watch() ++
         topic_settle() ++
         topic_backfill() ++
         mqtt() ++
@@ -137,7 +141,7 @@ defmodule Joseph.Application do
 
         Logger.log(
           level,
-          "Could not clean tmux's environment (#{inspect(reason)}); " <>
+          "Could not clean tmux's environment (#{Joseph.Failure.name(reason)}); " <>
             "trying again in #{div(wait, 1000)} s"
         )
 
@@ -164,11 +168,15 @@ defmodule Joseph.Application do
 
       {:error, reason} ->
         Logger.warning(
-          "Could not check tmux's processes for the server's variables: #{inspect(reason)}"
+          "Could not check tmux's processes for the server's variables: #{Joseph.Failure.name(reason)}"
         )
     end
   rescue
-    error -> Logger.warning("Could not check tmux's processes: #{Exception.message(error)}")
+    error ->
+      Logger.warning(
+        "Could not check tmux's processes: " <>
+          Joseph.Failure.describe(:error, error, __STACKTRACE__)
+      )
   end
 
   @doc false
@@ -265,6 +273,15 @@ defmodule Joseph.Application do
     case Application.get_env(:joseph, :messages_watch, 60_000) do
       nil -> []
       every -> [{Joseph.Messages.Watch, every}]
+    end
+  end
+
+  # What is owed about tasks that have closed is done this often, if the
+  # call that closed them could not. Tests do it themselves.
+  defp endings_watch do
+    case Application.get_env(:joseph, :endings_watch, 30_000) do
+      nil -> []
+      every -> [{Joseph.Tasks.Endings.Watch, every}]
     end
   end
 

@@ -306,7 +306,7 @@ defmodule Joseph.Push.Notifier do
   # The task failed, so nothing is known of what it sent.
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{sending: sending} = state)
       when is_map_key(sending, ref) do
-    Logger.warning("Telling of new logins failed: #{Exception.format_exit(reason)}")
+    Logger.warning("Telling of new logins failed: #{Joseph.Failure.describe(:exit, reason)}")
     {number, sending} = Map.pop!(sending, ref)
     state = %{state | sending: sending}
     {:noreply, state |> tell_again(Map.fetch!(state.batches, number)) |> send_next()}
@@ -342,7 +342,10 @@ defmodule Joseph.Push.Notifier do
     try do
       Joseph.Phone.Outbox.prune()
     rescue
-      error -> Logger.warning("The apps' outbox was not pruned: #{Exception.message(error)}")
+      error ->
+        Logger.warning(
+          "The apps' outbox was not pruned: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+        )
     end
 
     {:noreply, state}
@@ -433,7 +436,10 @@ defmodule Joseph.Push.Notifier do
     %{state | sending: %{task.ref => number}}
   catch
     :exit, reason ->
-      Logger.warning("Telling of new logins did not start: #{Exception.format_exit(reason)}")
+      Logger.warning(
+        "Telling of new logins did not start: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
+      )
+
       state |> tell_again(Map.fetch!(state.batches, number)) |> send_next()
   end
 
@@ -506,11 +512,17 @@ defmodule Joseph.Push.Notifier do
     logins |> Enum.filter(&(&1.id in told)) |> Auth.mark_alerted()
   rescue
     error ->
-      Logger.warning("Logins not marked as told of: #{Exception.message(error)}")
+      Logger.warning(
+        "Logins not marked as told of: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
+
       :error
   catch
     :exit, reason ->
-      Logger.warning("Logins not marked as told of: #{Exception.format_exit(reason)}")
+      Logger.warning(
+        "Logins not marked as told of: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
+      )
+
       :error
   end
 

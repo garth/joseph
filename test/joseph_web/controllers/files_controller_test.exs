@@ -80,6 +80,65 @@ defmodule JosephWeb.FilesControllerTest do
     assert response(conn, 404) == "There is no such file."
   end
 
+  describe "a device logged out while a file is on its way" do
+    # The test's connection, which logs the device out once the first
+    # piece of the file has gone.
+    defmodule LogsOut do
+      defdelegate send_chunked(state, status, headers), to: Plug.Adapters.Test.Conn
+
+      def chunk(state, body) do
+        send(self(), {:sent, IO.iodata_length(body)})
+        :ok = Joseph.Auth.revoke_device(Process.get(:logs_out))
+        Plug.Adapters.Test.Conn.chunk(state, body)
+      end
+    end
+
+    test "gets no more of it", %{conn: conn, session: session, device: device} do
+      File.write!(Path.join(Files.dir(session.id), "big.bin"), :binary.copy("x", 1024 * 1024))
+      Process.put(:logs_out, device.id)
+      {_adapter, state} = conn.adapter
+
+      conn =
+        %{conn | adapter: {LogsOut, state}}
+        |> assign(:current_device, device)
+
+      assert_raise RuntimeError, ~r/logged out while big.bin/, fn ->
+        JosephWeb.FilesController.show(conn, %{
+          "session_id" => session.id,
+          "path" => ["big.bin"]
+        })
+      end
+
+      assert_received {:sent, 262_144}
+      refute_received {:sent, _}
+
+      # Nothing is left behind for the connection's next request.
+      Joseph.Auth.live_socket_id(device.id)
+      |> JosephWeb.Endpoint.broadcast("disconnect", %{})
+
+      refute_received %Phoenix.Socket.Broadcast{}
+    end
+
+    test "gets nothing when it was logged out just before", %{
+      conn: conn,
+      session: session,
+      device: device
+    } do
+      :ok = Joseph.Auth.revoke_device(device.id)
+
+      assert_raise RuntimeError, ~r/logged out while report.html/, fn ->
+        conn
+        |> assign(:current_device, device)
+        |> JosephWeb.FilesController.show(%{
+          "session_id" => session.id,
+          "path" => ["report.html"]
+        })
+      end
+
+      refute_received {:plug_conn, :sent}
+    end
+  end
+
   @tag :logged_out
   test "needs a logged-in browser", %{conn: conn, session: session} do
     assert redirected_to(get(conn, "/files/#{session.id}/report.html")) == "/login"

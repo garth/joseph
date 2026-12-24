@@ -12,11 +12,15 @@ defmodule JosephWeb.FilesController do
 
   A request may ask for part of a file with a `Range` header, which is
   how a browser moves about in a video.
+
+  The login is checked when a request starts, and a large file can take
+  long to send, so the process also listens for the device being logged
+  out and sends no more of the file after that.
   """
 
   use JosephWeb, :controller
 
-  alias Joseph.Files
+  alias Joseph.{Auth, Files}
 
   def show(conn, %{"session_id" => session_id, "path" => segments} = params) do
     case Files.open(session_id, segments) do
@@ -68,15 +72,44 @@ defmodule JosephWeb.FilesController do
   defp send_part(conn, status, _file, _first, 0), do: send_resp(conn, status, "")
 
   defp send_part(conn, status, file, first, count) do
-    conn
-    |> put_resp_header("content-length", Integer.to_string(count))
-    |> send_chunked(status)
-    |> stream(file, first, count)
+    device = conn.assigns.current_device.id
+    topic = Auth.live_socket_id(device)
+    # Subscribed first and checked after, so that a logout since the
+    # request was let in is seen one way or the other.
+    :ok = JosephWeb.Endpoint.subscribe(topic)
+
+    try do
+      unless Auth.active_device?(device), do: logged_out!(file)
+
+      conn
+      |> put_resp_header("content-length", Integer.to_string(count))
+      |> send_chunked(status)
+      |> stream(file, first, count)
+    after
+      # The connection's process goes on to its next request.
+      JosephWeb.Endpoint.unsubscribe(topic)
+      logged_out?()
+    end
   end
+
+  defp logged_out? do
+    receive do
+      %Phoenix.Socket.Broadcast{event: "disconnect"} -> true
+    after
+      0 -> false
+    end
+  end
+
+  # The length has gone out already, so ending the connection is the only
+  # way to say that the rest is not coming.
+  defp logged_out!(file),
+    do: raise("the device was logged out while #{file.name} was being sent")
 
   defp stream(conn, _file, _at, 0), do: conn
 
   defp stream(conn, file, at, left) do
+    if logged_out?(), do: logged_out!(file)
+
     case Files.pread(file, at, min(left, @chunk)) do
       {:ok, bytes} ->
         case chunk(conn, bytes) do

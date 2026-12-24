@@ -666,8 +666,10 @@ defmodule Joseph.Workspaces do
     sessions = Repo.all(from s in Session, where: s.workspace_id == ^workspace.id)
 
     # An archived session keeps its files for the grace period, which the
-    # scratch area's own time does not cut short.
-    if Enum.all?(sessions, &(Session.closed?(&1) and not keeping?(&1))) do
+    # scratch area's own time does not cut short, and any session keeps
+    # them while an artefact is still to be copied from them.
+    if Enum.all?(sessions, &(Session.closed?(&1) and not keeping?(&1))) and
+         not awaiting_artefacts?(workspace) do
       last_used =
         sessions
         |> Enum.map(& &1.updated_at)
@@ -681,6 +683,14 @@ defmodule Joseph.Workspaces do
 
   defp keeping?(%Session{status: "archived", cleaned_up_at: nil}), do: true
   defp keeping?(_session), do: false
+
+  defp awaiting_artefacts?(workspace) do
+    Repo.exists?(
+      from s in Session,
+        where: s.workspace_id == ^workspace.id,
+        where: s.id in subquery(Joseph.Tasks.Endings.awaiting_artefacts())
+    )
+  end
 
   defp note_removal(workspace, reason),
     do: note(workspace, "workspace_removed", %{reason: reason})

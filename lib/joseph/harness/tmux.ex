@@ -84,7 +84,7 @@ defmodule Joseph.Harness.Tmux do
     with {:error, reason} = error when error not in @no_file <- File.rm(path),
          {:error, _} <- empty(path) do
       Logger.error(
-        "Could not remove #{path} (#{inspect(reason)}), which holds a session's token: delete it by hand"
+        "Could not remove #{path} (#{Joseph.Failure.name(reason)}), which holds a session's token: delete it by hand"
       )
     end
 
