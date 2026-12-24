@@ -309,6 +309,34 @@ test("the screen going off after an answer clears the question from the box", {s
   assert.equal(await page.evaluate(() => submits), 0)
 })
 
+test("the screen going off while the server decides keeps the words, and a late answer is dropped", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?")
+  await fromApp(page, {type: "screen-off"})
+  assert.equal((await states(page)).at(-1).state, "kept")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  assert.equal((await states(page)).at(-1).state, "kept")
+  assert.equal(await page.evaluate(() => box()), "What's the capital of France?")
+  assert.equal(await page.evaluate(() => submits), 0)
+  // The app's screen still offers the unlock, which sends them.
+  await fromApp(page, {type: "unlocked", was: "locked"})
+  assert.equal(await page.evaluate(() => submits), 1)
+})
+
+test("an answer that comes to a phone locked again is not a reason to send", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  await fromApp(page, {type: "unlock-failed"})
+  assert.equal((await states(page)).at(-1).state, "kept")
+  assert.equal(await page.evaluate(() => submits), 0)
+  // The question was not answered as far as the user saw, so it stays.
+  await fromApp(page, {type: "screen-off"})
+  assert.equal(await page.evaluate(() => box()), "What's the capital of France?")
+})
+
 test("a new gesture after an answer starts afresh, with the old question gone from the box", {skip}, async t => {
   const page = await open(t)
   await dictate(page, "What's the capital of France?")

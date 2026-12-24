@@ -168,6 +168,17 @@ class UnlockProofTest {
         assertEquals("open", UnlockProof.was(deviceLocked = false))
     }
 
+    // An answer that comes once the cover has gone finds the phone open, or locked again.
+    @Test
+    fun thePageIsToldOpenOnlyWithNoLockScreen() {
+        val open = UnlockProof.open(keyguardLocked = false)
+        assertEquals("unlocked", open.getString("type"))
+        assertEquals("open", open.getString("was"))
+        val again = UnlockProof.open(keyguardLocked = true)
+        assertEquals("unlock-failed", again.getString("type"))
+        assertFalse(again.has("was"))
+    }
+
     @Test
     fun thePageIsToldLockedOnlyOverALockThatAsksForSomething() {
         assertTrue(UnlockProof.locked(overLock = true, deviceLocked = true))

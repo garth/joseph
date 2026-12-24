@@ -95,6 +95,15 @@ object UnlockProof {
     fun was(deviceLocked: Boolean): String = if (deviceLocked) "locked" else "open"
 
     /**
+     * What the page is told of a phone that has nothing to dismiss: `open`
+     * only when the lock screen is not up ([keyguardLocked]). The phone
+     * can lock again while the page waits, without the app hearing of it.
+     */
+    fun open(keyguardLocked: Boolean): JSONObject =
+        if (keyguardLocked) JSONObject().put("type", "unlock-failed")
+        else JSONObject().put("type", "unlocked").put("was", "open")
+
+    /**
      * Whether the page is told that the gesture came to a locked phone,
      * which is when it asks the server for a quick answer before an
      * unlock: the app is showing over the lock screen ([overLock]) and

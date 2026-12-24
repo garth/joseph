@@ -262,6 +262,12 @@ function install() {
   onApp("screen-off", () => {
     for (const hook of hooks) {
       if (hook.countdown) keep(hook)
+      // A question still with the server waits for an unlock. Its answer
+      // is dropped, since nobody was watching for it.
+      else if (hook.quick) {
+        hook.quick = null
+        keep(hook)
+      }
       // An answered question is finished with: its words do not stay in
       // the box as a draft.
       else if (hook.answered) discard(hook)
@@ -269,7 +275,10 @@ function install() {
   })
   onApp("unlock-failed", () => {
     for (const hook of hooks) {
-      if (hook.waiting !== "unlock") continue
+      // The app also says so of an answer that came to a phone which was
+      // unlocked meanwhile and has locked again.
+      if (hook.waiting !== "unlock" && !hook.answered) continue
+      hook.answered = false
       hook.waiting = "unlock-again"
       report(hook, "kept")
       hook.hint("Unlock the phone to send this")

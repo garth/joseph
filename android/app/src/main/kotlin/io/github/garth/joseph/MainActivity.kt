@@ -499,9 +499,10 @@ class MainActivity : ComponentActivity() {
                 if (assist.buzz(state)) buzz()
                 // A quick answer is for the cover. If the phone was
                 // unlocked while the server worked it out there is none,
-                // and the page sends the words to Joseph as it would have.
+                // and the page sends the words to Joseph as it would have,
+                // unless the phone has locked again since.
                 if (state == "answer" && !overLock) {
-                    return tellPage(JSONObject().put("type", "unlocked").put("was", "open"))
+                    return tellPage(UnlockProof.open(getSystemService(KeyguardManager::class.java).isKeyguardLocked))
                 }
                 showCover(assist.cover(state, text), text)
                 if (overLock && text != null && assist.reads(state, message.optBoolean("speak"), text)) {
@@ -1107,7 +1108,7 @@ class MainActivity : ComponentActivity() {
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (!keyguard.isKeyguardLocked) {
             leaveLock()
-            tellPage(JSONObject().put("type", "unlocked").put("was", "open"))
+            tellPage(UnlockProof.open(keyguardLocked = false))
             return
         }
         val authenticates = keyguard.isDeviceLocked
