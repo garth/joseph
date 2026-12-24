@@ -68,6 +68,19 @@ let
   vhost = extra: (system extra).services.nginx.virtualHosts."joseph.example";
   location = extra: (vhost extra).locations."/";
 
+  # Whether the module warns that nginx has no HTTPS, with these options on
+  # its virtual host.
+  warnsOfHttp =
+    options:
+    lib.any (lib.hasInfix "does not listen for HTTPS") (warnings {
+      services.joseph = {
+        host = "joseph.example";
+        url = "https://joseph.example";
+        nginx.enable = true;
+      };
+      services.nginx.virtualHosts."joseph.example" = options;
+    });
+
   # What docs/setup.md told a host to write before nginx.enable.
   documentedLocation = {
     services.nginx = {
@@ -197,14 +210,38 @@ let
       ok = warnings tls == [ ];
     }
     {
-      name = "nginx without a certificate warns";
-      ok = lib.any (lib.hasInfix "has no certificate") (warnings {
-        services.joseph = {
-          host = "joseph.example";
-          url = "https://joseph.example";
-          nginx.enable = true;
-        };
-      });
+      name = "nginx with nothing for HTTPS warns";
+      ok = warnsOfHttp { };
+    }
+    {
+      name = "nginx with an ACME certificate it does not use warns";
+      ok = warnsOfHttp { enableACME = true; } && warnsOfHttp { useACMEHost = "example"; };
+    }
+    {
+      name = "nginx with listeners for plain HTTP alone warns";
+      ok = warnsOfHttp {
+        onlySSL = true;
+        sslCertificate = "/crt";
+        sslCertificateKey = "/key";
+        listen = [
+          {
+            addr = "0.0.0.0";
+            port = 80;
+          }
+        ];
+      };
+    }
+    {
+      name = "nginx with an ACME certificate and forceSSL or addSSL does not warn";
+      ok =
+        !(warnsOfHttp {
+          enableACME = true;
+          forceSSL = true;
+        })
+        && !(warnsOfHttp {
+          enableACME = true;
+          addSSL = true;
+        });
     }
     {
       name = "nginx without an https url warns";

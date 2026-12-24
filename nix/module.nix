@@ -208,13 +208,15 @@ let
     ]
     || lib.hasPrefix "127." cfg.listenAddress;
 
-  vhost = config.services.nginx.virtualHosts.${cfg.host} or { };
+  # Whether nginx listens for HTTPS on the virtual host. An ACME
+  # certificate alone does not make it: NixOS adds the listener only for
+  # these three, or for a `listen` entry that says so.
+  vhost = config.services.nginx.virtualHosts.${cfg.host};
   vhostTls =
-    (vhost.onlySSL or false)
-    || (vhost.forceSSL or false)
-    || (vhost.addSSL or false)
-    || (vhost.enableACME or false)
-    || (vhost.useACMEHost or null) != null;
+    if vhost.listen != [ ] then
+      lib.any (listen: listen.ssl) vhost.listen
+    else
+      vhost.onlySSL || vhost.forceSSL || vhost.addSSL;
 
   # A repository is given as a path, or as a set with a path and a mode.
   repoPath = repo: if builtins.isAttrs repo then repo.path else repo;
@@ -1690,9 +1692,10 @@ in
             (services.joseph.nginx.enable) and set `url` to its https:// address.
           ''
           ++ lib.optional (cfg.nginx.enable && !vhostTls) ''
-            services.joseph.nginx.enable is on, but services.nginx.virtualHosts."${cfg.host}"
-            has no certificate: set enableACME and forceSSL, or onlySSL with
-            sslCertificate and sslCertificateKey.
+            services.joseph.nginx.enable is on, but nginx does not listen for HTTPS
+            on services.nginx.virtualHosts."${cfg.host}": set forceSSL with enableACME
+            or useACMEHost, or onlySSL with sslCertificate and sslCertificateKey.
+            enableACME alone gets a certificate and does not use it.
           ''
           ++ lib.optional (cfg.nginx.enable && !lib.hasPrefix "https://" (toString cfg.url)) ''
             services.joseph.nginx.enable is on, but services.joseph.url is not an

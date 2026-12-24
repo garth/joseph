@@ -151,7 +151,7 @@ The server speaks plain HTTP on `listenAddress` and `port`. To reach it over HTT
 }
 ```
 
-The module warns at build time when the virtual host has no certificate, when `url` is not an `https://` address, and when the server listens on an address other than loopback with no `https://` address in front. Opening the firewall (443, and 80 for Let's Encrypt) is the host's to do, as is a certificate's renewal and any VPN that the address is reached through.
+The module warns at build time when nginx does not listen for HTTPS on the virtual host (`enableACME` needs `forceSSL` or `addSSL` beside it), when `url` is not an `https://` address, and when the server listens on an address other than loopback with no `https://` address in front. Opening the firewall (443, and 80 for Let's Encrypt) is the host's to do, as is a certificate's renewal and any VPN that the address is reached through.
 
 `nginx.enable` comes to the same as writing this yourself, which you can do instead, for nginx or for another proxy. With both, what your location sets wins:
 
