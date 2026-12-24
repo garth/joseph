@@ -2356,7 +2356,7 @@ defmodule Joseph.Messages do
   # Joseph's reason for ending a chain, as it is stored: both tasks read
   # it, so it is masked first.
   defp end_reason(reason) when is_binary(reason),
-    do: (reason |> strip_controls() |> Secrets.masked() |> blank()) || "ended by Joseph"
+    do: reason |> strip_controls() |> Secrets.masked() |> blank() || "ended by Joseph"
 
   defp end_reason(_reason), do: "ended by Joseph"
 
