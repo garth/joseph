@@ -458,7 +458,7 @@ defmodule Joseph.PermissionsTest do
       refute "permission_expired" in types(session)
     end
 
-    test "whose agent has gone by a restart is closed, and the session carries on" do
+    test "whose agent has gone by a restart is closed, and the task fails" do
       session = working_session()
       {_task, request} = ask(session, @screen)
       assert status(session) == "waiting_input"
@@ -471,8 +471,8 @@ defmodule Joseph.PermissionsTest do
       assert %{payload: %{"request" => ^request, "reason" => "harness_exited"}} =
                expiry(session)
 
-      # Its agent has gone, so it waits to be started again.
-      assert status(session) == "idle"
+      # Its agent went in the middle of a turn, with no input to resume it.
+      assert status(session) == "failed"
     end
 
     test "stays open across a restart when its agent cannot be checked" do

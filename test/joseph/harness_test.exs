@@ -389,7 +389,30 @@ defmodule Joseph.HarnessTest do
   end
 
   describe "restart" do
-    test "a session whose agent went away while working becomes idle" do
+    # Kills the session's process, and waits until the one that takes its
+    # place has recovered. The first must have finished recovering too: one
+    # killed while it reads the database takes the test's connection with it.
+    defp restart(session) do
+      pid = GenServer.whereis(Server.via(session.id))
+      :sys.get_state(pid)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+      :sys.get_state(restarted(session.id, pid))
+    end
+
+    defp restarted(id, old, tries \\ 250) do
+      case GenServer.whereis(Server.via(id)) do
+        pid when is_pid(pid) and pid != old ->
+          pid
+
+        _ when tries > 0 ->
+          Process.sleep(20)
+          restarted(id, old, tries - 1)
+      end
+    end
+
+    test "a session whose agent went away while working is resumed with the input that waits" do
       session = harness_session()
       id = session.id
       {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
@@ -397,14 +420,53 @@ defmodule Joseph.HarnessTest do
       {:ok, _} = Sessions.send_input(id, %{body: "next", sender: "user"})
 
       Fake.exited(true)
-      pid = GenServer.whereis(Server.via(id))
-      ref = Process.monitor(pid)
-      Process.exit(pid, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+      restart(session)
 
       # The restarted process notices, and resumes the agent with the next input.
-      assert_receive {:harness, :resume, ^id, "next"}, 1_000
+      assert_received {:harness, :resume, ^id, "next"}
       assert status(session) == "running"
+    end
+
+    test "a task whose agent went away while working fails and tells its parent once" do
+      parent = running_session(%{kind: "coordinator", name: "coordinator"})
+      session = create_session(%{harness: "claude-code", parent_id: parent.id})
+      {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(session.id)
+
+      Fake.exited(true)
+      restart(session)
+
+      assert status(session) == "failed"
+      assert "harness_error" in types(session)
+      assert [%Input{body: body}] = Sessions.list_inputs(parent.id)
+      assert body =~ "task_failed"
+      assert body =~ "agent_exited"
+
+      # Nothing is left for the check on unfinished endings to report again.
+      Joseph.Tasks.Endings.check()
+      assert [%Input{}] = Sessions.list_inputs(parent.id)
+    end
+
+    test "a task is not failed when nobody can say whether its agent is there" do
+      session = harness_session()
+      {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(session.id)
+
+      Fake.exited(:unknown)
+      restart(session)
+      assert status(session) == "running"
+    end
+
+    test "Joseph's own session waits for the next message" do
+      joseph =
+        create_session(%{kind: "coordinator", name: "coordinator", harness: "claude-code"})
+
+      {:ok, _} = Sessions.send_input(joseph.id, %{body: "hello", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(joseph.id)
+
+      Fake.exited(true)
+      restart(joseph)
+      assert status(joseph) == "idle"
     end
   end
 

@@ -2255,9 +2255,12 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # Finishes a launch that was cut short, and notes when an agent that
-  # should be working has gone. It is resumed when the next input is
-  # delivered.
+  # Finishes a launch that was cut short, and sees to an agent that should
+  # be working and has gone, as after a reboot. One with input waiting is
+  # resumed with that. A task with none would sit there with nobody told,
+  # so it fails and reports upstream, as it does when the agent goes while
+  # the server is up (`check_agent/1`). Joseph has nobody to report to, and
+  # is resumed by the next message.
   defp recover_status(%{session: %Session{status: status} = session} = state)
        when status in ["starting", "running"] do
     case Harness.fetch(session.harness) do
@@ -2269,7 +2272,11 @@ defmodule Joseph.Sessions.Server do
           # Nobody can say whether the agent read what was typed in before
           # it went, so that goes back in the queue for when it is resumed.
           adapter.status(session) == :exited ->
-            state |> requeue_sent() |> signal_status("idle", "harness_exited")
+            state = requeue_sent(state)
+
+            if session.kind == "worker" and not outstanding?(state),
+              do: harness_failed(state, :agent_exited),
+              else: signal_status(state, "idle", "harness_exited")
 
           true ->
             state

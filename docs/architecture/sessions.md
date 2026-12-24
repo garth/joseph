@@ -20,7 +20,7 @@ A test that kills a session process should first wait for it to finish recoverin
 
 ### Input, questions and completion
 
-A session whose agent has gone in the middle of a turn fails and tells its parent.
+A session whose agent has gone in the middle of a turn fails and tells its parent. The check every 5 seconds finds this while the server is up, and `recover_status/1` after a restart. After a restart a session with input waiting is resumed with that input and does not fail, and Joseph's own session goes to `idle`, since it has no parent to tell.
 Input for an agent in the middle of a turn goes in at once where the harness can take it (`interject/2`, state `sent`) and otherwise waits for the end of the turn.
 A terminal that does not answer in time (`{:error, :timeout}` from the adapter, or a `status/1` of `:unknown`) never fails a session and never loses input. The input stays `queued`, `input_held` is written once with the reason `terminal_timeout`, a warning is logged, and the next check on the agent (every 5 seconds) tries again. A first launch that ran out of time stays `starting` and is launched again the same way.
 A task that asked a question (`request_input`) stays `waiting_input` through a restart and through a permission request that closes beside it.
