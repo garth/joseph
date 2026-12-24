@@ -271,9 +271,21 @@ defmodule Joseph.Phone do
   `Joseph.Phone.Unlock` off. A new connection key does (`enrol/3`).
 
   Returns `:ok`, `{:error, :invalid_key}` for a key that is no P-256 key
-  or is the connection's own, or `{:error, :not_enrolled}`.
+  or is the connection's own, or `{:error, :not_enrolled}`. When a key is
+  refused and the app gave a good one before, `secure` is recorded all
+  the same. Without one it is not, so that an app whose first key is
+  refused counts as having said nothing (`unlock_key/1`).
   """
   def set_lock(device_id, unlock_key, secure) when is_binary(device_id) do
+    with {:error, :invalid_key} = error <- record_lock(device_id, unlock_key, secure) do
+      if match?({:ok, key} when is_binary(key), unlock_key(device_id)),
+        do: record_lock(device_id, nil, secure)
+
+      error
+    end
+  end
+
+  defp record_lock(device_id, unlock_key, secure) do
     with {:ok, unlock_key} <- lock_key(unlock_key),
          %Key{} = key <- Repo.one(from k in Key, where: k.device_id == ^device_id),
          # The connection's key signs while the phone is locked, so it is

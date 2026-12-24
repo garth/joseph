@@ -53,6 +53,16 @@ defmodule Joseph.Phone.UnlockTest do
       assert Phone.status(device.id).lock_secure == nil
     end
 
+    test "takes what is said of the lock with a refused key, once it has a good one", %{
+      device: device,
+      unlock: key
+    } do
+      :ok = Phone.set_lock(device.id, key, true)
+      assert {:error, :invalid_key} = Phone.set_lock(device.id, "not base64", false)
+      assert {:ok, ^key} = Phone.unlock_key(device.id)
+      assert Phone.status(device.id).lock_secure == false
+    end
+
     test "is refused for a device with no app" do
       {key, _private} = key_pair()
       assert {:error, :not_enrolled} = Phone.set_lock(device("A browser").id, key, true)

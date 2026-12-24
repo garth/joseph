@@ -735,6 +735,35 @@ defmodule JosephWeb.AppSocketTest do
       wait_until(fn -> match?(%{unlock: true, lock_secure: false}, Phone.status(device.id)) end)
     end
 
+    test "changes that come fast are recorded once, as the app last said", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      configure(lock_every: 300)
+      [{first, _}, {second, _}, {last, _}] = for _ <- 1..3, do: key_pair()
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      Phone.subscribe()
+      id = device.id
+
+      client = tell(client, %{type: "lock", key: first, secure: true})
+      assert_receive {:phone_changed, ^id}, 1_000
+
+      client =
+        Enum.reduce(1..20, client, fn _n, client ->
+          client = tell(client, %{type: "lock", key: second, secure: true})
+          tell(client, %{type: "lock", key: first, secure: true})
+        end)
+
+      tell(client, %{type: "lock", key: last, secure: false})
+
+      assert_receive {:phone_changed, ^id}, 1_000
+      assert {:ok, ^last} = Phone.unlock_key(id)
+      assert Phone.status(id).lock_secure == false
+      refute_receive {:phone_changed, ^id}, 400
+    end
+
     test "a key that is none, or the connection's own, is not taken, and the key is not logged",
          %{port: port, phone: device, pair: {public, _private} = pair} do
       client = join(port, pair)
