@@ -54,6 +54,8 @@ defmodule Joseph.Application do
       # workspaces overlay.
       Joseph.Workspaces.Sizes,
       Joseph.Auth.Throttle,
+      # The limit on how many pushes are sent at once, by anything.
+      Joseph.Push.Slots,
       Joseph.Tasks.Dispatcher,
       # The session processes, with their registry, crash budget and
       # resumer. A restart among them leaves the other children alone;

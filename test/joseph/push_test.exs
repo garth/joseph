@@ -442,6 +442,56 @@ defmodule Joseph.PushTest do
       assert left == hd(ids)
     end
 
+    test "no more than eight pushes are sent at once, by however many senders" do
+      {:ok, sending} = Agent.start_link(fn -> {0, 0} end)
+      ids = for n <- 1..12, do: subscribed("device#{n}").id
+      Req.Test.set_req_test_to_shared()
+
+      Req.Test.stub(Push, fn conn ->
+        Agent.update(sending, fn {now, most} -> {now + 1, max(now + 1, most)} end)
+        Process.sleep(100)
+        Agent.update(sending, fn {now, most} -> {now - 1, most} end)
+        Plug.Conn.send_resp(conn, 201, "")
+      end)
+
+      telling =
+        for half <- Enum.chunk_every(ids, 6) do
+          Task.async(fn -> Push.tell(%{title: "Hello"}, %{apps: [], browsers: half}) end)
+        end
+
+      assert [%{told: true}, %{told: true}] = Task.await_many(telling, 5_000)
+      assert Agent.get(sending, & &1) == {0, 8}
+      assert Joseph.Push.Slots.held() == 0
+    end
+
+    # The time limit is for the send, and a send that waited for its turn
+    # still has all of it.
+    test "a send's time begins when its turn comes" do
+      Application.put_env(:joseph, :push_send_within, 300)
+      on_exit(fn -> Application.delete_env(:joseph, :push_send_within) end)
+      ids = for n <- 1..9, do: subscribed("device#{n}").id
+
+      push_service(self(), fn path ->
+        if path != "/device9", do: Process.sleep(200)
+        201
+      end)
+
+      assert %{apps: [], browsers: [], told: true} =
+               Push.tell(%{title: "Hello"}, %{apps: [], browsers: ids})
+    end
+
+    test "only the start of a push service's answer is kept" do
+      :ok = Push.subscribe(device(), subscription(browser(), "https://push.example/x"))
+      Req.Test.stub(Push, &Plug.Conn.send_resp(&1, 400, String.duplicate("x", 100_000)))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Push.notify(%{title: "Hello"}) == 0
+        end)
+
+      assert log =~ "Push refused with status 400: \"" <> String.duplicate("x", 1_024) <> "\""
+    end
+
     test "a name that cannot be looked up is tried again" do
       :ok = Push.subscribe(device(), subscription(browser(), "https://unknown.example/x"))
 

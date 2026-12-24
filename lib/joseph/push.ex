@@ -300,24 +300,34 @@ defmodule Joseph.Push do
   # reaches.
   @send_within 20_000
 
-  # Sends to each once, a few at a time, so that a push service that
-  # hangs holds up none of the others. One that is not done in
-  # `@send_within` is stopped and counts as not reached. Returns how many
-  # were accepted, and the subscriptions whose push service may answer
-  # later.
+  # The most of a push service's answer that is kept, to be logged.
+  @answer_bytes 1_024
+
+  # Sends to each once, at the same time as far as `Joseph.Push.Slots`
+  # allows, so that a push service that hangs holds up none of the
+  # others. One that is not done `@send_within` after its slot came is
+  # stopped and counts as not reached. Returns how many were accepted,
+  # and the subscriptions whose push service may answer later.
   defp deliver_each([], _payload), do: {0, []}
 
   defp deliver_each(subscriptions, payload) do
     # Read once and here: a database that does not answer is no fault of
     # a subscription, and is tried again.
     key = key()
+    within = Application.get_env(:joseph, :push_send_within, @send_within)
 
+    # The tasks only wait for a slot or for their send, which has a time
+    # limit of its own, so there need be no more of them than slots.
     results =
-      Task.async_stream(subscriptions, &deliver_one(&1, payload, key),
+      subscriptions
+      |> Task.async_stream(
+        fn subscription ->
+          Joseph.Push.Slots.run(fn -> deliver_one(subscription, payload, key) end, within)
+        end,
         max_concurrency: 8,
-        timeout: Application.get_env(:joseph, :push_send_within, @send_within),
-        on_timeout: :kill_task
+        timeout: :infinity
       )
+      |> Enum.map(fn {:ok, result} -> result end)
 
     {sent, again} =
       subscriptions
@@ -427,7 +437,9 @@ defmodule Joseph.Push do
         # No push service redirects, and one that did could name an
         # address that was not checked.
         redirect: false,
-        receive_timeout: 10_000
+        receive_timeout: 10_000,
+        # Only the start of an answer is kept, however long it is.
+        into: &keep_start/2
       ]
       |> Keyword.merge(Application.get_env(:joseph, :push_req_options, []))
 
@@ -446,6 +458,16 @@ defmodule Joseph.Push do
         Logger.warning("Push not sent: #{inspect(reason)}")
         {:error, reason}
     end
+  end
+
+  defp keep_start({:data, data}, {request, response}) do
+    body = response.body <> binary_part(data, 0, min(byte_size(data), @answer_bytes))
+    body = binary_part(body, 0, min(byte_size(body), @answer_bytes))
+    response = %{response | body: body}
+
+    if byte_size(body) >= @answer_bytes,
+      do: {:halt, {request, response}},
+      else: {:cont, {request, response}}
   end
 
   defp key do
