@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 24 December 2026: logging out closes terminals, tasks end whole, and tokens stay out of the log
+
+- Logging a device out closes its open terminals and any dictation at once, and stops a file it is being sent. A terminal now needs a logged-in device as well as its token. A task page that was open during the update cannot open its terminal with the token it holds; it reloads by itself when it connects to the new server, and gets another.
+- A task that completes, fails or is cancelled is recorded in one step with what is still to be done: its artefacts, its report and any answers it owes. Whatever a timeout or a restart interrupts is finished when the server starts, or within 30 seconds or so. A repeated `complete_task` finishes what is missing and reports nothing twice. Tasks that lost their report before this update are not repaired.
+- An agent's token stops working ten minutes after its session ends, and at once when the session is archived. An agent left open in a terminal after that is told that its session has ended. Running tasks keep their tokens.
+- Crash reports in the journal are shorter. They name what crashed, the kind of failure and the place, and leave out messages, states and the text of exceptions. The reason given for a task that crashed three times names the kind of the last crash only.
+- Requests for login links are no longer logged. If you set nginx up yourself and do not use `nginx.enable`, its access log still has their addresses: add the `/login/link/` location from [Behind a reverse proxy](setup.md#behind-a-reverse-proxy). With `nginx.enable` there is nothing to do.
+- The update adds a table, `task_endings`, which the server creates when it starts.
+
 ## 24 December 2026: the flake brings the harnesses, gh and the proxy
 
 - The flake now pins Claude Code (2.1.357) and Codex (0.177.0), which nixpkgs is behind on, and the flake's module runs them: `services.joseph.claude.package` and `codex.package` default to them. The server runs Claude Code from the store path it is given (`JOSEPH_CLAUDE_COMMAND`), not from whichever `claude` is first on the `PATH`. To keep a build of your own, set either option to it, or to `null` for the one on the `PATH`. See [Harness versions](setup.md#harness-versions).
