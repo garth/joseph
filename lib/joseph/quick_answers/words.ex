@@ -107,10 +107,19 @@ defmodule Joseph.QuickAnswers.Words do
     end
   end
 
-  @doc "Whether `plain` says one of `names`, with or without a possessive."
+  @doc """
+  Whether `plain` says one of `names`, with or without a possessive on
+  either side, and whether or not the apostrophe was written ("Zebs
+  ledger" for "Zeb's ledger").
+  """
   def names?(plain, names) do
-    bare = plain |> String.split() |> Enum.map_join(" ", &String.replace_suffix(&1, "'s", ""))
-    phrase?(plain, names) or phrase?(bare, names)
+    names = Enum.flat_map(names, &spellings/1)
+    Enum.any?(spellings(plain), &phrase?(&1, names))
+  end
+
+  defp spellings(text) do
+    bare = text |> String.split() |> Enum.map_join(" ", &String.replace_suffix(&1, "'s", ""))
+    Enum.uniq([text, bare, String.replace(text, "'", "")])
   end
 
   @doc """
@@ -122,8 +131,7 @@ defmodule Joseph.QuickAnswers.Words do
     bare = Enum.map(words, &String.replace_suffix(&1, "'s", ""))
     refused = @people ++ @managed ++ @changes ++ @earlier ++ @fresh ++ @pointing
 
-    any?(words, refused) or any?(bare, refused) or phrase?(Enum.join(words, " "), names) or
-      phrase?(Enum.join(bare, " "), names)
+    any?(words, refused) or any?(bare, refused) or names?(Enum.join(words, " "), names)
   end
 
   defp any?(words, list), do: Enum.any?(words, &(&1 in list))

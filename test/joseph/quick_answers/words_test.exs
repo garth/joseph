@@ -1,6 +1,7 @@
 defmodule Joseph.QuickAnswers.WordsTest do
   use ExUnit.Case, async: true
 
+  alias Joseph.QuickAnswers.Names
   alias Joseph.QuickAnswers.Phrase
   alias Joseph.QuickAnswers.Words
 
@@ -70,6 +71,24 @@ defmodule Joseph.QuickAnswers.WordsTest do
     assert refusal("What is Joseph's favourite colour?") == :name
     assert refusal("What is Elastic Time?", ["elastic time"]) == :name
     assert refusal("What is an albatross?", ["alba"]) == nil
+  end
+
+  test "a name with punctuation is found however the request spells it" do
+    for {name, texts} <- [
+          {"Zeb's ledger",
+           ["What is Zeb's ledger?", "What is Zebs ledger?", "What is Zeb’s ledger?"]},
+          {"C++ port", ["What is the C++ port?", "What is the c plus plus port?"]},
+          {"v2.1", ["What is v2.1?"]},
+          {"zanzibar-ledger",
+           ["What is zanzibar-ledger?", "What is the Zanzibar ledger's size?"]},
+          {"R&D", ["What is R&D?"]},
+          {"Please advise", ["What is please advise?"]}
+        ],
+        text <- texts do
+      assert refusal(text, [Names.plain(name)]) == :name, text
+    end
+
+    assert refusal("What is a ledger?", [Names.plain("Zeb's ledger")]) == nil
   end
 
   test "refuses a long request" do

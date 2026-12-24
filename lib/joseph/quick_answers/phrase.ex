@@ -64,7 +64,17 @@ defmodule Joseph.QuickAnswers.Phrase do
       iex> Joseph.QuickAnswers.Phrase.plain("Hey Joseph, what's 15% of 80, please?")
       "what is 15 percent of 80"
   """
-  def plain(text) when is_binary(text) do
+  def plain(text) when is_binary(text), do: text |> spelled() |> strip()
+
+  @doc """
+  `text` spelt as `plain/1` spells a request, with nothing taken off its
+  ends. A name that a request is searched for is spelt with this, so that
+  both write "C++" and "Zeb's" the same way.
+
+      iex> Joseph.QuickAnswers.Phrase.spelled("Please port Zeb’s C++")
+      "please port zeb's c plus plus"
+  """
+  def spelled(text) when is_binary(text) do
     text
     |> String.downcase()
     |> String.replace(["’", "‘", "`"], "'")
@@ -77,7 +87,6 @@ defmodule Joseph.QuickAnswers.Phrase do
     |> Enum.reject(&(&1 == ""))
     |> Enum.flat_map(&String.split(Map.get(@written, &1, &1)))
     |> Enum.join(" ")
-    |> strip()
   end
 
   @doc "The words of a plain request."

@@ -15,6 +15,7 @@ defmodule Joseph.QuickAnswers.Names do
   import Ecto.Query
 
   alias Joseph.Dictation.Vocabulary
+  alias Joseph.QuickAnswers.Phrase
   alias Joseph.Repo
   alias Joseph.Sessions.Session
   alias Joseph.Topics.Topic
@@ -23,9 +24,9 @@ defmodule Joseph.QuickAnswers.Names do
   @open ~w(queued starting running waiting_input idle)
 
   @doc """
-  Every name, in lower case with its punctuation taken out, each once:
-  the glossary's terms and aliases, the repositories, the open tasks,
-  the topics and "joseph". Names of fewer than three letters are left
+  Every name, spelt as a request is (`plain/1`), each once: the
+  glossary's terms and aliases, the repositories, the open tasks, the
+  topics and "joseph". Names of fewer than three letters are left
   out.
   """
   def list do
@@ -55,12 +56,6 @@ defmodule Joseph.QuickAnswers.Names do
     |> Enum.uniq()
   end
 
-  @doc "A name as the word list compares it."
-  def plain(name) do
-    name
-    |> to_string()
-    |> String.downcase()
-    |> String.replace(~r/[^\p{L}\p{N}]+/u, " ")
-    |> String.trim()
-  end
+  @doc "A name as the word list compares it, spelt as a request is (`Joseph.QuickAnswers.Phrase`)."
+  def plain(name), do: name |> to_string() |> Phrase.spelled()
 end
