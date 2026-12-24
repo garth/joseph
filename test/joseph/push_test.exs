@@ -760,6 +760,75 @@ defmodule Joseph.PushTest do
       refute_received {:pushed, _}
     end
 
+    test "a message read on a page that was closed before the next try is not sent again" do
+      laptop = subscribed("laptop")
+      subscribed("tablet")
+      tasks()
+      push_service(self(), 503)
+      start_supervised!({Notifier, name: :read_notifier, retries: [1_000]})
+
+      event(worker(), "user_notified", %{"message" => "The build is done."})
+      for _ <- 1..2, do: assert_receive({:pushed, _}, 1_000)
+
+      page =
+        Task.async(fn ->
+          {:ok, _} = JosephWeb.Presence.track_page(laptop.id, "dashboard")
+          JosephWeb.Presence.report_activity(laptop.id, true, 0)
+          Process.sleep(200)
+        end)
+
+      Task.await(page)
+      assert eventually(fn -> JosephWeb.Presence.activity() == :away end)
+      assert Task.Supervisor.children(Joseph.Push.TaskSupervisor) != []
+      assert done()
+      refute_received {:pushed, _}
+
+      # A message that came after it was read is another matter.
+      event(worker(), "user_notified", %{"message" => "The tests are done."})
+      assert done()
+      assert count({:pushed, "/laptop"}) == 2
+    end
+
+    test "a catch-up is not tried again once a newer one has gone out" do
+      laptop = subscribed("laptop")
+      tasks()
+      test = self()
+      {:ok, tries} = Agent.start_link(fn -> 0 end)
+
+      # Only the first catch-up finds the push service down.
+      push_service(self(), fn _path ->
+        if Agent.get_and_update(tries, &{&1, &1 + 1}) == 0, do: 503, else: 201
+      end)
+
+      start_supervised!({Notifier, name: :newest_notifier, retries: [1_000]})
+
+      # Two requests that come while a page is in use, which then closes.
+      held = fn ->
+        page =
+          spawn_link(fn ->
+            {:ok, _} = JosephWeb.Presence.track_page(laptop.id, "other")
+            JosephWeb.Presence.report_activity(laptop.id, true, 0)
+            send(test, :shown)
+            receive do: (:close -> :ok)
+          end)
+
+        assert_receive :shown
+        session = worker()
+
+        for _ <- 1..2,
+            do: event(session, "permission_requested", %{"tool_name" => "Bash", "input" => %{}})
+
+        :sys.get_state(:newest_notifier)
+        send(page, :close)
+        assert_receive {:pushed, "/laptop"}, 1_000
+      end
+
+      held.()
+      held.()
+      assert done()
+      refute_received {:pushed, _}
+    end
+
     test "what Joseph says to the user is a notification" do
       event = %Joseph.Sessions.Event{
         session_id: "s",
