@@ -677,46 +677,33 @@ defmodule Joseph.Secrets.Scanner do
   # name is a secret's, with the spans the values found so far take (see
   # `taken?/2`): a value inside one of them adds nothing.
   defp record(%{"nk" => {at, _length}} = groups, %Rule{record: :yaml} = rule, ctx, acc) do
-    {spans, taken} = acc
     {key, name} = {group(groups, "nk", ctx.text), group(groups, "pn", ctx.text)}
     variable? = matches?(name, ctx.set.variable_name)
 
-    with true <- Json.secret_record?(key, name),
-         {value_at, column} <- Yaml.value(ctx, at, key, not variable?),
-         false <- taken?(value_at, taken),
-         %{} = value <- match_at(ctx.text, ctx.set.record_values.yaml, value_at) do
-      case yaml_spans(rule, value, column, ctx) do
-        [{from, to, _marker} | _] = found ->
-          text = binary_part(ctx.text, from, to - from)
-
-          if Json.record?(key, name, group(value, "vk", ctx.text), text) and
-               (variable? or not count?(text)),
-             do: {found ++ spans, take(taken, found)},
-             else: acc
-
-        [] ->
-          acc
-      end
+    if Json.secret_record?(key, name) do
+      ctx
+      |> Yaml.values(at, key, not variable?)
+      |> Enum.reduce(acc, &yaml_value(rule, {key, name, variable?}, &1, ctx, &2))
     else
-      _ -> acc
+      acc
     end
   end
 
   defp record(%{"nk" => _, "at" => {at, _length}} = groups, rule, ctx, acc) do
     {key, name} = {group(groups, "nk", ctx.text), group(groups, "pn", ctx.text)}
 
-    # The first value of the object, unless another record begins before it.
-    value =
-      if Json.secret_record?(key, name) do
-        ctx.text
-        |> Members.following(at)
-        |> Stream.take_while(fn {member, _at} -> member != String.downcase(key) end)
-        |> Enum.find(fn {member, _at} -> Json.value_member?(member) end)
-      end
-
-    case value do
-      {value_key, value_at} -> json_value(rule, {key, name, value_key}, value_at, ctx, acc)
-      nil -> acc
+    # Every value of the object, up to where another record begins: the
+    # first may be empty, `null` or a description of the one after it.
+    if Json.secret_record?(key, name) do
+      ctx.text
+      |> Members.following(at)
+      |> Stream.take_while(fn {member, _at} -> member != String.downcase(key) end)
+      |> Stream.filter(fn {member, _at} -> Json.value_member?(member) end)
+      |> Enum.reduce(acc, fn {value_key, value_at}, acc ->
+        json_value(rule, {key, name, value_key}, value_at, ctx, acc)
+      end)
+    else
+      acc
     end
   end
 
@@ -794,6 +781,19 @@ defmodule Joseph.Secrets.Scanner do
     case :gb_trees.larger(from - 1, taken) do
       {next, last} when next <= to -> swallow(:gb_trees.delete(next, taken), from, max(to, last))
       _ -> {to, taken}
+    end
+  end
+
+  defp yaml_value(rule, {key, name, variable?}, {at, column}, ctx, {spans, taken} = acc) do
+    with false <- taken?(at, taken),
+         %{} = value <- match_at(ctx.text, ctx.set.record_values.yaml, at),
+         [{from, to, _marker} | _] = found <- yaml_spans(rule, value, column, ctx),
+         text = binary_part(ctx.text, from, to - from),
+         true <- Json.record?(key, name, group(value, "vk", ctx.text), text),
+         true <- variable? or not count?(text) do
+      {found ++ spans, take(taken, found)}
+    else
+      _ -> acc
     end
   end
 

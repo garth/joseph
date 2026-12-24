@@ -39,14 +39,16 @@ defmodule Joseph.Secrets.Yaml do
   @values ~w(value val content)
 
   @doc """
-  The member that holds the value of the record whose name's member is at
-  the byte `at` and is called `key`, as `{at, column}`, or nil. `ctx`
-  holds the text and the positions of its newlines, as the scanner has
-  them.
+  The members that may hold the value of the record whose name's member
+  is at the byte `at` and is called `key` (`value`, `val`, `content`), as
+  `{at, column}`, first those below the name and then those above it.
+  A record may have more than one, the first empty or a description, so
+  each is given. `ctx` holds the text and the positions of its newlines,
+  as the scanner has them.
   With `strict`, for a name that may be no secret's, a member with no
   value ends the mapping: its own mapping may have lost its indentation.
   """
-  def value(%{text: text} = ctx, at, key, strict) do
+  def values(%{text: text} = ctx, at, key, strict) do
     from = Scanner.line_start(ctx, at)
     before = binary_part(text, from, at - from)
     removed? = String.match?(before, ~r/\A-(?:-|[ \t]{2,})/)
@@ -59,7 +61,8 @@ defmodule Joseph.Secrets.Yaml do
       column: if(margin?(mark(before, removed?)), do: at - from)
     }
 
-    down(state, Scanner.line_end(ctx, at), @lines) || up(state, from, before)
+    Enum.reverse(down(state, Scanner.line_end(ctx, at), @lines, [])) ++
+      Enum.reverse(up(state, from, before))
   end
 
   defp margin?(before),
@@ -101,30 +104,31 @@ defmodule Joseph.Secrets.Yaml do
 
   ## Below the name
 
-  defp down(%{ctx: %{text: text}}, newline, left)
+  # The values found are kept in `found`, the last first.
+  defp down(%{ctx: %{text: text}}, newline, left, found)
        when newline >= byte_size(text) or left == 0,
-       do: nil
+       do: found
 
-  defp down(state, newline, left) do
+  defp down(state, newline, left, found) do
     from = newline + 1
     to = Scanner.line_end(state.ctx, from)
 
     case read(state, from, to) do
       :skip ->
-        down(state, to, left - 1)
+        down(state, to, left - 1, found)
 
       %{dash: dash, key: key, column: column} = line ->
         state = if state.column, do: state, else: %{state | column: column}
 
         cond do
           # A list's items may begin in the column of the list's own name.
-          dash and line.indent >= state.column -> down(state, to, left - 1)
-          dash or line.indent < state.column -> nil
-          line.indent > state.column -> down(state, to, left - 1)
-          key in @values -> {from + column, state.column}
-          key == nil or key == state.key -> nil
-          state.strict and line.empty? and not nested?(state, to) -> nil
-          true -> down(state, to, left - 1)
+          dash and line.indent >= state.column -> down(state, to, left - 1, found)
+          dash or line.indent < state.column -> found
+          line.indent > state.column -> down(state, to, left - 1, found)
+          key in @values -> down(state, to, left - 1, [{from + column, state.column} | found])
+          key == nil or key == state.key -> found
+          state.strict and line.empty? and not nested?(state, to) -> found
+          true -> down(state, to, left - 1, found)
         end
     end
   end
@@ -148,10 +152,11 @@ defmodule Joseph.Secrets.Yaml do
   ## Above it
 
   # A name after a list item's dash is the first member of its mapping.
+  # The values found are kept in `found`, the nearest first.
   defp up(state, from, before) do
     if state.column == nil or String.match?(mark(before, state.removed?), ~r/-[ \t]+\S*\z/),
-      do: nil,
-      else: up(state, from, @lines, nil)
+      do: [],
+      else: up(state, from, @lines, [])
   end
 
   defp up(_state, 0, _left, found), do: found
@@ -172,19 +177,21 @@ defmodule Joseph.Secrets.Yaml do
 
           # The first member of the mapping.
           dash and column == state.column ->
-            if key in @values,
-              do: {from + column, column},
-              else: unless(key == state.key, do: found)
+            cond do
+              key in @values -> [{from + column, column} | found]
+              key == state.key -> []
+              true -> found
+            end
 
           line.indent < state.column or key == nil ->
-            found || opened(state, from, to)
+            if found == [], do: opened(state, from, to), else: found
 
-          # The value above belongs to the record before this one.
+          # The values above belong to the record before this one.
           key == state.key ->
-            nil
+            []
 
           key in @values ->
-            up(state, from, left - 1, {from + column, column})
+            up(state, from, left - 1, [{from + column, column} | found])
 
           state.strict and line.empty? ->
             found
@@ -199,8 +206,8 @@ defmodule Joseph.Secrets.Yaml do
     from = max(from, to - @opened_bytes)
 
     case Regex.scan(@opened, binary_part(state.ctx.text, from, to - from), return: :index) do
-      [] -> nil
-      found -> {from + (found |> List.last() |> hd() |> elem(0)), state.column}
+      [] -> []
+      found -> [{from + (found |> List.last() |> hd() |> elem(0)), state.column}]
     end
   end
 

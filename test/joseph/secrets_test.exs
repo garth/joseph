@@ -987,6 +987,38 @@ defmodule Joseph.SecretsTest do
       end
     end
 
+    # Round 4, finding 2: only the first value member of a record was read,
+    # and the first may be empty, null or a description of the one after it.
+    test "every value member of a record is masked, not only the first" do
+      secret = "hunter2x9"
+
+      for text <- [
+            ~s(got {"name":"DB_PASSWORD","value":null,"content":"#{secret}"} back),
+            ~s(got {"key":"DB_PASSWORD","val":null,"value":"#{secret}"} back),
+            ~s(got {"name":"DB_PASSWORD","content":"","value":"#{secret}"} back),
+            ~s(got {"name":"DB_PASSWORD","content":"note","value":"#{secret}"} back),
+            ~s(got {"value":null,"content":"#{secret}","name":"DB_PASSWORD"} back),
+            "- name: DB_PASSWORD\n  content: x\n  value: #{secret}\n",
+            "- name: DB_PASSWORD\n  value: ''\n  content: #{secret}\n",
+            "- value: ''\n  name: DB_PASSWORD\n  content: #{secret}\n",
+            "- value: null\n  content: #{secret}\n  name: DB_PASSWORD\n"
+          ],
+          shape <- shapes(text) do
+        masked = mask(shape)
+        refute masked =~ secret, masked
+        assert masked =~ "[redacted]", masked
+      end
+
+      # The values above a name are still the record's before it.
+      for text <- [
+            "- name: PORT\n  value: 80\n  content: plain\n- name: DB_PASSWORD\n  valueFrom: x\n",
+            ~s(got {"name":"PORT","value":"80"}, {"name":"DB_PASSWORD"})
+          ],
+          shape <- shapes(text) do
+        assert mask(shape) == shape
+      end
+    end
+
     # R7: any pair of strings whose first is a secret's name in capitals,
     # or a header's, lost its second, and so did a person's label.
     test "a pair of words and a label's text are no name and value" do
