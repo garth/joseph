@@ -38,6 +38,10 @@ takes about half a minute once the project is compiled.
 Look at every picture before you commit it. Clock times change from one run
 to the next; anything else that changes should be a change you meant.
 
+For any other page, or a change `run.sh` has no picture of, `look.mjs`
+photographs pages of a development server you started yourself. The skill
+`run-joseph-locally` (`.claude/skills/`) has the steps.
+
 ### What it needs
 
 | Need | Where it comes from | To change it |
