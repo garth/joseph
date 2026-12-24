@@ -1719,11 +1719,16 @@ in
           enable = true;
           recommendedProxySettings = lib.mkDefault true;
           recommendedTlsSettings = lib.mkDefault true;
-          virtualHosts.${cfg.host}.locations."/" = {
-            proxyPass = "http://${upstreamHost}:${toString cfg.port}";
+          virtualHosts.${cfg.host} = {
+            # Defaults, so that a host can keep a location of its own.
+            locations."/" = {
+              proxyPass = lib.mkDefault "http://${upstreamHost}:${toString cfg.port}";
+              proxyWebsockets = lib.mkDefault true;
+            };
             # Pages, the terminal and dictation stay connected over
-            # websockets, for as long as a page is open.
-            proxyWebsockets = true;
+            # websockets, for as long as a page is open. The timeouts are
+            # the virtual host's: nginx refuses the same one twice in one
+            # block, and a location that sets them wins over these.
             extraConfig = ''
               proxy_read_timeout 1h;
               proxy_send_timeout 1h;
