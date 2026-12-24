@@ -247,6 +247,54 @@ let
       };
     }
     {
+      # services.nginx.defaultListen applies to every virtual host without
+      # listen entries of its own, and NixOS adds no HTTPS for a line of it
+      # that says ssl = false.
+      name = "nginx whose default listeners are all plain HTTP warns";
+      ok = lib.any (lib.hasInfix "does not listen for HTTPS") (warnings {
+        services.joseph = {
+          host = "joseph.example";
+          url = "https://joseph.example";
+          nginx.enable = true;
+        };
+        services.nginx.defaultListen = [
+          {
+            addr = "127.0.0.1";
+            port = 8080;
+            ssl = false;
+          }
+        ];
+        services.nginx.virtualHosts."joseph.example" = {
+          addSSL = true;
+          sslCertificate = "/crt";
+          sslCertificateKey = "/key";
+        };
+      });
+    }
+    {
+      name = "nginx whose default listeners leave HTTPS to it does not warn";
+      ok = !lib.any (lib.hasInfix "does not listen for HTTPS") (warnings {
+        services.joseph = {
+          host = "joseph.example";
+          url = "https://joseph.example";
+          nginx.enable = true;
+        };
+        services.nginx.defaultListen = [
+          { addr = "127.0.0.1"; }
+          {
+            addr = "127.0.0.1";
+            port = 8080;
+            ssl = false;
+          }
+        ];
+        services.nginx.virtualHosts."joseph.example" = {
+          addSSL = true;
+          sslCertificate = "/crt";
+          sslCertificateKey = "/key";
+        };
+      });
+    }
+    {
       name = "nginx with an ACME certificate and forceSSL or addSSL does not warn";
       ok =
         !(warnsOfHttp {

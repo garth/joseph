@@ -211,15 +211,24 @@ let
     ]
     || lib.hasPrefix "127." cfg.listenAddress;
 
-  # Whether nginx listens for HTTPS on the virtual host. An ACME
-  # certificate alone does not make it: NixOS adds the listener only for
-  # these three, or for a `listen` entry that says so.
+  # Whether nginx listens for HTTPS on the virtual host, worked out as
+  # NixOS's nginx module picks the listeners. An ACME certificate alone
+  # does not make it. The host's own `listen` entries are used as they
+  # stand. Without them NixOS adds HTTPS listeners only for onlySSL,
+  # forceSSL or addSSL, and then only for the lines of
+  # services.nginx.defaultListen that do not say `ssl = false`, or for
+  # each listen address when there are no such lines.
   vhost = config.services.nginx.virtualHosts.${cfg.host};
+  nginxDefaultListen = config.services.nginx.defaultListen;
   vhostTls =
     if vhost.listen != [ ] then
       lib.any (listen: listen.ssl) vhost.listen
+    else if !(vhost.onlySSL || vhost.forceSSL || vhost.addSSL) then
+      false
+    else if nginxDefaultListen != [ ] then
+      lib.any (listen: listen.ssl == null || listen.ssl) nginxDefaultListen
     else
-      vhost.onlySSL || vhost.forceSSL || vhost.addSSL;
+      (if vhost.listenAddresses != [ ] then vhost.listenAddresses else config.services.nginx.defaultListenAddresses) != [ ];
 
   # A repository is given as a path, or as a set with a path and a mode.
   repoPath = repo: if builtins.isAttrs repo then repo.path else repo;
@@ -1728,7 +1737,9 @@ in
             services.joseph.nginx.enable is on, but nginx does not listen for HTTPS
             on services.nginx.virtualHosts."${cfg.host}": set forceSSL with enableACME
             or useACMEHost, or onlySSL with sslCertificate and sslCertificateKey.
-            enableACME alone gets a certificate and does not use it.
+            enableACME alone gets a certificate and does not use it, and
+            services.nginx.defaultListen lines that all say ssl = false leave the
+            virtual host with plain HTTP only.
           ''
           ++ lib.optional (cfg.nginx.enable && !lib.hasPrefix "https://" (toString cfg.url)) ''
             services.joseph.nginx.enable is on, but services.joseph.url is not an
