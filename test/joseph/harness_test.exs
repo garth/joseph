@@ -423,7 +423,10 @@ defmodule Joseph.HarnessTest do
       restart(session)
 
       # The restarted process notices, and resumes the agent with the next input.
-      assert_received {:harness, :resume, ^id, "next"}
+      assert_receive {:harness, :resume, ^id, "next"}, 1_000
+      # The message comes from inside the resume, before the session saves
+      # its status. A call is answered after that.
+      :sys.get_state(GenServer.whereis(Server.via(id)))
       assert status(session) == "running"
     end
 

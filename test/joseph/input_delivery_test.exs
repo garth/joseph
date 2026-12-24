@@ -321,9 +321,12 @@ defmodule Joseph.InputDeliveryTest do
       :ok = DynamicSupervisor.terminate_child(Joseph.Sessions.Supervisor, pid)
       # The registry drops the old process a moment after it stops.
       wait_until(fn -> Registry.lookup(Joseph.Sessions.Registry, task_id) == [] end)
-      {:ok, _pid} = Sessions.ensure_started(task_id)
+      {:ok, pid} = Sessions.ensure_started(task_id)
 
       assert_receive {:harness, :resume, ^task_id, "also this"}, 1_000
+      # The message comes from inside the resume, before the session marks
+      # the input as delivered. A call is answered after that.
+      :sys.get_state(pid)
       assert [_brief, %Input{state: "delivered"}] = inputs(task)
       assert "input_requeued" in types(task)
     end
