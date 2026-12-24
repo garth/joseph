@@ -56,7 +56,7 @@ The app cannot tell the login page from the server's other pages, and need not: 
 The manifest declares the `CAMERA` permission, and the camera features as not required, so a device without one can still install the app.
 Android lets an app that declares `CAMERA` start `ACTION_IMAGE_CAPTURE` only once the user has granted it, and throws a `SecurityException` otherwise. So the attach button asks for the permission before it puts the camera app in the chooser, and leaves the camera out when it is refused.
 A WebView's `BarcodeDetector` says it reads QR codes and then finds none in any picture on a phone without the barcode part of Google Play services, which is why the scanner brings in its own decoder after eight empty pictures.
-To try it without a phone, run the emulator with `-camera-back imagefile:<picture>` and `-gpu lavapipe` (SwiftShader crashed as soon as the camera opened), and build with `-Pjoseph.debug.suffix=.dev` for an isolated development server that `adb reverse` makes reachable.
+To try it without a phone, run the emulator (`nix-shell --arg emulator true` in `android/` brings one; the skill `run-joseph-locally` has the steps) with `-camera-back imagefile:<picture>` and `-gpu lavapipe` (SwiftShader crashed as soon as the camera opened), and build with `-Pjoseph.debug.suffix=.dev` for an isolated development server that `adb reverse` makes reachable.
 
 ### The assistant gesture and reading aloud
 
