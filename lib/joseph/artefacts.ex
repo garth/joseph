@@ -37,26 +37,54 @@ defmodule Joseph.Artefacts do
   Stores the artefacts a session names as it completes. Each is a string,
   or a map with `:path` and optionally `:summary`. Returns the rows, in
   the order given. Entries that are neither, or are empty, are left out.
+
+  A task's own completion copies and inserts in two steps, `copy/3` and
+  `insert!/1`, so that the rows go in with the event that records them.
   """
   def store(%Session{} = session, artefacts, now \\ DateTime.utc_now()) when is_list(artefacts) do
+    rows = copy(session, artefacts, now)
+    {:ok, stored} = Repo.transaction(fn -> insert!(rows) end)
+    stored
+  end
+
+  @doc """
+  Copies the artefacts into the store and returns their rows for
+  `insert!/1`. The copies get the same names each time, so running it
+  again for a task and a date writes over what an attempt that was cut
+  short left behind.
+  """
+  def copy(%Session{} = session, artefacts, now) when is_list(artefacts) do
     folder = folder(session, now)
     roots = roots(session)
 
-    artefacts
-    |> Enum.map(&entry/1)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.map(fn {path, summary} ->
-      {kind, vault_path} = keep(path, roots, folder)
+    {rows, _taken} =
+      artefacts
+      |> Enum.map(&entry/1)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map_reduce(taken(), fn {path, summary}, taken ->
+        {kind, vault_path, taken} = keep(path, roots, folder, taken)
 
-      Repo.insert!(%Artefact{
-        session_id: session.id,
-        workspace_id: session.workspace_id,
-        path: path,
-        vault_path: vault_path,
-        kind: kind,
-        summary: summary
-      })
-    end)
+        {%Artefact{
+           session_id: session.id,
+           workspace_id: session.workspace_id,
+           path: path,
+           vault_path: vault_path,
+           kind: kind,
+           summary: summary
+         }, taken}
+      end)
+
+    rows
+  end
+
+  @doc "Inserts the rows `copy/3` made, inside the caller's transaction."
+  def insert!(rows), do: Enum.map(rows, &Repo.insert!/1)
+
+  # The names in the store that a recorded artefact has.
+  defp taken do
+    from(a in Artefact, where: not is_nil(a.vault_path), select: a.vault_path)
+    |> Repo.all()
+    |> MapSet.new(&String.replace_prefix(&1, "artefacts/", ""))
   end
 
   @doc """
@@ -129,16 +157,21 @@ defmodule Joseph.Artefacts do
     }
   end
 
-  defp keep(path, roots, folder) do
+  defp keep(path, roots, folder, taken) do
     case find(path, roots) do
       {:ok, source, relative, type} ->
-        case copy(type, source, folder, relative) do
-          {:ok, vault_path} -> {Atom.to_string(type), vault_path}
-          :error -> {"note", nil}
+        target = free(folder <> "/" <> relative, taken)
+
+        case copy_to(type, source, target) do
+          {:ok, files} ->
+            {Atom.to_string(type), "artefacts/" <> target, MapSet.union(taken, files)}
+
+          :error ->
+            {"note", nil, taken}
         end
 
       :error ->
-        if path =~ ~r/\Ahttps?:\/\/\S+\z/, do: {"link", nil}, else: {"note", nil}
+        {if(path =~ ~r/\Ahttps?:\/\/\S+\z/, do: "link", else: "note"), nil, taken}
     end
   end
 
@@ -205,20 +238,19 @@ defmodule Joseph.Artefacts do
     end
   end
 
-  defp copy(:file, source, folder, relative) do
-    target = free(folder <> "/" <> relative)
-
+  # Returns the names it has filled.
+  defp copy_to(:file, source, target) do
     case Vault.copy(:artefacts, target, source) do
-      {:ok, _path} -> {:ok, "artefacts/" <> target}
+      {:ok, _path} -> {:ok, MapSet.new([target])}
       {:error, _reason} -> :error
     end
   end
 
-  defp copy(:directory, source, folder, relative) do
-    target = free(folder <> "/" <> relative)
+  defp copy_to(:directory, source, target) do
+    files = regular_files(source, "")
 
     copied? =
-      Enum.all?(regular_files(source, ""), fn file ->
+      Enum.all?(files, fn file ->
         match?(
           {:ok, _},
           Vault.copy(:artefacts, target <> "/" <> file, Path.join(source, file))
@@ -229,16 +261,18 @@ defmodule Joseph.Artefacts do
     with true <- copied?,
          {:ok, path} <- Vault.resolve(:artefacts, target),
          :ok <- File.mkdir_p(path) do
-      {:ok, "artefacts/" <> target}
+      {:ok, MapSet.new([target | Enum.map(files, &(target <> "/" <> &1))])}
     else
       _ -> :error
     end
   end
 
-  # A name in the store that nothing has yet: `report.md`, then
+  # A name in the store that no other artefact has: `report.md`, then
   # `report-2.md`. Two artefacts of one task can have the same name when
-  # one is in the workspace and one in the files area.
-  defp free(target, n \\ 1) do
+  # one is in the workspace and one in the files area. A file that is
+  # there and belongs to no artefact was left by an attempt that was cut
+  # short, and is written over.
+  defp free(target, taken, n \\ 1) do
     candidate =
       if n == 1 do
         target
@@ -246,10 +280,9 @@ defmodule Joseph.Artefacts do
         Path.rootname(target) <> "-" <> Integer.to_string(n) <> Path.extname(target)
       end
 
-    case Vault.resolve(:artefacts, candidate) do
-      {:ok, path} -> if File.exists?(path), do: free(target, n + 1), else: candidate
-      {:error, _} -> candidate
-    end
+    if Enum.any?(taken, &(&1 == candidate or String.starts_with?(&1, candidate <> "/"))),
+      do: free(target, taken, n + 1),
+      else: candidate
   end
 
   defp regular_files(root, relative) do

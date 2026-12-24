@@ -61,6 +61,7 @@ defmodule Joseph.Sessions.CrashBudget do
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Server, Session}
+  alias Joseph.Tasks.Endings
 
   @crashes 3
   @window_seconds 60
@@ -456,7 +457,7 @@ defmodule Joseph.Sessions.CrashBudget do
 
   defp fail_session(session, crashes, reason, text) do
     if Session.transition_allowed?(session.status, "failed") do
-      {:ok, {session, lost, events}} =
+      {:ok, {session, events}} =
         Repo.transaction(fn ->
           next = next_seq(session.id)
 
@@ -473,14 +474,18 @@ defmodule Joseph.Sessions.CrashBudget do
 
           {lost, input_events} = lose_inputs!(session.id, next + 1)
           {session, status_event} = fail!(session, next + 1 + length(lost))
-          {session, lost, [crash_event | input_events] ++ [status_event]}
+
+          # What is owed about it is written down with the failure, so
+          # that a stop between the two loses no report.
+          payload = Joseph.Tasks.with_widgets(%{reason: "crash_loop: " <> text}, session)
+          Endings.record!(session, report: {"task_failed", payload}, lost: lost)
+          {session, [crash_event | input_events] ++ [status_event]}
         end)
 
       Enum.each(events, &Sessions.broadcast/1)
       Joseph.Tasks.Dispatcher.kick()
       stop_harness(session)
-      Joseph.Tasks.report_failure(session, "crash_loop: " <> text)
-      Joseph.Tasks.report_undelivered(session, lost, "failed")
+      Endings.settle(session.id)
       :failed
     else
       :closed

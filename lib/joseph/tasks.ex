@@ -24,6 +24,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
+  alias Joseph.Tasks.Endings
   alias Joseph.Widgets.Requests
 
   require Logger
@@ -887,9 +888,10 @@ defmodule Joseph.Tasks do
   """
   def complete_task(%Session{} = caller, summary) do
     case Sessions.get_session(caller.id) do
-      # A repeated call after the session has finished writes nothing.
+      # A repeated call after the session has finished does what the first
+      # one left undone, if anything, and writes nothing else.
       %Session{status: "completed"} = session ->
-        {:ok, session}
+        settle_again(session)
 
       # Nor does one that comes after it closed some other way, or after
       # the user archived it: the tools let a repeat through when they
@@ -940,7 +942,12 @@ defmodule Joseph.Tasks do
   # does what it wrote as a widget's feeder, which Joseph has not been
   # told of. They are read once the task has closed, after which it can
   # make no more.
-  defp widget_requests(payload, caller) do
+  @doc """
+  Adds to the payload of the report that ends a task what the task asked
+  of widgets and wrote to them. The session's process calls it in the
+  transaction that closes the session.
+  """
+  def with_widgets(payload, caller) do
     payload =
       case Requests.for_report(caller.id) do
         [] -> payload
@@ -1146,18 +1153,6 @@ defmodule Joseph.Tasks do
   end
 
   @doc """
-  Tells the session upstream of `session` that the server has failed it,
-  for a failure the agent could not report itself. Like every report that
-  ends a task, it carries the widget requests the task left and the data
-  it wrote as a feeder.
-  """
-  def report_failure(%Session{} = session, reason) do
-    payload = widget_requests(%{reason: reason}, session)
-    notify_final(session, "task_failed", payload, "task_failed:#{session.id}")
-    :ok
-  end
-
-  @doc """
   Tells the session upstream of `session` that its agent's turn ended
   without `request_input`, `complete_task` or `fail_task`, after the
   server had reminded it once. `payload` has `:last_message`, the last
@@ -1265,34 +1260,38 @@ defmodule Joseph.Tasks do
   conversation of Joseph's sent before a reset, is stored text that may
   now reach another context, so its body, sender and key are masked
   (`Joseph.Secrets`).
+
+  Returns `:ok`, or `{:error, reason}` as `report_end/3` does. Only
+  `Joseph.Tasks.Endings` calls it, and tries again after an error.
   """
-  def report_undelivered(session, inputs, reason, except \\ nil)
-  def report_undelivered(_session, [], _reason, _except), do: :ok
-
   def report_undelivered(%Session{} = session, inputs, reason, except) do
-    with %Session{} = target <- upstream(session),
-         true <- sender(target) != except do
-      payload = %{
-        reason: reason,
-        inputs:
-          for input <- inputs do
-            fields = %{
-              sender: input.sender,
-              body: input.body,
-              idempotency_key: input.idempotency_key
-            }
+    seqs = Enum.map_join(inputs, ",", & &1.seq)
+    key = "undelivered:#{session.id}:#{seqs}"
 
-            fields =
-              if input.sender == sender(target), do: fields, else: Secrets.masked_strings(fields)
+    result =
+      deliver_once(upstream(session), session, key, except, fn target ->
+        payload = %{
+          reason: reason,
+          inputs:
+            for input <- inputs do
+              fields = %{
+                sender: input.sender,
+                body: input.body,
+                idempotency_key: input.idempotency_key
+              }
 
-            # `sent` inputs were typed into the session and may have been read.
-            Map.merge(fields, %{seq: input.seq, was: input.state})
-          end
-      }
+              fields =
+                if input.sender == sender(target),
+                  do: fields,
+                  else: Secrets.masked_strings(fields)
 
-      seqs = Enum.map_join(inputs, ",", & &1.seq)
-      notify(target, session, "input_undelivered", payload, "undelivered:#{session.id}:#{seqs}")
-    end
+              # `sent` inputs were typed into the session and may have been read.
+              Map.merge(fields, %{seq: input.seq, was: input.state})
+            end
+        }
+
+        notify(target, session, "input_undelivered", payload, key)
+      end)
 
     # The peers whose messages were among them are told as well. Their
     # messages are marked undelivered here and now. This often runs in the
@@ -1305,7 +1304,7 @@ defmodule Joseph.Tasks do
       Joseph.Messages.report_undelivered(session.id, reason)
     end)
 
-    :ok
+    result
   end
 
   @doc """
@@ -1324,76 +1323,85 @@ defmodule Joseph.Tasks do
 
   defp finish(caller, status, type, payload, artefacts, batch \\ []) do
     case Sessions.get_session(caller.id) do
-      # A repeated call after the session has finished writes nothing.
-      %Session{status: ^status} = session -> {:ok, session}
+      %Session{status: ^status} = session -> settle_again(session)
       _ -> do_finish(caller, status, type, payload, artefacts, batch)
     end
   end
 
-  # The widget requests of `complete_task` are recorded in the call that
-  # completes the task, and what the report says of widgets is read once
-  # it has closed.
-  defp do_finish(caller, status, type, payload, artefacts, batch) do
-    before = if batch != [], do: fn -> Requests.commit_all(caller, batch) end
+  # The task has ended, so the answer is that it has. What cannot be done
+  # now stays written down and is tried again (`Joseph.Tasks.Endings`).
+  defp settle_again(session) do
+    Endings.settle(session.id, 3)
+    {:ok, session}
+  end
 
-    with {:ok, session} <- Sessions.set_status(caller.id, status, meta(caller), before),
-         :ok <- store_artefacts(session, artefacts),
-         payload = widget_requests(payload, session),
-         {:ok, _event} <-
-           Sessions.append_event(caller.id, %{
-             type: type,
-             sender: sender(caller),
-             payload: payload
-           }) do
-      notify_final(session, type, payload, "#{type}:#{session.id}")
-      {:ok, session}
+  # The session's process closes the task, writes the event and writes
+  # down the artefacts and the report it owes, all in one transaction, and
+  # they are then seen to here. The widget requests of `complete_task` are
+  # recorded with them, and what the report says of widgets is read once
+  # the task has closed.
+  defp do_finish(caller, status, type, payload, artefacts, batch) do
+    ending = %{
+      type: type,
+      sender: sender(caller),
+      payload: payload,
+      artefacts: artefacts,
+      before: if(batch != [], do: fn -> Requests.commit_all(caller, batch) end)
+    }
+
+    with {:ok, session} <- Sessions.finish(caller.id, status, meta(caller), ending) do
+      settle_again(session)
     end
   end
 
-  # A report that ends a task goes upstream. When that is not Joseph, the
-  # widget requests and feeder writes in it go to Joseph as well, in a
-  # report of their own, since nobody else can decide them. A report that
-  # cannot be queued is logged.
-  defp notify_final(session, type, payload, key) do
+  @doc """
+  Sends the report that ends `session` upstream: `type` is
+  `task_completed` or `task_failed`. When the session upstream is not
+  Joseph, the widget requests and feeder writes in the report go to Joseph
+  as well, in a report of their own, since nobody else can decide them.
+
+  A report that any session was sent already is not sent again. Returns
+  `:ok`, `{:error, :nobody_upstream}`, or `{:error, reason}` when a report
+  could not be queued. Only `Joseph.Tasks.Endings` calls it, and tries
+  again after an error.
+  """
+  def report_end(%Session{} = session, type, payload) do
     upstream = upstream(session)
     joseph = coordinator_other_than(session)
+    key = "#{type}:#{session.id}"
 
-    case upstream && notify(upstream, session, type, payload, key) do
-      {:error, reason} ->
-        Logger.warning("The #{type} report of #{session.id} was not queued: #{inspect(reason)}")
-
-      _queued_or_nobody ->
-        :ok
-    end
-
-    widgets = Map.take(payload, [:widget_requests, :widgets_applied, :widgets_applied_more])
+    sent = deliver_once(upstream, session, key, &notify(&1, session, type, payload, key))
+    widgets = Map.take(payload, ~w(widget_requests widgets_applied widgets_applied_more))
 
     if widgets != %{} and joseph != nil and (upstream == nil or upstream.id != joseph.id) do
-      with {:error, reason} <-
-             notify(joseph, session, "widget_requests", widgets, "widget_requests:#{session.id}") do
-        Logger.warning("The widget requests of #{session.id} were not queued: #{inspect(reason)}")
-      end
-    end
+      key = "widget_requests:#{session.id}"
 
-    :ok
+      told =
+        deliver_once(joseph, session, key, &notify(&1, session, "widget_requests", widgets, key))
+
+      with :ok <- sent, do: told
+    else
+      sent
+    end
   end
 
-  # The store is filled before the summary goes upstream, so whoever reads
-  # the summary can already list what it names.
-  defp store_artefacts(_session, []), do: :ok
+  # A key keeps a report from being queued twice in one session. The
+  # session upstream can be another one the next time, after a reset, so
+  # the inputs of every session are looked at.
+  defp deliver_once(target, session, key, except \\ nil, send) do
+    cond do
+      Sessions.sent?(sender(session), key) ->
+        :ok
 
-  defp store_artefacts(session, artefacts) do
-    stored = Artefacts.store(session, artefacts)
+      target == nil ->
+        {:error, :nobody_upstream}
 
-    Sessions.append_event(session.id, %{
-      type: "artefacts_stored",
-      sender: "server",
-      payload: %{
-        artefacts: Enum.map(stored, &Map.take(&1, [:id, :kind, :path, :vault_path, :summary]))
-      }
-    })
+      sender(target) == except ->
+        :ok
 
-    :ok
+      true ->
+        with {:ok, _input} <- send.(target), do: :ok
+    end
   end
 
   # Reports upstream by queueing an input, so the receiving session reads it

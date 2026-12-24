@@ -550,6 +550,13 @@ defmodule Joseph.MessagesReviewTest do
       assert m.state == "undelivered"
       assert Message.ref(m) == sent.message
       assert given(b) =~ "were not delivered"
+
+      # The process that sent the notice records it a moment later.
+      for pid <- Task.Supervisor.children(Joseph.Messages.TaskSupervisor) do
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+      end
+
       assert Repo.get(Message, m.id).undelivered_reported_at
     end
 

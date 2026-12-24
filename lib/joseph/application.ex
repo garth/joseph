@@ -84,6 +84,7 @@ defmodule Joseph.Application do
         usage() ++
         widget_stale() ++
         messages_watch() ++
+        endings_watch() ++
         topic_settle() ++
         topic_backfill() ++
         mqtt() ++
@@ -265,6 +266,15 @@ defmodule Joseph.Application do
     case Application.get_env(:joseph, :messages_watch, 60_000) do
       nil -> []
       every -> [{Joseph.Messages.Watch, every}]
+    end
+  end
+
+  # What is owed about tasks that have closed is done this often, if the
+  # call that closed them could not. Tests do it themselves.
+  defp endings_watch do
+    case Application.get_env(:joseph, :endings_watch, 30_000) do
+      nil -> []
+      every -> [{Joseph.Tasks.Endings.Watch, every}]
     end
   end
 

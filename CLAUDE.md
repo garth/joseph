@@ -71,7 +71,7 @@ This is the design, and parts of it are not built; the spec's roadmap says what 
 - **Workspaces** (`repo` worktree, `scratch`, `named`, `none`) are separate from sessions and are created, mounted and cleaned up by the server.
 - **Terminal**: belongs to the task. A process per session drives tmux in control mode; clients multi-attach with an optional take-control lock. The browser side is ghostty-web over a Phoenix Channel, coded against the xterm.js-compatible API.
 
-Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `session_links`, `message_chains`, `messages`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, `subscription_states`, `subscription_held`, `subscription_sent`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. In the spec's data model and not built: `config_changes`, `approvals`. Memory has no table: it is files in the vault.
+Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `session_links`, `message_chains`, `messages`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `task_endings`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, `subscription_states`, `subscription_held`, `subscription_sent`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. In the spec's data model and not built: `config_changes`, `approvals`. Memory has no table: it is files in the vault.
 
 ## Invariants to preserve
 
@@ -121,7 +121,7 @@ The architecture files, with the modules each one covers:
 
 | File | Covers |
 | --- | --- |
-| [sessions.md](docs/architecture/sessions.md) | `Joseph.Sessions` (the tree, the crash budget, reports upstream, closed sessions), `Joseph.Tasks` (progress notes and reminders), start and elapsed times |
+| [sessions.md](docs/architecture/sessions.md) | `Joseph.Sessions` (the tree, the crash budget, reports upstream, closed sessions), `Joseph.Tasks` (progress notes and reminders), `Joseph.Tasks.Endings` (how a task ends), start and elapsed times |
 | [joseph.md](docs/architecture/joseph.md) | `Joseph.Coordinator`, `Joseph.Policy`, `Joseph.Preferences`, harness, model and effort, `Joseph.Projects` |
 | [conversation.md](docs/architecture/conversation.md) | `Joseph.Reactions`, `Joseph.Replies`, `Joseph.Attachments`, `Joseph.Drafts` |
 | [history.md](docs/architecture/history.md) | `Joseph.History`, `Joseph.History.Masks` and the masker, what `get_task` and `read_task_log` give |
@@ -153,7 +153,7 @@ Tests:
 
 - LiveViewTest cannot look inside a portal, and every header overlay is in one. Render `#<name>-portal`, unwrap its `<template>` and send events with `with_target(view, "#<name>-menu")`; `JosephWeb.OverlayHelpers` in `test/support` does this, and `push_to/4` sends a form's event. A LiveComponent's flash never reaches the page, so an overlay says what an action did in its own status line, such as `#settings-status` ([workspaces.md](docs/architecture/workspaces.md), [web-ui.md](docs/architecture/web-ui.md)).
 - A test that kills a session process should first wait for it to finish recovering (`:sys.get_state/1`): a process killed while it reads the database takes the test's sandbox connection with it ([sessions.md](docs/architecture/sessions.md)).
-- `config/test.exs` turns the timers off: the reminder for a stop without a report (`:unreported_stop_grace`), the stall check (`:stall_after`), the progress reminder, the history masker, the topic settle and backfill checks, the schedule tick, the stale-widget check, the usage collector and the server status sampler. A test switches on the one it tests, or calls the function with a time of its choosing (`Scheduler.run/1`, `Collector.tick/2`, `Topics.Backfill.run/1`, `Topics.settle/1`, `Widgets.Stale.check/1`).
+- `config/test.exs` turns the timers off: the reminder for a stop without a report (`:unreported_stop_grace`), the stall check (`:stall_after`), the progress reminder, the history masker, the topic settle and backfill checks, the schedule tick, the stale-widget check, the usage collector, the server status sampler and the retry of unfinished endings (`:endings_watch`). A test switches on the one it tests, or calls the function with a time of its choosing (`Scheduler.run/1`, `Collector.tick/2`, `Topics.Backfill.run/1`, `Topics.settle/1`, `Widgets.Stale.check/1`, `Tasks.Endings.check/1`).
 - The history masker is off in tests, so call `Masks.sweep/1` before reading a conversation as an agent would. A test that forgets gets placeholders, never raw text ([history.md](docs/architecture/history.md)).
 - Tests delete an archived task's files at the archive (`keep_days: 0`, `clean_up: :inline`); set the grace period where a test is about it ([workspaces.md](docs/architecture/workspaces.md)).
 - Give each uploaded file a `file_input/4` of its own: LiveView's test client ends every upload of one input when one of them is consumed or cancelled ([conversation.md](docs/architecture/conversation.md)).

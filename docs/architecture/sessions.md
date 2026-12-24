@@ -11,7 +11,7 @@ These are build notes for people and agents changing the code: what each part do
 `Joseph.Sessions`: sessions, the event log and the input queue, with one `Joseph.Sessions.Server` per session.
 The session processes live in `Joseph.Sessions.Tree`, a `rest_for_one` supervisor of the registry, `Joseph.Sessions.TaskSupervisor`, `Joseph.Sessions.CrashBudget`, the `DynamicSupervisor` `Joseph.Sessions.Supervisor` and `Joseph.Sessions.Resumer`, so the open sessions are started again whenever that supervisor restarts.
 Every session process is started through the crash budget (`CrashBudget.session_spec/1`) as a `:temporary` child, and when one crashes the budget starts it again itself, after a pause of 1 second and then 5 (`config :joseph, Joseph.Sessions.CrashBudget, backoff:`; a few milliseconds in tests).
-A session whose process crashes 3 times in 60 seconds is not restarted: a task of the budget's marks it `failed` with a `crash_loop` event and reports it upstream as `task_failed`, and every start of the session is refused (`{:error, :crash_loop}`) while that task runs.
+A session whose process crashes 3 times in 60 seconds is not restarted: a task of the budget's marks it `failed` with a `crash_loop` event and reports it upstream as `task_failed` (see [How a task ends](#how-a-task-ends-josephtasksendings)), and every start of the session is refused (`{:error, :crash_loop}`) while that task runs.
 A closed session is never restarted or counted.
 The counts and the mark of the task are in an ETS table that `Joseph.Sessions.Tree` owns, so they outlive a crash of the budget.
 Its moduledoc and the tree's give the restart intensities.
@@ -27,6 +27,24 @@ A task that asked a question (`request_input`) stays `waiting_input` through a r
 An input's idempotency key is its sender's own: the unique index is on `session_id`, `sender` and `idempotency_key`, and `send_input` looks for an earlier input of the same sender only, so a key someone else chose never stands in for a task's report.
 A session cannot complete with input its agent may not have read: `complete_task` is refused and the refusal hands the input over.
 One that fails or is cancelled with such input sends an `input_undelivered` report upstream.
+
+### How a task ends: `Joseph.Tasks.Endings`
+
+A task that ends needs its status, its `task_completed` or `task_failed` event, its artefacts and its report upstream, and those cannot all be one transaction: the files are copied into the vault and the report goes into another session's queue.
+So `Joseph.Sessions.finish/4` closes the task in its own process with one transaction that holds the status, the event, the cancelled input and a row in `task_endings`, which says what is still owed: `artefacts`, `report` and `inputs` (the senders of input the agent never read).
+A task is therefore never `completed`, `failed` or `cancelled` with nothing to show that the rest is missing.
+`Joseph.Tasks.Endings.settle/2` does what the row says, crosses each thing off as it is done and deletes the row with the last.
+It runs at once, in the process that closed the task.
+What is left after a timeout, a crash or a restart is done by a repeated `complete_task` or `fail_task`, or by `Joseph.Tasks.Endings.Watch`, which looks when the server starts and every 30 seconds (`config :joseph, :endings_watch`; `nil` in tests, which call `Endings.check/1`).
+Every step can be repeated.
+The artefact rows, their `artefacts_stored` event and their crossing off are one transaction in the task's own process (`Joseph.Sessions.artefacts_stored/2`), and a second copy of the files is written over the first.
+A report has an idempotency key, and `Joseph.Tasks` first looks for that key in every session's queue, so a reset of Joseph's conversation between two attempts does not lead to a second report.
+One process at a time settles a session, under a `:global` lock.
+Artefacts that cannot be stored do not hold back the report: it goes without them and they are tried again.
+Archive clean-up leaves the files of a session alone while its artefacts are owed (`Endings.awaiting_artefacts/0`).
+Failures the server reports for a task (a harness that has gone, a workspace that cannot be made, a crash loop) and cancelled tasks go through the same row.
+A repeated `complete_task` for a task that has completed answers as the first would have, and one for a task that ended some other way is refused.
+`test/joseph/tasks/endings_test.exs` breaks each step in turn with a trigger in the database.
 
 ### Stops without a report, stalls and blocked agents
 

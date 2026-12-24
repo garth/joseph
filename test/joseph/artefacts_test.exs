@@ -189,13 +189,13 @@ defmodule Joseph.ArtefactsTest do
       assert complete(task, ["", "  ", 7, %{summary: "no path"}, nil]) == []
     end
 
-    test "says in the task's log what was stored, before the summary", %{task: task, dir: dir} do
+    test "says in the task's log what was stored, after the summary", %{task: task, dir: dir} do
       write!(dir, "report.md", "x")
       [artefact] = complete(task, ["report.md"])
 
       types = task.id |> Sessions.list_events() |> Enum.map(& &1.type)
       stored = Enum.find_index(types, &(&1 == "artefacts_stored"))
-      assert stored < Enum.find_index(types, &(&1 == "task_completed"))
+      assert stored > Enum.find_index(types, &(&1 == "task_completed"))
 
       event = Enum.at(Sessions.list_events(task.id), stored)
 

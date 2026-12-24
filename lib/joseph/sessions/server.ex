@@ -83,6 +83,7 @@ defmodule Joseph.Sessions.Server do
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Session}
+  alias Joseph.Tasks.Endings
   alias Joseph.Workspaces
 
   # Statuses in which the agent is waiting and the next input can be delivered.
@@ -367,7 +368,13 @@ defmodule Joseph.Sessions.Server do
   def handle_call({:set_status, to, meta}, from, state),
     do: handle_call({:set_status, to, meta, nil}, from, state)
 
-  def handle_call({:set_status, to, meta, before}, _from, state) do
+  def handle_call({:set_status, to, meta, before}, from, state),
+    do: handle_call({:set_status, to, meta, before, nil}, from, state)
+
+  # `ending` is what a task that finishes says of itself
+  # (`Joseph.Sessions.finish/4`). Whoever finished it settles what is then
+  # owed, since storing artefacts can take long and calls this process.
+  def handle_call({:set_status, to, meta, before, ending}, _from, state) do
     from = state.session.status
 
     cond do
@@ -393,15 +400,15 @@ defmodule Joseph.Sessions.Server do
             # A last look at what the agent ran with, before the session closes.
             state = if to in Session.closed_statuses(), do: note_in_use(state, %{}), else: state
 
-            {{session, lost}, state} =
+            {session, state} =
               transact(state, fn state ->
                 state = insert_events!(state, events)
                 {lost, state} = if to == "failed", do: lose_inputs!(state, to), else: {[], state}
                 {session, state} = change_status!(state, to, meta)
-                {{session, lost}, state}
+                {session, end!(state, ending, lost)}
               end)
 
-            Joseph.Tasks.report_undelivered(session, lost, to)
+            if ending == nil and Session.closed?(session), do: Endings.settle(session.id)
             reply({:ok, session}, maybe_deliver(state))
 
           {:error, reason, events} ->
@@ -409,6 +416,30 @@ defmodule Joseph.Sessions.Server do
             reply({:error, reason}, state)
         end
     end
+  end
+
+  def handle_call({:artefacts_stored, rows}, _from, state) do
+    {stored, state} =
+      transact(state, fn state ->
+        if Endings.owed?(state.session.id, "artefacts") do
+          stored = Joseph.Artefacts.insert!(rows)
+          fields = [:id, :kind, :path, :vault_path, :summary]
+
+          {_event, state} =
+            insert_event!(state, %{
+              type: "artefacts_stored",
+              sender: "server",
+              payload: %{artefacts: Enum.map(stored, &Map.take(&1, fields))}
+            })
+
+          Endings.cross_off!(state.session.id, "artefacts")
+          {stored, state}
+        else
+          {[], state}
+        end
+      end)
+
+    reply({:ok, stored}, state)
   end
 
   # Asks the harness once what the session's agent runs with, or ran with.
@@ -2045,18 +2076,17 @@ defmodule Joseph.Sessions.Server do
   defp workspace_failed(state, reason) do
     text = Workspaces.explain(reason) || inspect(reason)
 
-    {lost, state} =
+    {_, state} =
       transact(state, fn state ->
         {_event, state} =
           insert_event!(state, %{type: "workspace_not_ready", payload: %{reason: text}})
 
         {lost, state} = lose_inputs!(state, "failed")
         {_session, state} = change_status!(state, "failed", %{reason: "workspace_not_ready"})
-        {lost, state}
+        {nil, owe_failure!(state, text, lost)}
       end)
 
-    Joseph.Tasks.report_failure(state.session, text)
-    Joseph.Tasks.report_undelivered(state.session, lost, "failed")
+    Endings.settle(state.session.id)
     state
   end
 
@@ -2458,7 +2488,7 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp harness_failed(state, reason) do
-    {lost, state} =
+    {_, state} =
       transact(state, fn state ->
         {_event, state} =
           insert_event!(state, %{type: "harness_error", payload: %{reason: inspect(reason)}})
@@ -2466,19 +2496,14 @@ defmodule Joseph.Sessions.Server do
         if Session.transition_allowed?(state.session.status, "failed") do
           {lost, state} = lose_inputs!(state, "failed")
           {_session, state} = change_status!(state, "failed", %{reason: "harness_error"})
-          {lost, state}
+          {nil, owe_failure!(state, "harness_error: #{inspect(reason)}", lost)}
         else
-          {[], state}
+          {nil, state}
         end
       end)
 
     state = stop_harness(state)
-
-    if state.session.status == "failed" do
-      Joseph.Tasks.report_failure(state.session, "harness_error: #{inspect(reason)}")
-      Joseph.Tasks.report_undelivered(state.session, lost, "failed")
-    end
-
+    Endings.settle(state.session.id)
     state
   end
 
@@ -2519,7 +2544,7 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp cancel!(state, meta) do
-    {{session, inputs}, state} =
+    {session, state} =
       transact(state, fn state ->
         inputs = outstanding(state)
 
@@ -2530,13 +2555,46 @@ defmodule Joseph.Sessions.Server do
           end)
 
         {session, state} = change_status!(state, "cancelled", meta)
-        {{session, inputs}, state}
+
+        # Whoever cancels knows what goes with it. Anyone else who had
+        # input waiting is told.
+        Endings.record!(session, lost: inputs, except: meta[:sender])
+        {session, state}
       end)
 
-    # Whoever cancels knows what goes with it. Anyone else who had
-    # input waiting is told.
-    Joseph.Tasks.report_undelivered(session, inputs, "cancelled", meta[:sender])
+    Endings.settle(session.id)
     reply({:ok, session}, state)
+  end
+
+  # Writes the event that ends the task, with the widget requests it left,
+  # and what is owed about it from now on, in the transaction that closed
+  # it.
+  defp end!(state, nil, lost) do
+    if Session.closed?(state.session), do: Endings.record!(state.session, lost: lost)
+    state
+  end
+
+  defp end!(state, ending, lost) do
+    payload = Joseph.Tasks.with_widgets(ending.payload, state.session)
+
+    {_event, state} =
+      insert_event!(state, %{type: ending.type, sender: ending.sender, payload: payload})
+
+    Endings.record!(state.session,
+      report: {ending.type, payload},
+      artefacts: ending.artefacts,
+      lost: lost
+    )
+
+    state
+  end
+
+  # The same for a failure the agent could not report itself, whose own
+  # event has been written.
+  defp owe_failure!(state, reason, lost) do
+    payload = Joseph.Tasks.with_widgets(%{reason: reason}, state.session)
+    Endings.record!(state.session, report: {"task_failed", payload}, lost: lost)
+    state
   end
 
   # The files written for the harness go when a session is archived. What

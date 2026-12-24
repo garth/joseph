@@ -110,6 +110,10 @@ config :joseph, :widget_stale_check, nil
 # Tests run the checks of the links between tasks themselves
 # (Joseph.Messages.check/1).
 config :joseph, :messages_watch, nil
+
+# Nor is anything done behind a test's back about the tasks it closes
+# (Joseph.Tasks.Endings.check/1).
+config :joseph, :endings_watch, nil
 config :joseph, :topic_settle_check, nil
 config :joseph, :topic_backfill, check: nil
 

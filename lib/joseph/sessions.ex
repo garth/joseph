@@ -500,6 +500,33 @@ defmodule Joseph.Sessions do
     do: call(session_id, {:set_status, status, meta, before}, 15_000)
 
   @doc """
+  Moves a session to `completed` or `failed` as `set_status/4` does, and in
+  the same transaction writes the event that says so and what is then owed
+  about it (`Joseph.Tasks.Endings`): a report upstream with the same
+  payload, and its artefacts. `ending` has the event's `:type`, `:sender`
+  and `:payload`, the `:artefacts` and `:before`, a function or `nil`.
+
+  The caller has the rest seen to with `Joseph.Tasks.Endings.settle/2`. It
+  waits longer than most calls do, since an agent whose completion got no
+  answer can only try again.
+  """
+  def finish(session_id, status, meta, ending) when status in ["completed", "failed"],
+    do: call(session_id, {:set_status, status, meta, ending.before, ending}, 30_000)
+
+  @doc """
+  Records the artefacts of a closed task (`Joseph.Artefacts.copy/3`) with
+  an `artefacts_stored` event, and crosses them off what is owed about it,
+  all in one transaction. Nothing is written when they are recorded
+  already. Returns `{:ok, rows}`.
+  """
+  def artefacts_stored(session_id, rows),
+    do: call(session_id, {:artefacts_stored, rows}, 15_000)
+
+  @doc "Whether `sender` has ever queued an input under `key`, in any session."
+  def sent?(sender, key),
+    do: Repo.exists?(from i in Input, where: i.sender == ^sender and i.idempotency_key == ^key)
+
+  @doc """
   Records `url` as the session's pull request, with a `pr_recorded` event.
   Nothing is written when the session already has that address, and
   nothing at all once it has closed: `{:error, {:closed, status}}`.

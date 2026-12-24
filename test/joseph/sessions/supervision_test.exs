@@ -172,6 +172,34 @@ defmodule Joseph.Sessions.SupervisionTest do
     end
   end
 
+  describe "a session given up while its report cannot be queued" do
+    test "is reported by the server later, once" do
+      parent = idle_session()
+      poisoned = poisoned_session(parent, input: "before the crashes")
+
+      Joseph.Repo.query!("""
+      CREATE TRIGGER broken BEFORE INSERT ON inputs
+      BEGIN SELECT RAISE(ABORT, 'broken by the test'); END
+      """)
+
+      assert {:ok, _pid} = Sessions.ensure_started(poisoned.id)
+      wait_until(fn -> settled?(poisoned.id) and status_changes(poisoned.id) != [] end)
+      wait_until(fn -> Sessions.get_session(poisoned.id).status == "failed" end)
+      wait_until(fn -> settled?(poisoned.id) end)
+      assert report(parent.id, "task_failed") == nil
+
+      Joseph.Repo.query!("DROP TRIGGER broken")
+      assert Joseph.Tasks.Endings.check() == %{}
+      assert Joseph.Tasks.Endings.check() == %{}
+
+      types =
+        for input <- Sessions.list_inputs(parent.id), do: Jason.decode!(input.body)["type"]
+
+      assert Enum.sort(types) == ["input_undelivered", "task_failed"]
+      assert report(parent.id, "task_failed")["payload"]["reason"] =~ "crash_loop: "
+    end
+  end
+
   describe "a process that stops" do
     test "normally, when its session is archived, is not counted or restarted" do
       session = idle_session()
