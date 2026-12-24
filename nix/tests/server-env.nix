@@ -55,10 +55,14 @@ let
   evaluate = evaluateWith { };
 
   # A tmux that writes down the environment and the command line it was
-  # run with.
+  # run with, each run after a line `--`, to the files the check opens as
+  # descriptors 8 and 9. They need no variable, since a run of tmux may be
+  # given none.
   watchedTmux = pkgs.writeShellScriptBin "tmux" ''
-    env > "$HOME/tmux-env.$$"
-    printf '%s\n' "$@" > "$HOME/tmux-args.$$"
+    if { : >&8; } 2>/dev/null; then
+      { echo --; ${pkgs.coreutils}/bin/env; } >&8
+      { echo --; printf '%s\n' "$@"; } >&9
+    fi
     exec ${lib.getExe pkgs.tmux} "$@"
   '';
 
@@ -313,17 +317,33 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
 
       # tmux's client gets none of the unit's environment but what finds
       # the server.
-      rm -f "$HOME"/tmux-env.*
+      exec 8> "$TMPDIR/tmux-env" 9> "$TMPDIR/tmux-args"
       env FOR_THE_SERVER=made-up ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${watched.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
         FROM_A_FILE=made-up SECRET_KEY_BASE=made-up "$window=250000" ${watched.joseph.serviceConfig.ExecStart}
       [ "$(held)" = "$window=250000" ] || fail "the watched tmux was not given the window: $(held)"
-      clients=$(ls "$HOME"/tmux-env.* | wc -l)
+      clients=$(grep -cx -- -- "$TMPDIR/tmux-env")
       [ "$clients" -ge 2 ] || fail "tmux ran $clients times"
-      leaked=$(cat "$HOME"/tmux-env.* | cut -d= -f1 | sort -u | grep -vxE 'HOME|PATH|TMUX_TMPDIR|PWD|SHLVL|_' || true)
+      leaked=$(grep -vx -- -- "$TMPDIR/tmux-env" | cut -d= -f1 | sort -u | grep -vxE 'HOME|PATH|TMUX_TMPDIR|PWD|SHLVL|_' || true)
       [ -z "$leaked" ] || fail "tmux's client was given $(echo $leaked)"
 
-      ! cat "$HOME"/tmux-args.* | grep -E 'made-up|250000|\\062' ||
+      ! grep -E 'made-up|250000|\\062' "$TMPDIR/tmux-args" ||
         fail "a value is on tmux's command line"
+
+      # Nor those of HOME, PATH and TMUX_TMPDIR when they are private. The
+      # server's own client then looks for tmux in the folder it would use
+      # without TMUX_TMPDIR, and so does this one.
+      exec 8> "$TMPDIR/tmux-env" 9> "$TMPDIR/tmux-args"
+      env -u TMUX_TMPDIR -i PATH="$PATH" ${lib.getExe pkgs.tmux} -L joseph -f /dev/null new-session -d -s elsewhere sleep 600
+      env ${lib.escapeShellArg "JOSEPH_SERVER_ONLY_ENV=${watched.joseph.environment.JOSEPH_SERVER_ONLY_ENV}"} \
+        JOSEPH_SERVER_ONLY_ENV=HOME,PATH,TMUX_TMPDIR "$window=240000" ${watched.joseph.serviceConfig.ExecStart}
+      grep -qx -- -- "$TMPDIR/tmux-env" || fail "tmux did not run with HOME, PATH and TMUX_TMPDIR private"
+      ! grep -xF -e "HOME=$HOME" -e "PATH=$PATH" -e "TMUX_TMPDIR=$TMUX_TMPDIR" "$TMPDIR/tmux-env" ||
+        fail "tmux's client was given a private HOME, PATH or TMUX_TMPDIR"
+      [ "$(env -u TMUX_TMPDIR -i PATH="$PATH" ${lib.getExe pkgs.tmux} -L joseph show-environment -g "$window")" = "$window=240000" ] ||
+        fail "tmux in the folder the server would use was not updated"
+      [ "$(held)" = "$window=250000" ] || fail "tmux in the private TMUX_TMPDIR was updated: $(held)"
+      env -u TMUX_TMPDIR -i PATH="$PATH" ${lib.getExe pkgs.tmux} -L joseph kill-server
+      exec 8>&- 9>&-
       tmux -L joseph kill-server
 
       # The rest of what agents get, copied into a tmux server that is

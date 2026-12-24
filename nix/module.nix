@@ -441,13 +441,21 @@ let
   # up the start by no more than that.
   tmuxEnvironment = pkgs.writeShellScript "joseph-tmux-environment" ''
     mapfile -d "" -t joseph_unit < <(${pkgs.coreutils}/bin/env -0)
-    keep=(HOME="''${HOME-}" PATH="''${PATH-}")
-    if [ -n "''${TMUX_TMPDIR+x}" ]; then keep+=(TMUX_TMPDIR="$TMUX_TMPDIR"); fi
+    private=",''${JOSEPH_SERVER_ONLY_ENV//[[:space:]]/,},"
+
+    # The client has what the server's own tmux client has of these
+    # (Joseph.Harness.Tmux runs it with Joseph.ServerEnv.child/1): each one
+    # that is set and not private. So a private TMUX_TMPDIR stays out, and
+    # the client looks for the tmux server where the server's does.
+    keep=()
+    for name in HOME PATH TMUX_TMPDIR; do
+      case "$private" in *",$name,"*) continue ;; esac
+      if [ -n "''${!name+x}" ]; then keep+=("$name=''${!name}"); fi
+    done
     tmux() {
       ${pkgs.coreutils}/bin/timeout 10 ${pkgs.coreutils}/bin/env -i "''${keep[@]}" ${lib.getExe pkgs.tmux} -L joseph "$@"
     }
 
-    private=",''${JOSEPH_SERVER_ONLY_ENV//[[:space:]]/,},"
     case "$private" in
       *,GIT_CONFIG_COUNT,* | *,GIT_CONFIG_KEY_[0-9]* | *,GIT_CONFIG_VALUE_[0-9]*) private_git=yes ;;
       *) private_git=no ;;
