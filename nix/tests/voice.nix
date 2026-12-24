@@ -134,6 +134,30 @@ pkgs.runCommand "joseph-voice-check"
     test "$(curl -s -o /dev/null -w '%{http_code}' --data-binary 'x' http://127.0.0.1:18784/turn)" = 400
     test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18784/other)" = 404
 
+    # Sixteen connections at once, each held by a request that never ends.
+    # The seventeenth is closed, and there is room again once they are gone.
+    python3 -I -c '
+    import socket, time
+    def connect():
+        s = socket.create_connection(("127.0.0.1", 18784), timeout=5)
+        s.sendall(b"GET /health HTTP/1.1\r\nhost: x\r\n")
+        return s
+    def answered(s):
+        try:
+            s.sendall(b"\r\n")
+            return s.recv(100).startswith(b"HTTP/1.1 200")
+        except (ConnectionResetError, BrokenPipeError):
+            return False
+    held = [connect() for _ in range(16)]
+    time.sleep(0.5)
+    assert not answered(connect()), "a seventeenth connection was answered"
+    assert answered(held[0]), "a held connection was not answered"
+    for s in held:
+        s.close()
+    time.sleep(0.5)
+    assert answered(connect()), "no room after the connections closed"
+    '
+
     # The journal gets the line that says it listens and nothing of a request.
     test "$(wc -l < log)" = 1
     grep -q 'joseph-voice listening on 127.0.0.1:18784' log

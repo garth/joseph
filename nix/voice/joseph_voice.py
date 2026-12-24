@@ -37,6 +37,10 @@ N_MELS = 80
 # Eight seconds of 16-bit audio. The server sends no more than that.
 MAX_BODY = RATE * SECONDS * 2
 
+# How many callers are served at once. The Joseph server asks about one
+# pause at a time for each dictation.
+MAX_CONNECTIONS = 16
+
 
 def _hz_to_mel(hz):
     hz = np.asarray(hz, dtype=np.float64)
@@ -172,6 +176,39 @@ def handler(model):
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    """A thread for each connection, up to MAX_CONNECTIONS. One more is
+    closed at once, so that nothing on this machine can fill the service
+    with threads and with bodies of a quarter of a megabyte each."""
+
+    daemon_threads = True
+
+    def __init__(self, *args):
+        self.free = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(*args)
+
+    # The kind only, and nothing for a caller that went away.
+    def handle_error(self, request, client_address):
+        error = sys.exc_info()[1]
+        if not isinstance(error, (ConnectionError, TimeoutError)):
+            print(f"request failed: {type(error).__name__}", file=sys.stderr, flush=True)
+
+    def process_request(self, request, client_address):
+        if not self.free.acquire(blocking=False):
+            return self.shutdown_request(request)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.free.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.free.release()
+
+
 def self_test():
     """The features of a fixed sound, against values taken from
     transformers' WhisperFeatureExtractor for the same sound."""
@@ -217,8 +254,7 @@ def main():
     model = Model(args.model, args.threads)
     # One pass before the first request needs it.
     model.probability(np.zeros(RATE, np.float32))
-    server = ThreadingHTTPServer((args.host, args.port), handler(model))
-    server.daemon_threads = True
+    server = Server((args.host, args.port), handler(model))
     print(f"joseph-voice listening on {args.host}:{args.port}", file=sys.stderr, flush=True)
     server.serve_forever()
 
