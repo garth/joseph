@@ -1720,6 +1720,23 @@ in
 
         assertions = [
           {
+            # The script hosts added before the module copied the variables
+            # itself. Beside the module's it still runs, after the start,
+            # and copies whatever it was written to copy, private names
+            # included, so it has to go in the same switch.
+            assertion =
+              !lib.any (command: lib.hasInfix "tmux" (toString command)) (
+                lib.toList (config.systemd.services.joseph.serviceConfig.ExecStartPost or [ ])
+              );
+            message = ''
+              systemd.services.joseph.serviceConfig.ExecStartPost runs something
+              that names tmux, such as a script of the host's that copies
+              services.joseph.environment into tmux. services.joseph copies the
+              variables agents get into tmux itself, at each start, and leaves
+              out the private ones; such a script can put them back. Remove it.
+            '';
+          }
+          {
             assertion = !cfg.nginx.enable || cfg.host != "localhost";
             message = ''
               services.joseph.nginx.enable needs services.joseph.host to be the

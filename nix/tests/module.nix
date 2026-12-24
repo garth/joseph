@@ -265,6 +265,27 @@ let
       );
     }
     {
+      # As /etc/nixos had it before the module copied the variables itself.
+      name = "a host's own script that copies the environment into tmux is refused";
+      ok =
+        failing {
+          systemd.services.joseph.serviceConfig.ExecStartPost = [
+            (pkgs.writeShellScript "joseph-tmux-environment" "tmux -L joseph set-environment -g A b")
+          ];
+        } != [ ]
+        && failing {
+          systemd.services.joseph.serviceConfig.ExecStartPost = "${pkgs.tmux}/bin/tmux -L joseph set-environment -g A b";
+        } != [ ];
+    }
+    {
+      name = "another ExecStartPost is left alone";
+      ok = failing { systemd.services.joseph.serviceConfig.ExecStartPost = [ "${pkgs.coreutils}/bin/true" ]; } == [ ];
+    }
+    {
+      name = "the module's own unit passes its assertions";
+      ok = failing { } == [ ];
+    }
+    {
       name = "nginx for localhost is refused";
       ok = failing { services.joseph.nginx.enable = true; } != [ ];
     }
