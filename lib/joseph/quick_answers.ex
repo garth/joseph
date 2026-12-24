@@ -16,7 +16,8 @@ defmodule Joseph.QuickAnswers do
     2. `Joseph.QuickAnswers.Limiter`: no more than ten of what follows in
        ten minutes.
     3. `Joseph.QuickAnswers.Weather`: the weather where the phone is, or in
-       a town the request names (`:weather`).
+       a town the request names, which is found in a list on the server
+       (`Joseph.QuickAnswers.Places`, `:weather`).
     4. `Joseph.QuickAnswers.Words`: the word list, in code, which refuses
        anything about a person, the user's things, something to be done,
        something said earlier, something that changes from day to day, or
@@ -58,8 +59,7 @@ defmodule Joseph.QuickAnswers do
     * `:place`, `:latitude`, `:longitude`: the place whose weather is
       given when the phone does not say where it is. They may be left out;
     * `:threshold` (0.99), `:classifier_timeout`, `:answer_timeout`,
-      `:location_timeout`, `:geocoder_timeout`, `:weather_timeout`,
-      `:limit` and `:window_ms`;
+      `:location_timeout`, `:weather_timeout`, `:limit` and `:window_ms`;
     * `:wait` (9000): the milliseconds the dictation channel gives the
       whole of an answer before it tells the page to ask for the unlock;
     * `:req_options`: merged into the requests to the outside services,
@@ -98,7 +98,6 @@ defmodule Joseph.QuickAnswers do
       classifier_timeout: 2500,
       answer_timeout: 8000,
       location_timeout: 3000,
-      geocoder_timeout: 1500,
       weather_timeout: 4000,
       limit: 10,
       window_ms: 600_000,
@@ -173,8 +172,12 @@ defmodule Joseph.QuickAnswers do
       :private ->
         {:unlock, :private_place}
 
+      # Not a town, so it may be somebody's name, and it goes no further.
+      :unlisted ->
+        {:unlock, :no_such_place}
+
       {day, place} ->
-        if match?({:named, _name}, place) and misheard?(text, names, opts),
+        if match?({:town, _town}, place) and misheard?(text, names, opts),
           do: {:unlock, :name},
           else: weather(day, place, [wind: Weather.windy?(plain)] ++ opts)
     end

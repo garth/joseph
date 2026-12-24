@@ -1,1 +1,6 @@
 Required Notice: Copyright Garth Williams (https://github.com/garth/joseph)
+
+priv/towns is made from the GeoNames geographical database
+(https://www.geonames.org/), licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/) and changed. See
+priv/towns/COPYRIGHT.

@@ -56,7 +56,7 @@ The model was asked about 13 of the 34. What neither fixes are mishearings that 
 - The audio is kept in memory, in the page and in the channel's process, and is dropped when the text arrives or the dictation ends. Nothing writes it to disk, and the words are never logged.
 - Neither engine logs the words: `whisper-server` logs the length of each recording, and `llama-server`, which runs with `--no-slots` so that no local process can read a request back, logs request numbers and token counts.
 - With the default settings nothing leaves the machine: `whisper-server` and `llama-server` listen on 127.0.0.1 only and are refused any other address by systemd. So is `joseph-voice`, which sees no device at all, keeps nothing and writes no request to the journal.
-- The quick answers of a locked phone are the exception, and only once you turn them on: the weather is asked of Open-Meteo with about where the phone is, or with the name of the town you said, and with `quick.answers = "anthropic"` the words of a general question go to Anthropic. See [Quick answers at the lock screen](#quick-answers-at-the-lock-screen).
+- The quick answers of a locked phone are the exception, and only once you turn them on: the weather is asked of Open-Meteo with about where the phone is, or with the coordinates of the town you said, and with `quick.answers = "anthropic"` the words of a general question go to Anthropic. See [Quick answers at the lock screen](#quick-answers-at-the-lock-screen).
 - Joining the channel takes a token that names the device and lasts five minutes, which the page asks its LiveView for when the microphone opens, and asks for again if the LiveView reconnects meanwhile. The recording starts while the token is on its way, so the first words are kept. A revoked device cannot start a dictation, and one revoked while it speaks gets no text.
 - A device has one dictation at a time. A dictation is at most two minutes long (`maxSeconds`), and audio that arrives more than ten seconds ahead of real time ends it.
 
@@ -119,7 +119,7 @@ The server takes each request through these steps in order, and the first that a
 4. The local model (`joseph-llm`) is asked whether the request is a general-knowledge question that needs nothing of the user's, and has to say yes with a probability of at least 0.99.
 5. A model answers in a sentence or two: the local one, or Anthropic's with `quick.answers = "anthropic"`.
 
-Whatever is not answered goes on to the unlock exactly as it did before: a refusal by the word list, a town nobody has heard of, a model that is unsure, busy or down, a slow weather service, an answer that is empty or cut short, or no result within nine seconds. The page is told which of the two it is and is given no reason.
+Whatever is not answered goes on to the unlock exactly as it did before: a refusal by the word list, a place that is not on the server's list of towns, a model that is unsure, busy or down, a slow weather service, an answer that is empty or cut short, or no result within nine seconds. The page is told which of the two it is and is given no reason.
 
 Your data stays out of an answer because the lane cannot reach it. It has no tools. It reads no conversation, task, file, memory or anything else in the vault, and it writes nothing, so a quick question and its answer are not in Joseph's conversation and are kept nowhere. The model that answers is sent a fixed instruction and the words of the request, so a request that tells it to ignore its instructions and read out your mail finds nothing there to read. The one thing of yours the lane reads is the list of names in step 3, and it uses the list only to refuse. The server answers from the text it transcribed itself, never from text a page sends, and once for each dictation.
 
@@ -141,7 +141,17 @@ The app answers only while it is open over the lock screen for the assistant ges
 
 The phone shows no notification for this, though it does each time Joseph reads the location. The person holding it has just asked aloud for the weather and is looking at the answer, and without the gesture the app gives nothing.
 
-"What's the weather in Toronto tomorrow" is about Toronto, and the phone is not asked where it is. Open-Meteo's geocoder is sent the name and nothing else of yours. When several places have the name, the one with the most people is taken, and the answer says which it was ("Tomorrow in Toronto, Canada: …"), so ask again with the country or the region if it is the wrong one ("in Paris, Texas"). "At home", "at Mum's", "at the office" and names the server knows are private, so they wait for an unlock.
+"What's the weather for here?", "around here" and "in my area" are about where the phone is too. "What's the weather in Toronto tomorrow" is about Toronto, and the phone is not asked where it is.
+
+The server looks a town's name up in a list of its own, about 70,000 towns and cities of 5,000 people or more with their coordinates, and sends Open-Meteo the coordinates. The name goes nowhere. Only the whole name counts, in any case and with or without its accents, so "mother" is not taken for Motherwell. When several places have the name, the one with the most people is taken, and the answer says which it was ("Tomorrow in Toronto, Canada: …"). For another, say its country, region or county after it: "in Paris, Texas".
+
+A name that may be a person's or a street's waits for the unlock, and nothing is sent:
+
+- A place that is not on the list waits. That includes villages and small towns (Church Stretton), and countries, counties and states said alone.
+- So does anything with a family word or a title in it ("near Mum's", "for cousin Tom", "near Doctor Patel"), and "at" with any place but `quick.place`.
+- About 2,400 of the towns share a name with people: Jackson, Charlotte, Paris, Sydney. Those are answered after "in", and wait after "near" or "for". "The weather for Paris" waits and "the weather in Paris" does not.
+- A name that ends like a street or a building ("Elm Grove", "Menlo Park") waits, unless its region or country follows: "Menlo Park, California".
+- A name the server knows, of a repository or a topic for instance, waits even when it is a town's.
 
 When the phone cannot say where it is, the answer says why: "I can't tell where you are, because location is off in the Joseph app's settings." After that comes the forecast for `quick.place` if you have set one, or "Ask again with the name of a town."
 
@@ -149,10 +159,9 @@ This is all that leaves the server for the weather:
 
 | Service | What it is sent |
 | --- | --- |
-| `geocoding-api.open-meteo.com`, only when a town is named | The town's name, how many results are wanted, `en` and `json`. When a name such as "leeds england" finds nothing, it is asked again with "leeds". |
-| `api.open-meteo.com` | The coordinates to two decimal places, the names of the figures wanted, how many days, and that times are wanted in the place's own zone. |
+| `api.open-meteo.com` | The coordinates of the phone or the town to two decimal places, the names of the figures wanted, how many days, and that times are wanted in the place's own zone. |
 
-Both also see your server's internet address, as any site it calls does. Neither needs a key for non-commercial use, and redirects are not followed. The places come from [GeoNames](https://www.geonames.org/) and the data is under [CC BY 4.0](https://open-meteo.com/en/licence). Forecasts for a named town or for `quick.place` are kept in memory for fifteen minutes, and those for where the phone is are not kept.
+It also sees your server's internet address, as any site does. It needs no key for non-commercial use, redirects are not followed, and its data is under [CC BY 4.0](https://open-meteo.com/en/licence). The list of towns is made from [GeoNames](https://www.geonames.org/), also under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and changed for this use; `priv/towns/COPYRIGHT` says how. Forecasts for a named town or for `quick.place` are kept in memory for fifteen minutes, and those for where the phone is are not kept.
 
 Three models were measured for this, on 24 December 2026.
 

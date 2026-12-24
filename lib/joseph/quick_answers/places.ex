@@ -1,51 +1,77 @@
 defmodule Joseph.QuickAnswers.Places do
   @moduledoc """
-  The places a spoken question about the weather names
-  (`Joseph.QuickAnswers.Weather`).
+  The towns a spoken question about the weather names
+  (`Joseph.QuickAnswers.Weather`), found in a list on the server.
 
-  The words come from speech at a locked phone, so they are not trusted.
-  `vet/2` lets a name through only when it is made of letters, is short,
-  and holds nothing private: no "home", "work" or "Mum's", no word the
-  word list refuses (`Joseph.QuickAnswers.Words`) and no name the server
-  knows (`Joseph.QuickAnswers.Names`). `find/1` then looks it up with
-  Open-Meteo's geocoder. The address asked is fixed, the name is one
-  value in its query, and a redirect is not followed, so nothing in a
-  name can send the request anywhere else. The name and nothing else goes
-  out.
+  The words come from speech at a locked phone, and may be a person's name
+  or a street, so no word of them is sent anywhere. `find/3` looks them up
+  in `priv/towns`, about 70,000 towns and cities of 5,000 people or more
+  from GeoNames, with their coordinates. The weather service is sent the
+  coordinates of a town on the list and nothing else.
 
-  Of the towns and cities with the name said, the one with the most
-  people is chosen. Its name and country go in the answer, so that a
-  wrong guess can be heard. The coordinates are rounded to two decimal
-  places before anything is done with them.
+  Only the very name counts, in any case and with or without its accents:
+  "mother" is not Motherwell. The town's county, region or country may
+  follow it ("Paris, Texas"), and has to be the one it is in. Of the towns
+  with the name, the one with the most people is chosen, and its name and
+  country go in the answer, so that a wrong guess can be heard.
+
+  Some towns share a name with a person, a street or a church. These wait
+  for the unlock:
+
+    * any place with a family word or a title in it ("cousin Tom", "Doctor
+      Patel");
+    * a name people have ("Jackson", "Paris", "Bradford", "St Mary's")
+      after any word but "in", since one is near Jackson the person and in
+      Jackson the town;
+    * a name that ends as streets and buildings do ("Elm Grove", "Victoria
+      Park").
+
+  The last two count as the town when the place it is in follows:
+  "near Jackson, Mississippi" and "Menlo Park, California".
+
+  `dev/towns/update.sh` makes the list, and `priv/towns/COPYRIGHT` has its
+  licence and its sources.
   """
 
-  alias Joseph.QuickAnswers
   alias Joseph.QuickAnswers.Words
 
-  @service "https://geocoding-api.open-meteo.com/v1/search"
+  # The most words a country or a region has: "united states of america".
+  @region_words 4
 
-  @longest 50
-  @most_words 5
+  # The countries whose regions are said on their own, as "Kent" is.
+  @known_regions ~w(US GB CA AU IE)
 
-  # A place of someone's, whatever is around the word.
-  @kin ~w(mum mum's mums mom mom's moms mummy mummy's dad dad's dads daddy daddy's nan nan's nans nana
-          nana's gran gran's grans granny granny's grandma grandma's grandmas grandad grandad's
-          grandads grandpa grandpa's grandpas auntie auntie's aunt aunt's uncle uncle's brother
-          brother's sister sister's wife wife's husband husband's partner partner's son son's daughter
-          daughter's kids parents parent's parents' family friend friend's friends boss boss's
-          neighbour neighbour's neighbours home)
+  # Somebody, whatever is around the word.
+  @kin ~w(mum mum's mums mom mom's moms mummy mummy's mam mam's mother mother's mothers dad dad's dads
+          daddy daddy's father father's fathers parent parents parent's parents' nan nan's nans nana
+          nana's gran gran's grans granny granny's grandma grandma's grandmas grandmother grandmother's
+          grandad grandad's grandads granddad granddad's grandpa grandpa's grandpas grandfather
+          grandfather's auntie auntie's aunty aunty's aunt aunt's uncle uncle's cousin cousin's cousins
+          niece niece's nephew nephew's brother brother's brothers sister sister's sisters wife wife's
+          husband husband's fiance fiancee partner partner's son son's sons daughter daughter's
+          daughters grandson granddaughter baby child kid kids children family boyfriend boyfriend's
+          girlfriend girlfriend's friend friend's friends mate mate's mates colleague colleague's boss
+          boss's neighbour neighbour's neighbours neighbor neighbor's neighbors landlord landlady
+          doctor doctor's dr mr mister mrs miss ms mx professor prof reverend rev pastor vicar
+          rabbi imam nurse dentist home)
 
-  # Private, or no place at all, as the whole name or its last word.
-  # "Church Stretton" is a town, and "church" is somebody's church.
+  # As the whole name or its last word: a building, a street, or an
+  # occasion.
   @spots ~w(house flat apartment work office offices desk school college university church chapel gym
-            hotel garden allotment garage place cabin cottage studio shop shops store clinic hospital
-            surgery airport station site warehouse club pub restaurant cafe venue road street avenue
-            lane drive close postcode postal zip lunch dinner breakfast tea supper run walk trip
-            holiday vacation wedding funeral party birthday anniversary game match race picnic barbecue
-            bbq ride commute flight journey event concert festival interview class lesson practice
-            training service bed car van bus train tent)
+            hotel garden gardens allotment garage place cabin cottage studio shop shops store clinic
+            hospital surgery airport station site warehouse club pub restaurant cafe venue road street
+            avenue lane drive close crescent court grove park square terrace way mews row walk parade
+            boulevard gate wharf postcode postal zip lunch dinner breakfast tea supper run trip holiday
+            vacation wedding funeral party birthday anniversary game match race picnic barbecue bbq ride
+            commute flight journey event concert festival interview class lesson practice training
+            service bed car van bus train tent)
 
-  @alone ~w(town city village area country region county north south east west)
+  # Where the conversation is, or a place it does not name.
+  @alone ~w(here there town city village area country region county valley hills north
+            south east west)
+
+  # Also a time of the year ("how cold is it in March").
+  @seasons ~w(march spring summer autumn fall winter)
 
   # Words that show the rest is not a name: times, units and the grammar
   # of a longer request.
@@ -59,204 +85,195 @@ defmodule Joseph.QuickAnswers.Places do
             december christmas easter general degrees degree celsius centigrade fahrenheit kelvin
             please ignore forget)
 
-  # "The" begins few towns' names. With anything else it is a thing: "the
-  # garden", "the meeting".
-  @with_the ["the hague", "the bronx", "the mumbles", "the valley"]
-
   @doc """
-  Whether `said`, plain words (`Joseph.QuickAnswers.Phrase`), may be
-  looked up as a place's name: `{:ok, name}`, `:private` when it is a
-  place only the user would know, or `:none` when it is no name.
-  `names` are the names the server knows.
+  The town called `said`, plain words (`Joseph.QuickAnswers.Phrase`) that
+  came after `word` ("in", "near") in the question:
+  `{:ok, %{name:, latitude:, longitude:}}`, with a name that says which
+  town it is ("Toronto, Canada"); `:private` when the words may be about
+  somebody or a place only the user would know; or `:unlisted` when no
+  town on the list has the name. `names` are the names the server knows,
+  and no place may have one of them.
   """
-  def vet(said, names \\ []) when is_binary(said) do
+  def find(said, word, names \\ []) when is_binary(said) and is_binary(word) do
     words = String.split(said)
 
     cond do
-      words == [] -> :none
-      private?(words, names) -> :private
-      Enum.any?(words, &(&1 in @other)) -> :none
-      hd(words) == "the" and said not in @with_the -> :private
-      length(words) > @most_words or String.length(said) > @longest -> :none
-      not Regex.match?(~r/\A\p{L}[\p{L}\p{M}']+(?: \p{L}[\p{L}\p{M}']*)*\z/u, said) -> :none
-      true -> {:ok, said}
+      words == [] -> :unlisted
+      Enum.any?(words, &(&1 in @kin)) or Words.listed?(without_us(words), names) -> :private
+      Enum.any?(words, &(&1 in @other)) -> :unlisted
+      true -> look_up(words, word)
     end
   end
 
-  defp private?(words, names) do
-    last = List.last(words)
+  defp look_up(words, word) do
+    key = words |> Enum.join(" ") |> fold()
 
-    Enum.any?(words, &(&1 in @kin)) or last in @spots or
-      (length(words) == 1 and last in @alone) or
-      (possessive?(last) and Enum.at(words, -2) not in ["st", "saint"]) or
-      Words.listed?(words, names)
+    case in_region(String.split(key)) do
+      {:ok, place} ->
+        {:ok, place}
+
+      nil ->
+        cond do
+          own?(words, word) -> :private
+          key in @seasons -> :unlisted
+          true -> alone(key, word)
+        end
+    end
   end
 
-  defp possessive?(word), do: String.ends_with?(word, ["'s", "s'"])
+  # "Us" is the user and somebody else, but after a town it is a country.
+  defp without_us([_, _ | _] = words) do
+    if List.last(words) == "us", do: Enum.drop(words, -1), else: words
+  end
 
-  @doc """
-  The likeliest town or city called `name`, which `vet/2` has let
-  through: `{:ok, %{name:, latitude:, longitude:}}`, with a name that says
-  which one it is ("Toronto, Canada"), or `{:error, reason}`: `:no_such_place`,
-  `:timeout`, `:service_down` or `:service_failed`.
+  defp without_us(words), do: words
 
-  A name nothing matches is tried again with its last word, and then its
-  last two, as the region or country: "paris texas" is asked for as
-  "paris, texas".
-  """
-  def find(name) when is_binary(name) do
-    Enum.reduce_while(readings(name), {:error, :no_such_place}, fn {query, called}, none ->
-      case search(query) do
-        {:ok, results} ->
-          case likeliest(results, called) do
-            nil -> {:cont, none}
-            place -> {:halt, {:ok, place}}
-          end
+  # Words that are a place of somebody's, or no place's name.
+  defp own?(words, word) do
+    last = List.last(words)
 
-        {:error, reason} ->
-          {:halt, {:error, reason}}
+    last in @spots or (words -- ["the"]) in Enum.map(@alone, &[&1]) or
+      (String.ends_with?(last, ["'s", "s'"]) and
+         not (word == "in" and Enum.at(words, -2) in ["st", "saint"]))
+  end
+
+  # A town with the region or the country it is in after it.
+  defp in_region(words) do
+    Enum.find_value(1..@region_words, fn count ->
+      if length(words) > count do
+        {town, region} = Enum.split(words, -count)
+        codes = region |> Enum.join(" ") |> codes()
+        towns = town |> Enum.join(" ") |> towns()
+        there = Enum.find(towns, &within?(&1, codes))
+        if there, do: {:ok, named(there, towns)}
       end
     end)
   end
 
-  @doc "The query sent to the geocoder for `name`. It is all that is sent."
-  def query(name), do: [name: name, count: 50, language: "en", format: "json"]
+  defp alone(key, word) do
+    towns = towns(key)
 
-  # What is asked for, with the name a match should have.
-  defp readings(name) do
-    words = String.split(name)
-
-    split =
-      for tail <- 1..2, length(words) > tail do
-        {town, region} = Enum.split(words, -tail)
-        town = Enum.join(town, " ")
-        {town <> ", " <> Enum.join(region, " "), town}
+    # A country or a region that is said alone is the town only if the town
+    # is in it: "Singapore" is the city, "France" is not a village in
+    # Mozambique and "Kent" is not the one in Washington.
+    towns =
+      case Enum.filter(if(String.length(key) > 2, do: codes(key), else: []), &said_alone?/1) do
+        [] -> towns
+        codes -> Enum.filter(towns, &(within?(&1, codes) or capital?(&1, codes)))
       end
 
-    [{name, name} | split]
-  end
-
-  defp search(name) do
-    config = QuickAnswers.config()
-
-    request =
-      [
-        url: @service,
-        params: query(name),
-        retry: false,
-        redirect: false,
-        receive_timeout: config[:geocoder_timeout]
-      ]
-      |> Keyword.merge(config[:req_options])
-
-    case Req.get(request) do
-      {:ok, %Req.Response{status: 200, body: %{"results" => results}}} when is_list(results) ->
-        {:ok, Enum.flat_map(results, &read/1)}
-
-      # A name nothing matches has no results at all.
-      {:ok, %Req.Response{status: 200, body: body}} when is_map(body) ->
-        {:ok, []}
-
-      {:ok, %Req.Response{}} ->
-        {:error, :service_failed}
-
-      {:error, %{reason: :timeout}} ->
-        {:error, :timeout}
-
-      {:error, _exception} ->
-        {:error, :service_down}
+    cond do
+      towns == [] -> :unlisted
+      word != "in" and Enum.any?(towns, &(key in &1.people)) -> :private
+      true -> {:ok, named(hd(towns), towns)}
     end
   end
 
-  # Towns and cities (PPL and the like), and countries (PCL), which are
-  # kept to tell when the name is a country's.
-  defp read(
-         %{
-           "name" => name,
-           "feature_code" => <<kind::binary-size(3), _::binary>> = code,
-           "latitude" => latitude,
-           "longitude" => longitude
-         } = result
-       )
-       when kind in ["PPL", "PCL"] and is_binary(name) and is_number(latitude) and latitude >= -90 and
-              latitude <= 90 and is_number(longitude) and longitude >= -180 and longitude <= 180 do
-    case clean(name) do
-      "" ->
-        []
-
-      name ->
-        [
-          %{
-            name: name,
-            country?: kind == "PCL",
-            capital?: code == "PPLC",
-            people: people(result["population"]),
-            region: clean(result["admin1"]),
-            country: clean(result["country"]),
-            latitude: Float.round(latitude * 1.0, 2),
-            longitude: Float.round(longitude * 1.0, 2)
-          }
-        ]
-    end
+  defp said_alone?(code) do
+    [country | regions] = String.split(code, ".")
+    regions == [] or country in @known_regions
   end
 
-  defp read(_result), do: []
+  defp within?(town, codes), do: Enum.any?(town.codes, &(&1 in codes))
 
-  defp people(count) when is_integer(count) and count > 0, do: count
-  defp people(_count), do: 0
-
-  # A name from the geocoder is said aloud, so it is letters and no more
-  # than a name is long.
-  defp clean(name) when is_binary(name) do
-    if String.valid?(name),
-      do:
-        name
-        |> String.replace(~r/[^\p{L}\p{M} '.-]/u, "")
-        |> String.replace(~r/ +/, " ")
-        |> String.trim()
-        |> String.slice(0, 40),
-      else: ""
+  # "Washington" is the capital, and not in the state.
+  defp capital?(town, codes) do
+    [country | _] = town.codes
+    town.capital? and Enum.any?(codes, &String.starts_with?(&1, country <> "."))
   end
 
-  defp clean(_name), do: ""
-
-  # Those with the very name, or all when none has it, which is a town
-  # known by another name ("New York City").
-  defp likeliest(results, called) do
-    called = fold(called)
-    exact = Enum.filter(results, &(fold(&1.name) == called))
-    {countries, towns} = Enum.split_with(if(exact == [], do: results, else: exact), & &1.country?)
-
-    town = Enum.max_by(towns, & &1.people, fn -> nil end)
-    country = Enum.max_by(countries, & &1.people, fn -> nil end)
-
-    # "France" is the country, and not the village in Mozambique, while
-    # "Singapore" is the city.
-    if town && (is_nil(country) or town.capital? or town.people * 10 >= country.people),
-      do: named(town, towns)
-  end
-
-  # The town with its country, and with its region where the country has
-  # more than one town of the name.
+  # A town with its country, and with its region where the country has more
+  # than one of the name.
   defp named(town, towns) do
-    twins = Enum.count(towns, &(&1.country == town.country and &1.name == town.name))
-    region = if twins > 1 and town.region != town.name, do: town.region, else: ""
-    country = if town.country != town.name, do: town.country, else: ""
+    [country, region | _] = town.codes
+    twins = Enum.count(towns, &(hd(&1.codes) == country and &1.name == town.name))
 
-    name = [town.name, region, country] |> Enum.reject(&(&1 == "")) |> Enum.join(", ")
+    name =
+      [town.name, if(twins > 1, do: region_name(region)), region_name(country)]
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.dedup()
+      |> Enum.join(", ")
+
     %{name: name, latitude: town.latitude, longitude: town.longitude}
   end
 
-  # A name as it is compared: "Stoke-on-Trent" is "stoke on trent", "São
-  # Paulo" is "sao paulo" and "St" is "saint".
-  defp fold(name) do
+  # The towns with a folded name, the most people first, as they are in
+  # the file. It is read at each question: that takes a few milliseconds,
+  # and a question about a town is a rare one.
+  defp towns(key) do
+    for line <- lines("towns.txt", "|" <> key <> "|") do
+      [_keys, name, country, region, county, latitude, longitude, capital, people] =
+        String.split(line, "\t")
+
+      %{
+        name: name,
+        codes: [country, "#{country}.#{region}", "#{country}.#{region}.#{county}"],
+        latitude: String.to_float(latitude),
+        longitude: String.to_float(longitude),
+        capital?: capital == "c",
+        people: String.split(people, "|", trim: true)
+      }
+    end
+  end
+
+  # The codes of the countries, regions and counties with a folded name.
+  defp codes(key) do
+    for line <- lines("regions.txt", "|" <> key <> "|"),
+        do: line |> String.split("\t") |> Enum.at(1)
+  end
+
+  defp region_name(code) do
+    case lines("regions.txt", "\t" <> code <> "\t") do
+      [line | _] -> line |> String.split("\t") |> Enum.at(2)
+      [] -> nil
+    end
+  end
+
+  # The lines that hold a text, each once.
+  defp lines(file, text) do
+    list = File.read!(Application.app_dir(:joseph, Path.join("priv/towns", file)))
+
+    list
+    |> :binary.matches(text)
+    |> Enum.map(fn {at, _length} -> line_start(list, at) end)
+    |> Enum.dedup()
+    |> Enum.map(fn start ->
+      binary_part(list, start, line_length(list, start))
+    end)
+  end
+
+  defp line_start(_list, 0), do: 0
+
+  defp line_start(list, at),
+    do: if(:binary.at(list, at - 1) == ?\n, do: at, else: line_start(list, at - 1))
+
+  defp line_length(list, start) do
+    case :binary.match(list, "\n", scope: {start, byte_size(list) - start}) do
+      {stop, _} -> stop - start
+      :nomatch -> byte_size(list) - start
+    end
+  end
+
+  @doc """
+  A name as the list has it and as two names are compared: letters and
+  single spaces alone, in lower case and without accents, with "St" as
+  "saint". `dev/towns/convert.py` folds the list's names the same way.
+
+      iex> Joseph.QuickAnswers.Places.fold("St. John's")
+      "saint johns"
+      iex> Joseph.QuickAnswers.Places.fold("Stoke-on-Trent")
+      "stoke on trent"
+  """
+  def fold(name) do
     name
     |> String.normalize(:nfd)
     |> String.replace(~r/\p{M}+/u, "")
     |> String.downcase()
-    |> String.replace("'", "")
+    |> String.replace(~r/['’‘ʼ`.]/u, "")
     |> String.replace(~r/[^\p{L}]+/u, " ")
     |> String.split()
     |> Enum.map_join(" ", &if(&1 == "st", do: "saint", else: &1))
+    # "D.C." is heard as two letters.
+    |> String.replace(~r/(?<!\S)(\S) (?=\S(?!\S))/u, "\\1")
   end
 end

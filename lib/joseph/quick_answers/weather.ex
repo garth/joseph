@@ -9,11 +9,12 @@ defmodule Joseph.QuickAnswers.Weather do
       It answers to about a kilometre. The answer says "where you are",
       because no name is looked up for it and the coordinates are never
       said.
-    * A town or city named in the question is looked up by its name
-      (`Joseph.QuickAnswers.Places`). The place in the settings, if one is
-      set, is known without that.
-    * A place only the user would know ("at home", "at Mum's") is not
-      answered here, and waits for the unlock.
+    * A town or city named in the question is looked up in a list on the
+      server (`Joseph.QuickAnswers.Places`), and its name is sent nowhere.
+      The place in the settings, if one is set, is known without that.
+    * A place only the user would know ("at home", "at Mum's") and a name
+      that is not on the list are not answered here, and wait for the
+      unlock.
     * When the phone gives no location, the answer says so, and goes on
       with the weather at the place in the settings if one is set.
 
@@ -32,35 +33,39 @@ defmodule Joseph.QuickAnswers.Weather do
 
   alias Joseph.Phone.Location
   alias Joseph.QuickAnswers
+  alias Joseph.QuickAnswers.Fetch
   alias Joseph.QuickAnswers.Places
 
   @service "https://api.open-meteo.com/v1/forecast"
   @table __MODULE__
   @keep_ms 15 * 60 * 1000
 
-  @now "(?: right)?(?: now| today| outside| out| currently| at the moment| like)*"
+  @later "later|tonight|this afternoon|this evening"
+  @now "(?: right)?(?: now| today| outside| out| currently| at the moment| like| #{String.replace(@later, "|", "| ")})*"
+
+  # "Do I need an umbrella", "should I take a coat".
+  @wrap "(?:(?:do|will|would|should) i (?:need|take|bring|wear)|do i need to (?:take|bring|wear)) " <>
+          "(?:an|a|my) (?:umbrella|brolly|coat|raincoat|jacket)"
 
   @current [
     ~r/^(?:what is|how is) the (?:weather|temperature)(?: like)?#{@now}$/,
     ~r/^(?:what is|how is) (?:the )?(?:weather|temperature)(?: like)? (?:outside|today|now)$/,
     ~r/^(?:what is|how is) it like outside#{@now}$/,
-    ~r/^(?:what is|what does) the (?:weather )?forecast(?: say| look like)?(?: for today| today)?$/,
-    ~r/^(?:the )?(?:weather|forecast|temperature)(?: today| now| outside)?$/,
+    ~r/^(?:what is|what does) the (?:weather )?forecast(?: say| look like)?#{@now}$/,
+    ~r/^(?:the )?(?:weather|forecast|temperature)#{@now}$/,
     ~r/^how (?:cold|hot|warm) is it#{@now}$/,
     ~r/^is it (?:cold|hot|warm|raining|snowing|windy|sunny)#{@now}$/,
-    ~r/^(?:will|is) it(?: going to)? (?:rain|snow)(?: today| later| this afternoon| this evening| tonight)?$/,
-    ~r/^do i need (?:an umbrella|a coat|a jacket)(?: today| now)?$/
+    ~r/^(?:will|is) it(?: going to)? (?:rain|snow)#{@now}$/,
+    ~r/^#{@wrap}#{@now}$/
   ]
 
   @tomorrow [
     ~r/^(?:what is|how is) the (?:weather|temperature)(?: like| going to be| going to be like)? tomorrow$/,
-    ~r/^(?:what is|what does) the (?:weather )?forecast(?: say| look like)? (?:for )?tomorrow$/,
-    ~r/^(?:what is|what does) tomorrow's (?:weather )?forecast(?: say| look like)?$/,
+    ~r/^(?:what is|what does) the (?:weather )?forecast(?: say| look like)? tomorrow$/,
     ~r/^(?:what will|how will) the weather be(?: like)? tomorrow$/,
-    ~r/^(?:the )?(?:weather|forecast) (?:for )?tomorrow$/,
-    ~r/^tomorrow's (?:weather|forecast)$/,
+    ~r/^(?:the )?(?:weather|forecast|temperature) tomorrow$/,
     ~r/^(?:will|is) it(?: going to)?(?: be)? (?:rain|snow|cold|hot|warm|raining|snowing) tomorrow$/,
-    ~r/^do i need (?:an umbrella|a coat|a jacket) tomorrow$/
+    ~r/^#{@wrap} tomorrow$/
   ]
 
   # WMO weather codes, as Open-Meteo gives them.
@@ -127,20 +132,37 @@ defmodule Joseph.QuickAnswers.Weather do
   }
 
   # Ways to say "where I am".
-  @here ~r/ (?:(?:around |round |near |over )?here|where i am|(?:near|around) me|(?:in|for) my (?:area|location))(?= |$)/
+  @here Regex.compile!(
+          " (?:(?:(?:for|in|from|at|around|round|near|over) )?(?:here|where i am|where i'm at)" <>
+            "|nearby|near by|(?:near|around|round) me" <>
+            "|(?:in|for|at|around|near) (?:my|this) (?:current )?(?:area|location|town|city|village))(?= |$)"
+        )
+
+  # Ways to say a day that are said another way in the patterns:
+  # "tomorrow's weather" is "the weather tomorrow", and "the weather for
+  # tomorrow" is that too.
+  @days_weather ~r/\b(today|tomorrow|tonight)'s ((?:weather forecast|weather|forecast|temperature)(?: going to be)?(?: like| say| look like)?)(?= |$)/
+  @for_day ~r/ for(?= (?:today|tomorrow|tonight)(?: |$))/
 
   # What may follow the place in a question: "in Leeds tomorrow".
-  @trailing "(?: (?:right now|now|today|tomorrow|outside|currently|at the moment|later|tonight|this afternoon|this evening))*"
+  @trailing "(?: (?:right now|now|today|tomorrow|outside|currently|at the moment|#{@later}))*"
 
   @doc """
   What a plain request (`Joseph.QuickAnswers.Phrase`) asks of the
   weather: `{day, place}`, with `:today` or `:tomorrow` and `:here`,
-  `:configured` or `{:named, name}`; `:private` when it asks for the
-  weather at a place only the user would know; or `:none` when it is not
-  a question about the weather that this module answers. `names` are the
-  names the server knows, which no place that is looked up may have.
+  `:configured` or `{:town, town}` (a town as
+  `Joseph.QuickAnswers.Places.find/3` gives it); `:private` when it asks
+  for the weather at a place only the user would know; `:unlisted` when
+  the place it names is no town on the list; or `:none` when it is not a
+  question about the weather that this module answers. `names` are the
+  names the server knows, which no town may have.
   """
   def asks(plain, names \\ []) when is_binary(plain) do
+    plain =
+      plain
+      |> String.replace(@days_weather, "the \\2 \\1")
+      |> String.replace(@for_day, "")
+
     if day = day(String.replace(plain, @here, "", global: false)),
       do: {day, :here},
       else: elsewhere(plain, names)
@@ -165,8 +187,14 @@ defmodule Joseph.QuickAnswers.Weather do
           day = day(before <> rest),
           do: {day, vet(word, said, names)}
 
-    Enum.find(found, &match?({_day, place} when place not in [:private, :none], &1)) ||
-      if(Enum.any?(found, &match?({_day, :private}, &1)), do: :private, else: :none)
+    refusals = for {_day, refusal} <- found, refusal in [:private, :unlisted], do: refusal
+
+    cond do
+      place = Enum.find(found, fn {_day, place} -> place not in refusals end) -> place
+      :private in refusals -> :private
+      refusals != [] -> :unlisted
+      true -> :none
+    end
   end
 
   defp places_in(plain) do
@@ -190,14 +218,14 @@ defmodule Joseph.QuickAnswers.Weather do
         :private
 
       true ->
-        with {:ok, name} <- Places.vet(said, names), do: {:named, name}
+        with {:ok, town} <- Places.find(said, word, names), do: {:town, town}
     end
   end
 
   @doc """
   The weather for `day` at `place` (as `asks/2` gives it), as a sentence:
-  `{:ok, sentence}`, or `{:error, reason}` (`:no_such_place`, `:no_place`,
-  `:timeout`, `:service_down`, `:service_failed` or `:bad_answer`).
+  `{:ok, sentence}`, or `{:error, reason}` (`:no_place`, `:timeout`,
+  `:service_down`, `:service_failed` or `:bad_answer`).
 
   `opts[:device]` is the device that was spoken to, whose app is asked for
   `:here`. `opts[:now]` is the instant it is asked at, and the day is
@@ -219,9 +247,7 @@ defmodule Joseph.QuickAnswers.Weather do
     with {:ok, place} <- place(), do: at(day, place, opts)
   end
 
-  def answer(day, {:named, name}, opts) do
-    with {:ok, place} <- Places.find(name), do: at(day, place, opts)
-  end
+  def answer(day, {:town, town}, opts), do: at(day, town, opts)
 
   defp now(opts), do: opts[:now] || DateTime.utc_now()
 
@@ -283,7 +309,9 @@ defmodule Joseph.QuickAnswers.Weather do
       longitude: place.longitude,
       current: "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
       daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-      # Three, so that a forecast kept over midnight still has a tomorrow.
+      # Yesterday, and two days from today, so that midnight may pass
+      # between the question and the forecast, or while one is kept.
+      past_days: 1,
       forecast_days: 3,
       timezone: "auto"
     ]
@@ -297,7 +325,7 @@ defmodule Joseph.QuickAnswers.Weather do
 
   defp configured?(said) do
     case place() do
-      {:ok, %{name: name}} -> said != "" and QuickAnswers.Phrase.plain(name) == said
+      {:ok, %{name: name}} -> said != "" and Places.fold(name) == Places.fold(said)
       _ -> false
     end
   end
@@ -356,17 +384,15 @@ defmodule Joseph.QuickAnswers.Weather do
       [
         url: @service,
         params: query(place),
-        retry: false,
-        redirect: false,
         receive_timeout: config[:weather_timeout]
       ]
       |> Keyword.merge(config[:req_options])
 
-    case Req.get(request) do
-      {:ok, %Req.Response{status: 200, body: body}} when is_map(body) -> read(body)
-      {:ok, %Req.Response{}} -> {:error, :service_failed}
-      {:error, %{reason: :timeout}} -> {:error, :timeout}
-      {:error, _exception} -> {:error, :service_down}
+    case Fetch.json(request) do
+      {:ok, 200, body} when is_map(body) -> read(body)
+      {:ok, _status, _body} -> {:error, :service_failed}
+      {:error, :timeout} -> {:error, :timeout}
+      {:error, :down} -> {:error, :service_down}
     end
   end
 
@@ -407,11 +433,11 @@ defmodule Joseph.QuickAnswers.Weather do
 
   # The days of a reply by their dates.
   defp days(%{
-         "time" => [_, _, _] = dates,
-         "weather_code" => [_, _, _] = codes,
-         "temperature_2m_max" => [_, _, _] = highs,
-         "temperature_2m_min" => [_, _, _] = lows,
-         "precipitation_probability_max" => [_, _, _] = chances
+         "time" => [_, _, _, _] = dates,
+         "weather_code" => [_, _, _, _] = codes,
+         "temperature_2m_max" => [_, _, _, _] = highs,
+         "temperature_2m_min" => [_, _, _, _] = lows,
+         "precipitation_probability_max" => [_, _, _, _] = chances
        }) do
     [dates, codes, highs, lows, chances]
     |> Enum.zip()
@@ -473,5 +499,9 @@ defmodule Joseph.QuickAnswers.Weather do
   end
 
   defp rain(nil), do: ""
-  defp rain(chance), do: ", with a #{chance} percent chance of rain"
+  defp rain(chance), do: ", with #{article(chance)} #{chance} percent chance of rain"
+
+  # "An" before eight, eleven, eighteen and eighty to eighty-nine.
+  defp article(chance) when chance in [8, 11, 18] or chance in 80..89, do: "an"
+  defp article(_chance), do: "a"
 end

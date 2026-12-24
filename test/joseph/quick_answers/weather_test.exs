@@ -32,7 +32,22 @@ defmodule Joseph.QuickAnswers.WeatherTest do
             "Do I need an umbrella?",
             "What's the weather here?",
             "What's the weather like where I am?",
-            "Is it raining near me now?"
+            "Is it raining near me now?",
+            "What's the weather for here?",
+            "What's the weather in here?",
+            "What's the weather around here?",
+            "What's the weather at my location?",
+            "What's the weather in my area?",
+            "What's the weather nearby?",
+            "What's the weather in this town?",
+            "What's today's weather?",
+            "What's today's weather like?",
+            "What's the weather for today?",
+            "What's tonight's forecast?",
+            "Will it rain here this evening?",
+            "Is it going to rain tonight?",
+            "Will I need an umbrella today?",
+            "Should I take a coat?"
           ] do
         assert asks(text) == {:today, :here}, text
       end
@@ -43,7 +58,11 @@ defmodule Joseph.QuickAnswers.WeatherTest do
             "What's the weather tomorrow?",
             "What's the forecast for tomorrow?",
             "Will it rain tomorrow?",
-            "What will the weather be like tomorrow?"
+            "What will the weather be like tomorrow?",
+            "What's tomorrow's weather?",
+            "What's tomorrow's weather going to be like?",
+            "What's the weather for tomorrow around here?",
+            "Do I need to bring an umbrella tomorrow?"
           ] do
         assert asks(text) == {:tomorrow, :here}, text
       end
@@ -55,22 +74,62 @@ defmodule Joseph.QuickAnswers.WeatherTest do
       assert asks("What's the weather like tomorrow in Leeds?") == {:tomorrow, :configured}
     end
 
-    test "knows a place that is named" do
+    test "knows a town that is named, and which one is meant" do
       for {text, day, name} <- [
-            {"What's the weather in Paris?", :today, "paris"},
-            {"What's the weather in Toronto tomorrow?", :tomorrow, "toronto"},
-            {"What's the weather tomorrow in Toronto?", :tomorrow, "toronto"},
-            {"What's the forecast for tomorrow in New York?", :tomorrow, "new york"},
-            {"What's the forecast for Paris, Texas?", :today, "paris texas"},
-            {"Is it raining in King's Lynn right now?", :today, "king's lynn"},
-            {"How cold is it in Stoke-on-Trent at the moment?", :today, "stoke on trent"},
-            {"Will it rain in St John's today?", :today, "st john's"},
-            {"Do I need a coat in The Hague tomorrow?", :tomorrow, "the hague"},
-            {"What's the weather in Church Stretton?", :today, "church stretton"},
-            {"What's the weather in São Paulo?", :today, "são paulo"}
+            {"What's the weather in Paris?", :today, "Paris, France"},
+            {"What's the weather in Toronto tomorrow?", :tomorrow, "Toronto, Canada"},
+            {"What's the weather tomorrow in Toronto?", :tomorrow, "Toronto, Canada"},
+            {"What's the weather for Toronto?", :today, "Toronto, Canada"},
+            {"What's tomorrow's weather in Toronto?", :tomorrow, "Toronto, Canada"},
+            {"What's the forecast for tomorrow in New York?", :tomorrow,
+             "New York, United States"},
+            {"What's the forecast for Paris, Texas?", :today, "Paris, Texas, United States"},
+            {"What's the weather in Washington DC?", :today, "Washington D.C., United States"},
+            {"Is it raining in King's Lynn right now?", :today, "King's Lynn, United Kingdom"},
+            {"How cold is it in Stoke-on-Trent at the moment?", :today,
+             "Stoke-on-Trent, United Kingdom"},
+            {"Do I need a coat in The Hague tomorrow?", :tomorrow, "The Hague, Netherlands"},
+            {"What's the weather in São Paulo?", :today, "São Paulo, Brazil"},
+            {"What's the weather in Sao Paulo?", :today, "São Paulo, Brazil"}
           ] do
-        assert asks(text) == {day, {:named, name}}, text
+        assert {^day, {:town, town}} = asks(text), text
+        assert town.name == name, text
       end
+    end
+
+    test "a name that is no town on the list is unlisted, however near it is to one" do
+      for text <- [
+            "What's the weather in Mothe?",
+            "What's the weather near Sarah Jones?",
+            "What's the weather in Zebedee?",
+            "What's the weather in Acacia Avenue Leeds?",
+            "What's the weather in Church Stretton?",
+            "What's the weather in France?",
+            "What's the weather in Toront?"
+          ] do
+        assert asks(text) in [:unlisted, :private], text
+      end
+
+      assert asks("What's the weather in Zebedee?") == :unlisted
+      assert asks("What's the weather in Church Stretton?") == :unlisted
+    end
+
+    test "a town whose name is a person's waits, unless it is somewhere to be in" do
+      for text <- [
+            "What's the weather near mother?",
+            "What's the weather for Jackson?",
+            "What's the weather near Charlotte?",
+            "What's the weather for cousin Tom?",
+            "What's the weather near Doctor Patel?",
+            "What's the weather in Auntie Florence?"
+          ] do
+        assert asks(text) == :private, text
+      end
+
+      assert {:today, {:town, %{name: "Jackson, " <> _}}} = asks("What's the weather in Jackson?")
+
+      assert {:today, {:town, %{name: "Jackson, Mississippi, United States"}}} =
+               asks("What's the weather near Jackson, Mississippi?")
     end
 
     test "a place only the user would know is private" do
@@ -96,7 +155,10 @@ defmodule Joseph.QuickAnswers.WeatherTest do
 
     test "a name the server knows is private" do
       plain = Phrase.plain("What's the weather in Zanzibar tomorrow?")
-      assert Weather.asks(plain, ["narwhal"]) == {:tomorrow, {:named, "zanzibar"}}
+
+      assert {:tomorrow, {:town, %{name: "Zanzibar, Tanzania"}}} =
+               Weather.asks(plain, ["narwhal"])
+
       assert Weather.asks(plain, ["zanzibar"]) == :private
     end
 
@@ -114,11 +176,11 @@ defmodule Joseph.QuickAnswers.WeatherTest do
             "What is the capital of France?",
             ""
           ] do
-        assert asks(text) in [:none, :private], text
+        assert asks(text) in [:none, :private, :unlisted], text
       end
     end
 
-    test "nothing but a short name in letters is one" do
+    test "nothing that is not a town's name is one" do
       for text <- [
             "What's the weather in api.example.com?",
             "What's the weather in 127.0.0.1?",
@@ -127,13 +189,11 @@ defmodule Joseph.QuickAnswers.WeatherTest do
             "What's the weather in http://elsewhere.test/a?",
             "What's the weather in paris%0d%0aHost: elsewhere?",
             "What's the weather in Leeds 4812?",
+            "What's the weather in | leeds |?",
             "What's the weather in #{String.duplicate("a", 60)}?",
             "What's the weather in one of the bigger towns of northern England?"
           ] do
-        case asks(text) do
-          {_day, {:named, name}} -> assert name =~ ~r/\A[\p{L} ']{2,50}\z/u, text
-          refused -> assert refused in [:none, :private], text
-        end
+        assert asks(text) in [:none, :private, :unlisted, {:today, :configured}], text
       end
     end
   end
@@ -172,7 +232,7 @@ defmodule Joseph.QuickAnswers.WeatherTest do
 
       assert Weather.answer(:tomorrow, :configured) ==
                {:ok,
-                "Tomorrow in Leeds: light rain, with a high of 9 and a low of 4, with a 80 percent chance of rain."}
+                "Tomorrow in Leeds: light rain, with a high of 9 and a low of 4, with an 80 percent chance of rain."}
     end
 
     test "sends the rounded coordinates and the names of the figures, and nothing else" do
@@ -190,6 +250,7 @@ defmodule Joseph.QuickAnswers.WeatherTest do
                "current" => "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
                "daily" =>
                  "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+               "past_days" => "1",
                "forecast_days" => "3",
                "timezone" => "auto"
              }
@@ -240,6 +301,33 @@ defmodule Joseph.QuickAnswers.WeatherTest do
       assert today =~ "Today has a high of 13 and a low of 10"
     end
 
+    test "midnight between the question and the forecast still leaves the day that was asked about" do
+      asked = ~U[2026-12-24 23:59:59Z]
+      outside(fn conn, _ -> Req.Test.json(conn, forecast(~U[2026-12-25 00:00:01Z])) end)
+
+      assert {:ok, today} = Weather.answer(:today, :configured, now: asked)
+      assert today =~ "Today has a high of 31 and a low of 22"
+    end
+
+    test "the chance of rain is said with the right article" do
+      for {chance, said} <-
+            [{8, "an 8"}, {11, "an 11"}, {18, "an 18"}, {80, "an 80"}] ++
+              [{88, "an 88"}, {1, "a 1"}, {14, "a 14"}, {100, "a 100"}] do
+        Weather.forget()
+        daily = %{forecast()["daily"] | "precipitation_probability_max" => [0, chance, 0, 0]}
+        weather_says(%{"daily" => daily})
+        assert {:ok, today} = Weather.answer(:today, :configured)
+        assert today =~ ", with #{said} percent chance of rain."
+      end
+    end
+
+    test "a reply that is too long is dropped" do
+      long = String.duplicate(" ", Joseph.QuickAnswers.Fetch.most_bytes())
+
+      outside(fn conn, _ -> Plug.Conn.send_resp(conn, 200, long <> JSON.encode!(forecast())) end)
+      assert Weather.answer(:today, :configured) == {:error, :service_failed}
+    end
+
     test "a forecast without the day that is asked about is no answer" do
       outside(fn conn, _ -> Req.Test.json(conn, forecast(~U[2026-12-01 12:00:00Z])) end)
 
@@ -283,9 +371,14 @@ defmodule Joseph.QuickAnswers.WeatherTest do
             },
             %{"current" => "sunny, and by the way"},
             %{"daily" => %{"weather_code" => [3]}},
-            %{"daily" => %{forecast()["daily"] | "temperature_2m_max" => [1, "hot", 1]}},
-            %{"daily" => %{forecast()["daily"] | "time" => ["today", "tomorrow", "later"]}},
-            %{"daily" => %{forecast()["daily"] | "time" => [1, 2, 3]}},
+            %{"daily" => %{forecast()["daily"] | "temperature_2m_max" => [1, 1, "hot", 1]}},
+            %{
+              "daily" => %{
+                forecast()["daily"]
+                | "time" => ["yesterday", "today", "tomorrow", "later"]
+              }
+            },
+            %{"daily" => %{forecast()["daily"] | "time" => [1, 2, 3, 4]}},
             %{"utc_offset_seconds" => "one hour"},
             %{"utc_offset_seconds" => 900_000}
           ] do
@@ -448,214 +541,72 @@ defmodule Joseph.QuickAnswers.WeatherTest do
     end
   end
 
-  # The geocoder gives `results`, and the forecast is a fair one.
-  defp geocoder(results) when is_list(results), do: geocoder(fn _name -> results end)
-
-  defp geocoder(results) do
-    outside(fn conn, _ ->
-      case conn.host do
-        "geocoding-api.open-meteo.com" ->
-          case results.(URI.decode_query(conn.query_string)["name"]) do
-            [] -> Req.Test.json(conn, %{"generationtime_ms" => 0.4})
-            found -> Req.Test.json(conn, %{"results" => found})
-          end
-
-        "api.open-meteo.com" ->
-          Req.Test.json(conn, forecast())
-      end
-    end)
-  end
-
-  defp sent_out do
-    receive do
-      {:outside, conn, _body} -> [conn | sent_out()]
-    after
-      0 -> []
-    end
-  end
-
-  defp town(name, people, more \\ %{}) do
-    Map.merge(
-      %{
-        "name" => name,
-        "feature_code" => "PPL",
-        "population" => people,
-        "country" => "Canada",
-        "admin1" => "Ontario",
-        "latitude" => 43.70643,
-        "longitude" => -79.39864
-      },
-      more
-    )
-  end
-
-  describe "answer/3, in a place that is named" do
+  describe "answer/3, in a town that is named" do
     setup do
       enable_quick()
     end
 
-    test "looks the name up and says which place it is" do
-      geocoder([town("Toronto", 2_794_356), town("Toronto", 5_000, %{"country" => "Australia"})])
+    defp named(text, opts \\ []) do
+      {day, place} = asks(text)
+      Weather.answer(day, place, opts)
+    end
+
+    test "says which town it is, and sends its coordinates to the forecast and nothing else" do
+      weather_says()
 
       assert {:ok, "In Toronto, Canada it's overcast and 13 degrees." <> _} =
-               Weather.answer(:today, {:named, "toronto"})
+               named("What's the weather in Toronto?")
 
-      # The geocoder is sent the name, and the forecast the coordinates.
       assert_receive {:outside, conn, nil}
-      assert {conn.method, conn.host} == {"GET", "geocoding-api.open-meteo.com"}
-      assert conn.request_path == "/v1/search"
+      assert {conn.method, conn.host} == {"GET", "api.open-meteo.com"}
 
-      assert URI.decode_query(conn.query_string) == %{
-               "name" => "toronto",
-               "count" => "50",
-               "language" => "en",
-               "format" => "json"
-             }
+      query = URI.decode_query(conn.query_string)
+      assert %{"latitude" => "43.65", "longitude" => "-79.38"} = query
+
+      assert Enum.sort(Map.keys(query)) ==
+               ~w(current daily forecast_days latitude longitude past_days timezone)
+
+      refute conn.query_string =~ ~r/toronto/i
 
       for header <- ~w(cookie authorization x-api-key referer from) do
         assert Plug.Conn.get_req_header(conn, header) == [], header
       end
 
-      assert_receive {:outside, conn, nil}
-      assert conn.host == "api.open-meteo.com"
-
-      assert %{"latitude" => "43.71", "longitude" => "-79.4"} =
-               URI.decode_query(conn.query_string)
-
-      refute conn.query_string =~ ~r/toronto/i
+      refute_receive {:outside, _conn, _body}, 50
     end
 
     test "never asks the phone where it is" do
       device = phone(@precise)
-      geocoder([town("Toronto", 2_794_356)])
-      assert {:ok, _} = Weather.answer(:today, {:named, "toronto"}, device: device.id)
+      weather_says()
+      assert {:ok, _} = named("What's the weather in Toronto?", device: device.id)
       refute_receive {:asked_for_weather, _app}, 50
     end
 
-    test "the likeliest is the one with the name and the most people" do
-      england = %{"country" => "United Kingdom", "admin1" => "England"}
+    test "a name that is no listed town is sent to nobody, a model included" do
+      enable_quick(answers: "anthropic")
+      local_model(1.0, "An answer that must not be given.")
+      outside(fn _conn, _ -> flunk("asked outside") end)
 
-      for {said, results, name} <- [
-            {"newcastle",
-             [
-               town("Newcastle upon Tyne", 900_000, england),
-               town("Newcastle", 404_838, %{"country" => "South Africa"}),
-               town("Newcastle", 508_437, %{"country" => "Australia"})
-             ], "Newcastle, Australia"},
-            {"st albans", [town("Saint Albans", 37_629), town("St Albans", 84_561, england)],
-             "St Albans, United Kingdom"},
-            {"springfield", [town("Springfield", 9), town("Springfield", 3, %{"admin1" => "B"})],
-             "Springfield, Ontario, Canada"},
-            {"new york city", [town("New York", 8_804_190)], "New York, Canada"},
-            {"sao paulo", [town("São Paulo", nil)], "São Paulo, Canada"},
-            {"singapore",
-             [
-               town("Singapore", 6_111_175, %{"feature_code" => "PCLI", "country" => "Singapore"}),
-               town("Singapore", 5_638_700, %{"feature_code" => "PPLC", "country" => "Singapore"})
-             ], "Singapore"},
-            {"leeds",
-             [
-               town("Leeds", 9_000_000, %{"feature_code" => "AIRP"}),
-               town("Leeds", 536_280, england)
-             ], "Leeds, United Kingdom"}
+      for {text, reason} <- [
+            {"What's the weather near mother?", :private_place},
+            {"What's the weather for cousin Tom?", :private_place},
+            {"What's the weather near Sarah Jones?", :no_such_place},
+            {"What's the weather in Zebedee tomorrow?", :no_such_place},
+            {"How cold is it in Acacia Avenue?", :private_place}
           ] do
-        geocoder(results)
-        assert {:ok, sentence} = Weather.answer(:tomorrow, {:named, said})
-        assert sentence =~ "Tomorrow in #{name}: ", said
-      end
-    end
-
-    test "a region or a country may follow the name" do
-      test = self()
-
-      geocoder(fn name ->
-        send(test, {:name, name})
-        if name == "paris, new hampshire", do: [town("Paris", 1_900)], else: []
-      end)
-
-      assert {:ok, "In Paris, Canada" <> _} =
-               Weather.answer(:today, {:named, "paris new hampshire"})
-
-      assert_receive {:name, "paris new hampshire"}
-      assert_receive {:name, "paris new, hampshire"}
-      assert_receive {:name, "paris, new hampshire"}
-      refute_receive {:name, _}, 50
-    end
-
-    test "a country, and a name nothing has, are no place" do
-      geocoder([
-        town("France", 68_720_337, %{"feature_code" => "PCLI"}),
-        town("France", nil, %{"country" => "Mozambique"})
-      ])
-
-      assert Weather.answer(:today, {:named, "france"}) == {:error, :no_such_place}
-
-      geocoder([])
-      assert Weather.answer(:today, {:named, "nowhere"}) == {:error, :no_such_place}
-    end
-
-    test "what the geocoder sends is checked before it is used or said" do
-      for result <- [
-            town("Toronto", 1, %{"latitude" => "43.7"}),
-            town("Toronto", 1, %{"latitude" => 143.7}),
-            town("Toronto", 1, %{"longitude" => nil}),
-            town("Toronto", 1, %{"feature_code" => 7}),
-            town(["Toronto"], 1),
-            town("12345 {}", 1),
-            "toronto"
-          ] do
-        geocoder([result])
-
-        assert Weather.answer(:today, {:named, "toronto"}) == {:error, :no_such_place},
-               inspect(result)
+        assert Joseph.QuickAnswers.answer(text) == {:unlock, reason}, text
       end
 
-      geocoder([
-        town("Toronto<b>\n" <> String.duplicate("x", 200), 1, %{"country" => "https://a.test/9"})
-      ])
-
-      assert {:ok, sentence} = Weather.answer(:today, {:named, "toronto"})
-      assert sentence =~ ~r/\AIn Torontobx{32}, httpsa\.test it's overcast/
-    end
-
-    test "a hostile name stays one value of the query" do
-      for name <- ["a&count=1#x", "paris\r\nHost:elsewhere", "../../v1/forecast?x=", "@b.test/"] do
-        geocoder([])
-        assert Weather.answer(:today, {:named, name}) == {:error, :no_such_place}
-        assert [conn | _] = conns = sent_out()
-        assert URI.decode_query(conn.query_string)["name"] == name
-
-        for conn <- conns do
-          assert conn.host == "geocoding-api.open-meteo.com"
-          assert conn.request_path == "/v1/search"
-          assert URI.decode_query(conn.query_string)["count"] == "50"
-        end
-      end
-    end
-
-    test "a redirect is not followed, and a failure is an error" do
-      for {answer, reason} <- [
-            {&(&1
-               |> Plug.Conn.put_resp_header("location", "https://elsewhere.test/")
-               |> Plug.Conn.send_resp(307, "")), :service_failed},
-            {&Plug.Conn.send_resp(&1, 503, ""), :service_failed},
-            {&Req.Test.json(&1, [1]), :service_failed},
-            {&Req.Test.transport_error(&1, :timeout), :timeout},
-            {&Req.Test.transport_error(&1, :nxdomain), :service_down}
-          ] do
-        outside(fn conn, _ -> answer.(conn) end)
-        assert Weather.answer(:today, {:named, "toronto"}) == {:error, reason}
-        assert_receive {:outside, conn, nil}
-        assert conn.host == "geocoding-api.open-meteo.com"
-        refute_receive {:outside, _conn, _body}, 20
-      end
+      refute_receive {:outside, _conn, _body}, 50
+      refute_receive {:classifier, _body}, 50
+      refute_receive {:local_answer, _body}, 50
     end
   end
 
   test "nothing of a place is logged" do
     enable_quick()
     device = phone(@precise)
-    geocoder([town("Toronto", 2_794_356)])
+    weather_says()
 
     level = Logger.level()
     Logger.configure(level: :info)
@@ -675,13 +626,17 @@ defmodule Joseph.QuickAnswers.WeatherTest do
 
     assert log =~ "lane=quick kind=weather"
     assert log =~ "lane=unlock reason=private_place"
-    for word <- ~w(51.5 0.13 0.12 Toronto toronto Mum mum 43.7 79), do: refute(log =~ word, word)
+
+    for word <- ~w(51.5 0.13 0.12 Toronto toronto Mum mum 43.65 79.38),
+        do: refute(log =~ word, word)
   end
 
   test "a place in the settings that cannot be one is none" do
     enable_quick(place: "Leeds", latitude: 253.8, longitude: -1.55)
     outside(fn _conn, _ -> flunk("asked with no place") end)
     assert Weather.answer(:today, :configured) == {:error, :no_place}
-    assert asks("What's the weather in Leeds?") == {:today, {:named, "leeds"}}
+
+    assert {:today, {:town, %{name: "Leeds, United Kingdom"}}} =
+             asks("What's the weather in Leeds?")
   end
 end

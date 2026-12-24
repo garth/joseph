@@ -170,7 +170,7 @@ defmodule Joseph.QuickHelpers do
     outside(fn conn, _body -> Req.Test.json(conn, Map.merge(forecast(), changes)) end)
   end
 
-  @doc "A forecast as Open-Meteo gives it, for a place on UTC, from the day of `now` on."
+  @doc "A forecast as Open-Meteo gives it, for a place on UTC, from the day before `now` on."
   def forecast(now \\ DateTime.utc_now()) do
     today = DateTime.to_date(now)
 
@@ -183,11 +183,11 @@ defmodule Joseph.QuickHelpers do
         "wind_speed_10m" => 16.6
       },
       "daily" => %{
-        "time" => for(ahead <- 0..2, do: Date.to_iso8601(Date.add(today, ahead))),
-        "weather_code" => [3, 61, 0],
-        "temperature_2m_max" => [13.3, 9.0, 20.4],
-        "temperature_2m_min" => [9.7, 4.2, 11.0],
-        "precipitation_probability_max" => [14, 80, 0]
+        "time" => for(ahead <- -1..2, do: Date.to_iso8601(Date.add(today, ahead))),
+        "weather_code" => [95, 3, 61, 0],
+        "temperature_2m_max" => [31.0, 13.3, 9.0, 20.4],
+        "temperature_2m_min" => [22.0, 9.7, 4.2, 11.0],
+        "precipitation_probability_max" => [100, 14, 80, 0]
       }
     }
   end

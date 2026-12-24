@@ -99,4 +99,4 @@ The development database is `joseph_dev.db` in the project root and is ignored b
 
 ## Licence and contributions
 
-Joseph is source-available under the [PolyForm Noncommercial 1.0.0](LICENSE.md) licence; see [NOTICE](NOTICE) for the copyright notice. Contributors sign a short [contributor licence agreement](CLA.md), checked on each pull request. [CONTRIBUTING.md](CONTRIBUTING.md) explains how.
+Joseph is source-available under the [PolyForm Noncommercial 1.0.0](LICENSE.md) licence; see [NOTICE](NOTICE) for the copyright notice and the licence of the list of towns, which comes from GeoNames. Contributors sign a short [contributor licence agreement](CLA.md), checked on each pull request. [CONTRIBUTING.md](CONTRIBUTING.md) explains how.

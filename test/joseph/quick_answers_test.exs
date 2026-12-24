@@ -446,11 +446,15 @@ defmodule Joseph.QuickAnswersTest do
             "What is a zanzibar lecher?",
             "What is the oval office?",
             "What is the kestral lunch?",
-            "What is a wombat invoice ran?",
-            "What's the weather in okapi wear?"
+            "What is a wombat invoice ran?"
           ] do
         assert {:unlock, :name} = QuickAnswers.answer(text), text
       end
+
+      # No town has the first name, and the second is a town Whisper hears for one of them.
+      assert {:unlock, :no_such_place} = QuickAnswers.answer("What's the weather in okapi wear?")
+      :ok = Joseph.Dictation.Learned.learn("the hague", "Okapiware")
+      assert {:unlock, :name} = QuickAnswers.answer("What's the weather in The Hague?")
 
       assert sent() == []
     end
