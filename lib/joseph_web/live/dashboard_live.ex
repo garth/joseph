@@ -612,6 +612,7 @@ defmodule JosephWeb.DashboardLive do
               form={@form}
               upload={@uploads.attachments}
               notice={@attachment_notice}
+              unconfirmed={@unconfirmed_files != []}
               class="glass p-2.5"
               data-keep="joseph:message"
               aria-label="Message to Joseph"
@@ -1784,7 +1785,7 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
-  def handle_event("send", %{"message" => %{"body" => body}}, socket) do
+  def handle_event("send", %{"message" => %{"body" => body} = message}, socket) do
     # A browser may send a line break as a carriage return and a line feed.
     # The line breaks inside the message are kept. White space around it is
     # dropped, and white space alone is not a message, unless files are
@@ -1795,6 +1796,8 @@ defmodule JosephWeb.DashboardLive do
       {:noreply, socket}
     else
       device = socket.assigns.current_device.id
+      reply_to = socket.assigns.reply_to && socket.assigns.reply_to.message
+      key = message_key(message, reply_to)
 
       # A message sent while a topic is in view is filed under it, if the
       # topic belongs to the conversation the message goes to.
@@ -1808,16 +1811,22 @@ defmodule JosephWeb.DashboardLive do
           device: device,
           attachments: attachments,
           topic: topic,
-          reply_to: socket.assigns.reply_to && socket.assigns.reply_to.message
+          reply_to: reply_to,
+          idempotency_key: key
         })
       end
 
       # The files are stored for the session the message goes to, which is
       # started first if it has gone.
       delivery =
-        case Coordinator.ensure_started() do
+        case Sessions.answered(fn -> Coordinator.ensure_started() end) do
           {:ok, session} ->
-            AttachmentUploads.deliver(socket, session.id, device, &send.(session, &1))
+            AttachmentUploads.deliver(socket, session.id, device, fn attachments ->
+              Sessions.answered(fn -> send.(session, attachments) end)
+            end)
+
+          {:error, :unanswered} ->
+            {:held, AttachmentUploads.hold(socket)}
 
           {:error, reason} ->
             {:failed, put_flash(socket, :error, "Not sent: #{inspect(reason)}")}

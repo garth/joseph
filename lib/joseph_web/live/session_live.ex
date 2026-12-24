@@ -363,6 +363,7 @@ defmodule JosephWeb.SessionLive do
                 form={@form}
                 upload={@uploads.attachments}
                 notice={@attachment_notice}
+                unconfirmed={@unconfirmed_files != []}
                 session={@session.id}
                 data-keep={"joseph:input:#{@session.id}"}
                 aria-describedby="input-help"
@@ -524,7 +525,7 @@ defmodule JosephWeb.SessionLive do
   end
 
   @impl true
-  def handle_event("send", %{"message" => %{"body" => body}}, socket) do
+  def handle_event("send", %{"message" => %{"body" => body} = message}, socket) do
     # White space alone is not a message, unless files are attached to it.
     text = String.trim(body)
 
@@ -539,6 +540,7 @@ defmodule JosephWeb.SessionLive do
           body: text,
           sender: "user",
           device: device,
+          idempotency_key: message_key(message),
           attachments: attachments
         })
       end

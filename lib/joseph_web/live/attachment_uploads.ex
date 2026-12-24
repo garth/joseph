@@ -17,7 +17,7 @@ defmodule JosephWeb.AttachmentUploads do
   `deliver/4` is for the LiveView's own `send` event.
   """
 
-  import Phoenix.Component, only: [assign: 3, upload_errors: 1]
+  import Phoenix.Component, only: [assign: 2, assign: 3, update: 3, upload_errors: 1]
   import Phoenix.LiveView
 
   alias Joseph.Attachments
@@ -30,6 +30,7 @@ defmodule JosephWeb.AttachmentUploads do
 
     socket
     |> assign(:attachment_notice, nil)
+    |> assign(:unconfirmed_files, [])
     |> allow_upload(@upload,
       accept: limits.accept,
       max_entries: limits.max_files,
@@ -54,7 +55,8 @@ defmodule JosephWeb.AttachmentUploads do
   defp event(_event, _params, socket), do: {:cont, socket}
 
   @doc "Whether files are waiting to be sent, whatever state they are in."
-  def pending?(socket), do: socket.assigns.uploads[@upload].entries != []
+  def pending?(socket),
+    do: socket.assigns.uploads[@upload].entries != [] or socket.assigns.unconfirmed_files != []
 
   @doc """
   Sends a message with the files that are waiting. They are stored as
@@ -68,17 +70,34 @@ defmodule JosephWeb.AttachmentUploads do
   `attachment_notice`. `{:failed, socket}` means the files were ready and
   the message was refused all the same. The socket has the reason as a
   flash, and the files are deleted again.
+
+  A session that gives no answer (`{:error, :unanswered}`) may still take
+  the message, so that is `:held` too. The box keeps its text and the key
+  it was sent with. The files are stored by then, so they are kept in
+  `unconfirmed_files` and go with the next message, which is the same one
+  if the user sends it again unchanged. They are not deleted if that one
+  is refused, because the first may have arrived with them.
   """
   def deliver(socket, session_id, device, send) when is_function(send, 1) do
     case take(socket, session_id, device) do
       {:ok, attachments} ->
-        case send.(attachments) do
+        case send.(socket.assigns.unconfirmed_files ++ attachments) do
           {:ok, _input} ->
-            {:sent, assign(socket, :attachment_notice, nil)}
+            {:sent, assign(socket, attachment_notice: nil, unconfirmed_files: [])}
+
+          {:error, :unanswered} ->
+            {:held,
+             socket
+             |> update(:unconfirmed_files, &(&1 ++ attachments))
+             |> assign(:attachment_notice, notice(:unanswered))}
 
           {:error, reason} ->
             Attachments.discard(attachments)
-            {:failed, put_flash(socket, :error, "Not sent: #{inspect(reason)}")}
+
+            {:failed,
+             socket
+             |> assign(attachment_notice: nil, unconfirmed_files: [])
+             |> put_flash(:error, "Not sent: #{inspect(reason)}")}
         end
 
       {:error, reason} when reason in [:uploading, :invalid] ->
@@ -88,6 +107,9 @@ defmodule JosephWeb.AttachmentUploads do
         {:failed, put_flash(socket, :error, "Not sent: #{notice(reason)}")}
     end
   end
+
+  @doc "Holds a message that never got as far as a session, which was slow to answer."
+  def hold(socket), do: assign(socket, :attachment_notice, notice(:not_started))
 
   # Stores the uploaded files, all or none.
   defp take(socket, session_id, device) do
@@ -131,6 +153,16 @@ defmodule JosephWeb.AttachmentUploads do
   end
 
   defp notice(:uploading), do: "Not sent yet: wait for the files to finish uploading."
+
+  defp notice(:unanswered),
+    do:
+      "The server is slow to answer, so it is not known whether this message was sent. " <>
+        "Send it again, unchanged: it will not be delivered twice."
+
+  defp notice(:not_started),
+    do:
+      "Not sent yet: Joseph's session is slow to answer. Your message is still here, so send it again."
+
   defp notice(:invalid), do: "Not sent: remove the files that cannot be sent, then send again."
 
   defp notice({:too_large, _size, max}),

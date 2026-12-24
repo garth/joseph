@@ -198,6 +198,8 @@ You can attach files to a message, on the dashboard and in the message box of a 
 
 Each file starts to upload at once and appears above the box with its name, its size and its progress. The cross beside it takes it off again. A message can be files with no text. It is not sent while a file is still uploading, and a file that was refused has to be taken off first. In the conversation your message shows its pictures small, and a click or tap opens one full screen; any other file is a button that downloads it.
 
+If the server is too slow to say whether it has your message, the message stays in the box and a line above it says so. Send it again unchanged: it is delivered once, with its files.
+
 Joseph cannot open a file itself. It gets the name, type, size and place of each one, and passes the files to the task that does the work, which opens them from the server's disk. On a task's page the files go straight to that task, and the task's log shows the message as the task received it, with the list of files the server added at its end. If Joseph answers a message of files with an emoji, its log quotes your text, or the files' names when there was no text.
 
 A message takes 10 files of up to 25 MB each, of any type. Three environment variables change that (set them through `environment` in the NixOS module):
