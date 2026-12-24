@@ -577,6 +577,59 @@ defmodule Joseph.ServerEnvTest do
       names = global_names(socket)
       for {name, _} <- @server, do: refute(name in names, name)
       for {name, _} <- @task, do: assert(name in names, name)
+      assert {"0\n", 0} = tmux(socket, ["show-options", "-sv", "message-limit"])
+    end
+
+    # tmux logs each command it runs with its arguments, and any agent can
+    # read that log.
+    test "starting an agent turns off the message log of a tmux server that has one, and empties it",
+         %{socket: socket, session: session, cwd: cwd} do
+      tmux_holding(socket, @task)
+      {_, 0} = tmux(socket, ["set-environment", "-g", "LATER_PRIVATE", "made-up-value"])
+      assert {logged, 0} = tmux(socket, ["show-messages"])
+      assert logged =~ "made-up-value"
+      holder = ["display-message", "-p", "-t", "holder", "\#{pane_pid}"]
+      {pid, 0} = tmux(socket, holder)
+
+      :ok = Tmux.start(session, ["sleep", "600"], cwd)
+
+      assert {"0\n", 0} = tmux(socket, ["show-options", "-sv", "message-limit"])
+      # A log that is only hidden would show again.
+      {_, 0} = tmux(socket, ["set-option", "-s", "message-limit", "1000"])
+      {logged, 0} = tmux(socket, ["show-messages"])
+      refute logged =~ "made-up-value"
+      assert {^pid, 0} = tmux(socket, holder)
+    end
+
+    test "an agent starts when tmux refuses to turn off its message log, with a warning",
+         %{session: session, cwd: cwd} do
+      # tmux with an option it does not have in place of the real one.
+      wrapper = Path.join(cwd, "refusing-tmux")
+
+      File.write!(wrapper, """
+      #!/bin/sh
+      for arg; do
+        shift
+        [ "$arg" = message-limit ] && arg=no-such-option
+        set -- "$@" "$arg"
+      done
+      exec "#{System.find_executable("tmux")}" "$@"
+      """)
+
+      File.chmod!(wrapper, 0o755)
+      config = Application.get_env(:joseph, Tmux)
+      Application.put_env(:joseph, Tmux, Keyword.put(config, :command, wrapper))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert :ok = Tmux.start(session, ["sleep", "600"], cwd)
+        end)
+
+      assert Tmux.alive?(session)
+      assert log =~ "did not turn off its message log"
+      # Nothing of what tmux was given or answered.
+      refute log =~ "no-such-option"
+      refute log =~ cwd
     end
 
     # What a scrub cannot reach, found so that the boot can say so: the
