@@ -1,9 +1,10 @@
 defmodule Joseph.DocsTest do
   @moduledoc """
-  Keeps `CLAUDE.md`, the build notes in `docs/architecture/` and the
-  security audit's checklist honest about the code they name. Every module, `Module.function/arity` and
-  repository path they put in code formatting must still exist, so a
-  rename or a removal fails here until the notes are brought up to date.
+  Keeps `CLAUDE.md`, the build notes in `docs/architecture/` and this
+  repository's own skills honest about the code they name. Every module,
+  `Module.function/arity` and repository path they put in code formatting
+  must still exist, so a rename or a removal fails here until the notes are
+  brought up to date.
 
   It checks names, not prose: a sentence can still be wrong about what a
   function does. A name that is written short (`Workspaces.occupy/2`) is
@@ -12,11 +13,12 @@ defmodule Joseph.DocsTest do
   use ExUnit.Case, async: true
 
   @root Path.expand("../..", __DIR__)
-  @files [
-    "CLAUDE.md",
-    ".claude/skills/audit-joseph-security/SKILL.md"
-    | Path.wildcard(Path.join(@root, "docs/architecture/*.md"))
-  ]
+  # The humanizer is a copy of someone else's skill.
+  @skills @root
+          |> Path.join(".claude/skills/*/*.md")
+          |> Path.wildcard(match_dot: true)
+          |> Enum.reject(&String.contains?(&1, "/humanizer/"))
+  @files ["CLAUDE.md" | Path.wildcard(Path.join(@root, "docs/architecture/*.md"))] ++ @skills
 
   # Folders a path in the notes can begin with.
   @path ~r/\A(?:lib|test|assets|config|priv|dev|docs|nix|android|\.github|\.claude)\/[\w.\/-]*[\w]\z/
@@ -86,6 +88,17 @@ defmodule Joseph.DocsTest do
     end
   rescue
     _ -> nil
+  end
+
+  test "the skills are among the files checked" do
+    assert Enum.any?(@files, &String.ends_with?(&1, "audit-joseph-security/SKILL.md"))
+    assert Enum.any?(@files, &String.ends_with?(&1, "run-joseph-locally/SKILL.md"))
+    assert Enum.any?(@files, &String.ends_with?(&1, "finish-joseph-change/SKILL.md"))
+  end
+
+  # Codex and Copilot read skills from .agents/skills.
+  test "the skills are found under .agents too" do
+    assert File.read_link(Path.join(@root, ".agents/skills")) == {:ok, "../.claude/skills"}
   end
 
   test "a function named with the wrong arity is a problem" do
