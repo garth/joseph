@@ -778,7 +778,8 @@ defmodule JosephWeb.AppSocketTest do
           wait_until(fn -> match?(%{adb: %{port: nil}}, Phone.status(device.id)) end)
         end)
 
-      assert {:ok, nil} = Phone.unlock_key(device.id)
+      # The app has still not said how its lock stands.
+      assert {:error, :unsaid} = Phone.unlock_key(device.id)
       assert log =~ "the unlock key of device #{device.id} was not taken (invalid_key)"
       refute log =~ "bm90IGEga2V5"
       refute log =~ public
