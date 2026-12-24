@@ -31,8 +31,14 @@ const APP_CAMERA_SINCE = [0, 4, 0]
 // The wait between two pictures, in milliseconds.
 const EVERY = 120
 
-// The longer side a picture is brought down to before it is read, in pixels.
-const LONGEST = 1280
+// How many pixels the bundled decoder is given at most: a 1280x720 picture
+// is read at 960x540. The decoder always finishes a picture and holds the
+// page while it does, so its size is what limits the time. A picture made
+// to be slow, full of the smallest corner marks, took 87 ms at 960x540 on
+// a desktop and about 120 ms as a square of as many pixels, against 260 ms
+// at 1280x720 and over a second at 1280x1280. A login code a quarter of the
+// picture's height is still read.
+const PIXELS = 960 * 540
 
 // How many pictures the browser's own detector may find nothing in before
 // the bundled decoder looks at them as well.
@@ -159,10 +165,10 @@ export async function openReader({Detector, load, doc = globalThis.document}) {
 
   const bundled = async video => {
     if (!readQR) await fetchDecoder()
-    const scale = Math.min(1, LONGEST / Math.max(video.videoWidth, video.videoHeight))
+    const scale = Math.min(1, Math.sqrt(PIXELS / (video.videoWidth * video.videoHeight)))
     canvas ??= doc.createElement("canvas")
-    const width = Math.round(video.videoWidth * scale)
-    const height = Math.round(video.videoHeight * scale)
+    const width = Math.floor(video.videoWidth * scale)
+    const height = Math.floor(video.videoHeight * scale)
     if (canvas.width !== width) canvas.width = width
     if (canvas.height !== height) canvas.height = height
     const pen = canvas.getContext("2d", {willReadFrequently: true})

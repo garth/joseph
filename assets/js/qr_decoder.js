@@ -11,15 +11,14 @@
 // replace those two files and LICENSE with the new package's.
 import {decodeQR} from "../vendor/qr/decode.js"
 
-// How long one picture may take, in milliseconds, before the decoder gives
-// it up and the next one gets its turn.
-const TIME_LIMIT = 150
-
 // The text of the QR code in `image` (an ImageData), or null when there is
-// none that can be read.
+// none that can be read. The decoder looks at a picture once (`effort`), as
+// the camera's next one is the better second try. Its `timeLimit` counts
+// only between tries and would not stop the first, so login_scan.js limits
+// the time by the size of the picture (PIXELS).
 export function readQR(image) {
   try {
-    return decodeQR(image, {timeLimit: TIME_LIMIT})
+    return decodeQR(image, {effort: 1})
   } catch (_error) {
     return null
   }

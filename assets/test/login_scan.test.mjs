@@ -14,6 +14,8 @@ import {
   parseLogin,
   scanner,
 } from "../js/login_scan.js"
+import {readQR} from "../js/qr_decoder.js"
+import {encodeQR} from "../vendor/qr/index.js"
 
 const ORIGIN = "https://joseph.example"
 const TOKEN = "MadeUpTokenForTheTests-0123456789_abcdefghi"
@@ -230,8 +232,39 @@ test("the bundled decoder is used where it does not, on a picture brought down i
       load: async () => image => (seen.push(image), "text"),
     })
     assert.deepEqual(await read(picture), ["text"])
-    assert.deepEqual(seen, [{width: 1280, height: 720}])
+    assert.deepEqual(seen, [{width: 960, height: 540}])
   }
+})
+
+// The size is what limits how long the decoder can hold the page.
+test("the bundled decoder gets no more pixels than PIXELS, whatever the picture's shape", async () => {
+  let seen
+  const read = await openReader({doc: canvasDoc([]), load: async () => image => ((seen = image), null)})
+  for (const [videoWidth, videoHeight] of [[1280, 720], [720, 1280], [1280, 1280], [1920, 1440], [4032, 3024], [961, 541]]) {
+    await read({readyState: 4, videoWidth, videoHeight})
+    const {width, height} = seen
+    assert.ok(width * height <= 960 * 540, `${videoWidth}x${videoHeight} read at ${width}x${height}`)
+    assert.ok(width * height > 960 * 540 * 0.99, `${videoWidth}x${videoHeight} read at ${width}x${height}`)
+    assert.ok(Math.abs(width / height - videoWidth / videoHeight) < 0.01)
+  }
+  // A smaller picture is read as it is.
+  await read({readyState: 4, videoWidth: 640, videoHeight: 480})
+  assert.deepEqual(seen, {width: 640, height: 480})
+})
+
+test("a login code a quarter of the picture's height is read at that size", () => {
+  const modules = encodeQR(LINK, "raw", {border: 4})
+  const [width, height, side] = [960, 540, 540 / 4]
+  const data = new Uint8ClampedArray(width * height * 4).fill(70)
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      const row = modules[Math.floor((y * modules.length) / side)]
+      const grey = row[Math.floor((x * row.length) / side)] ? 30 : 225
+      const at = ((y + 200) * width + x + 400) * 4
+      data.fill(grey, at, at + 3)
+    }
+  }
+  assert.equal(readQR({width, height, data}), LINK)
 })
 
 test("a detector that breaks gives way to the bundled decoder", async () => {
