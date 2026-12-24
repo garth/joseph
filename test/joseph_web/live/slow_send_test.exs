@@ -3,12 +3,14 @@ defmodule JosephWeb.SlowSendTest do
   # page keeps the message, and sending it again delivers it once.
   use JosephWeb.ConnCase
 
+  import Ecto.Query, only: [where: 2]
   import Joseph.AttachmentFixtures
   import Joseph.SessionHelpers
   import Phoenix.LiveViewTest
 
   alias Joseph.Attachments
   alias Joseph.Coordinator
+  alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Tasks
 
@@ -131,6 +133,29 @@ defmodule JosephWeb.SlowSendTest do
         assert id == file.id
       end
     end
+  end
+
+  test "a message is kept when joseph's session is too slow to start", %{conn: conn} = context do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # Not started yet, as the page finds it when the message is sent.
+    status = fn status ->
+      Repo.update_all(where(Sessions.Session, id: ^context.joseph.id), set: [status: status])
+    end
+
+    status.("queued")
+
+    while_slow(context.joseph, fn ->
+      submit(view, "#message-form", "Are you there?", @key)
+      assert has_element?(view, "#attachments-pending-notice", "Not sent yet")
+    end)
+
+    status.("idle")
+    assert sent(context.joseph, "Are you there?") == []
+
+    submit(view, "#message-form", "Are you there?", @key)
+    assert [_] = sent(context.joseph, "Are you there?")
+    refute has_element?(view, "#attachments-pending-notice")
   end
 
   test "the same words as a reply to another message are not taken for a repeat", context do
