@@ -55,7 +55,7 @@ The model was asked about 13 of the 34. What neither fixes are mishearings that 
 
 - The audio is kept in memory, in the page and in the channel's process, and is dropped when the text arrives or the dictation ends. Nothing writes it to disk, and the words are never logged.
 - Neither engine logs the words: `whisper-server` logs the length of each recording, and `llama-server`, which runs with `--no-slots` so that no local process can read a request back, logs request numbers and token counts.
-- With the default settings nothing leaves the machine: `whisper-server` and `llama-server` listen on 127.0.0.1 only and are refused any other address by systemd.
+- With the default settings nothing leaves the machine: `whisper-server` and `llama-server` listen on 127.0.0.1 only and are refused any other address by systemd. So is `joseph-voice`, which sees no device at all, keeps nothing and writes no request to the journal.
 - Joining the channel takes a token that names the device and lasts five minutes, which the page asks its LiveView for when the microphone opens, and asks for again if the LiveView reconnects meanwhile. The recording starts while the token is on its way, so the first words are kept. A revoked device cannot start a dictation, and one revoked while it speaks gets no text.
 - A device has one dictation at a time. A dictation is at most two minutes long (`maxSeconds`), and audio that arrives more than ten seconds ahead of real time ends it.
 
@@ -86,6 +86,25 @@ Measured on joseph on 11 December 2026, streaming the ten benchmark recordings (
 A final pass that overlaps a live pass on base.en took 0.05 to 0.13 s longer in a separate test; small.en took 0.3 to 0.5 s a pass and made an overlapping final 0.25 to 0.35 s slower, which is why base.en is the default. Large-v3-turbo itself costs about 1.05 s a pass whatever the length, because Whisper's encoder always works on 30 s; making it look at less (`audio_ctx`) turned its output into nonsense.
 
 Base.en gets names wrong more often than turbo ("Vulcan", "the tape" for the tailnet) and its first second is sometimes wrong ("The story is" for "Restart the"). The final text does not depend on it.
+
+### The end of speech
+
+A dictation started with the phone's assistant gesture has no button to let go of, so a pause ends it. One length of pause does not fit every sentence: 1.5 s is a long wait after "what time is it" and too short when you stop to think in the middle of a sentence. With `services.joseph.dictation.turn.enable`, a turn model judges each pause from the sound of what you said:
+
+- After 300 ms of quiet the page asks the server, and the server gives the last eight seconds of the audio, up to where the speech stopped, to `joseph-voice`. That is Smart Turn v3.2, a small model on the CPU that answers in about 25 ms with the probability that you have finished.
+- At 0.8 or more the sentence is taken as finished and the dictation ends after 0.6 s of quiet. At 0.3 or less it is unfinished, and the dictation waits 3 s. Between the two, or with no answer in 0.4 s, the pause stays at 1.5 s.
+- The live text can only make the wait longer. If it ends on a joining word ("and", "because", "the", "um") or trails off with a comma or a dash, the sentence is unfinished whatever the model says. Text that reads as complete never shortens the wait, because the small model that writes it is wrong too often to end a dictation on.
+- When you speak again the next pause starts from 1.5 s, and is judged anew.
+
+`turn.mode` is `shadow` at first. In shadow mode the server works out each verdict and writes it to its log with what you did next, and the page is told nothing, so dictations end exactly as they do without the model. Each line looks like this:
+
+```
+dictation turn: mode=shadow verdict=finished p=0.93 veto=false model_ms=24 at_ms=4100 outcome=ended why=pause
+```
+
+`outcome=resumed after_ms=900` on a `finished` verdict is a sentence that would have been cut off 900 ms too soon, and `outcome=ended why=pause` on one is 0.9 s saved. A line holds numbers and these fixed words, never audio or text. `journalctl -u joseph | grep "dictation turn:"` lists them. When the lines read well, set `mode = "on"`.
+
+On 507 English clips from Smart Turn's own test set, with speech that stopped just before the model heard it, 88 % of finished sentences scored 0.8 or more and 6 % of unfinished ones did; 90 % of unfinished ones scored 0.3 or less and 5 % of finished ones did. Those clips are like the ones it was trained on, so your own voice may score worse, which is what shadow mode is there to find out. A dictation you end with a key, a button or a tap is not judged at all.
 
 ## The glossary
 
@@ -127,7 +146,7 @@ On NixOS, with the module:
 }
 ```
 
-That adds three units and points the server at them:
+That adds three units and points the server at them (and a fourth, `joseph-voice.service` on `127.0.0.1:8784`, with `dictation.turn.enable`; see [The end of speech](#the-end-of-speech)):
 
 | Unit | What it runs | Listens on |
 | --- | --- | --- |
@@ -150,6 +169,10 @@ All three run as a user of their own (`DynamicUser`), see no device but the GPU'
 | `services.joseph.dictation.interim.model` | base.en | The small Whisper model for live text. It runs about once a second, so it must be quick. |
 | `services.joseph.dictation.interim.every` | `1000` | Milliseconds of new audio between live passes. |
 | `services.joseph.dictation.interim.port`, `extraArgs` | `8783`, `[ ]` | |
+| `services.joseph.dictation.turn.enable` | `false` | Judge the end of speech in a dictation that a pause ends, with a turn model in `joseph-voice`. |
+| `services.joseph.dictation.turn.mode` | `"shadow"` | `"shadow"` logs each verdict and acts on none. `"on"` lets a verdict shorten or lengthen the pause. |
+| `services.joseph.dictation.turn.model` | Smart Turn v3.2, the CPU build | An ONNX turn model that takes Whisper's log-mel features of eight seconds of audio. |
+| `services.joseph.dictation.turn.port`, `threads` | `8784`, `2` | |
 | `services.joseph.dictation.correction.backend` | `"local"` | `"off"`, `"matcher"` (the glossary matcher alone, no model) or `"local"` (the matcher and the local model; adds `joseph-llm` and `joseph-llm-restart.path`). Without the module, `local` with no `JOSEPH_LLM_URL` counts as `off`. |
 | `services.joseph.dictation.correction.claude` | `false` | The opt-in pass through Claude. Not built: it changes nothing yet. |
 | `services.joseph.dictation.correction.local.package` | `llama-cpp-vulkan`, `llama-cpp-rocm` with `gpu` and `rocm`, or `llama-cpp` with `gpu = false` | The llama.cpp build with `llama-server`. |

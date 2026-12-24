@@ -128,6 +128,13 @@ let
   dictation = cfg.dictation;
   localModel = dictation.enable && dictation.correction.backend == "local";
   interim = dictation.enable && dictation.interim.enable;
+  turn = dictation.enable && dictation.turn.enable;
+
+  # joseph-voice needs Python with numpy and onnxruntime and nothing else.
+  voicePython = pkgs.python3.withPackages (ps: [
+    ps.numpy
+    ps.onnxruntime
+  ]);
 
   # A whisper-server, and a request after it starts that compiles the
   # shaders before the first dictation needs them.
@@ -748,7 +755,8 @@ in
         and a local model that checks doubtful corrections. See
         docs/dictation.md for the hardware it needs. It adds the units
         `joseph-whisper`, `joseph-whisper-interim` for live text and, with
-        the local correction backend, `joseph-llm`
+        the local correction backend, `joseph-llm`. `turn.enable` adds
+        `joseph-voice`
       '';
 
       gpu = mkOption {
@@ -845,6 +853,62 @@ in
           type = types.listOf types.str;
           default = [ ];
           description = "Further arguments for the live `whisper-server`.";
+        };
+      };
+
+      turn = {
+        enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Judge the end of speech in a dictation that a pause ends (the
+            phone's assistant gesture) with a turn model, so that a
+            finished sentence is sent sooner and a pause in the middle of
+            one does not cut it off. It adds the unit `joseph-voice`, a
+            small service on 127.0.0.1 that runs the model on the CPU.
+            What the verdicts do is set by `mode`.
+          '';
+        };
+        mode = mkOption {
+          type = types.enum [
+            "shadow"
+            "on"
+          ];
+          default = "shadow";
+          description = ''
+            `shadow` works out a verdict at each pause and only logs it,
+            with what the user did next, so that the model can be judged
+            on real use before it changes anything: the dictation ends
+            as it does without the model. `on` acts on the verdicts.
+            The log lines begin `dictation turn:` and hold numbers and
+            fixed words, never audio or text.
+          '';
+        };
+        model = mkOption {
+          type = types.path;
+          default = pkgs.fetchurl {
+            name = "smart-turn-v3.2-cpu.onnx";
+            url = "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx";
+            hash = "sha256-K7AmMWsUpmBIanWxczzT+6uML9AxTcmve+SfjMqWfk8=";
+          };
+          defaultText = lib.literalMD "Smart Turn v3.2, the CPU build (8.7 MB), pinned to a Hugging Face revision";
+          description = ''
+            The turn model, an ONNX file that takes Whisper's log-mel
+            features of the last eight seconds of audio (1 × 80 × 800)
+            and gives the probability that the speaker has finished.
+            Smart Turn v3.2 (BSD 2-Clause) takes about 25 ms a verdict on
+            a Ryzen 7 7735HS.
+          '';
+        };
+        port = mkOption {
+          type = types.port;
+          default = 8784;
+          description = "The port `joseph-voice` listens on, on 127.0.0.1.";
+        };
+        threads = mkOption {
+          type = types.ints.positive;
+          default = 2;
+          description = "CPU threads the turn model uses.";
         };
       };
 
@@ -1339,6 +1403,47 @@ in
             };
         };
 
+        # The end of speech: a turn model on the CPU. It needs no GPU, no
+        # network beyond the loopback and no files but its own model, and
+        # it logs nothing of what it is sent.
+        systemd.services.joseph-voice = mkIf turn {
+          description = "Joseph dictation: turn model (end of speech)";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig = engine "joseph-voice" // {
+            SupplementaryGroups = [ ];
+            PrivateDevices = true;
+            DeviceAllow = [ ];
+            ExecStart = utils.escapeSystemdExecArgs [
+              "${voicePython}/bin/python3"
+              "-I"
+              "${./voice/joseph_voice.py}"
+              "--model"
+              dictation.turn.model
+              "--port"
+              (toString dictation.turn.port)
+              "--threads"
+              (toString dictation.turn.threads)
+            ];
+            ExecStartPost = utils.escapeSystemdExecArgs [
+              "${pkgs.curl}/bin/curl"
+              "-sf"
+              "-o"
+              "/dev/null"
+              "--retry"
+              "30"
+              "--retry-connrefused"
+              "--retry-delay"
+              "1"
+              "http://127.0.0.1:${toString dictation.turn.port}/health"
+            ];
+            TimeoutStartSec = 60;
+            MemoryMax = "512M";
+            SystemCallArchitectures = "native";
+            CapabilityBoundingSet = "";
+          };
+        };
+
         systemd.services.joseph-llm = mkIf localModel {
           description = "Joseph dictation: local correction model (llama.cpp)";
           wantedBy = [ "multi-user.target" ];
@@ -1424,6 +1529,10 @@ in
         // lib.optionalAttrs interim {
           JOSEPH_WHISPER_INTERIM_URL = "http://127.0.0.1:${toString dictation.interim.port}";
           JOSEPH_DICTATION_INTERIM_EVERY = toString dictation.interim.every;
+        }
+        // lib.optionalAttrs turn {
+          JOSEPH_VOICE_URL = "http://127.0.0.1:${toString dictation.turn.port}";
+          JOSEPH_DICTATION_TURN = dictation.turn.mode;
         }
         // lib.optionalAttrs localModel {
           JOSEPH_LLM_URL = "http://127.0.0.1:${toString dictation.correction.local.port}";

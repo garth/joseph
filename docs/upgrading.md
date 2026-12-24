@@ -4,6 +4,10 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 24 December 2026: smarter push-to-talk
+
+- A turn model can judge the end of speech in a dictation started with the phone's assistant gesture, so that a finished sentence is sent sooner and a pause in the middle of one does not cut it off. It is off until you set `services.joseph.dictation.turn.enable = true;`, which adds the unit `joseph-voice` (Smart Turn v3.2 on the CPU, 8.7 MB, on `127.0.0.1:8784`). Its mode is `shadow` at first: the server logs each verdict and what you did next, and dictations end as they did before. Set `services.joseph.dictation.turn.mode = "on";` once the log lines read well. See [The end of speech](dictation.md#the-end-of-speech).
+
 ## 17 December 2026: Joseph as the phone's assistant, and replies read aloud
 
 - Each device can have Joseph's replies read aloud. It is off until you turn on "Read replies aloud on this device" in the settings; see [Reading replies aloud](using.md#reading-replies-aloud). Nothing needs doing on the server.

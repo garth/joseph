@@ -84,6 +84,8 @@ export const fallbackHint = fallback =>
 const CORRECTIONS_MS = 20000
 // How many of the latest events a stop reports.
 const TRACE_MAX = 24
+// The verdicts the server may give on the end of speech (Joseph.Dictation.Turn).
+const TURN_VERDICTS = ["finished", "unsure", "unfinished"]
 
 let workletUrl = null
 const worklet = () =>
@@ -398,7 +400,7 @@ export const Dictation = {
     if (this.state !== "idle" && this.state !== "error") return
     const box = this.box()
     this.assisting = {wasEmpty: !box || box.value.trim() === ""}
-    this.pause = pauseWatch()
+    this.pause = pauseWatch({}, {quiet: ms => this.askTurn(ms), speech: () => this.spokeAgain()})
     this.forgetLift()
     this.pressedAt = null
     this.startedByPress = false
@@ -560,6 +562,8 @@ export const Dictation = {
     this.framesSent = 0
     this.samples = 0
     this.joined = false
+    this.turns = false
+    this.turnSeq = 0
     this.afterJoin = []
     this.stopSent = false
     this.selection = this.selectionOf(this.box())
@@ -672,6 +676,7 @@ export const Dictation = {
       channel.on("corrections", payload => this.corrected(dictation, payload))
       channel.on("error", ({reason}) => current() && this.failed(reason))
       channel.on("interim", payload => current() && this.interim(payload))
+      channel.on("turn", payload => current() && this.turned(payload))
       // The server took all a dictation may hold and is transcribing it.
       channel.on("limit", () => current() && this.atLimit())
       // A dropped connection loses what the server held: the channel would
@@ -683,11 +688,12 @@ export const Dictation = {
       })
       channel
         .join()
-        .receive("ok", ({max_seconds}) => {
+        .receive("ok", ({max_seconds, turn}) => {
           if (!current()) return
           this.joined = true
           this.note("joined")
           this.maxSeconds = max_seconds
+          this.turns = turn === true
           this.frames.slice(this.framesSent).forEach(f => this.send(f))
           const waiting = this.afterJoin
           this.afterJoin = []
@@ -732,6 +738,32 @@ export const Dictation = {
     // make late.
     if (this.maxSeconds && this.samples >= (this.maxSeconds - 0.5) * RATE && this.state === "listening") this.stop("max_length")
     if (last) this.sendStop()
+  },
+
+  // A short quiet after speech in a dictation that a pause ends: the
+  // server is asked whether the sentence sounded finished, when it has a
+  // turn model (the join said so). The quiet's length goes with it, so
+  // that the model hears the speech and not the quiet after it.
+  askTurn(quietMs) {
+    if (!this.turns || !this.joined || this.state !== "listening") return
+    this.turnSeq++
+    this.channel.push("quiet", {seq: this.turnSeq, ms: Math.round(quietMs)})
+    this.note(`quiet-${this.turnSeq}`)
+  },
+
+  // Speech began again after such a quiet. The server only logs it, as
+  // what became of its verdict.
+  spokeAgain() {
+    if (!this.turns || !this.joined || this.turnSeq === 0) return
+    this.channel.push("speech", {})
+  },
+
+  // The server's verdict on the latest quiet: how long this pause must
+  // last. Without one the pause is as long as it always was.
+  turned({seq, verdict, wait}) {
+    if (!this.pause || this.state !== "listening" || seq !== this.turnSeq) return
+    if (!TURN_VERDICTS.includes(verdict)) return
+    if (this.pause.setQuiet(wait ?? null)) this.note(`turn-${verdict}`)
   },
 
   // Live text: newer than what is shown, and only until the final text.

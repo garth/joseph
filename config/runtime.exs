@@ -419,6 +419,15 @@ if config_env() != :test do
           seconds
         else
           _ -> nil
+        end,
+      # The end of speech (Joseph.Dictation.Turn): joseph-voice's address,
+      # and whether its verdicts are acted on ("on"), only logged
+      # ("shadow", the default) or not asked for ("off").
+      turn_url: System.get_env("JOSEPH_VOICE_URL"),
+      turn:
+        case System.get_env("JOSEPH_DICTATION_TURN") do
+          value when value in ~w(on shadow off) -> value
+          _ -> nil
         end
     ]
     |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)

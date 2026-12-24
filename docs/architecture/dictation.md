@@ -76,6 +76,20 @@ The settings section `#settings-assistant` (drawn only when dictation is on, sho
 
 Checked on the Pixel 8 Pro (LineageOS 24, Android 17) on 17 December 2026, with a `.dev` build against an isolated development server running a Joseph: with the phone unlocked, a long press of the power button set to "Digital assistant" started `ACTION_ASSIST` from `com.android.systemui`, and both tries dictated, sent after the countdown and had the reply read by TextToSpeech. No key event reached `dispatchKeyEvent` (`adb logcat -s JosephAssist`), so the button's release is not delivered and the pause or a tap ends the dictation. Talk nearby can keep a dictation going: the second try ran on for about 19 s and took in words that were not meant for Joseph, which is why `longestMs` was added. The lock-screen cover and sending after an unlock were not tried.
 
+### The end of speech
+
+`Joseph.Dictation.Turn` judges a pause in a dictation that a pause ends, and `nix/voice/joseph_voice.py` (the unit `joseph-voice`) runs the model.
+`pauseWatch(options, on)` calls `on.quiet(ms)` once in each pause, when the quiet after speech reaches `askMs` (300), and `on.speech()` when speech begins again after it; `setQuiet(ms)` sets how long that one pause must last, within `leastQuietMs` and `mostQuietMs`, and answers false when there is no such pause. A loud frame that may be the start of speech asks nothing.
+The hook's `askTurn` pushes `quiet` with a `seq` of its own and the quiet's length when the join's reply had `turn: true`, `spokeAgain` pushes `speech`, and `turned` applies a `turn` only for the latest `seq`, with a verdict it knows, while listening.
+The channel takes off all but 60 ms of the quiet (a second at most, whatever the page says), sends the last eight seconds before it to `Turn.probability/1` in a task under dictation's task supervisor, and never waits for it: a newer `quiet`, `speech`, `stopping` or the end kills the task. It skips the GPU queue, since the model runs on the CPU.
+`Turn.verdict/2` is `:finished` at `:turn_finished` (0.8), `:unfinished` at `:turn_unfinished` (0.3) or at a veto, and `:unsure` between or with no answer in `:turn_timeout` (400 ms); `Turn.wait_ms/1` gives `:turn_short_ms` (600), `:turn_long_ms` (3000) and `nil`, which leaves the page's own 1.5 s.
+`Turn.veto?/1` reads the live text (settled and tentative) and can only make the verdict `:unfinished`. Nothing in the text can bring an end nearer.
+`Turn.mode/0` is `"off"` without `:turn_url`, and else `"shadow"` unless `:turn` is `"on"`. In shadow the page still asks, so that there is something to log, and is sent no `turn`.
+`Turn.log/2` writes one line for each verdict when the next thing happens (`resumed`, or `ended` with `pause`, `limit`, `stopped`, `cancel`, `superseded` or `closed`), with numbers and those words only.
+The page may ask twice for each second of the longest dictation and no more.
+The quiet is taken off because Smart Turn was trained on speech that ends at its last word: with 300 ms of silence left on, 10.8 % of 260 unfinished test clips scored 0.8 or more, against 6.2 % without.
+`test/joseph/dictation/turn_test.exs` and `test/joseph_web/channels/dictation_turn_test.exs` test the server side with a stand-in for the model, `assets/test/pause.test.mjs` the watch, and `assets/test/turn_dom.test.mjs` the hook in Chromium. `joseph_voice.py --self-test` checks the features against values from transformers' `WhisperFeatureExtractor`, and the flake check `voice` (`nix/tests/voice.nix`) runs the service with the real model.
+
 ### Reading replies aloud (#52)
 
 `assets/js/read_aloud.js` reads Joseph's new replies when the device's setting is on (`joseph:read-aloud` in localStorage, off when absent); its header has the rules and the app's messages.

@@ -122,3 +122,134 @@ test("it says how much clear speech it heard", () => {
 
   assert.equal(pauseWatch().heard().faint, true)
 })
+
+// The end of speech: the watch tells of a short quiet, and the server's
+// answer sets how long that one pause must last.
+
+// Feeds frames of 100 ms at the levels given and answers what the watch
+// said and told of, in order: "pause@19" (at the frame of that number),
+// "quiet@300" (after that much quiet), "speech". The watch has heard the
+// room first, since a first frame that is loud is taken for the room.
+const watched = (levels, act = () => {}) => {
+  const seen = []
+  const watch = pauseWatch({}, {quiet: ms => seen.push(`quiet@${ms}`), speech: () => seen.push("speech")})
+  for (const level of quiet(3)) watch.feed(level, 100)
+  levels.forEach((level, i) => {
+    const said = watch.feed(level, 100)
+    if (said) seen.push(`${said}@${i}`)
+    act(watch, i, seen)
+  })
+  return seen
+}
+
+test("a quiet of askMs after speech is told of once, and speech after it too", () => {
+  const seen = watched([...loud(5), ...quiet(10), ...loud(5), ...quiet(2), ...loud(5), ...quiet(4)])
+  assert.deepEqual(seen, ["quiet@300", "speech", "quiet@300"])
+})
+
+test("no quiet is told of before there has been speech", () => {
+  assert.deepEqual(watched([...quiet(20), ...loud(1), ...quiet(20)]), [])
+})
+
+test("a click in the quiet neither ends the pause nor is speech again", () => {
+  const seen = watched([...loud(5), ...quiet(5), 0.4, ...quiet(9)])
+  assert.deepEqual(seen, ["quiet@300", "pause@19"])
+})
+
+test("without an answer the pause is quietMs, as it always was", () => {
+  const seen = watched([...loud(5), ...quiet(20)])
+  assert.deepEqual(seen, ["quiet@300", "pause@19"])
+})
+
+test("a short wait ends the pause sooner", () => {
+  const seen = watched([...loud(5), ...quiet(20)], (watch, i) => {
+    if (i === 7) assert.equal(watch.setQuiet(600), true)
+  })
+  assert.deepEqual(seen, ["quiet@300", "pause@10"])
+})
+
+test("a long wait keeps the dictation open through a longer pause", () => {
+  const seen = watched([...loud(5), ...quiet(25), ...loud(5), ...quiet(40)], (watch, i) => {
+    if (i === 7) watch.setQuiet(3000)
+  })
+  // The second pause is an ordinary one again.
+  assert.deepEqual(seen, ["quiet@300", "speech", "quiet@300", "pause@49"])
+})
+
+test("a long wait does end the dictation in the end", () => {
+  const seen = watched([...loud(5), ...quiet(40)], (watch, i) => {
+    if (i === 7) watch.setQuiet(3000)
+  })
+  assert.deepEqual(seen, ["quiet@300", "pause@34"])
+})
+
+test("an answer that comes late ends a pause already long enough at the next frame", () => {
+  const seen = watched([...loud(5), ...quiet(20)], (watch, i) => {
+    if (i === 14) watch.setQuiet(600)
+  })
+  assert.deepEqual(seen, ["quiet@300", "pause@15"])
+})
+
+test("null puts the usual pause back", () => {
+  const seen = watched([...loud(5), ...quiet(20)], (watch, i) => {
+    if (i === 7) watch.setQuiet(3000)
+    if (i === 8) assert.equal(watch.setQuiet(null), true)
+  })
+  assert.deepEqual(seen, ["quiet@300", "pause@19"])
+})
+
+test("the wait is kept within leastQuietMs and mostQuietMs", () => {
+  const short = watched([...loud(5), ...quiet(20)], (watch, i) => {
+    if (i === 7) watch.setQuiet(0)
+  })
+  assert.deepEqual(short, ["quiet@300", `pause@${5 + PAUSE.leastQuietMs / 100 - 1}`])
+
+  const long = watched([...loud(5), ...quiet(80)], (watch, i) => {
+    if (i === 7) watch.setQuiet(600_000)
+  })
+  assert.deepEqual(long, ["quiet@300", `pause@${5 + PAUSE.mostQuietMs / 100 - 1}`])
+})
+
+test("an answer with no pause to apply to changes nothing", () => {
+  const watch = pauseWatch()
+  assert.equal(watch.setQuiet(600), false)
+  for (const level of [...quiet(3), ...loud(5)]) watch.feed(level, 100)
+  assert.equal(watch.setQuiet(600), false)
+  // Speech began again before the answer came: it is for a pause that is over.
+  const seen = watched([...loud(5), ...quiet(4), ...loud(5), ...quiet(20)], (w, i) => {
+    if (i === 10) assert.equal(w.setQuiet(600), false)
+  })
+  assert.deepEqual(seen, ["quiet@300", "speech", "quiet@300", "pause@28"])
+})
+
+test("an answer that is not a number changes nothing", () => {
+  const seen = watched([...loud(5), ...quiet(20)], (watch, i) => {
+    if (i === 7) {
+      assert.equal(watch.setQuiet("600"), false)
+      assert.equal(watch.setQuiet(NaN), false)
+      assert.equal(watch.setQuiet({}), false)
+    }
+  })
+  assert.deepEqual(seen, ["quiet@300", "pause@19"])
+})
+
+test("after the dictation has ended an answer changes nothing", () => {
+  const watch = pauseWatch()
+  const said = [...quiet(3), ...loud(5), ...quiet(15)].map(level => watch.feed(level, 100))
+  assert.equal(said.at(-1), "pause")
+  assert.equal(watch.setQuiet(3000), false)
+})
+
+test("heard() gives the quiet so far", () => {
+  const watch = pauseWatch()
+  for (const level of [...quiet(3), ...loud(5), ...quiet(4)]) watch.feed(level, 100)
+  assert.equal(watch.heard().quietMs, 400)
+})
+
+test("the longest dictation still ends at longestMs, whatever the wait", () => {
+  const levels = []
+  while (levels.length < PAUSE.longestMs / 100 + 20) levels.push(...loud(10), ...quiet(4))
+  const seen = watched(levels, watch => watch.setQuiet(5000))
+  // The three frames of the room count towards it.
+  assert.equal(seen.at(-1), `limit@${PAUSE.longestMs / 100 - 1 - 3}`)
+})

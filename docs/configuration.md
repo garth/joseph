@@ -101,6 +101,8 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |
 | `JOSEPH_DICTATION_INTERIM` | `0` or `false` turns live text off even with `JOSEPH_WHISPER_INTERIM_URL` set. |
 | `JOSEPH_DICTATION_INTERIM_EVERY` | Milliseconds of new audio between live passes, at least 200. `1000` by default. |
+| `JOSEPH_VOICE_URL` | The address of `joseph-voice`, the turn model that judges the end of speech in a dictation that a pause ends, such as `http://127.0.0.1:8784`. Without it no pause is judged. See [The end of speech](dictation.md#the-end-of-speech). |
+| `JOSEPH_DICTATION_TURN` | `shadow` (the default) logs the turn model's verdicts and acts on none, `on` acts on them, and `off` asks for none. |
 | `JOSEPH_LLM_URL` | The address of the local model's `llama-server`, for dictation's correction pass. |
 | `JOSEPH_LLM_RESTART_FILE` | A file the server writes when the local model needs a restart; the module watches it with a systemd path unit. |
 | `JOSEPH_WHISPER_RESTART_FILE` | The same for `whisper-server`, written when its text looks like a broken GPU's output. |

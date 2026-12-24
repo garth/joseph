@@ -44,6 +44,10 @@
           inherit nixpkgs;
           pkgs = import nixpkgs { inherit system; };
         };
+        voice = import ./nix/tests/voice.nix {
+          inherit nixpkgs;
+          pkgs = import nixpkgs { inherit system; };
+        };
       });
 
       overlays.default = final: _prev: { joseph = packageFor final; };
