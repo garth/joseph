@@ -99,12 +99,12 @@ Two flake checks run the script against a real tmux. `nix/tests/auto-compact-win
 
 The flake checks, each run with `nix build .#checks.x86_64-linux.<name>`; `mix precommit` runs none of them:
 
-- `module`: evaluates the module with stand-in packages and checks the `PATH`, `JOSEPH_CLAUDE_COMMAND`, nginx and the warnings.
+- `module`: evaluates the module with stand-in packages and checks the `PATH`, `JOSEPH_CLAUDE_COMMAND`, nginx and the warnings. It runs `nginx -t` on the configuration, with and without the location the setup guide gave before `nginx.enable`, and checks that a host's own Codex stays the one on the system `PATH`.
 - `auto-compact-window`: `claude.autoCompactWindow` in the service's environment.
 - `server-env`: described above.
 - `subscriptions`: the MQTT options.
 - `harnesses`: builds the pinned CLIs and runs `--version` on each.
-- `install` (`nix/tests/install.nix`): a NixOS VM with only the flake's module and `enable = true`, which must serve `/health` and have the harnesses and `gh` for logins. It needs KVM and takes a few minutes.
+- `install` (`nix/tests/install.nix`): a NixOS VM with only the flake's module and `enable = true`, which must serve `/health`, have the harnesses and `gh` for logins, and copy the variables agents get into tmux at a restart. It needs KVM and takes a few minutes.
 
 After changing dependencies, update the `hash` in `nix/package.nix`.
 The flake only sees files git knows about.
