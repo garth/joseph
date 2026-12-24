@@ -141,7 +141,7 @@ defmodule Joseph.Application do
 
         Logger.log(
           level,
-          "Could not clean tmux's environment (#{inspect(reason)}); " <>
+          "Could not clean tmux's environment (#{Joseph.Failure.name(reason)}); " <>
             "trying again in #{div(wait, 1000)} s"
         )
 
@@ -168,11 +168,15 @@ defmodule Joseph.Application do
 
       {:error, reason} ->
         Logger.warning(
-          "Could not check tmux's processes for the server's variables: #{inspect(reason)}"
+          "Could not check tmux's processes for the server's variables: #{Joseph.Failure.name(reason)}"
         )
     end
   rescue
-    error -> Logger.warning("Could not check tmux's processes: #{Exception.message(error)}")
+    error ->
+      Logger.warning(
+        "Could not check tmux's processes: " <>
+          Joseph.Failure.describe(:error, error, __STACKTRACE__)
+      )
   end
 
   @doc false

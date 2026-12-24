@@ -73,9 +73,15 @@ defmodule Joseph.Failure do
   defp detail(_exception), do: ""
 
   @doc """
-  The name of a reason, such as the one in `{:error, reason}`: an atom, the
-  module of a struct, or the tag of a tuple. A tuple of nothing but atoms and
-  numbers is given whole. What anything else holds is left out.
+  The name of a reason, such as the one in `{:error, reason}`: an atom, a
+  number, the module of a struct, or a tuple that begins with an atom, with
+  its atoms and numbers and `…` in place of the rest: `{:copilot_config, …,
+  :changed}`. When the rest holds none of either, the tag is given alone.
+
+  A supervisor's reason for a child that did not start is followed down to
+  the last child, since the outer reason says nothing about it: `:shutdown:
+  Joseph.MCP.Server did not start: Joseph.MCP.Listener did not start:
+  {:mcp_socket, …, :enoent}`.
   """
   def name(%module{} = exception) when is_exception(exception),
     do: inspect(module) <> detail(exception)
@@ -83,19 +89,43 @@ defmodule Joseph.Failure do
   def name(%module{}), do: inspect(module)
   def name(reason) when is_atom(reason) or is_number(reason), do: inspect(reason)
 
-  def name({%module{}, stacktrace}) when is_list(stacktrace), do: inspect(module)
+  def name({:shutdown, {:failed_to_start_child, _id, _reason} = failed}),
+    do: ":shutdown: " <> name(failed)
 
-  def name(reason) when is_tuple(reason) and tuple_size(reason) > 0 do
-    parts = Tuple.to_list(reason)
+  def name({:failed_to_start_child, id, reason}) do
+    below =
+      case reason do
+        {:shutdown, {:failed_to_start_child, _, _} = deeper} -> name(deeper)
+        {:EXIT, why} -> name(why)
+        why -> name(why)
+      end
+
+    child(id) <> " did not start: " <> below
+  end
+
+  # A reason with its stacktrace.
+  def name({reason, [{module, function, _args, location} | _]})
+      when is_atom(module) and is_atom(function) and is_list(location),
+      do: name(reason)
+
+  def name(reason) when is_tuple(reason) and is_atom(elem(reason, 0)) do
+    [tag | rest] = Tuple.to_list(reason)
 
     cond do
-      Enum.all?(parts, &(is_atom(&1) or is_number(&1))) -> inspect(reason)
-      is_atom(hd(parts)) -> inspect(hd(parts))
-      true -> "unnamed"
+      Enum.all?(rest, &plain?/1) -> inspect(reason)
+      Enum.any?(rest, &plain?/1) -> "{" <> Enum.map_join([tag | rest], ", ", &part/1) <> "}"
+      true -> inspect(tag)
     end
   end
 
   def name(_reason), do: "unnamed"
+
+  defp plain?(term), do: is_atom(term) or is_number(term)
+  defp part(term), do: if(plain?(term), do: inspect(term), else: "…")
+
+  defp child(id) when is_atom(id), do: inspect(id)
+  defp child({module, _id}) when is_atom(module), do: inspect(module)
+  defp child(_id), do: "a child"
 
   # The first frame of the server's own, or the first of all.
   defp at([]), do: ""

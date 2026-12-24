@@ -385,7 +385,11 @@ defmodule Joseph.VerifiedFile do
     end
   rescue
     error ->
-      Logger.warning("Could not start a helper to open a file: #{inspect(error)}")
+      Logger.warning(
+        "Could not start a helper to open a file: " <>
+          Joseph.Failure.describe(:error, error, __STACKTRACE__)
+      )
+
       :error
   end
 

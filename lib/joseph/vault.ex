@@ -288,7 +288,7 @@ defmodule Joseph.Vault do
 
         {:error, reason} ->
           Logger.warning(
-            "The old copy of #{inspect(path)} could not be removed: #{inspect(reason)}"
+            "The old copy of #{inspect(path)} could not be removed: #{Joseph.Failure.name(reason)}"
           )
       end
     end
@@ -439,7 +439,7 @@ defmodule Joseph.Vault do
   end
 
   defp sweep_failed(path, reason),
-    do: Logger.warning("Could not put right #{inspect(path)}: #{inspect(reason)}")
+    do: Logger.warning("Could not put right #{inspect(path)}: #{Joseph.Failure.name(reason)}")
 
   @doc """
   Runs `fun` as the only writer to a vault folder, and returns what it

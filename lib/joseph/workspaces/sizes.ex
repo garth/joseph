@@ -129,7 +129,10 @@ defmodule Joseph.Workspaces.Sizes do
     end
   rescue
     error in ErlangError ->
-      Logger.warning("du could not be run: #{Exception.message(error)}")
+      Logger.warning(
+        "du could not be run: " <> Joseph.Failure.describe(:error, error, __STACKTRACE__)
+      )
+
       {:error, :no_du}
   end
 

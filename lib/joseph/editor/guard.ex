@@ -229,7 +229,7 @@ defmodule Joseph.Editor.Guard do
     else
       {:error, reason} ->
         Logger.error(
-          "Editor: could not write the hold file (#{inspect(reason)}); " <>
+          "Editor: could not write the hold file (#{Joseph.Failure.name(reason)}); " <>
             "the hold will not outlive the server"
         )
     end
@@ -275,7 +275,7 @@ defmodule Joseph.Editor.Guard do
 
           {:error, reason} ->
             Logger.error(
-              "Editor: could not ask for a restart (#{inspect(reason)}); it stays shut"
+              "Editor: could not ask for a restart (#{Joseph.Failure.name(reason)}); it stays shut"
             )
         end
 
