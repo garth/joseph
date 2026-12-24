@@ -132,8 +132,9 @@ defmodule Joseph.Push.Notifier do
   apps' outbox has kept long enough is deleted, an hour unless given, and
   `nil` for never. `opts[:alert]` is the function that tells devices of
   new logins, called in a task for each entry of `login_alerts/2` with
-  its notification and its `to`; it returns the `to` that is left to try
-  again, with `:told` for whether any device has it, and is
+  its notification and its `to`; it returns the `:apps`, `:browsers` and
+  `:subscriptions` that are left to try again, which are the next try's
+  `to`, with `:told` for whether any device has it, and is
   `Joseph.Push.tell/2` by default. `opts[:replay]`, which
   the application's notifier is started with, has it look at once, and
   then every hour, for logins nobody has been told of
@@ -470,15 +471,19 @@ defmodule Joseph.Push.Notifier do
     {Enum.flat_map(results, &elem(&1, 0)), results |> Enum.flat_map(&elem(&1, 1)) |> MapSet.new()}
   end
 
+  # Those left are tried again by their subscriptions, which the browser
+  # takes with it when it logs in again, and not by their devices, so a
+  # subscription that took it is not sent it again.
   defp send_alert(%{notification: notification, to: to, logins: logins} = entry, alert) do
-    %{apps: apps, browsers: browsers, told: told?} = alert.(notification, to)
+    result = alert.(notification, to)
 
     left =
-      if apps == [] and browsers == [],
-        do: [],
-        else: [%{entry | to: %{apps: apps, browsers: browsers}}]
+      for key <- [:apps, :browsers, :subscriptions],
+          into: %{},
+          do: {key, Map.get(result, key, [])}
 
-    {left, if(told?, do: logins, else: [])}
+    left = if Enum.all?(Map.values(left), &(&1 == [])), do: [], else: [%{entry | to: left}]
+    {left, if(result.told, do: logins, else: [])}
   end
 
   # The devices that were there for one of the logins and that a

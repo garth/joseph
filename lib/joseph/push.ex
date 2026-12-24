@@ -168,28 +168,38 @@ defmodule Joseph.Push do
 
   @doc """
   Tells devices of something they must hear of, a new login
-  (`Joseph.Push.Notifier`), and says which were not told. `to` has the
-  ids of the devices whose `:apps` and whose `:browsers` to tell. What is
-  returned has `:told`, whether at least one of them has it, which is to
-  say that a push service took it or an app's outbox holds it. It also
-  has the `:apps` and the `:browsers` that are left: the apps when their
-  outbox could not be written, and the browsers whose push service could
-  not be reached, answered 429 or 5xx, or did not finish in time. A
-  refusal is final, and a device with no app or no subscription is not
-  left.
+  (`Joseph.Push.Notifier`), and says who was not told. `to` has the ids
+  of the devices whose `:apps` to tell, and of those whose `:browsers` to
+  tell, which is each of their subscriptions, or of the `:subscriptions`
+  themselves, which is how those left are tried again.
+
+  What is returned has `:told`, whether at least one of them has it,
+  which is to say that a push service took it or an app's outbox holds
+  it. It also has who is left: the `:apps` whose outbox could not be
+  written, and the `:subscriptions` whose push service could not be
+  reached, answered 429 or 5xx, or did not finish in time. A refusal is
+  final, and a device with no app or no subscription is not left. The
+  `:browsers` are left only when their subscriptions could not be looked
+  up. A subscription is left and not its device: a device can have
+  several, and one that took it should not be sent it again, and a
+  browser that logs in again takes its subscription to its new device,
+  where the next try still finds it.
 
   The browsers are told even when their device has been logged out since:
   a login someone else made must not be able to keep its notice from the
   user's devices by logging them out first. An app is reached only while
   its device is logged in.
   """
-  def tell(notification, %{apps: apps, browsers: browsers}) do
-    {apps, queued} = tell_apps(notification, apps)
-    {browsers, sent} = tell_browsers(notification, browsers)
-    %{apps: apps, browsers: browsers, told: queued + sent > 0}
+  def tell(notification, to) do
+    {apps, queued} = tell_apps(notification, Map.get(to, :apps, []))
+
+    {left, sent} =
+      tell_browsers(notification, Map.get(to, :browsers, []), Map.get(to, :subscriptions, []))
+
+    Map.merge(%{apps: apps, told: queued + sent > 0}, left)
   end
 
-  # Each returns the ids that are left and how many were told.
+  # Each returns those that are left and how many were told.
   defp tell_apps(_notification, []), do: {[], 0}
 
   defp tell_apps(notification, ids) do
@@ -198,29 +208,29 @@ defmodule Joseph.Push do
     end)
   end
 
-  defp tell_browsers(_notification, []), do: {[], 0}
+  defp tell_browsers(_notification, [], []), do: {%{browsers: [], subscriptions: []}, 0}
 
-  defp tell_browsers(notification, ids) do
-    left_on_failure(ids, "Push not sent", fn ->
+  defp tell_browsers(notification, devices, ids) do
+    left_on_failure(%{browsers: devices, subscriptions: ids}, "Push not sent", fn ->
       {sent, again} =
-        from(s in Subscription, where: s.device_id in ^ids)
+        from(s in Subscription, where: s.device_id in ^devices or s.id in ^ids)
         |> Repo.all()
         |> deliver_each(encode(notification))
 
-      {again |> Enum.map(& &1.device_id) |> Enum.uniq(), sent}
+      {%{browsers: [], subscriptions: Enum.map(again, & &1.id)}, sent}
     end)
   end
 
-  defp left_on_failure(ids, what, fun) do
+  defp left_on_failure(left, what, fun) do
     fun.()
   rescue
     error ->
       Logger.warning("#{what}: #{Exception.message(error)}")
-      {ids, 0}
+      {left, 0}
   catch
     :exit, reason ->
       Logger.warning("#{what}: #{Exception.format_exit(reason)}")
-      {ids, 0}
+      {left, 0}
   end
 
   @doc """

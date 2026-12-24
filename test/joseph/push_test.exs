@@ -36,6 +36,9 @@ defmodule Joseph.PushTest do
     device
   end
 
+  defp subscription_id(device),
+    do: Repo.one!(from s in Subscription, where: s.device_id == ^device.id, select: s.id)
+
   defp at(%DateTime{} = at, seconds), do: DateTime.add(at, seconds, :second)
 
   # An `alert:` for the notifier that says what it was given, and that
@@ -354,11 +357,13 @@ defmodule Joseph.PushTest do
       to = %{apps: [], browsers: [laptop.id]}
 
       ExUnit.CaptureLog.capture_log(fn ->
-        assert %{browsers: [left]} = Push.tell(%{title: "Hello"}, to)
-        assert left == laptop.id
+        assert %{browsers: [], subscriptions: [left]} = Push.tell(%{title: "Hello"}, to)
+        assert left == subscription_id(laptop)
         refute_received {:pushed, _}
 
-        assert %{browsers: []} = Push.tell(%{title: "Hello"}, to)
+        assert %{subscriptions: []} =
+                 Push.tell(%{title: "Hello"}, %{apps: [], subscriptions: [left]})
+
         assert_received {:pushed, "/laptop"}
       end)
     end
@@ -438,8 +443,10 @@ defmodule Joseph.PushTest do
       telling = Task.async(fn -> Push.tell(%{title: "Hello"}, %{apps: [], browsers: ids}) end)
       for path <- ~w(/laptop /phone /tablet), do: assert_receive({:pushed, ^path}, 200)
 
-      assert {:ok, %{browsers: [left]}} = Task.yield(telling, 5_000) || Task.shutdown(telling)
-      assert left == hd(ids)
+      assert {:ok, %{subscriptions: [left]}} =
+               Task.yield(telling, 5_000) || Task.shutdown(telling)
+
+      assert left == subscription_id(hd(devices))
     end
 
     test "no more than eight pushes are sent at once, by however many senders" do
@@ -587,7 +594,8 @@ defmodule Joseph.PushTest do
 
       assert Push.tell(%{title: "x"}, %{apps: ids, browsers: ids}) == %{
                apps: [],
-               browsers: [busy.id],
+               browsers: [],
+               subscriptions: [subscription_id(busy)],
                told: true
              }
 
@@ -1108,6 +1116,60 @@ defmodule Joseph.PushTest do
 
       assert_receive {:pushed, "/user"}, 2_000
       assert eventually(fn -> alerted?(intruder) end)
+    end
+
+    # The other device took it, so the replan's lookup is never reached.
+    test "a notice that waits follows a browser that logs in again when another device has it" do
+      _laptop = subscribed("laptop")
+      user = device("Chrome on Linux")
+      chrome = browser()
+      :ok = Push.subscribe(user, subscription(chrome, "https://push.example/user"))
+      {:ok, status} = Agent.start_link(fn -> 503 end)
+
+      push_service(self(), fn
+        "/user" -> Agent.get(status, & &1)
+        _ -> 201
+      end)
+
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :followed_notifier, alert_grace: 0, alert_interval: 0, alert_retries: [300]}
+      )
+
+      intruder = device("Chrome on Windows")
+      assert_receive {:pushed, "/laptop"}, 1_000
+      assert_receive {:pushed, "/user"}, 1_000
+      again = device("Chrome on Linux")
+      :ok = Push.subscribe(again, subscription(chrome, "https://push.example/user"))
+      Agent.update(status, fn _ -> 201 end)
+
+      assert_receive {:pushed, "/user"}, 2_000
+      assert eventually(fn -> alerted?(intruder) end)
+    end
+
+    test "a device's subscription that took the notice is not sent it again with one that waits" do
+      laptop = subscribed("laptop")
+      :ok = Push.subscribe(laptop, subscription(browser(), "https://push.example/laptop-too"))
+      {:ok, down} = Agent.start_link(fn -> true end)
+      tasks()
+
+      push_service(self(), fn
+        "/laptop-too" -> if Agent.get_and_update(down, &{&1, false}), do: 503, else: 201
+        _ -> 201
+      end)
+
+      start_supervised!(
+        {Notifier,
+         name: :sibling_notifier, alert_grace: 0, alert_interval: 0, alert_retries: [50]}
+      )
+
+      phone = device("Phone")
+      assert eventually(fn -> alerted?(phone) end)
+      assert eventually(fn -> idle?(:sibling_notifier) end)
+      assert count({:pushed, "/laptop-too"}) == 2
+      assert count({:pushed, "/laptop"}) == 1
     end
 
     # After a day the server tries less often, and does not take the login
