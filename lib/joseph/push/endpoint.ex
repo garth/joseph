@@ -21,7 +21,9 @@ defmodule Joseph.Push.Endpoint do
   # The endings of names that no public push service has.
   @private_names ~w(localhost local internal intranet lan home private corp arpa test invalid ts.net)
 
-  # {network, prefix length}
+  # {network, prefix length}: the blocks IANA's registry of special
+  # addresses marks as not reachable from the internet, and the
+  # multicast, reserved and broadcast ones.
   @private_v4 [
     {{0, 0, 0, 0}, 8},
     {{10, 0, 0, 0}, 8},
@@ -31,6 +33,12 @@ defmodule Joseph.Push.Endpoint do
     {{169, 254, 0, 0}, 16},
     {{172, 16, 0, 0}, 12},
     {{192, 0, 0, 0}, 24},
+    # For documentation, three of them.
+    {{192, 0, 2, 0}, 24},
+    {{198, 51, 100, 0}, 24},
+    {{203, 0, 113, 0}, 24},
+    # The relays of 6to4, given up.
+    {{192, 88, 99, 0}, 24},
     {{192, 168, 0, 0}, 16},
     {{198, 18, 0, 0}, 15},
     # Multicast, reserved and broadcast.
@@ -112,9 +120,13 @@ defmodule Joseph.Push.Endpoint do
   def public?({0x64, 0xFF9B, 0, 0, 0, 0, high, low}), do: public?(v4(high, low))
 
   # The addresses in use on the internet are 2000::/3. 2002::/16 (6to4)
-  # holds an IPv4 address, and 2001::/32 (Teredo) hides one.
+  # holds an IPv4 address. Within 2000::/3, 2001::/23 is for protocols,
+  # Teredo (2001::/32) and benchmarking among them, and 2001:db8::/32 and
+  # 3fff::/20 are for documentation.
   def public?({0x2002, high, low, _, _, _, _, _}), do: public?(v4(high, low))
-  def public?({0x2001, 0, _, _, _, _, _, _}), do: false
+  def public?({0x2001, second, _, _, _, _, _, _}) when second < 0x200, do: false
+  def public?({0x2001, 0xDB8, _, _, _, _, _, _}), do: false
+  def public?({0x3FFF, second, _, _, _, _, _, _}) when second < 0x1000, do: false
   def public?({first, _, _, _, _, _, _, _}), do: first in 0x2000..0x3FFF
 
   defp bits({a, b, c, d}) do
