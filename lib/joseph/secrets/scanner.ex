@@ -99,6 +99,49 @@ defmodule Joseph.Secrets.Scanner do
     end
   end
 
+  @doc false
+  # The same, or `:error` when a rule passed its match limit.
+  def try_scan(text, level) do
+    {:ok, scan(text, level)}
+  catch
+    {__MODULE__, _reason} -> :error
+  end
+
+  @doc "From how many bytes on a text's parts are scanned side by side."
+  def parallel_from, do: @parallel_from
+
+  @doc "How many of them at a time."
+  def parallel, do: @parallel
+
+  @doc false
+  # `fun` of each item, a few at a time, each in a process of its own with
+  # this one's heap limit. The processes are linked to this one, so the
+  # end of its time ends them too, and one that passes its heap limit ends
+  # this one.
+  def side_by_side(items, fun) do
+    max_heap = self() |> Process.info(:max_heap_size) |> elem(1)
+
+    items
+    |> Task.async_stream(
+      fn item ->
+        Process.flag(:max_heap_size, max_heap)
+
+        try do
+          {:found, fun.(item)}
+        catch
+          {__MODULE__, _reason} = thrown -> thrown
+        end
+      end,
+      max_concurrency: @parallel,
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Enum.map(fn
+      {:ok, {:found, found}} -> found
+      {:ok, {__MODULE__, _reason} = thrown} -> throw(thrown)
+    end)
+  end
+
   @doc "Whether `name`, as a whole, is a secret's name (see `Joseph.Secrets.Rules.name_pattern/0`)."
   def secret_name?(name) when is_binary(name),
     do: :re.run(String.trim(name), RuleSet.get().name, [{:capture, :none}]) == :match
@@ -228,9 +271,7 @@ defmodule Joseph.Secrets.Scanner do
   # What the rules at `indexes` find in the views of a text, one by one,
   # or for a large text a few at a time, each in a process of its own.
   # 1 MB of source takes one and a half seconds of work, and the callers
-  # wait one second for a text. The processes are linked to this one, so
-  # the end of its time ends them too, and one that passes its heap limit
-  # ends this one.
+  # wait one second for a text.
   defp all_findings([%{text: text} | _] = views, indexes)
        when byte_size(text) < @parallel_from do
     for ctx <- views, index <- indexes, found <- findings(elem(ctx.set.rules, index), ctx) do
@@ -239,31 +280,15 @@ defmodule Joseph.Secrets.Scanner do
   end
 
   defp all_findings(views, indexes) do
-    max_heap = self() |> Process.info(:max_heap_size) |> elem(1)
-
     # The rules are not copied to each process: it reads them itself.
     views = Enum.map(views, &%{&1 | set: nil})
 
     for(ctx <- views, index <- indexes, do: {ctx, index})
-    |> Task.async_stream(
-      fn {ctx, index} ->
-        Process.flag(:max_heap_size, max_heap)
-        set = RuleSet.get()
-
-        try do
-          {:found, findings(elem(set.rules, index), %{ctx | set: set})}
-        catch
-          {__MODULE__, _reason} = thrown -> thrown
-        end
-      end,
-      max_concurrency: @parallel,
-      ordered: false,
-      timeout: :infinity
-    )
-    |> Enum.flat_map(fn
-      {:ok, {:found, found}} -> found
-      {:ok, {__MODULE__, _reason} = thrown} -> throw(thrown)
+    |> side_by_side(fn {ctx, index} ->
+      set = RuleSet.get()
+      findings(elem(set.rules, index), %{ctx | set: set})
     end)
+    |> Enum.concat()
   end
 
   ## A screen's rows
@@ -543,29 +568,50 @@ defmodule Joseph.Secrets.Scanner do
   defp active(set, text) do
     folded = RuleSet.fold(text)
 
-    found =
-      folded
-      |> :binary.matches(set.keywords)
-      |> Enum.map(fn {at, length} -> binary_part(folded, at, length) end)
-      |> Enum.uniq()
+    found = matched(folded, set.keywords)
+    seen = with_contained(set, MapSet.new(), found)
 
-    found = found ++ Enum.flat_map(found, &Map.get(set.contained, &1, []))
-    seen = MapSet.new(found)
-
-    found =
-      found ++
-        for k <- set.prone,
-            not MapSet.member?(seen, k),
-            :binary.match(folded, k) != :nomatch,
-            do: k
-
-    found
-    |> Enum.uniq()
+    set
+    |> hidden(folded, found, seen)
     |> Enum.flat_map(&Map.get(set.by_keyword, &1, []))
     |> Kernel.++(set.always)
     |> Enum.uniq()
     |> Enum.filter(&open?(elem(set.rules, &1), text))
     |> Enum.sort()
+  end
+
+  defp matched(text, pattern) do
+    text
+    |> :binary.matches(pattern)
+    |> Enum.uniq_by(fn {at, length} -> binary_part(text, at, length) end)
+    |> Enum.map(fn {at, length} -> binary_part(text, at, length) end)
+  end
+
+  defp with_contained(set, seen, found) do
+    found
+    |> Enum.flat_map(&[&1 | Map.get(set.contained, &1, [])])
+    |> MapSet.new()
+    |> MapSet.union(seen)
+  end
+
+  # `seen` with the keywords that began inside one of those `found`, whose
+  # match hid them. They are looked for together, so one may hide another
+  # in turn, and the search goes on until it finds no more.
+  defp hidden(_set, _text, [], seen), do: seen
+
+  defp hidden(set, text, found, seen) do
+    found
+    |> Enum.flat_map(&Map.get(set.prone, &1, []))
+    |> Enum.uniq()
+    |> Enum.reject(&MapSet.member?(seen, &1))
+    |> case do
+      [] ->
+        seen
+
+      sought ->
+        found = matched(text, sought)
+        hidden(set, text, found, with_contained(set, seen, found))
+    end
   end
 
   # A rule runs on a text that holds one of its keywords, or on every

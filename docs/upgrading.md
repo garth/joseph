@@ -8,6 +8,8 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 - Text that reaches an agent, a notification or a model is now masked before it is cut, in every place the reviews of the history masking found it was not: open questions told to a new conversation, reports, quotes in replies and reactions, screens, task logs, schedules, topic names, memory files, dictation, and the names of tasks in messages between tasks. The web pages still show text as it was written.
 - New rules find this server's own login link and login code, name/value records in prose and YAML (`- name: DB_PASSWORD` with `value: ...` under it), and a token that an agent's program broke over two rows of its screen.
+- A name/value record is masked whatever stands between its two members, and so is any value beside a name written as a variable's (`["DB_PASSWORD", "..."]`, `{"DB_PASSWORD", "..."}`). A login code printed without the word "login" is masked when words such as "code", "expires" or "Joseph" stand near it.
+- Text of up to 1 MB, JSON included, is now masked within the time limit. When several such texts arrive at once they take turns, so an answer that long can come up to three seconds later on a busy machine.
 - The rules' version has changed, so the server masks the whole history again after the first start. It does that in the background, and until it is done agents get placeholders for what has not been masked yet. Nothing needs doing.
 - A schedule that sends to a session gives its prompt unmasked, so keep passwords and tokens out of such a prompt ([Schedules](using.md#schedules)).
 

@@ -318,12 +318,13 @@ defmodule Joseph.Secrets.RuleSet do
     end
   end
 
-  # The keywords that can begin inside another one and run past its end,
-  # which a pass that reports no overlapping matches can miss.
+  # For each keyword, those that can begin inside it and run past its end,
+  # which a pass that reports no overlapping matches can miss once it has
+  # found the first.
   defp prone(keywords) do
-    for b <- keywords,
-        Enum.any?(keywords, fn a -> a != b and overlaps?(a, b) end),
-        do: b
+    for a <- keywords, into: %{} do
+      {a, for(b <- keywords, a != b, overlaps?(a, b), do: b)}
+    end
   end
 
   # Whether a proper end of `a` is a proper beginning of `b`.

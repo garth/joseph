@@ -82,6 +82,8 @@ defmodule Joseph.Secrets.Json do
   def mask(text, level) do
     case Jason.decode(text, objects: :ordered_objects) do
       {:ok, value} when is_list(value) or is_struct(value, OrderedObject) ->
+        if byte_size(text) >= Scanner.parallel_from(), do: prepare(value, level)
+
         case walk(value, level) do
           {_value, false} -> {:ok, text}
           {masked, true} -> {:ok, Jason.encode!(masked, pretty: pretty?(text))}
@@ -200,8 +202,9 @@ defmodule Joseph.Secrets.Json do
   defp cached(key, fun) do
     key = {__MODULE__, key}
 
-    case Process.get(key) do
-      nil ->
+    # Nil is an answer too: most names say nothing of their value.
+    case Process.get(key, :none) do
+      :none ->
         value = fun.()
         Process.put(key, value)
         value
@@ -210,6 +213,53 @@ defmodule Joseph.Secrets.Json do
         value
     end
   end
+
+  # How many of a large document's strings a process scans at a time.
+  @batch 500
+
+  # Scans the strings of a large document a few batches at a time and
+  # keeps the results for the walk, which reads them one by one. A string
+  # that could not be scanned is left to the walk, where it withholds the
+  # text unless its name has it replaced whole. A long string is left to
+  # it as well, since its rules run side by side.
+  defp prepare(value, level) do
+    {names, texts} = strings(value, {%{}, %{}})
+
+    jobs =
+      for({name, _} <- names, do: {:kind, name}) ++
+        for {text, _} <- Map.merge(names, texts), do: {:scan, text, level}
+
+    jobs
+    |> Enum.reject(fn job ->
+      byte_size(elem(job, 1)) >= Scanner.parallel_from() or
+        Process.get({__MODULE__, job}, :none) != :none
+    end)
+    |> Enum.chunk_every(@batch)
+    |> Scanner.side_by_side(fn batch -> Enum.flat_map(batch, &prepared/1) end)
+    |> Enum.each(fn batch ->
+      Enum.each(batch, fn {job, result} -> Process.put({__MODULE__, job}, result) end)
+    end)
+  end
+
+  defp prepared({:kind, name} = job), do: [{job, kind(name)}]
+
+  defp prepared({:scan, text, level} = job) do
+    case Scanner.try_scan(text, level) do
+      {:ok, masked} -> [{job, masked}]
+      :error -> []
+    end
+  end
+
+  # The distinct names and strings of a document.
+  defp strings(%OrderedObject{values: members}, found) do
+    Enum.reduce(members, found, fn {name, value}, {names, texts} ->
+      strings(value, {Map.put(names, name, true), texts})
+    end)
+  end
+
+  defp strings(list, found) when is_list(list), do: Enum.reduce(list, found, &strings/2)
+  defp strings(text, {names, texts}) when is_binary(text), do: {names, Map.put(texts, text, true)}
+  defp strings(_other, found), do: found
 
   defp option(item) when is_binary(item) do
     cond do

@@ -92,6 +92,67 @@ defmodule Joseph.SecretsBoundsTest do
       assert byte_size(masked) > 900_000
     end
 
+    # Third review of PR #241, finding 5: JSON from 450 KB on took longer
+    # than the second, and so did several large texts at once.
+    test "so is close to 1 MB of JSON, compact, indented or of many names" do
+      lines = source() |> String.split("\n") |> Enum.with_index(1)
+      secret = %{"note" => "db_password: zebra9quartz2", "api_key" => "okapi7lark"}
+      items = for {line, n} <- lines, do: %{"line" => n, "path" => "lib/#{n}.ex", "text" => line}
+      names = Map.new(1..13_000, &{"field_#{&1}", "value number #{&1} in a few words"})
+
+      for json <- [
+            Jason.encode!([secret | Enum.take(items, 11_000)]),
+            Jason.encode!([secret | Enum.take(items, 8_500)], pretty: true),
+            Jason.encode!([secret, names])
+          ] do
+        assert byte_size(json) in 600_000..Secrets.max_bytes()
+        assert {:ok, masked} = Secrets.mask(json)
+
+        assert [%{"note" => "db_password: [redacted]", "api_key" => "[redacted]"} | rest] =
+                 Jason.decode!(masked)
+
+        assert length(rest) == length(Jason.decode!(json)) - 1
+      end
+    end
+
+    test "a large document is masked as a small one is" do
+      items = [
+        %{"name" => "DB_PASSWORD", "value" => "zebra9quartz2"},
+        ["--token", "okapi7lark"],
+        %{"session" => %{"password" => "x"}, "text" => ~s({"pw": "lark4mint"})},
+        "password: tapir8fern"
+      ]
+
+      small = Jason.encode!(items)
+      padding = for n <- 1..6_000, do: "nothing to see here #{n}"
+
+      assert (items ++ padding) |> Jason.encode!() |> mask() |> Jason.decode!() ==
+               Jason.decode!(mask(small)) ++ padding
+    end
+
+    test "waits for its turn while others are scanned" do
+      text = source()
+      callers = 2 * turns()
+
+      results =
+        1..callers
+        |> Enum.map(fn _ -> Task.async(fn -> Secrets.mask(text) end) end)
+        |> Task.await_many(20_000)
+
+      assert Enum.all?(results, &match?({:ok, _}, &1))
+    end
+
+    test "gives up its wait when its own time is over" do
+      locks = for n <- 1..turns(), do: {{Secrets, n}, self()}
+      for lock <- locks, do: assert(:global.set_lock(lock, [node()]))
+
+      assert Secrets.mask(source(), timeout: 60) == {:error, :timeout}
+      assert {:ok, _} = Secrets.mask("password: zebra9quartz2")
+
+      for lock <- locks, do: :global.del_lock(lock, [node()])
+      assert {:ok, _} = Secrets.mask(source())
+    end
+
     test "gives the same whether its rules run one by one or side by side" do
       lines = for n <- 1..40, do: "password: zebra#{n}quartz\n_token_: okapi#{n}lark\n"
       short = Enum.join(lines)
@@ -110,6 +171,9 @@ defmodule Joseph.SecretsBoundsTest do
              end)
     end
   end
+
+  # How many large texts are scanned at once, each by four processes.
+  defp turns, do: max(div(System.schedulers_online(), 4), 1)
 
   defp source do
     "lib/**/*.ex"

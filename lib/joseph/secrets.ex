@@ -18,7 +18,11 @@ defmodule Joseph.Secrets do
     * every pattern runs with a PCRE match limit (`{:error, :match_limit}`);
     * the scan runs in a process of its own with a deadline, one second
       unless `:timeout` says otherwise, and a heap limit
-      (`{:error, :timeout}`, `{:error, :error}`).
+      (`{:error, :timeout}`, `{:error, :error}`);
+    * a text of 100 KB or more, whose scan keeps four processors busy, is
+      scanned beside no more others like it than the machine has
+      processors for. It waits for its turn, for up to three seconds, and
+      its second begins when it has it; a `:timeout` covers the wait too.
 
   A caller that gets an error withholds the text (`masked/2` does), and
   one that asks whether a text holds a secret (`secret?/2`) is told yes.
@@ -26,14 +30,18 @@ defmodule Joseph.Secrets do
   It catches what has a known shape or a name that marks it. A secret
   with neither, such as "the password is hunter2", comes through, and so
   does one that is encoded (base64, hex, percent-encoding) or split over
-  lines, unless they are read as a screen's rows (`:rows`). It over-masks by design: after `token:` the rest of the line
-  goes, and a quote that never closes takes the rest of the text.
+  lines, unless they are read as a screen's rows (`:rows`). It over-masks
+  by design: after `token:` the rest of the line goes, and a quote that
+  never closes takes the rest of the text.
   """
 
   alias Joseph.Secrets.{RuleSet, Scanner}
 
   @max_bytes 1_048_576
   @timeout 1_000
+  # How long a large text waits for its turn, and between two tries.
+  @wait 3_000
+  @retry 20
   # The most the scanning process may grow to, in words, binaries aside.
   @max_heap 16_000_000
 
@@ -52,7 +60,8 @@ defmodule Joseph.Secrets do
   reason}` when it could not be scanned in full: `:too_large`,
   `:match_limit`, `:timeout` or `:error`. Options:
 
-    * `:timeout`, in milliseconds;
+    * `:timeout`, in milliseconds, with the time a large text waits for
+      others to be scanned;
     * `:rows`, true for the rows of a screen: a secret broken over two
       rows or more is found as well (see `Joseph.Secrets.Scanner.mask_rows/1`).
   """
@@ -64,7 +73,8 @@ defmodule Joseph.Secrets do
     cond do
       byte_size(text) > @max_bytes -> {:error, :too_large}
       not rows? and Scanner.quiet?(text) -> {:ok, text}
-      true -> bounded(text, Keyword.get(opts, :timeout, @timeout), scan)
+      byte_size(text) < Scanner.parallel_from() -> bounded(text, opts[:timeout] || @timeout, scan)
+      true -> in_turn(text, opts[:timeout], scan)
     end
   end
 
@@ -137,6 +147,45 @@ defmodule Joseph.Secrets do
   @doc "Whether `text` is one of the placeholders `withheld/2` writes."
   def withheld?(text) when is_binary(text), do: String.starts_with?(text, "[withheld: ")
   def withheld?(_text), do: false
+
+  # A large text's scan, when one of the machine's turns is free. A turn is
+  # a lock that belongs to the calling process, so it is given back should
+  # that process end, and it works where the application is not started.
+  defp in_turn(text, timeout, scan) do
+    begun = now()
+    left = fn -> timeout && max(timeout - (now() - begun), 0) end
+
+    case turn(begun + (timeout || @wait)) do
+      nil ->
+        {:error, :timeout}
+
+      turn ->
+        try do
+          bounded(text, left.() || @timeout, scan)
+        after
+          :global.del_lock(turn, [node()])
+        end
+    end
+  end
+
+  defp turn(until) do
+    1..max(div(System.schedulers_online(), Scanner.parallel()), 1)
+    |> Enum.map(&{{__MODULE__, &1}, make_ref()})
+    |> Enum.shuffle()
+    |> Enum.find(&:global.set_lock(&1, [node()], 0))
+    |> case do
+      nil ->
+        if now() < until do
+          Process.sleep(@retry)
+          turn(until)
+        end
+
+      turn ->
+        turn
+    end
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
 
   # The scan in a process of its own, killed at the deadline or when its
   # heap passes the limit. Nothing links it to the caller, so a fault in
