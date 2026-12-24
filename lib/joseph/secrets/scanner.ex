@@ -268,24 +268,44 @@ defmodule Joseph.Secrets.Scanner do
 
   ## A screen's rows
 
+  # What a program draws beside its text: a box's or a quotation's bar
+  # before it, and a bar or a scrollbar after it.
+  @bars "│┃║▏▎▍▌╎╏┆┇┊┋"
+  @after_row "\\s*[#{@bars}|█▉▊▋▐▕░▒▓]?\\s*\\z"
+
   # A row that may hold the start or the rest of a broken word: the word
-  # at its end, with the border of a box after it, and the word at its
-  # beginning, after the indentation and any border.
-  @row_end ~r/[^\s"'`│┃║|]+(?=\s*[│┃║|]?\s*\z)/u
-  @row_start ~r/\A[\s│┃║⎿└]*\K[^\s"'`│┃║|]+/u
+  # at its end, with what is drawn after it, and the word at its
+  # beginning, after the indentation, any bar or mark (`>`, `❯`), and a
+  # diff's line number and sign.
+  @row_end Regex.compile!("[^\\s\"'`#{@bars}|█▉▊▋▐▕░▒▓]+(?=#{@after_row})", "u")
+  @row_start Regex.compile!(
+               "\\A[\\s#{@bars}⎿└❯>]*(?:(?:[0-9]{1,5}\\s+)?[+-]\\s+)?\\K[^\\s\"'`#{@bars}|]+",
+               "u"
+             )
+  @row_border Regex.compile!(@after_row, "u")
 
   # A second row that begins with a name of its own (`user: bob`, `A=b`).
   # The `=` that ends a base64 text is none.
   @row_name ~r/\A[\w.-]+(?::(?:\s|\z)|=(?![=\s]|\z))/
 
   # The first column of a row with something else beside it.
-  @column ~r/\A[\s│┃║⎿└]*[^\s│┃║⎿└].*?(?=\s{3,}\S)/u
+  @column Regex.compile!("\\A[\\s#{@bars}⎿└]*[^\\s#{@bars}⎿└].*?(?=\\s{3,}\\S)", "u")
+
+  # The longest line that is read as a screen's row, in bytes.
+  @row_bytes 2_000
 
   # How far right a row must reach for its last word to be a broken one.
   @row_width 20
 
-  # The least length of a broken word, both parts together.
+  # The least length of a broken word, both parts together, and the least
+  # when its row reaches as far right as any row does and at least this
+  # far, so that it was broken where the text area ends.
   @broken_word 16
+  @short_word 8
+  @full_width 40
+
+  # A login code, which holds a dash.
+  @broken_code ~r/(?:\A|[^A-Za-z0-9])[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}(?:[^A-Za-z0-9]|\z)/
 
   # What the rules find when the rows' broken words are whole, as spans of
   # `text`: a finding that crosses a break is cut into one for each row.
@@ -298,6 +318,8 @@ defmodule Joseph.Secrets.Scanner do
     columns = Enum.map(rows, &first_column/1)
     if columns == rows, do: [], else: row_spans(text, Enum.zip(rows, columns))
   end
+
+  defp first_column(row) when byte_size(row) > @row_bytes, do: row
 
   defp first_column(row) do
     case Regex.run(@column, row) do
@@ -381,20 +403,25 @@ defmodule Joseph.Secrets.Scanner do
   defp breaks(rows) do
     {rows, _at} =
       Enum.map_reduce(rows, 0, fn
-        {row, column}, at -> {{column, at}, at + byte_size(row) + 1}
-        row, at -> {{row, at}, at + byte_size(row) + 1}
+        {row, column}, at -> {{column, at, width(column)}, at + byte_size(row) + 1}
+        row, at -> {{row, at, width(row)}, at + byte_size(row) + 1}
       end)
+
+    widest = rows |> Enum.map(&elem(&1, 2)) |> Enum.max()
 
     rows
     |> Enum.zip(Enum.drop(rows, 1))
-    |> Enum.flat_map(fn {{row, at}, {next, next_at}} ->
-      with [{last, last_length}] <- Regex.run(@row_end, row, return: :index),
+    |> Enum.flat_map(fn {{row, at, width}, {next, next_at, next_width}} ->
+      with true <- width >= @row_width and next_width > 0,
+           [{last, last_length}] <- Regex.run(@row_end, row, return: :index),
            [{first, first_length}] <- Regex.run(@row_start, next, return: :index),
-           true <- broken?(binary_part(row, 0, last + last_length), next),
+           last_word = binary_part(row, last, last_length),
+           true <- String.ends_with?(last_word, "-") or width >= next_width,
            true <-
              token_like?(
-               binary_part(row, last, last_length),
-               binary_part(next, first, first_length)
+               last_word,
+               binary_part(next, first, first_length),
+               width == widest and width >= @full_width
              ) do
         rest = binary_part(next, first, byte_size(next) - first)
 
@@ -412,26 +439,29 @@ defmodule Joseph.Secrets.Scanner do
     end)
   end
 
-  defp broken?(row, next) do
-    width = String.length(row)
-
-    width >= @row_width and
-      (String.ends_with?(row, "-") or width >= next |> drop_border() |> String.length())
-  end
+  # How many characters a row holds up to the end of its text, or 0 for a
+  # line too long to be a screen's. A row with fewer bytes than
+  # `@row_width` is too short to be broken, so its bytes will do.
+  defp width(row) when byte_size(row) > @row_bytes, do: 0
+  defp width(row) when byte_size(row) < @row_width, do: byte_size(row)
+  defp width(row), do: @row_border |> Regex.replace(row, "") |> String.length()
 
   # Whether two parts can be one token, a name or an address before it
   # included: long, with a digit or letters of both cases, and with no
-  # punctuation of prose or code at the break.
-  defp token_like?(last, first) do
+  # punctuation of prose or code at the break. Where the text area ends
+  # (`full?`) a word may be shorter and its password's punctuation may
+  # stand at the break. A login code may be broken anywhere.
+  defp token_like?(last, first, full?) do
     word = last <> first
 
-    byte_size(word) >= @broken_word and
-      Regex.match?(~r/[\w+\/=%~-]\z|\S{20}\.\z/, last) and
-      Regex.match?(~r/\A[\w+\/=%~.@-]/, first) and
-      Regex.match?(~r/\d|[a-z].*[A-Z]|[A-Z].*[a-z]/, word)
+    (byte_size(word) >= if(full?, do: @short_word, else: @broken_word) and
+       (Regex.match?(~r/[\w+\/=%~-]\z|\S{20}\.\z/, last) or
+          (full? and Regex.match?(~r/[!@#$^&*?]\z/, last))) and
+       (Regex.match?(~r/\A[\w+\/=%~.@-]/, first) or
+          (full? and Regex.match?(~r/\A[!#$^&*?]/, first))) and
+       (word =~ ~r/[0-9]/ or (word =~ ~r/[a-z]/ and word =~ ~r/[A-Z]/))) or
+      Regex.match?(@broken_code, word)
   end
-
-  defp drop_border(row), do: String.replace(row, ~r/\s*[│┃║|]?\s*\z/u, "")
 
   # The views of the text the rules run over: the text as written, the
   # text with backslashes read as they stand (`literal_breaks/2`) and,

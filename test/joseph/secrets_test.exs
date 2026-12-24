@@ -1335,6 +1335,58 @@ defmodule Joseph.SecretsTest do
                  "  ┃  [redacted] -v                             15 tokens"
     end
 
+    # Third review of PR #241, finding 6.
+    test "so is one beside any bar, mark, scrollbar or diff gutter" do
+      {first, rest} = String.split_at(@broken, 16)
+
+      for {before, next, border} <- [
+            {"▌ ", "▌ ", ""},
+            {"▎ ", "▎ ", ""},
+            {"> ", "> ", ""},
+            {"╎ ", "╎ ", ""},
+            {"┆ ", "┆ ", ""},
+            {"❯ ", "  ", ""},
+            {"❯ ", "❯ ", ""},
+            {"  ", "  ", " █"},
+            {"  ", "  ", "▐"},
+            {"+ ", "+ ", ""},
+            {" 12 + ", " 13 + ", ""},
+            {" 12 + ", "      ", ""}
+          ] do
+        text =
+          "Above it.\n#{before}$ curl https://example.org/hooks/#{first}#{border}\n" <>
+            "#{next}#{rest} --verbose#{border}\nBelow it."
+
+        assert rows(text) ==
+                 "Above it.\n#{before}$ curl https://example.org/hooks/[redacted]#{border}\n" <>
+                   "#{next}[redacted] --verbose#{border}\nBelow it."
+      end
+    end
+
+    test "a short value, one broken at its punctuation and a login code are masked in both" do
+      for {before, first, rest} <- [
+            {"  the config now has db_password: ", "Zebra9", "quartz"},
+            {"  the config now has db_password: ", "Zebra9quartzL!", "antern4mint"},
+            {"  the config now has db_password: ", "Zebra9quartzL", "!antern4mint"},
+            {"  Log in to Joseph with the code ", "7K3M-", "QX9Z"},
+            {"  Log in to Joseph with the code ", "7K", "3M-QX9Z"}
+          ] do
+        assert rows("#{before}#{first}\n  #{rest} and more") ==
+                 "#{before}[redacted]\n  [redacted] and more"
+      end
+    end
+
+    test "long lines and many rows are read in time" do
+      for unit <- ["a", "a ", " ", "a.b", "│ x"],
+          text <- [
+            String.duplicate(unit, div(400_000, byte_size(unit))),
+            String.duplicate(String.duplicate(unit, div(1_900, byte_size(unit))) <> "\n", 100),
+            String.duplicate(unit <> "\n", div(100_000, byte_size(unit)))
+          ] do
+        assert rows(text) == text
+      end
+    end
+
     test "a row that begins with a name of its own is no rest of a value" do
       text = "  DB_PASSWORD=hunter2horse9\n  API_HOST=example.org\n  user: bob"
       assert rows(text) == "  DB_PASSWORD=[redacted]\n  API_HOST=example.org\n  user: bob"
