@@ -94,6 +94,23 @@ defmodule JosephWeb.DashboardAssistSendTest do
       refute log =~ "secret"
     end
 
+    test "says a proof came too late when it did, as after a restart of the server", %{
+      conn: conn,
+      device: device,
+      session: session,
+      private: private
+    } do
+      {:ok, view, _html} = live(conn, ~p"/")
+      nonce = Unlock.issue(device.id)
+      # The next nonce takes its place, as a restart would clear it.
+      Unlock.issue(device.id)
+
+      html = send_marked(view, "Late words", unlock_proof(private, nonce, "Late words"))
+      assert html =~ "that took too long"
+      refute html =~ "did not show that it was unlocked"
+      refute "Late words" in texts(session)
+    end
+
     test "sends nothing with a proof for other words, a used one or rubbish", %{
       conn: conn,
       device: device,

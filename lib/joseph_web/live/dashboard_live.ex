@@ -1807,12 +1807,7 @@ defmodule JosephWeb.DashboardLive do
         )
 
         # Nothing was sent, and the box keeps the words.
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "Not sent: the phone did not show that it was unlocked. Your words are still in the box."
-         )}
+        {:noreply, put_flash(socket, :error, not_sent(reason))}
 
       true ->
         deliver_message(text, socket)
@@ -2042,6 +2037,14 @@ defmodule JosephWeb.DashboardLive do
   end
 
   defp gesture_refusal(_mark, _text, _device_id), do: nil
+
+  # The phone may well have shown it was unlocked, only after the server
+  # had let go of the nonce: five minutes on, or at a restart.
+  defp not_sent(:stale),
+    do: "Not sent: that took too long. Your words are still in the box, so you can send them."
+
+  defp not_sent(_reason),
+    do: "Not sent: the phone did not show that it was unlocked. Your words are still in the box."
 
   defp deliver_message(text, socket) do
     device = socket.assigns.current_device.id
