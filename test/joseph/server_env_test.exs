@@ -899,10 +899,12 @@ defmodule Joseph.ServerEnvTest do
     end
 
     test "every variable the release's scripts export is the server's own" do
-      # The `joseph` wrapper in nix/package.nix. The two MIX_ paths are
-      # exported for the build, not for the release.
+      # The `joseph` command, nix/cli.sh, and nix/package.nix, which
+      # exports the two MIX_ paths for the build, not for the release.
+      cli = "nix/cli.sh" |> File.read!() |> exported()
+      assert "JOSEPH_CLI_COMMAND" in cli
+      assert [] == Enum.reject(cli, &ServerEnv.own?/1)
       package = "nix/package.nix" |> File.read!() |> exported()
-      assert "JOSEPH_CLI_COMMAND" in package
       assert [] == Enum.reject(package, &(ServerEnv.own?(&1) or &1 in @shared))
 
       # The start script `mix release` writes, from Elixir's own

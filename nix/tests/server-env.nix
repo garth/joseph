@@ -105,6 +105,23 @@ let
     serverOnlyEnvironment = [ "FOR_THE_SERVER" ];
   };
 
+  # The `joseph` command in front of a stand-in for the release's script,
+  # which writes down how it was run.
+  cli = pkgs.runCommand "joseph-cli" { } ''
+    mkdir -p $out/bin
+    cat > $out/bin/joseph-release <<'EOF'
+    #!${pkgs.runtimeShell}
+    printf '%s\n' "$@" > "$HOME/cli-args"
+    env > "$HOME/cli-env"
+    EOF
+    chmod +x $out/bin/joseph-release
+    substitute ${../cli.sh} $out/bin/joseph \
+      --subst-var-by shell ${pkgs.runtimeShell} \
+      --subst-var-by coreutils ${pkgs.coreutils} \
+      --subst-var-by release $out/bin/joseph-release
+    chmod +x $out/bin/joseph
+  '';
+
   # The auto-compact window made the server's alone by the option.
   windowOwn = evaluate {
     serverOnlyEnvironment = [ "CLAUDE_CODE_AUTO_COMPACT_WINDOW" ];
@@ -270,6 +287,34 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       [ -z "$leaked" ] || fail "tmux's client was given $(echo $leaked)"
 
       tmux -L joseph kill-server
+
+      # What agents run starts an Erlang runtime that does not listen,
+      # whatever the agent's environment says, and whose cookie, on its
+      # command line, is no word anyone knows.
+      had() { grep -q "^$1=" "$HOME/cli-env"; }
+      value() { sed -n "s/^$1=//p" "$HOME/cli-env"; }
+      for command in mcp signal permission login phone; do
+        env RELEASE_DISTRIBUTION=sname RELEASE_COOKIE=known "ERL_AFLAGS=-sname x" "ERL_FLAGS=-sname x" \
+          "ERL_ZFLAGS=-sname x" "ERL_OTP29_FLAGS=-sname x" "ELIXIR_ERL_OPTIONS=-sname x" \
+          RELEASE_VM_ARGS=/made/up/vm.args ERL_CRASH_DUMP=/made/up/dump ${cli}/bin/joseph "$command" an-argument
+        [ "$(cat "$HOME/cli-args")" = "$(printf '%s\n' eval 'Joseph.CLI.main()')" ] || fail "joseph $command ran $(cat "$HOME/cli-args")"
+        [ "$(value JOSEPH_CLI_COMMAND)" = "$command" ] || fail "joseph $command was not told its command"
+        [ "$(value JOSEPH_CLI_ARG)" = an-argument ] || fail "joseph $command was not told its argument"
+        [ "$(value RELEASE_DISTRIBUTION)" = none ] || fail "joseph $command has distribution on"
+        for flags in ERL_AFLAGS ERL_FLAGS ERL_ZFLAGS ERL_OTP29_FLAGS ELIXIR_ERL_OPTIONS RELEASE_VM_ARGS; do
+          ! had "$flags" || fail "joseph $command was given $flags"
+        done
+        had ERL_CRASH_DUMP || fail "joseph $command lost a variable that is not a flag"
+        cookie=$(value RELEASE_COOKIE)
+        [ "$cookie" != none ] && [ "$cookie" != known ] || fail "joseph $command has the cookie $cookie"
+        [ "''${#cookie}" -ge 64 ] || fail "joseph $command has a short cookie"
+        [ "$cookie" != "''${last-}" ] || fail "joseph $command has the cookie of the one before"
+        last=$cookie
+      done
+      # Anything else goes to the release as it is.
+      env RELEASE_COOKIE=kept ${cli}/bin/joseph start --an-option
+      [ "$(cat "$HOME/cli-args")" = "$(printf '%s\n' start --an-option)" ] || fail "joseph start ran $(cat "$HOME/cli-args")"
+      [ "$(value RELEASE_COOKIE)" = kept ] || fail "joseph start changed the cookie"
       touch $out
     ''
 )
