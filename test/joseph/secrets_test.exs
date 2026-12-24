@@ -1054,6 +1054,21 @@ defmodule Joseph.SecretsTest do
       end
     end
 
+    # Round 4, finding 6: only 80 characters of an option's name could
+    # stand before the secret's word.
+    test "a secret after a long option is masked" do
+      long = "--" <> Enum.map_join(1..30, "-", fn _ -> "abc" end)
+      assert byte_size(long) > 110
+
+      for option <- [long <> "-password", long <> "_api_key", "--a--b-password"],
+          shape <- shapes("run #{option} hunter2x9 --verbose") do
+        refute mask(shape) =~ "hunter2x9", shape
+      end
+
+      text = long <> "-no-password hunter2x9"
+      assert mask(text) == text
+    end
+
     # Round 4, finding 3: a code on a line below "code:" was masked only
     # when "login" stood near it too.
     test "a login code on a line below its label is masked" do

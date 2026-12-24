@@ -347,8 +347,14 @@ defmodule Joseph.Secrets.Rules do
         # option that turns the secret off (`--no-token`,
         # `--skip-password`) takes no value (`@option_off`).
         # A run of dashes is one start, and the words before the secret's
-        # are bounded, so a rule drawn with dashes is read in time.
-        regex: option("(?i:(?<!-)-{2,}+#{@option_off}[a-z0-9_-]{0,80}(?:#{@option_words}))"),
+        # are bounded and hold no `--`, where the option that the secret's
+        # word ends begins, so a rule drawn with dashes, or a line of
+        # options, is read in time.
+        regex:
+          option(
+            "(?i:(?<!-)-{2,}+#{@option_off}(?![a-z0-9_-]{0,250}?--)[a-z0-9_-]{0,250}" <>
+              "(?:#{@option_words}))"
+          ),
         keywords: ["--"],
         secret: ["q", "qt", "s", "w"],
         allow: :empty

@@ -367,7 +367,23 @@ defmodule Joseph.SecretsBoundsTest do
     # every dash of a rule drawn with them, so 6,000 dashes took over a
     # second, and the text was withheld.
     test "a long run of dashes, or of options, is read in time" do
-      for unit <- ["-", "--a", "--a-", "a--", "- -", "|---", "--token-", "-token"],
+      long = String.duplicate("a", 249)
+
+      for unit <- [
+            "-",
+            "--a",
+            "--a-",
+            "a--",
+            "- -",
+            "|---",
+            "--token-",
+            "-token",
+            "--#{long} ",
+            "--#{long}",
+            "#{long}--",
+            "--" <> String.duplicate("a-", 125) <> " ",
+            "--" <> String.duplicate("no_", 83) <> " "
+          ],
           text = String.duplicate(unit, div(200_000, byte_size(unit))) do
         {micros, result} = :timer.tc(fn -> Scanner.mask(text) end)
         assert result == {:ok, text}, unit
