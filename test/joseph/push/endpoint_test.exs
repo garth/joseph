@@ -27,7 +27,7 @@ defmodule Joseph.Push.EndpointTest do
   end
 
   test "a host is allowed only when every address it has is public" do
-    assert :ok = Endpoint.check("https://push.example/x")
+    assert {:ok, {93, 184, 216, 34}} = Endpoint.check("https://push.example/x")
     assert {:error, :private_address} = Endpoint.check("https://inside.example/x")
     assert {:error, :nxdomain} = Endpoint.check("https://unknown.example/x")
     assert {:error, :not_public} = Endpoint.check("https://10.0.0.1/x")

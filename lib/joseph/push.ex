@@ -362,7 +362,8 @@ defmodule Joseph.Push do
   # One subscription that cannot be encrypted for or sent to, such as a
   # row from before its key was checked, costs the others nothing.
   defp deliver_one(subscription, payload, key) do
-    with :ok <- allowed(subscription), do: deliver(subscription, payload, key)
+    with {:ok, address} <- allowed(subscription),
+         do: deliver(subscription, address, payload, key)
   rescue
     error ->
       Logger.warning(
@@ -391,17 +392,30 @@ defmodule Joseph.Push do
     end
   end
 
-  defp deliver(subscription, payload, key) do
+  # Connects to the address `Joseph.Push.Endpoint.check/1` approved, and
+  # not to whatever the name leads to by then. TLS still checks the
+  # certificate against the name (Mint's `:hostname`), and the request is
+  # addressed to it. The pools Req starts for each name stop when idle.
+  defp deliver(subscription, address, payload, key) do
     public = Base.url_decode64!(key.public_key, padding: false)
     private = Base.url_decode64!(key.private_key, padding: false)
     p256dh = Base.url_decode64!(subscription.p256dh, padding: false)
     auth = Base.url_decode64!(subscription.auth, padding: false)
+    uri = URI.parse(subscription.endpoint)
+    ip = address |> :inet.ntoa() |> to_string()
+    v6? = tuple_size(address) == 8
 
     request =
       [
-        url: subscription.endpoint,
+        url: URI.to_string(%{uri | host: ip}),
+        finch: [
+          pool_max_idle_time: 60_000,
+          conn_opts:
+            [hostname: uri.host] ++ if(v6?, do: [transport_opts: [inet6: true]], else: [])
+        ],
         body: Message.encrypt(payload, p256dh, auth),
         headers: [
+          {"host", uri.host},
           {"content-encoding", "aes128gcm"},
           {"content-type", "application/octet-stream"},
           {"ttl", "86400"},

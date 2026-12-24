@@ -12,10 +12,11 @@ defmodule Joseph.Push.Endpoint do
   `well_formed?/1` is asked when a subscription is recorded and looks at
   the address alone. `check/1` is asked before each send and also looks
   the host up, since a public name can point to a private address and can
-  be changed to later. The name is looked up again for the connection
-  itself. One that changes in between is still no use for a request: the
-  connection is HTTPS, and nothing is sent to a machine that has no
-  certificate for the name. Redirects are not followed (`Joseph.Push`).
+  be changed to later. It gives the address it approved, and the send
+  connects to that one and is not looked up again, so a name that changes
+  in between cannot take the connection elsewhere. The name is still the
+  one TLS checks the certificate against and the request is addressed to.
+  Redirects are not followed (`Joseph.Push`).
   """
 
   # The endings of names that no public push service has.
@@ -69,8 +70,9 @@ defmodule Joseph.Push.Endpoint do
   end
 
   @doc """
-  Whether the server may post to `endpoint` now: `:ok`, or an error that
-  says whether another try can help. `{:error, :not_public}` is final: the
+  Whether the server may post to `endpoint` now: `{:ok, address}`, with
+  the IP address to connect to, or an error that says whether another try
+  can help. `{:error, :not_public}` is final: the
   address itself is not one a public push service can have. The others can
   pass: `{:error, :private_address}` when the host's name led to an
   address that is not public, which a DNS blocker or a captive portal
@@ -81,7 +83,7 @@ defmodule Joseph.Push.Endpoint do
     if well_formed?(endpoint) do
       with {:ok, addresses} <- resolver().(URI.parse(endpoint).host) do
         if addresses != [] and Enum.all?(addresses, &public?/1),
-          do: :ok,
+          do: {:ok, hd(addresses)},
           else: {:error, :private_address}
       end
     else
@@ -92,8 +94,8 @@ defmodule Joseph.Push.Endpoint do
   # What looks a host up, which the tests replace.
   defp resolver, do: Application.get_env(:joseph, :push_resolver, &resolve/1)
 
-  # Every address of the host. One family is enough: most hosts here have
-  # no IPv6.
+  # Every address of the host, IPv4 first. One family is enough: most
+  # hosts here have no IPv6.
   defp resolve(host) do
     host = String.to_charlist(host)
 

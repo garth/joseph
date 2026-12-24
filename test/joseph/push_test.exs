@@ -59,6 +59,10 @@ defmodule Joseph.PushTest do
     end)
   end
 
+  # The name a request was addressed to, which is not the address it was
+  # sent to.
+  defp host(conn), do: conn |> Plug.Conn.get_req_header("host") |> List.first()
+
   defp tasks, do: start_supervised!({Task.Supervisor, name: Joseph.Push.TaskSupervisor})
 
   defp count(message, n \\ 0) do
@@ -316,7 +320,7 @@ defmodule Joseph.PushTest do
       test = self()
 
       Req.Test.stub(Joseph.Push, fn conn ->
-        send(test, {:posted, conn.host})
+        send(test, {:posted, host(conn)})
         Plug.Conn.send_resp(conn, 201, "")
       end)
 
@@ -357,6 +361,50 @@ defmodule Joseph.PushTest do
         assert %{browsers: []} = Push.tell(%{title: "Hello"}, to)
         assert_received {:pushed, "/laptop"}
       end)
+    end
+
+    # A name can be pointed somewhere else between the check and the
+    # connection.
+    test "connects to the address the check approved, with the name for TLS" do
+      resolver = Application.fetch_env!(:joseph, :push_resolver)
+      options = Application.fetch_env!(:joseph, :push_req_options)
+
+      on_exit(fn ->
+        Application.put_env(:joseph, :push_resolver, resolver)
+        Application.put_env(:joseph, :push_req_options, options)
+      end)
+
+      {:ok, lookups} = Agent.start_link(fn -> 0 end)
+
+      Application.put_env(:joseph, :push_resolver, fn _host ->
+        if Agent.get_and_update(lookups, &{&1, &1 + 1}) == 0,
+          do: {:ok, [{93, 184, 216, 34}, {93, 184, 216, 35}]},
+          else: {:ok, [{192, 168, 1, 10}]}
+      end)
+
+      Application.put_env(:joseph, :push_req_options, adapter: Joseph.PushAdapter)
+
+      laptop = subscribed("laptop")
+      six = device("six")
+      :ok = Push.subscribe(six, subscription(browser(), "https://push.example/six"))
+
+      assert %{told: true} = Push.tell(%{title: "Hello"}, %{apps: [], browsers: [laptop.id]})
+      assert_received {:requested, request}
+      assert URI.to_string(request.url) == "https://93.184.216.34/laptop"
+      assert Req.Request.get_header(request, "host") == ["push.example"]
+      assert request.options.finch[:conn_opts][:hostname] == "push.example"
+      assert Agent.get(lookups, & &1) == 1
+
+      # An IPv6 address goes in brackets, and the connection is told so.
+      Application.put_env(:joseph, :push_resolver, fn _ ->
+        {:ok, [{0x2606, 0x4700, 0, 0, 0, 0, 0, 0x1111}]}
+      end)
+
+      assert %{told: true} = Push.tell(%{title: "Hello"}, %{apps: [], browsers: [six.id]})
+      assert_received {:requested, request}
+      assert URI.to_string(request.url) == "https://[2606:4700::1111]/six"
+      assert Req.Request.get_header(request, "host") == ["push.example"]
+      assert request.options.finch[:conn_opts][:transport_opts] == [inet6: true]
     end
 
     test "an address that is not well formed is refused for good" do
@@ -409,7 +457,7 @@ defmodule Joseph.PushTest do
       test = self()
 
       Req.Test.stub(Joseph.Push, fn conn ->
-        send(test, {:asked, conn.host})
+        send(test, {:asked, host(conn)})
 
         conn
         |> Plug.Conn.put_resp_header("location", "https://127.0.0.1/inside")
@@ -437,7 +485,8 @@ defmodule Joseph.PushTest do
 
       assert_received {:pushed, conn, body}
       assert conn.method == "POST"
-      assert conn.host == "push.example"
+      assert conn.host == "93.184.216.34"
+      assert host(conn) == "push.example"
       assert conn.request_path == "/send/abc"
       # The content-encoding header is sent too; Req's test adapter takes it off.
       assert ["vapid t=" <> _] = Plug.Conn.get_req_header(conn, "authorization")
