@@ -25,6 +25,121 @@ let
     types
     ;
 
+  # The variables of the server's own that an operator could put in
+  # `environment`: Joseph.ServerEnv's prefixes and names
+  # (test/joseph/server_env_test.exs checks that both lists match), and
+  # the names the operator has made the server's alone. The editor's
+  # terminal is not given them.
+  serverOwnPrefixes = [
+    "JOSEPH_"
+    "PHX_"
+    "RELEASE_"
+  ];
+  serverOwnNames = [
+    "SECRET_KEY_BASE"
+    "RELEASE_COOKIE"
+    "DATABASE_PATH"
+    "PORT"
+    "POOL_SIZE"
+    "DNS_CLUSTER_QUERY"
+    "BINDIR"
+    "ROOTDIR"
+    "EMU"
+    "PROGNAME"
+    "INVOCATION_ID"
+    "JOURNAL_STREAM"
+    "SYSTEMD_EXEC_PID"
+    "NOTIFY_SOCKET"
+    "LISTEN_PID"
+    "LISTEN_FDS"
+    "LISTEN_FDNAMES"
+    "WATCHDOG_PID"
+    "WATCHDOG_USEC"
+    "CREDENTIALS_DIRECTORY"
+    "RUNTIME_DIRECTORY"
+    "STATE_DIRECTORY"
+    "CACHE_DIRECTORY"
+    "LOGS_DIRECTORY"
+    "CONFIGURATION_DIRECTORY"
+    "MEMORY_PRESSURE_WATCH"
+    "MEMORY_PRESSURE_WRITE"
+    "IO_PRESSURE_WATCH"
+    "IO_PRESSURE_WRITE"
+    "FDSTORE"
+    "PIDFILE"
+    "MAINPID"
+    "MANAGERPID"
+    "SERVICE_RESULT"
+    "EXIT_CODE"
+    "EXIT_STATUS"
+    "MONITOR_SERVICE_RESULT"
+    "MONITOR_EXIT_CODE"
+    "MONITOR_EXIT_STATUS"
+    "MONITOR_INVOCATION_ID"
+    "MONITOR_UNIT"
+    "TRIGGER_UNIT"
+    "TRIGGER_PATH"
+    "TRIGGER_TIMER_REALTIME_USEC"
+    "TRIGGER_TIMER_MONOTONIC_USEC"
+  ];
+
+  # serverOnlyEnvironment, and what `environment` lists itself in the
+  # variable the option sets, split as Joseph.ServerEnv.server_only/0 does.
+  serverOnly = lib.unique (
+    cfg.serverOnlyEnvironment
+    ++ lib.filter (name: lib.isString name && name != "") (
+      builtins.split "[, \t\n]+" (cfg.environment.JOSEPH_SERVER_ONLY_ENV or "")
+    )
+  );
+  serverOwn =
+    name:
+    lib.any (prefix: lib.hasPrefix prefix name) serverOwnPrefixes
+    || lib.elem name serverOwnNames
+    || lib.elem name serverOnly;
+
+  # `environment` as the editor gets it. Git takes settings from numbered
+  # variables and exits with an error when one is missing, so when one of
+  # them is the server's own the others are numbered afresh, as
+  # Joseph.ServerEnv.git_settings/1 does for agents.
+  editorEnvironment =
+    let
+      env = cfg.environment;
+      isGit = name: builtins.match "GIT_CONFIG_(COUNT|(KEY|VALUE)_[0-9]+)" name != null;
+      count = env.GIT_CONFIG_COUNT or "";
+      slot =
+        n:
+        let
+          key = "GIT_CONFIG_KEY_${toString n}";
+          value = "GIT_CONFIG_VALUE_${toString n}";
+        in
+        lib.optional (n < lib.toIntBase10 count && env ? ${key} && env ? ${value}) {
+          key = env.${key};
+          value = env.${value};
+          own = serverOwn key || serverOwn value;
+        };
+      slots = n: if slot n == [ ] then [ ] else slot n ++ slots (n + 1);
+      kept =
+        if serverOwn "GIT_CONFIG_COUNT" || builtins.match "[0-9]+" count == null then
+          [ ]
+        else
+          lib.filter (setting: !setting.own) (slots 0);
+      renumbered = lib.optionalAttrs (kept != [ ]) (
+        {
+          GIT_CONFIG_COUNT = toString (lib.length kept);
+        }
+        // lib.mergeAttrsList (
+          lib.imap0 (n: setting: {
+            "GIT_CONFIG_KEY_${toString n}" = setting.key;
+            "GIT_CONFIG_VALUE_${toString n}" = setting.value;
+          }) kept
+        )
+      );
+    in
+    if lib.any isGit serverOnly then
+      lib.filterAttrs (name: _value: !serverOwn name && !isGit name) env // renumbered
+    else
+      lib.filterAttrs (name: _value: !serverOwn name) env;
+
   # The editor's Unix socket: in a runtime folder of joseph-editor.service
   # that only the server's user can enter.
   editorSocket = "/run/joseph-editor/editor.sock";
@@ -217,12 +332,46 @@ let
     Nice = 5;
   };
 
+  # Shell for the start script and the post-start script. It adds the list
+  # Nix made to JOSEPH_SERVER_ONLY_ENV, which an EnvironmentFile that sets
+  # the variable replaces. With refuse=yes it stops at a name that only
+  # such a file made private but that `environment` gives the editor,
+  # whose environment Nix worked out without knowing. `set -f` keeps a
+  # name from being taken as a pattern.
+  serverOnlyBaked = lib.concatStringsSep "," serverOnly;
+  editorNames = lib.optionals cfg.editor.enable (lib.attrNames editorEnvironment);
+  editorGit = lib.any (name: lib.hasPrefix "GIT_CONFIG_" name) editorNames;
+  serverOnlyUnion = ''
+    baked=${lib.escapeShellArg serverOnlyBaked}
+    added="''${JOSEPH_SERVER_ONLY_ENV-}"
+    set -f
+    for own_name in ''${added//,/ }; do
+      case ",$baked," in *",$own_name,"*) continue ;; esac
+      case "$own_name" in
+        ${lib.concatMapStringsSep " | " lib.escapeShellArg (editorNames ++ [ " " ])})
+          given=yes ;;
+        GIT_CONFIG_COUNT | GIT_CONFIG_KEY_[0-9]* | GIT_CONFIG_VALUE_[0-9]*)
+          given=${if editorGit then "yes" else "no"} ;;
+        *) given=no ;;
+      esac
+      if [ "''${refuse-}" = yes ] && [ "$given" = yes ]; then
+        echo "joseph: JOSEPH_SERVER_ONLY_ENV in an EnvironmentFile names $own_name, which services.joseph.environment gives the editor's terminal too. Add $own_name to services.joseph.serverOnlyEnvironment." >&2
+        exit 1
+      fi
+    done
+    set +f
+    JOSEPH_SERVER_ONLY_ENV="$baked,$added"
+    JOSEPH_SERVER_ONLY_ENV="''${JOSEPH_SERVER_ONLY_ENV#,}"
+    JOSEPH_SERVER_ONLY_ENV="''${JOSEPH_SERVER_ONLY_ENV%,}"
+    export JOSEPH_SERVER_ONLY_ENV
+  '';
+
   start = pkgs.writeShellScript "joseph-start" ''
     set -eu
     umask 077
 
     # Made once and kept: the key that signs sessions and agents' tokens,
-    # and the cookie the release wants.
+    # and the cookie the release wants when distribution is on.
     secret() {
       if [ ! -s "$STATE_DIRECTORY/$1" ]; then
         head -c 48 /dev/urandom | base64 | tr -d '\n' > "$STATE_DIRECTORY/$1"
@@ -236,8 +385,36 @@ let
       else
         ''SECRET_KEY_BASE="$(cat ${lib.escapeShellArg cfg.secretKeyBaseFile})"''
     }
-    RELEASE_COOKIE="$(secret release_cookie)"
+    # The release's start script puts the cookie on the command line of the
+    # Erlang runtime, where any process on the host can read it. With
+    # distribution off nothing checks it, so it need be no secret then. The
+    # values looked at are the ones the release is about to read: an
+    # EnvironmentFile on the unit can turn distribution on, and Nix does
+    # not see what is in one. Flags for the Erlang runtime can turn it on
+    # too, whatever RELEASE_DISTRIBUTION says. They are not read for which
+    # they are, so with any at all and distribution off the cookie is a new
+    # random one for this start alone: one read from the command line is of
+    # no use once the server stops. The kept cookie is given only when
+    # distribution is on, for `joseph remote` and `joseph rpc` to use.
+    erl_flags=
+    for name in "''${!ERL_@}" ELIXIR_ERL_OPTIONS RELEASE_VM_ARGS; do
+      case "$name" in
+        ERL_*FLAGS | ELIXIR_ERL_OPTIONS | RELEASE_VM_ARGS) erl_flags="$erl_flags''${!name-}" ;;
+      esac
+    done
+    if [ "''${RELEASE_DISTRIBUTION-}" != none ]; then
+      RELEASE_COOKIE="$(secret release_cookie)"
+    elif [ -n "$erl_flags" ]; then
+      RELEASE_COOKIE="$(head -c 48 /dev/urandom | base64 | tr -d '\n')"
+    else
+      RELEASE_COOKIE=none
+    fi
     export SECRET_KEY_BASE RELEASE_COOKIE
+
+    # The names that are the server's alone (Joseph.ServerEnv.server_only/0),
+    # those Nix knows with those an EnvironmentFile adds.
+    refuse=yes
+    ${serverOnlyUnion}
 
     # The MQTT broker's password, which systemd hands over as a credential
     # (services.joseph.subscriptions.mqtt.passwordFile).
@@ -467,9 +644,12 @@ in
 
     claude = {
       autoCompactWindow = mkOption {
-        type = types.nullOr (types.addCheck types.int (n: n >= 100000) // {
-          description = "integer of at least 100000";
-        });
+        type = types.nullOr (
+          types.addCheck types.int (n: n >= 100000)
+          // {
+            description = "integer of at least 100000";
+          }
+        );
         default = 233000;
         example = 300000;
         description = ''
@@ -1092,6 +1272,26 @@ in
       };
     };
 
+    serverOnlyEnvironment = mkOption {
+      type = types.listOf (types.strMatching "[A-Za-z_][A-Za-z0-9_]*");
+      default = [ ];
+      example = [ "SERVICE_API_TOKEN" ];
+      description = ''
+        Names of further variables in the server's environment that are
+        the server's alone: no agent, tmux server, editor terminal or
+        other program the server starts gets them, as with the names that
+        begin `JOSEPH_`, `PHX_` or `RELEASE_`. For a credential the server
+        or a library it uses reads under a name of its own. The values
+        come from `environment` or, for a secret that must stay out of the
+        Nix store, from an `EnvironmentFile` on the unit
+        (`systemd.services.joseph.serviceConfig.EnvironmentFile`). Sets
+        `JOSEPH_SERVER_ONLY_ENV`; one that an `EnvironmentFile` sets adds
+        to the list, and the service does not start while such a file
+        names a variable that `environment` sets but this list does not.
+        Agents started before the name was added keep what they had.
+      '';
+    };
+
     environment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -1100,9 +1300,10 @@ in
         Further environment variables for the server and its agents.
         Agents get them all except those whose names are the server's
         own, which begin `JOSEPH_`, `PHX_` or `RELEASE_` (the settings
-        below among them), so give a variable meant for tasks, such as
-        `DOCKER_HOST` or a toolchain's, another name
-        (`Joseph.ServerEnv`; docs/configuration.md).
+        below among them) or are listed in `serverOnlyEnvironment`, so
+        give a variable meant for tasks, such as `DOCKER_HOST` or a
+        toolchain's, another name (`Joseph.ServerEnv`;
+        docs/configuration.md). The editor's terminal gets the same.
         These have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE`,
         the IANA zone a schedule is made in when no browser has reported
         one; `JOSEPH_IDLE_WINDOW`, the seconds a page of the app counts as
@@ -1250,7 +1451,10 @@ in
           // lib.optionalAttrs (cfg.claude.autoCompactWindow != null) {
             CLAUDE_CODE_AUTO_COMPACT_WINDOW = toString cfg.claude.autoCompactWindow;
           }
-          // cfg.environment;
+          // cfg.environment
+          // lib.optionalAttrs (serverOnly != [ ]) {
+            JOSEPH_SERVER_ONLY_ENV = lib.concatStringsSep "," serverOnly;
+          };
 
           serviceConfig = {
             ExecStart = start;
@@ -1275,17 +1479,27 @@ in
             # taken away). Sessions already running keep theirs.
             ExecStartPost = [
               (pkgs.writeShellScript "joseph-tmux-auto-compact-window" ''
-                tmux=${lib.getExe pkgs.tmux}
-                "$tmux" -L joseph has-session 2>/dev/null || exit 0
-                ${
-                  let
-                    value = config.systemd.services.joseph.environment.CLAUDE_CODE_AUTO_COMPACT_WINDOW or null;
-                  in
-                  if value == null then
-                    ''"$tmux" -L joseph set-environment -g -u CLAUDE_CODE_AUTO_COMPACT_WINDOW || true''
-                  else
-                    ''"$tmux" -L joseph set-environment -g CLAUDE_CODE_AUTO_COMPACT_WINDOW ${lib.escapeShellArg value} || true''
-                }
+                # tmux's client gets only what it needs to find the server:
+                # the unit's environment holds the server's secrets, an
+                # EnvironmentFile's too.
+                keep=(HOME="''${HOME-}" PATH="''${PATH-}")
+                if [ -n "''${TMUX_TMPDIR+x}" ]; then keep+=(TMUX_TMPDIR="$TMUX_TMPDIR"); fi
+                tmux() { env -i "''${keep[@]}" ${lib.getExe pkgs.tmux} -L joseph "$@"; }
+                name=CLAUDE_CODE_AUTO_COMPACT_WINDOW
+                tmux has-session 2>/dev/null || exit 0
+                # One the operator has made the server's alone is no
+                # agent's to have (Joseph.ServerEnv.server_only/0), whether
+                # Nix knows the name or an EnvironmentFile adds it.
+                ${serverOnlyUnion}
+                set -f
+                for own in ''${JOSEPH_SERVER_ONLY_ENV//,/ }; do
+                  if [ "$own" = "$name" ]; then unset "$name"; fi
+                done
+                if [ -n "''${!name+x}" ]; then
+                  tmux set-environment -g "$name" "''${!name}" || true
+                else
+                  tmux set-environment -g -u "$name" || true
+                fi
               '')
             ];
           };
@@ -1307,16 +1521,14 @@ in
             # The URL goes into the service's environment and the unit file, which
             # every user can read, so it must not carry a login. The message does
             # not repeat it.
-            assertion =
-              cfg.subscriptions.mqtt.url == null || !(lib.hasInfix "@" cfg.subscriptions.mqtt.url);
+            assertion = cfg.subscriptions.mqtt.url == null || !(lib.hasInfix "@" cfg.subscriptions.mqtt.url);
             message = ''
               services.joseph.subscriptions.mqtt.url has a user or password in it ("user:password@").
               Give the user as mqtt.username and the password as mqtt.passwordFile.
             '';
           }
           {
-            assertion =
-              cfg.subscriptions.mqtt.passwordFile == null || cfg.subscriptions.mqtt.username != null;
+            assertion = cfg.subscriptions.mqtt.passwordFile == null || cfg.subscriptions.mqtt.username != null;
             message = ''
               services.joseph.subscriptions.mqtt.passwordFile is set without mqtt.username.
               The broker is sent the password only with a user name.
@@ -1381,8 +1593,9 @@ in
           ]
           ++ cfg.extraPackages;
 
-          # The editor's terminal gets what a task's shell gets.
-          environment = cfg.environment;
+          # The editor's terminal gets what a task's shell gets: the
+          # operator's variables, less the server's own.
+          environment = editorEnvironment;
 
           script = ''
             export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
@@ -1480,8 +1693,9 @@ in
           after = [ "network.target" ];
           serviceConfig =
             engine "joseph-whisper"
-            // whisperServer dictation.whisper.package dictation.whisper.model dictation.whisper.port
-              dictation.whisper.extraArgs
+            //
+              whisperServer dictation.whisper.package dictation.whisper.model dictation.whisper.port
+                dictation.whisper.extraArgs
             // {
               MemoryMax = "3G";
             };
@@ -1497,8 +1711,9 @@ in
           after = [ "network.target" ];
           serviceConfig =
             engine "joseph-whisper-interim"
-            // whisperServer dictation.whisper.package dictation.interim.model dictation.interim.port
-              dictation.interim.extraArgs
+            //
+              whisperServer dictation.whisper.package dictation.interim.model dictation.interim.port
+                dictation.interim.extraArgs
             // {
               MemoryMax = "1G";
               # Behind the final pass's server when both want the CPU.

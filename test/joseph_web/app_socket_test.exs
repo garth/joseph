@@ -385,6 +385,43 @@ defmodule JosephWeb.AppSocketTest do
     assert {{:close, 4001, "refused"}, _client} = frame(client)
   end
 
+  test "an app logged out from another device is told so, then and later", %{
+    port: port,
+    phone: device,
+    pair: {public, _private} = pair
+  } do
+    {:ok, laptop, _token} = Auth.log_in_with_code(Auth.create_login_link().code, "Laptop")
+    client = join(port, pair)
+    {%{"type" => "ready"}, client} = message(client)
+
+    Auth.revoke_device(device.id, laptop)
+    assert {{:close, 4001, "logged out elsewhere"}, _client} = frame(client)
+
+    # A phone that was off at the time hears it when it comes back.
+    client = join(port, pair)
+    assert {{:close, 4001, "logged out elsewhere"}, _client} = frame(client)
+
+    # One that only knows the key's public half does not.
+    {_public, stranger} = key_pair()
+    client = join(port, {public, stranger})
+    assert {{:close, 4001, "refused"}, _client} = frame(client)
+  end
+
+  test "an app that logged itself out is not told that another device did", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    client = join(port, pair)
+    {%{"type" => "ready"}, client} = message(client)
+
+    Auth.revoke_device(device.id, device)
+    assert {{:close, 4001, "logged out"}, _client} = frame(client)
+
+    client = join(port, pair)
+    assert {{:close, 4001, "refused"}, _client} = frame(client)
+  end
+
   test "a revoke whose broadcast never arrived is caught by the next check", %{
     port: port,
     phone: device,

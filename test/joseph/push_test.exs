@@ -29,6 +29,74 @@ defmodule Joseph.PushTest do
     device
   end
 
+  # A device with a subscription, whose endpoint ends in its name.
+  defp subscribed(name) do
+    device = device(name)
+    :ok = Push.subscribe(device, subscription(browser(), "https://push.example/#{name}"))
+    device
+  end
+
+  defp subscription_id(device),
+    do: Repo.one!(from s in Subscription, where: s.device_id == ^device.id, select: s.id)
+
+  defp at(%DateTime{} = at, seconds), do: DateTime.add(at, seconds, :second)
+
+  # An `alert:` for the notifier that says what it was given, and that
+  # everyone in it was told.
+  defp tells(test) do
+    fn notification, to ->
+      send(test, {:alerted, notification, to})
+      %{apps: [], browsers: [], told: true}
+    end
+  end
+
+  # Answers each push with `status`, a number or a function of the path,
+  # and tells the test its path.
+  defp push_service(test, status \\ 201) do
+    Req.Test.set_req_test_to_shared()
+
+    Req.Test.stub(Push, fn conn ->
+      send(test, {:pushed, conn.request_path})
+      status = if is_function(status), do: status.(conn.request_path), else: status
+      Plug.Conn.send_resp(conn, status, "")
+    end)
+  end
+
+  # The name a request was addressed to, which is not the address it was
+  # sent to.
+  defp host(conn), do: conn |> Plug.Conn.get_req_header("host") |> List.first()
+
+  defp tasks, do: start_supervised!({Task.Supervisor, name: Joseph.Push.TaskSupervisor})
+
+  defp count(message, n \\ 0) do
+    receive do
+      ^message -> count(message, n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  # Whether a notifier has done all it is going to about the logins.
+  defp idle?(notifier) do
+    state = :sys.get_state(notifier)
+    state.logins == [] and state.sending == %{} and MapSet.size(state.telling) == 0
+  end
+
+  defp alerted?(device), do: Repo.get!(Auth.Device, device.id).alerted_at != nil
+
+  defp eventually(fun, tries \\ 100) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && eventually(fun, tries - 1)
+    end
+  end
+
+  defp logged_in_at(device, at) do
+    Repo.update_all(from(d in Auth.Device, where: d.id == ^device.id), set: [inserted_at: at])
+    %{device | inserted_at: at}
+  end
+
   # Reads a message the way a browser does (RFC 8291).
   defp decrypt(body, browser) do
     <<salt::binary-size(16), 4096::32, 65, server_public::binary-size(65), rest::binary>> = body
@@ -122,6 +190,127 @@ defmodule Joseph.PushTest do
       assert {:error, :invalid_subscription} = Push.subscribe(device, bad_key)
     end
 
+    test "an address that no public push service can have is not taken" do
+      device = device()
+
+      for address <- [
+            "https://127.0.0.1/x",
+            "https://192.168.1.10/x",
+            "https://[::1]/x",
+            "https://2130706433/x",
+            "https://0x7f.1/x",
+            "https://127.1/x",
+            "https://localhost/x",
+            "https://router/x",
+            "https://db.localhost/x",
+            "https://nas.local/x",
+            "https://NAS.Local/x",
+            "https://nas.local./x",
+            "https://metadata.google.internal/x",
+            "https://joseph.tail1234.ts.net/x",
+            "https://push.example:8443/x",
+            "https://user@push.example/x",
+            "https://push.example\\@127.0.0.1/x"
+          ] do
+        assert {address, {:error, :invalid_subscription}} ==
+                 {address, Push.subscribe(device, subscription(browser(), address))}
+      end
+
+      for address <- [
+            "https://fcm.googleapis.com/fcm/send/a:b",
+            "https://updates.push.services.mozilla.com/wpush/v2/a",
+            "https://web.push.apple.com/a",
+            "https://wns2-par02p.notify.windows.com/w/?token=a"
+          ] do
+        assert {address, :ok} ==
+                 {address, Push.subscribe(device, subscription(browser(), address))}
+      end
+    end
+
+    # The server's own answer when two devices claim one new subscription
+    # at the same moment, over two real connections.
+    test "two devices claiming one new subscription at once leave one row" do
+      alias Ecto.Adapters.SQL.Sandbox
+      endpoint = "https://push.example/claimed-at-once"
+      browser = browser()
+
+      devices =
+        Sandbox.unboxed_run(Repo, fn ->
+          for name <- ~w(One Two) do
+            Repo.insert!(%Auth.Device{
+              name: name,
+              method: "link",
+              token_hash: :crypto.strong_rand_bytes(32),
+              last_seen_at: DateTime.utc_now()
+            })
+          end
+        end)
+
+      on_exit(fn ->
+        Sandbox.unboxed_run(Repo, fn ->
+          Repo.delete_all(from s in Subscription, where: s.endpoint == ^endpoint)
+          for device <- devices, do: Repo.delete!(device)
+        end)
+      end)
+
+      for _ <- 1..20 do
+        results =
+          devices
+          |> Enum.map(fn device ->
+            Task.async(fn ->
+              Sandbox.unboxed_run(Repo, fn ->
+                Push.subscribe(device, subscription(browser, endpoint))
+              end)
+            end)
+          end)
+          |> Task.await_many(20_000)
+
+        assert results == [:ok, :ok]
+
+        Sandbox.unboxed_run(Repo, fn ->
+          assert {1, _} = Repo.delete_all(from s in Subscription, where: s.endpoint == ^endpoint)
+        end)
+      end
+    end
+
+    test "a key that is the right length but no point on the curve is not taken" do
+      not_a_point = Message.b64(<<4>> <> :binary.copy(<<0>>, 64))
+      bad = put_in(subscription(browser()), ["keys", "p256dh"], not_a_point)
+
+      assert {:error, :invalid_subscription} = Push.subscribe(device(), bad)
+      assert Repo.all(Subscription) == []
+    end
+
+    # The address alone is no proof of holding a subscription: another
+    # device that learnt it could otherwise take the notifications, or
+    # spoil them with keys of its own.
+    test "another device's subscription moves only with its own keys" do
+      owner = device("Owner")
+      other = device("Other")
+      browser = browser()
+      :ok = Push.subscribe(owner, subscription(browser))
+
+      assert {:error, :invalid_subscription} = Push.subscribe(other, subscription(browser()))
+      assert [%Subscription{device_id: device_id} = held] = Repo.all(Subscription)
+      assert device_id == owner.id
+      assert held.p256dh == Message.b64(browser.public)
+
+      # The browser itself, logged in again as another device, has them.
+      assert :ok = Push.subscribe(other, subscription(browser))
+      assert [%Subscription{device_id: device_id}] = Repo.all(Subscription)
+      assert device_id == other.id
+    end
+
+    test "a device may give its own subscription new keys" do
+      device = device()
+      :ok = Push.subscribe(device, subscription(browser()))
+      renewed = browser()
+
+      assert :ok = Push.subscribe(device, subscription(renewed))
+      assert [%Subscription{p256dh: p256dh}] = Repo.all(Subscription)
+      assert p256dh == Message.b64(renewed.public)
+    end
+
     test "the server's key is made once" do
       key = Push.public_key()
       assert byte_size(Base.url_decode64!(key, padding: false)) == 65
@@ -130,6 +319,214 @@ defmodule Joseph.PushTest do
   end
 
   describe "notify/2" do
+    test "nothing is posted to a name that points inside, however often it is tried" do
+      test = self()
+
+      Req.Test.stub(Joseph.Push, fn conn ->
+        send(test, {:posted, host(conn)})
+        Plug.Conn.send_resp(conn, 201, "")
+      end)
+
+      :ok = Push.subscribe(device(), subscription(browser(), "https://inside.example/x"))
+      :ok = Push.subscribe(device(), subscription(browser(), "https://push.example/x"))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Push.notify(%{title: "Hello"}, retries: [1]) == 1
+        end)
+
+      assert log |> String.split("is not on the public internet") |> length() == 3
+      assert_received {:posted, "push.example"}
+      refute_received {:posted, _}
+    end
+
+    # A DNS blocker or a captive portal can answer so for a moment.
+    test "a push service whose name leads to a private address for a moment is tried again" do
+      resolver = Application.fetch_env!(:joseph, :push_resolver)
+      on_exit(fn -> Application.put_env(:joseph, :push_resolver, resolver) end)
+      {:ok, lookups} = Agent.start_link(fn -> 0 end)
+
+      Application.put_env(:joseph, :push_resolver, fn _host ->
+        if Agent.get_and_update(lookups, &{&1, &1 + 1}) == 0,
+          do: {:ok, [{0, 0, 0, 0}]},
+          else: {:ok, [{93, 184, 216, 34}]}
+      end)
+
+      laptop = subscribed("laptop")
+      push_service(self())
+      to = %{apps: [], browsers: [laptop.id]}
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{browsers: [], subscriptions: [left]} = Push.tell(%{title: "Hello"}, to)
+        assert left == subscription_id(laptop)
+        refute_received {:pushed, _}
+
+        assert %{subscriptions: []} =
+                 Push.tell(%{title: "Hello"}, %{apps: [], subscriptions: [left]})
+
+        assert_received {:pushed, "/laptop"}
+      end)
+    end
+
+    # A name can be pointed somewhere else between the check and the
+    # connection.
+    test "connects to the address the check approved, with the name for TLS" do
+      resolver = Application.fetch_env!(:joseph, :push_resolver)
+      options = Application.fetch_env!(:joseph, :push_req_options)
+
+      on_exit(fn ->
+        Application.put_env(:joseph, :push_resolver, resolver)
+        Application.put_env(:joseph, :push_req_options, options)
+      end)
+
+      {:ok, lookups} = Agent.start_link(fn -> 0 end)
+
+      Application.put_env(:joseph, :push_resolver, fn _host ->
+        if Agent.get_and_update(lookups, &{&1, &1 + 1}) == 0,
+          do: {:ok, [{93, 184, 216, 34}, {93, 184, 216, 35}]},
+          else: {:ok, [{192, 168, 1, 10}]}
+      end)
+
+      Application.put_env(:joseph, :push_req_options, adapter: Joseph.PushAdapter)
+
+      laptop = subscribed("laptop")
+      six = device("six")
+      :ok = Push.subscribe(six, subscription(browser(), "https://push.example/six"))
+
+      assert %{told: true} = Push.tell(%{title: "Hello"}, %{apps: [], browsers: [laptop.id]})
+      assert_received {:requested, request}
+      assert URI.to_string(request.url) == "https://93.184.216.34/laptop"
+      assert Req.Request.get_header(request, "host") == ["push.example"]
+      assert request.options.finch[:conn_opts][:hostname] == "push.example"
+      assert Agent.get(lookups, & &1) == 1
+
+      # An IPv6 address goes in brackets, and the connection is told so.
+      Application.put_env(:joseph, :push_resolver, fn _ ->
+        {:ok, [{0x2606, 0x4700, 0, 0, 0, 0, 0, 0x1111}]}
+      end)
+
+      assert %{told: true} = Push.tell(%{title: "Hello"}, %{apps: [], browsers: [six.id]})
+      assert_received {:requested, request}
+      assert URI.to_string(request.url) == "https://[2606:4700::1111]/six"
+      assert Req.Request.get_header(request, "host") == ["push.example"]
+      assert request.options.finch[:conn_opts][:transport_opts] == [inet6: true]
+    end
+
+    test "an address that is not well formed is refused for good" do
+      Repo.insert!(%Subscription{
+        device_id: device("Old").id,
+        endpoint: "https://192.168.1.10/x",
+        p256dh: Message.b64(browser().public),
+        auth: Message.b64(:crypto.strong_rand_bytes(16))
+      })
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Push.notify(%{title: "Hello"}, retries: [60_000]) == 0
+        end)
+
+      assert log =~ "is not on the public internet"
+    end
+
+    # A push service can take the request and never finish its answer.
+    test "a push service that never finishes is stopped, tried again, and holds up nobody" do
+      Application.put_env(:joseph, :push_send_within, 300)
+      on_exit(fn -> Application.delete_env(:joseph, :push_send_within) end)
+
+      devices = for name <- ~w(hangs laptop phone tablet), do: subscribed(name)
+      ids = for d <- devices, do: d.id
+
+      push_service(self(), fn path ->
+        if path == "/hangs", do: Process.sleep(:infinity), else: 201
+      end)
+
+      telling = Task.async(fn -> Push.tell(%{title: "Hello"}, %{apps: [], browsers: ids}) end)
+      for path <- ~w(/laptop /phone /tablet), do: assert_receive({:pushed, ^path}, 200)
+
+      assert {:ok, %{subscriptions: [left]}} =
+               Task.yield(telling, 5_000) || Task.shutdown(telling)
+
+      assert left == subscription_id(hd(devices))
+    end
+
+    test "no more than eight pushes are sent at once, by however many senders" do
+      {:ok, sending} = Agent.start_link(fn -> {0, 0} end)
+      ids = for n <- 1..12, do: subscribed("device#{n}").id
+      Req.Test.set_req_test_to_shared()
+
+      Req.Test.stub(Push, fn conn ->
+        Agent.update(sending, fn {now, most} -> {now + 1, max(now + 1, most)} end)
+        Process.sleep(100)
+        Agent.update(sending, fn {now, most} -> {now - 1, most} end)
+        Plug.Conn.send_resp(conn, 201, "")
+      end)
+
+      telling =
+        for half <- Enum.chunk_every(ids, 6) do
+          Task.async(fn -> Push.tell(%{title: "Hello"}, %{apps: [], browsers: half}) end)
+        end
+
+      assert [%{told: true}, %{told: true}] = Task.await_many(telling, 5_000)
+      assert Agent.get(sending, & &1) == {0, 8}
+      assert Joseph.Push.Slots.held() == 0
+    end
+
+    # The time limit is for the send, and a send that waited for its turn
+    # still has all of it.
+    test "a send's time begins when its turn comes" do
+      Application.put_env(:joseph, :push_send_within, 300)
+      on_exit(fn -> Application.delete_env(:joseph, :push_send_within) end)
+      ids = for n <- 1..9, do: subscribed("device#{n}").id
+
+      push_service(self(), fn path ->
+        if path != "/device9", do: Process.sleep(200)
+        201
+      end)
+
+      assert %{apps: [], browsers: [], told: true} =
+               Push.tell(%{title: "Hello"}, %{apps: [], browsers: ids})
+    end
+
+    test "only the start of a push service's answer is kept" do
+      :ok = Push.subscribe(device(), subscription(browser(), "https://push.example/x"))
+      Req.Test.stub(Push, &Plug.Conn.send_resp(&1, 400, String.duplicate("x", 100_000)))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Push.notify(%{title: "Hello"}) == 0
+        end)
+
+      assert log =~ "Push refused with status 400: \"" <> String.duplicate("x", 1_024) <> "\""
+    end
+
+    test "a name that cannot be looked up is tried again" do
+      :ok = Push.subscribe(device(), subscription(browser(), "https://unknown.example/x"))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Push.notify(%{title: "Hello"}, retries: [1]) == 0
+        end)
+
+      assert log |> String.split("could not be looked up: :nxdomain") |> length() == 3
+    end
+
+    test "a redirect is not followed" do
+      test = self()
+
+      Req.Test.stub(Joseph.Push, fn conn ->
+        send(test, {:asked, host(conn)})
+
+        conn
+        |> Plug.Conn.put_resp_header("location", "https://127.0.0.1/inside")
+        |> Plug.Conn.send_resp(302, "")
+      end)
+
+      :ok = Push.subscribe(device(), subscription(browser()))
+      ExUnit.CaptureLog.capture_log(fn -> assert Push.notify(%{title: "Hello"}) == 0 end)
+      assert_received {:asked, "push.example"}
+      refute_received {:asked, _}
+    end
+
     test "sends each subscribed device a message it can read" do
       browser = browser()
       :ok = Push.subscribe(device(), subscription(browser))
@@ -145,7 +542,8 @@ defmodule Joseph.PushTest do
 
       assert_received {:pushed, conn, body}
       assert conn.method == "POST"
-      assert conn.host == "push.example"
+      assert conn.host == "93.184.216.34"
+      assert host(conn) == "push.example"
       assert conn.request_path == "/send/abc"
       # The content-encoding header is sent too; Req's test adapter takes it off.
       assert ["vapid t=" <> _] = Plug.Conn.get_req_header(conn, "authorization")
@@ -179,45 +577,36 @@ defmodule Joseph.PushTest do
       refute_received {:pushed, "/first"}
     end
 
-    test "can go to every device but one" do
-      first = device("First")
-      second = device("Second")
-      :ok = Push.subscribe(first, subscription(browser(), "https://push.example/first"))
-      :ok = Push.subscribe(second, subscription(browser(), "https://push.example/second"))
-      test = self()
+    test "tells devices by their ids, one logged out since among them, and says who is left" do
+      [gone, fine, busy, refuses, other] =
+        for name <- ~w(gone fine busy refuses other), do: subscribed(name)
 
-      Req.Test.stub(Push, fn conn ->
-        send(test, {:pushed, conn.request_path})
-        Plug.Conn.send_resp(conn, 201, "")
+      :ok = Auth.revoke_device(gone.id)
+
+      push_service(self(), fn
+        "/busy" -> 503
+        "/refuses" -> 400
+        _ -> 201
       end)
 
-      assert Push.notify(%{title: "x"}, except: second) == 1
-      assert_received {:pushed, "/first"}
-      refute_received {:pushed, "/second"}
+      silent = device("Without a subscription")
+      ids = for d <- [gone, fine, busy, refuses, silent], do: d.id
 
-      assert Push.notify(%{title: "x"}, except: [first, second]) == 0
-    end
+      assert Push.tell(%{title: "x"}, %{apps: ids, browsers: ids}) == %{
+               apps: [],
+               browsers: [],
+               subscriptions: [subscription_id(busy)],
+               told: true
+             }
 
-    test "can go to the devices logged in at a time, even one logged out since" do
-      before = device("Before")
-      after_ = device("After")
-      :ok = Push.subscribe(before, subscription(browser(), "https://push.example/before"))
-      :ok = Push.subscribe(after_, subscription(browser(), "https://push.example/after"))
-      :ok = Auth.revoke_device(before.id)
-      test = self()
+      for path <- ~w(/gone /fine /busy /refuses), do: assert_received({:pushed, ^path})
+      refute_received {:pushed, _}
 
-      Req.Test.stub(Push, fn conn ->
-        send(test, {:pushed, conn.request_path})
-        Plug.Conn.send_resp(conn, 201, "")
-      end)
+      # An ordinary notification goes only to those still logged in.
+      assert Push.notify(%{title: "x"}) == 2
+      refute_received {:pushed, "/gone"}
 
-      assert Push.notify(%{title: "x"}, logged_in_at: before.inserted_at) == 1
-      assert_received {:pushed, "/before"}
-      refute_received {:pushed, "/after"}
-
-      # And now, as without the option, only the one still logged in.
-      assert Push.notify(%{title: "x"}) == 1
-      assert_received {:pushed, "/after"}
+      assert Push.reachable() == MapSet.new([gone.id, fine.id, busy.id, refuses.id, other.id])
     end
 
     test "tries a push service that failed again, when asked to" do
@@ -250,6 +639,30 @@ defmodule Joseph.PushTest do
       # Without retries, once.
       Agent.update(tries, fn _ -> 0 end)
       assert Push.notify(%{title: "x"}) == 0
+    end
+
+    test "a subscription that cannot be encrypted for costs the others nothing" do
+      good = device("Good")
+      :ok = Push.subscribe(good, subscription(browser(), "https://push.example/good"))
+
+      # As a row from before keys were checked could be.
+      Repo.insert!(%Subscription{
+        device_id: device("Bad").id,
+        endpoint: "https://push.example/bad",
+        p256dh: Message.b64(<<4>> <> :binary.copy(<<0>>, 64)),
+        auth: Message.b64(:crypto.strong_rand_bytes(16))
+      })
+
+      test = self()
+
+      Req.Test.stub(Push, fn conn ->
+        send(test, {:pushed, conn.request_path})
+        Plug.Conn.send_resp(conn, 201, "")
+      end)
+
+      assert Push.notify(%{title: "x"}) == 1
+      assert_received {:pushed, "/good"}
+      refute_received {:pushed, "/bad"}
     end
 
     test "forgets a subscription the browser has dropped" do
@@ -337,7 +750,9 @@ defmodule Joseph.PushTest do
     end
 
     test "a new device is a notification for the others, saying what logged in, how and when" do
+      laptop = subscribed("laptop")
       test = self()
+      tasks()
 
       start_supervised!(
         {Notifier,
@@ -345,14 +760,14 @@ defmodule Joseph.PushTest do
          alert_grace: 0,
          alert_interval: 0,
          deliver: fn notification, _seen_in -> send(test, {:delivered, notification}) end,
-         alert: fn notification, devices -> send(test, {:alerted, notification, devices}) end}
+         alert: tells(test)}
       )
 
       link = Auth.create_login_link()
       {:ok, new, device_token} = Auth.log_in_with_code(link.code, "Chrome on Linux")
 
-      assert_receive {:alerted, notification, [%Auth.Device{id: id}]}
-      assert id == new.id
+      assert_receive {:alerted, notification, to}
+      assert to == %{apps: [laptop.id], browsers: [laptop.id]}
 
       # How and when are the server's own; the name is what the browser
       # said of itself, and is given as that.
@@ -363,7 +778,8 @@ defmodule Joseph.PushTest do
       at = Calendar.strftime(new.inserted_at, "%H:%M UTC on %-d %B")
 
       assert notification.body ==
-               "At #{at}, from a browser reported as Chrome on Linux. " <>
+               "At #{at}, from a browser reported as Chrome on Linux " <>
+                 "(ID #{String.slice(new.id, 0, 8)}). " <>
                  "If this was not you, log it out in Settings."
 
       # Nothing that would let whoever reads the notification log in.
@@ -376,46 +792,746 @@ defmodule Joseph.PushTest do
       refute_receive {:delivered, _}, 50
     end
 
+    test "a login that is not in the database yet can still be put in words" do
+      at = ~U[2026-12-15 13:32:10.000000Z]
+      new = %Auth.Device{name: "Phone", method: "password", inserted_at: at}
+
+      assert %{title: "New login with the password", body: body} = Notifier.notification(new)
+      assert body =~ "At 13:32 UTC on 15 December, from a browser reported as Phone (no ID)."
+    end
+
     test "the time of a new device's login is on the user's clock when a browser has said where" do
-      {:ok, _} = Auth.report_time_zone(device("Laptop"), "Europe/Vienna")
+      laptop = device("Laptop")
+      {:ok, _} = Auth.report_time_zone(laptop, "Europe/Vienna")
 
       new = %{device("Phone") | inserted_at: ~U[2026-12-15 13:32:10.000000Z], method: "password"}
 
       assert %{title: "New login with the password", body: body} = Notifier.notification(new)
-      assert body =~ "At 14:32 CET on 15 December, from a browser reported as Phone."
+      assert body =~ "At 14:32 CET on 15 December, from a browser reported as Phone (ID "
+    end
+
+    # The clock a login is told on must not be one it could set: the new
+    # device's own report, or a later device's, does not count. Nor does
+    # a report made after the login by a device from before it, which
+    # would make Settings say another time than the notice did.
+    test "the time of a login is on the clock the user had then, whatever is reported later" do
+      at = ~U[2026-12-15 13:32:10.000000Z]
+      laptop = logged_in_at(device("Laptop"), at)
+      {:ok, _} = Auth.report_time_zone(laptop, "Europe/Vienna")
+
+      new = logged_in_at(device("Phone"), at)
+      {:ok, _} = Auth.report_time_zone(new, "Pacific/Kiritimati")
+      later = logged_in_at(device("Tablet"), at)
+      {:ok, _} = Auth.report_time_zone(later, "America/Los_Angeles")
+
+      assert Auth.login_time(new) == "14:32 CET on 15 December"
+
+      {:ok, _} = Auth.report_time_zone(laptop, "Asia/Tokyo")
+      assert Auth.login_time(Repo.get!(Auth.Device, new.id)) == "14:32 CET on 15 December"
+
+      # With no device before it that has said, the configured zone or UTC.
+      assert Auth.login_time(laptop) == "13:32 UTC on 15 December"
+
+      # A login from before the zone was kept with it goes by what the
+      # devices before it last reported.
+      from_before = %{new | login_zone: nil, inserted_at: DateTime.add(at, 1, :hour)}
+      assert Auth.login_time(from_before) == "23:32 JST on 15 December"
     end
 
     test "logins close together are one notification, and the next waits its turn" do
-      test = self()
+      laptop = subscribed("laptop")
+      tasks()
 
       start_supervised!(
         {Notifier,
-         name: :burst_notifier,
-         alert_grace: 100,
-         alert_interval: 400,
-         alert: fn notification, devices -> send(test, {:alerted, notification, devices}) end}
+         name: :burst_notifier, alert_grace: 100, alert_interval: 400, alert: tells(self())}
       )
 
-      first = device("Chrome on Linux")
+      first = subscribed("first")
       second = device("Firefox on Windows")
 
-      assert_receive {:alerted, notification, [%{id: a}, %{id: b}]}, 1_000
-      assert {a, b} == {first.id, second.id}
-      assert notification.title == "2 new logins"
+      assert_receive {:alerted, %{title: "2 new logins"} = notification, to}, 1_000
+      assert to.browsers == [laptop.id]
+
+      # The first was logged in when the second logged in.
+      assert_receive {:alerted, %{title: "New login with a login link"} = told, to}
+      assert to.browsers == [first.id]
+      assert told.tag == "login-#{second.id}"
+
+      at = ~S"at \d\d:\d\d UTC on \d+ \w+"
 
       assert notification.body =~
-               ~r/\AIf one was not you, log it out in Settings\. With a login link at .*, from a browser reported as Chrome on Linux\. With a login link at .*, from a browser reported as Firefox on Windows\.\z/
+               ~r/\AIf one was not you, log it out in Settings\. ID #{Auth.short_id(first)} with a login link #{at}, from a browser reported as first\. ID #{Auth.short_id(second)} with a login link #{at}, from a browser reported as Firefox on Windows\.\z/
 
       sent = System.monotonic_time(:millisecond)
       third = device("Safari on iOS")
-      assert_receive {:alerted, %{title: "New login with a login link"}, [%{id: c}]}, 1_000
-      assert c == third.id
+      tag = "login-#{third.id}"
+      assert_receive {:alerted, %{title: "New login with a login link", tag: ^tag}, to}, 1_000
+      assert to.browsers == [laptop.id, first.id]
       assert System.monotonic_time(:millisecond) - sent >= 300
+    end
+
+    test "each device is told of the logins it was logged in for, and of no others" do
+      now = DateTime.utc_now()
+
+      [laptop, a, between, b, c] =
+        for {name, i} <- Enum.with_index(~w(laptop A between B C)),
+            do: logged_in_at(device(name), at(now, i * 10))
+
+      # Logged out after A and before B, so it hears of A alone.
+      phone = %{laptop | id: Ecto.UUID.generate(), revoked_at: at(now, 25)}
+
+      # In no order, as announcements of logins at the same moment arrive.
+      alerts = Notifier.login_alerts([c, a, b], [between, phone, b, laptop, c, a])
+
+      told =
+        for %{notification: notification, to: %{apps: ids, browsers: ids}} <- alerts,
+            id <- ids,
+            into: %{},
+            do: {id, {notification.title, notification.tag}}
+
+      assert told == %{
+               laptop.id => {"3 new logins", "login-#{a.id}"},
+               phone.id => {"New login with a login link", "login-#{a.id}"},
+               a.id => {"2 new logins", "login-#{b.id}"},
+               between.id => {"2 new logins", "login-#{b.id}"},
+               b.id => {"New login with a login link", "login-#{c.id}"}
+             }
+
+      # Those told the same share a notification.
+      assert length(alerts) == 4
+    end
+
+    test "a device logged in between a login found at the start and a new one hears of the new one" do
+      old = logged_in_at(device("Old"), at(DateTime.utc_now(), -3_600))
+      between = subscribed("between")
+      Auth.mark_alerted([between])
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :mixed_notifier,
+         replay: true,
+         alert_grace: 200,
+         alert_interval: 0,
+         alert: tells(self())}
+      )
+
+      new = device("New")
+      tag = "login-#{new.id}"
+      assert_receive {:alerted, %{tag: ^tag}, %{browsers: ids}}, 1_000
+      assert ids == [between.id]
+      assert eventually(fn -> alerted?(new) end)
+      # Nobody was there for it, so nobody has been told of it.
+      refute alerted?(old)
+    end
+
+    test "a browser logged out before a login is told nothing of it" do
+      laptop = subscribed("laptop")
+      out = subscribed("out")
+      test = self()
+      tasks()
+      push_service(test)
+      start_supervised!({Notifier, name: :out_notifier, alert_grace: 200, alert_interval: 0})
+
+      first = device("First")
+      :ok = Auth.revoke_device(out.id)
+      second = device("Second")
+
+      assert_receive {:pushed, "/out"}, 5_000
+      assert_receive {:pushed, "/laptop"}, 5_000
+
+      [%{notification: told}] =
+        Notifier.login_alerts([first, second], [Repo.get!(Auth.Device, out.id)])
+
+      assert told.tag == "login-#{first.id}"
+      refute told.body =~ Auth.short_id(second)
+      assert laptop.id != out.id
+    end
+
+    # What names the browsers gave can be long, and a login can be one of
+    # many: the IDs, which find a login in Settings, are never cut.
+    test "a notice of several logins has the IDs it names whole, and counts the rest" do
+      logins = for i <- 1..3, do: device("Chrome on Windows #{i}")
+      %{title: "3 new logins", body: body} = Notifier.notification(logins)
+      for login <- logins, do: assert(body =~ "ID #{Auth.short_id(login)} with a login link at ")
+      assert String.length(body) <= 300
+
+      long = for _ <- 1..5, do: device(String.duplicate("x", 80))
+      %{title: "5 new logins", body: body} = Notifier.notification(long)
+      for login <- Enum.take(long, 3), do: assert(body =~ "ID #{Auth.short_id(login)} ")
+      assert body =~ ~r/ And 2 more, listed there\.\z/
+      assert String.length(body) <= 300
+    end
+
+    # The words of a login take queries and masking. A batch puts each
+    # login in words at most a few times, however many there are.
+    test "a large batch does not take work that grows with its square" do
+      now = DateTime.utc_now()
+
+      logins =
+        for i <- 1..60 do
+          %Auth.Device{
+            id: Ecto.UUID.generate(),
+            name: "Chrome",
+            method: "password",
+            inserted_at: at(now, i),
+            login_seq: 1_000 + i
+          }
+        end
+
+      test = self()
+
+      :telemetry.attach(
+        "login-queries",
+        [:joseph, :repo, :query],
+        fn _, _, _, _ -> if self() == test, do: send(test, :query) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach("login-queries") end)
+      assert [_ | _] = alerts = Notifier.login_alerts(logins, logins)
+      assert length(alerts) == 59
+      # Three named in each of 59, where naming all took 1,770.
+      assert count(:query) in 1..(3 * 59)
+    end
+
+    test "a login is marked as told of once every device has been, and not before" do
+      laptop = subscribed("laptop")
+      test = self()
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :marking_notifier,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert_retries: [20],
+         alert: fn _notification, to ->
+           send(test, {:asked, self(), to})
+           receive do: ({:answer, left} -> left)
+         end}
+      )
+
+      phone = device("Phone")
+      ids = [laptop.id]
+      assert_receive {:asked, task, %{apps: ^ids, browsers: ^ids}}
+      refute alerted?(phone)
+
+      # The app has it and the browser does not: the browser is tried again.
+      send(task, {:answer, %{apps: [], browsers: ids, told: true}})
+      assert_receive {:asked, task, %{apps: [], browsers: ^ids}}
+      refute alerted?(phone)
+
+      # A task that dies says nothing of what it sent, so it is all sent again.
+      Process.exit(task, :kill)
+      assert_receive {:asked, task, %{apps: [], browsers: ^ids}}
+      refute alerted?(phone)
+
+      send(task, {:answer, %{apps: [], browsers: [], told: false}})
+      assert eventually(fn -> alerted?(phone) end)
+      refute_receive {:asked, _, _}, 100
+      assert phone.id not in Enum.map(Auth.unalerted_logins(), & &1.id)
+    end
+
+    # Marked, it would never be told of again. The next session shows it
+    # (`Joseph.Auth.unseen_logins/1`).
+    test "a login with nobody to tell is not marked as told of" do
+      tasks()
+
+      start_supervised!(
+        {Notifier, name: :alone_notifier, alert_grace: 0, alert_interval: 0, alert: tells(self())}
+      )
+
+      only = device("Only")
+      assert eventually(fn -> idle?(:alone_notifier) end)
+      refute_received {:alerted, _, _}
+      refute alerted?(only)
+      assert Enum.map(Auth.unseen_logins(device("Next")), & &1.id) == [only.id]
+    end
+
+    test "a login every push service refused for good is not marked as told of" do
+      _laptop = subscribed("laptop")
+      tasks()
+      push_service(self(), 410)
+      start_supervised!({Notifier, name: :gone_notifier, alert_grace: 0, alert_interval: 0})
+
+      intruder = device("Intruder")
+      assert_receive {:pushed, "/laptop"}, 1_000
+      assert eventually(fn -> idle?(:gone_notifier) end)
+      refute alerted?(intruder)
+      assert intruder.id in Enum.map(Auth.unseen_logins(device("Next")), & &1.id)
+    end
+
+    # The user's browser loses its cookie, or is logged out by whoever
+    # logged in, and logs in again before the notice goes. The browser
+    # keeps its subscription, and with it the place of its old record.
+    for revoked? <- [false, true] do
+      @tag revoked: revoked?
+      test "a login made just before the user logs in again is told to them (logged out: #{revoked?})",
+           %{revoked: revoked?} do
+        user = device("Chrome on Linux")
+        chrome = browser()
+        :ok = Push.subscribe(user, subscription(chrome, "https://push.example/user"))
+        push_service(self())
+        tasks()
+        start_supervised!({Notifier, name: :again_notifier, alert_grace: 300, alert_interval: 0})
+
+        intruder = device("Chrome on Windows")
+        if revoked?, do: :ok = Auth.revoke_device(user.id)
+        again = device("Chrome on Linux")
+        :ok = Push.subscribe(again, subscription(chrome, "https://push.example/user"))
+
+        assert_receive {:pushed, "/user"}, 2_000
+        assert eventually(fn -> alerted?(intruder) end)
+        # Its own login is told to nobody, there being nobody else.
+        refute alerted?(again)
+
+        reached = [Repo.get!(Auth.Device, again.id)]
+
+        assert [%{notification: %{tag: tag}}] =
+                 Notifier.login_alerts([intruder, again], reached)
+
+        assert tag == "login-#{intruder.id}"
+      end
+    end
+
+    # The user's browser was logged out, and the login came while it was:
+    # neither of its records was there for it.
+    test "a browser that logs in again is not told of a login made while it was logged out" do
+      user = device("Chrome on Linux")
+      chrome = browser()
+      :ok = Push.subscribe(user, subscription(chrome, "https://push.example/user"))
+      _laptop = subscribed("laptop")
+      push_service(self())
+      tasks()
+      start_supervised!({Notifier, name: :gap_notifier, alert_grace: 300, alert_interval: 0})
+
+      :ok = Auth.revoke_device(user.id)
+      intruder = device("Chrome on Windows")
+      again = device("Chrome on Linux")
+      :ok = Push.subscribe(again, subscription(chrome, "https://push.example/user"))
+
+      assert_receive {:pushed, "/laptop"}, 2_000
+      assert eventually(fn -> alerted?(intruder) end)
+      refute_received {:pushed, "/user"}
+
+      again = Repo.get!(Auth.Device, again.id)
+      refute Auth.there_for?(again, intruder)
+      assert again.place_seq == user.login_seq
+      # Nor does its page show it, as somebody was told of it.
+      refute intruder.id in Enum.map(Auth.unseen_logins(again), & &1.id)
+    end
+
+    # The browser held the place of its older record, which was logged in
+    # at the login, so its page shows it as a push would have told it,
+    # though another device has been told of it, unless the older record's
+    # page had shown it.
+    for seen? <- [false, true] do
+      @tag seen: seen?
+      test "a browser that logs in again is shown a login made while it was there (seen: #{seen?})",
+           %{seen: seen?} do
+        user = device("Chrome on Linux")
+        chrome = browser()
+        :ok = Push.subscribe(user, subscription(chrome, "https://push.example/user"))
+        intruder = device("Chrome on Windows")
+        :ok = Auth.mark_alerted([user, intruder])
+        if seen?, do: :ok = Auth.logins_seen(user, [intruder.id])
+        :ok = Auth.revoke_device(user.id)
+        again = device("Chrome on Linux")
+        :ok = Push.subscribe(again, subscription(chrome, "https://push.example/user"))
+
+        again = Repo.get!(Auth.Device, again.id)
+        assert Auth.there_for?(again, intruder)
+        shown = Enum.map(Auth.unseen_logins(again), & &1.id)
+        assert intruder.id in shown == not seen?
+      end
+    end
+
+    test "a notice that waits for a push service follows a browser that logs in again" do
+      user = device("Chrome on Linux")
+      chrome = browser()
+      :ok = Push.subscribe(user, subscription(chrome, "https://push.example/user"))
+      {:ok, status} = Agent.start_link(fn -> 503 end)
+      push_service(self(), fn _path -> Agent.get(status, & &1) end)
+      tasks()
+
+      start_supervised!(
+        {Notifier, name: :moved_notifier, alert_grace: 0, alert_interval: 0, alert_retries: [300]}
+      )
+
+      intruder = device("Chrome on Windows")
+      assert_receive {:pushed, "/user"}, 1_000
+      again = device("Chrome on Linux")
+      :ok = Push.subscribe(again, subscription(chrome, "https://push.example/user"))
+      Agent.update(status, fn _ -> 201 end)
+
+      assert_receive {:pushed, "/user"}, 2_000
+      assert eventually(fn -> alerted?(intruder) end)
+    end
+
+    # The other device took it, so the replan's lookup is never reached.
+    test "a notice that waits follows a browser that logs in again when another device has it" do
+      _laptop = subscribed("laptop")
+      user = device("Chrome on Linux")
+      chrome = browser()
+      :ok = Push.subscribe(user, subscription(chrome, "https://push.example/user"))
+      {:ok, status} = Agent.start_link(fn -> 503 end)
+
+      push_service(self(), fn
+        "/user" -> Agent.get(status, & &1)
+        _ -> 201
+      end)
+
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :followed_notifier, alert_grace: 0, alert_interval: 0, alert_retries: [300]}
+      )
+
+      intruder = device("Chrome on Windows")
+      assert_receive {:pushed, "/laptop"}, 1_000
+      assert_receive {:pushed, "/user"}, 1_000
+      again = device("Chrome on Linux")
+      :ok = Push.subscribe(again, subscription(chrome, "https://push.example/user"))
+      Agent.update(status, fn _ -> 201 end)
+
+      assert_receive {:pushed, "/user"}, 2_000
+      assert eventually(fn -> alerted?(intruder) end)
+    end
+
+    test "a device's subscription that took the notice is not sent it again with one that waits" do
+      laptop = subscribed("laptop")
+      :ok = Push.subscribe(laptop, subscription(browser(), "https://push.example/laptop-too"))
+      {:ok, down} = Agent.start_link(fn -> true end)
+      tasks()
+
+      push_service(self(), fn
+        "/laptop-too" -> if Agent.get_and_update(down, &{&1, false}), do: 503, else: 201
+        _ -> 201
+      end)
+
+      start_supervised!(
+        {Notifier,
+         name: :sibling_notifier, alert_grace: 0, alert_interval: 0, alert_retries: [50]}
+      )
+
+      phone = device("Phone")
+      assert eventually(fn -> alerted?(phone) end)
+      assert eventually(fn -> idle?(:sibling_notifier) end)
+      assert count({:pushed, "/laptop-too"}) == 2
+      assert count({:pushed, "/laptop"}) == 1
+    end
+
+    # The first is the device that logged in before the second, so it is
+    # told of the second, and nobody is there to be told of the first.
+    test "a batch that looks again for whom to tell does not tell again what it told" do
+      tasks()
+      {:ok, down} = Agent.start_link(fn -> true end)
+
+      push_service(self(), fn
+        "/first" -> if Agent.get_and_update(down, &{&1, false}), do: 503, else: 201
+        _ -> 201
+      end)
+
+      start_supervised!(
+        {Notifier,
+         name: :replan_notifier, alert_grace: 200, alert_interval: 0, alert_retries: [50]}
+      )
+
+      first = subscribed("first")
+      second = device("second")
+      assert eventually(fn -> alerted?(second) end)
+      assert eventually(fn -> idle?(:replan_notifier) end)
+      refute alerted?(first)
+      assert count({:pushed, "/first"}) == 2
+    end
+
+    # The laptop has yet to be told of the first login when the second is
+    # planned, so the second waits for it, and its app, which has the
+    # first, is told at once.
+    test "a device is not told of a login before an earlier one that it waits for" do
+      laptop = subscribed("laptop")
+      test = self()
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :order_notifier,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert_retries: [300],
+         alert: fn notification, to ->
+           send(test, {:asked, self(), notification.tag, to})
+           receive do: ({:answer, left} -> left)
+         end}
+      )
+
+      ids = [laptop.id]
+      first = device("First")
+      first_tag = "login-#{first.id}"
+      assert_receive {:asked, task, ^first_tag, %{apps: ^ids, browsers: ^ids}}
+      send(task, {:answer, %{apps: [], browsers: ids, told: true}})
+
+      second = device("Second")
+      second_tag = "login-#{second.id}"
+      assert_receive {:asked, task, ^second_tag, %{apps: ^ids, browsers: []}}
+      send(task, {:answer, %{apps: [], browsers: [], told: true}})
+
+      assert_receive {:asked, task, ^first_tag, %{apps: [], browsers: ^ids}}, 1_000
+      send(task, {:answer, %{apps: [], browsers: [], told: true}})
+      assert_receive {:asked, task, ^second_tag, %{apps: [], browsers: ^ids}}, 1_000
+      send(task, {:answer, %{apps: [], browsers: [], told: true}})
+
+      assert eventually(fn -> alerted?(first) and alerted?(second) end)
+      refute_receive {:asked, _, _, _}, 100
+    end
+
+    # After a day the server tries less often, and does not take the login
+    # for told.
+    test "a login nobody could be told of in a day is not marked, and is told of later" do
+      _laptop = subscribed("laptop")
+      Auth.mark_alerted(Repo.all(Auth.Device))
+      {:ok, status} = Agent.start_link(fn -> 503 end)
+      push_service(self(), fn _path -> Agent.get(status, & &1) end)
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :day_notifier,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert_retries: [10],
+         alert_for: 50}
+      )
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          send(self(), {:login, device("Intruder")})
+          assert eventually(fn -> idle?(:day_notifier) end)
+        end)
+
+      assert_received {:login, intruder}
+      assert log =~ "Nobody could be told in a day of the logins #{Auth.short_id(intruder)}"
+      refute alerted?(intruder)
+
+      # Each look for such logins, once an hour, tries once.
+      count({:pushed, "/laptop"})
+      send(:day_notifier, :replay)
+      assert_receive {:pushed, "/laptop"}, 1_000
+      refute_receive {:pushed, "/laptop"}, 100
+      refute alerted?(intruder)
+
+      Agent.update(status, fn _ -> 201 end)
+      send(:day_notifier, :replay)
+      assert eventually(fn -> alerted?(intruder) end)
+    end
+
+    # A server whose devices have no notifications has every login it
+    # ever had untold, and pages to show them; the hourly look for logins
+    # to tell loads none of them.
+    test "the look for untold logins loads none that no notification could tell" do
+      for name <- ~w(One Two Three), do: device(name)
+      tasks()
+      test = self()
+
+      :telemetry.attach(
+        "replay-queries",
+        [:joseph, :repo, :query],
+        fn _, _, metadata, _ ->
+          with %{source: "devices", result: {:ok, %{num_rows: rows}}} when rows > 0 <- metadata,
+               do: send(test, {:devices_loaded, rows})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach("replay-queries") end)
+      start_supervised!({Notifier, name: :page_only_notifier, replay: true, alert: tells(test)})
+      assert eventually(fn -> idle?(:page_only_notifier) end)
+      refute_received {:devices_loaded, _}
+
+      # With a device to tell, only what it could be told of: logged in
+      # after it, and not shown on its page.
+      laptop = subscribed("laptop")
+      shown = device("Shown")
+      untold = device("Untold")
+      :ok = Auth.logins_seen(laptop, Enum.map(Auth.unseen_logins(laptop), & &1.id) -- [untold.id])
+      assert Enum.map(Auth.unalerted_logins([laptop.id]), & &1.name) == ["Untold"]
+      assert Auth.unalerted_logins([]) == []
+      assert untold.id in Enum.map(Auth.unalerted_logins(), & &1.id)
+    end
+
+    # Such as a user who turns notifications on for the first time, on a
+    # device whose pages have shown the logins since.
+    test "a login found later is not told to a device whose page has shown it" do
+      laptop = subscribed("laptop")
+      tablet = subscribed("tablet")
+      Auth.mark_alerted([laptop, tablet])
+      seen = device("Seen")
+      :ok = Auth.logins_seen(laptop, [tablet.id, seen.id])
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :seen_notifier,
+         replay: true,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert: tells(self())}
+      )
+
+      assert_receive {:alerted, _, %{browsers: ids}}, 1_000
+      assert ids == [tablet.id]
+    end
+
+    test "a push service that is down is tried until it takes the notice, and the others once" do
+      _laptop = subscribed("laptop")
+      _tablet = subscribed("tablet")
+      {:ok, down} = Agent.start_link(fn -> true end)
+      tasks()
+
+      push_service(self(), fn path ->
+        if path == "/laptop" and Agent.get(down, & &1), do: 503, else: 201
+      end)
+
+      start_supervised!(
+        {Notifier, name: :down_notifier, alert_grace: 0, alert_interval: 0, alert_retries: [20]}
+      )
+
+      phone = device("Phone")
+      assert_receive {:pushed, "/tablet"}, 5_000
+      for _ <- 1..3, do: assert_receive({:pushed, "/laptop"}, 5_000)
+      refute alerted?(phone)
+
+      Agent.update(down, fn _ -> false end)
+      assert eventually(fn -> alerted?(phone) end)
+      refute_received {:pushed, "/tablet"}
+    end
+
+    test "a push service that never finishes its answer keeps the notice from no other device" do
+      Application.put_env(:joseph, :push_send_within, 200)
+      on_exit(fn -> Application.delete_env(:joseph, :push_send_within) end)
+      for name <- ~w(hangs laptop), do: subscribed(name)
+      {:ok, hangs} = Agent.start_link(fn -> true end)
+      tasks()
+
+      push_service(self(), fn path ->
+        if path == "/hangs" and Agent.get_and_update(hangs, &{&1, false}),
+          do: Process.sleep(:infinity),
+          else: 201
+      end)
+
+      start_supervised!(
+        {Notifier, name: :hung_notifier, alert_grace: 0, alert_interval: 0, alert_retries: [20]}
+      )
+
+      phone = device("Phone")
+      assert_receive {:pushed, "/hangs"}, 1_000
+      assert_receive {:pushed, "/laptop"}, 1_000
+      # Once more to the one that hung, and to it alone.
+      assert_receive {:pushed, "/hangs"}, 2_000
+      assert eventually(fn -> alerted?(phone) end)
+      refute_received {:pushed, "/laptop"}
+    end
+
+    test "a notice that could not start is sent when it can" do
+      _laptop = subscribed("laptop")
+
+      start_supervised!(
+        {Notifier,
+         name: :waiting_notifier,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert_retries: [50],
+         alert: tells(self())}
+      )
+
+      # Nothing runs tasks yet.
+      phone = device("Phone")
+      refute_receive {:alerted, _, _}, 100
+      refute alerted?(phone)
+
+      tasks()
+      assert_receive {:alerted, _, _}, 1_000
+      assert eventually(fn -> alerted?(phone) end)
+    end
+
+    # A server that stopped between the login and the notice tells of it
+    # when it starts again, and not of what it had told.
+    test "a login not told of before a restart is told of when the notifier starts" do
+      subscribed("laptop") |> List.wrap() |> Auth.mark_alerted()
+      told = device("Told")
+      Auth.mark_alerted([told])
+      # The server was off for two days.
+      missed = logged_in_at(device("Missed"), DateTime.add(DateTime.utc_now(), -48, :hour))
+
+      Repo.update_all(from(d in Auth.Device, where: d.name == "laptop"),
+        set: [inserted_at: DateTime.add(DateTime.utc_now(), -72, :hour)]
+      )
+
+      tasks()
+
+      start_supervised!(
+        {Notifier,
+         name: :replaying_notifier,
+         replay: true,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert: tells(self())}
+      )
+
+      tag = "login-#{missed.id}"
+      assert_receive {:alerted, %{tag: ^tag}, _}
+      refute_receive {:alerted, _, _}, 100
+      assert eventually(fn -> alerted?(missed) end)
+
+      # Without the option, as the tests' notifiers start, nothing is replayed.
+      Repo.update_all(from(d in Auth.Device, where: d.id == ^missed.id), set: [alerted_at: nil])
+
+      start_supervised!(
+        {Notifier, name: :quiet_notifier, alert_grace: 0, alert: tells(self())},
+        id: :quiet
+      )
+
+      refute_receive {:alerted, _, _}, 100
+    end
+
+    test "logins not told of are looked for again when the database did not answer" do
+      _laptop = subscribed("laptop")
+      Auth.mark_alerted(Repo.all(Auth.Device))
+      missed = device("Missed")
+      tasks()
+      # A column the scan reads is gone for a moment.
+      Repo.query!("ALTER TABLE devices RENAME COLUMN alerted_at TO away")
+
+      notifier =
+        {Notifier,
+         name: :scanning_notifier,
+         replay: true,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert: tells(self())}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          start_supervised!(notifier)
+          :sys.get_state(:scanning_notifier)
+        end)
+
+      Repo.query!("ALTER TABLE devices RENAME COLUMN away TO alerted_at")
+      assert log =~ "Logins not told of before were not looked for"
+
+      # It asked to be woken again, which the test does not wait for.
+      send(:scanning_notifier, :replay)
+      assert_receive {:alerted, _, _}, 1_000
+      assert eventually(fn -> alerted?(missed) end)
     end
 
     test "a new device is told to the others at once, even while a page is in use" do
       test = self()
-      laptop = device("Laptop")
+      laptop = subscribed("laptop")
+      tasks()
 
       # A page of the laptop's, on screen and just used.
       {:ok, _} = JosephWeb.Presence.track_page(laptop.id, "dashboard")
@@ -427,13 +1543,12 @@ defmodule Joseph.PushTest do
          name: :present_notifier,
          alert_grace: 0,
          deliver: fn notification, _seen_in -> send(test, {:delivered, notification}) end,
-         alert: fn notification, devices -> send(test, {:alerted, notification, devices}) end}
+         alert: tells(test)}
       )
 
       phone = device("Phone")
-
-      assert_receive {:alerted, %{title: "New login with a login link"}, [%Auth.Device{id: id}]}
-      assert id == phone.id
+      tag = "login-#{phone.id}"
+      assert_receive {:alerted, %{title: "New login with a login link", tag: ^tag}, _}
     end
 
     test "the others get it by Web Push, and the new device does not" do
@@ -450,7 +1565,7 @@ defmodule Joseph.PushTest do
         Plug.Conn.send_resp(conn, 201, "")
       end)
 
-      start_supervised!({Task.Supervisor, name: Joseph.Push.TaskSupervisor})
+      tasks()
       start_supervised!({Notifier, name: :pushing_notifier, alert_grace: 200})
 
       # The new device subscribes the moment it is in, as a browser that
@@ -485,18 +1600,9 @@ defmodule Joseph.PushTest do
     # The new login logs the others out at once. They are told all the
     # same: they were logged in when it logged in.
     test "a device logged out straight after the login is still told" do
-      laptop = device("Laptop")
-      :ok = Push.subscribe(laptop, subscription(browser(), "https://push.example/laptop"))
-      test = self()
-
-      Req.Test.set_req_test_to_shared()
-
-      Req.Test.stub(Push, fn conn ->
-        send(test, {:pushed, conn.request_path})
-        Plug.Conn.send_resp(conn, 201, "")
-      end)
-
-      start_supervised!({Task.Supervisor, name: Joseph.Push.TaskSupervisor})
+      laptop = subscribed("laptop")
+      push_service(self())
+      tasks()
       start_supervised!({Notifier, name: :revoked_notifier, alert_grace: 200})
 
       intruder = device("Laptop")
@@ -511,25 +1617,17 @@ defmodule Joseph.PushTest do
     # page claims it (JosephWeb.Auth), and it is not told of itself.
     test "a browser that logged in again and claimed its subscription is not told of itself" do
       old = device("Chrome on Linux")
-      :ok = Push.subscribe(old, subscription(browser(), "https://push.example/same-browser"))
-      laptop = device("Laptop")
-      :ok = Push.subscribe(laptop, subscription(browser(), "https://push.example/laptop"))
-      test = self()
-
-      Req.Test.set_req_test_to_shared()
-
-      Req.Test.stub(Push, fn conn ->
-        send(test, {:pushed, conn.request_path})
-        Plug.Conn.send_resp(conn, 201, "")
-      end)
-
-      start_supervised!({Task.Supervisor, name: Joseph.Push.TaskSupervisor})
+      chrome = browser()
+      :ok = Push.subscribe(old, subscription(chrome, "https://push.example/same-browser"))
+      _laptop = subscribed("laptop")
+      push_service(self())
+      tasks()
       start_supervised!({Notifier, name: :claim_notifier, alert_grace: 300})
 
       again = device("Chrome on Linux")
 
       :ok =
-        Push.subscribe(again, subscription(browser(), "https://push.example/same-browser"))
+        Push.subscribe(again, subscription(chrome, "https://push.example/same-browser"))
 
       assert_receive {:pushed, "/laptop"}, 5_000
       refute_receive {:pushed, "/same-browser"}, 200

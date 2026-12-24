@@ -3,6 +3,8 @@
 {
   lib,
   beamPackages,
+  coreutils,
+  runtimeShell,
   esbuild,
   tailwindcss_4,
 }:
@@ -50,26 +52,14 @@ beamPackages.mixRelease {
     mix do deps.loadpaths --no-deps-check + tailwind joseph --minify + esbuild joseph --minify + phx.digest --no-deps-check
   '';
 
-  # `joseph mcp`, `joseph signal` and `joseph permission` are what agents
-  # and their hooks run, and `joseph login` makes a login link. Anything
-  # else goes to the release's own script (start, remote, eval and so on).
+  # The `joseph` command that agents run is nix/cli.sh, in front of the
+  # release's own script.
   postInstall = ''
     mv $out/bin/joseph $out/bin/joseph-release
-
-    cat > $out/bin/joseph <<EOF
-    #!/bin/sh
-    case "\''${1-}" in
-      mcp | signal | permission | login | phone)
-        export JOSEPH_CLI_COMMAND="\$1" JOSEPH_CLI_ARG="\''${2-}"
-        export RELEASE_DISTRIBUTION=none RELEASE_COOKIE=none
-        export RELEASE_TMP="\''${TMPDIR:-/tmp}"
-        exec $out/bin/joseph-release eval 'Joseph.CLI.main()'
-        ;;
-      *)
-        exec $out/bin/joseph-release "\$@"
-        ;;
-    esac
-    EOF
+    substitute ${./cli.sh} $out/bin/joseph \
+      --subst-var-by shell ${runtimeShell} \
+      --subst-var-by coreutils ${coreutils} \
+      --subst-var-by release $out/bin/joseph-release
     chmod +x $out/bin/joseph
   '';
 

@@ -20,6 +20,9 @@ defmodule Joseph.Harness.Fake do
   def fail(operations), do: put(:fail, operations)
   def exited(exited?), do: put(:exited, exited?)
 
+  @doc "Makes a launch take `ms` milliseconds."
+  def slow_start(ms), do: put(:slow_start, ms)
+
   @doc "Makes the adapter one that takes a message in the middle of a turn."
   def mid_turn(mid_turn?), do: put(:mid_turn, mid_turn?)
 
@@ -41,6 +44,8 @@ defmodule Joseph.Harness.Fake do
 
   @impl true
   def start(session, brief, _context) do
+    Process.sleep(config()[:slow_start] || 0)
+
     with :ok <- record(:start, session, brief), do: {:ok, "native-" <> session.id}
   end
 

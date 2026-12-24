@@ -19,6 +19,8 @@ defmodule Joseph.Sessions do
   @pubsub Joseph.PubSub
   @supervisor Joseph.Sessions.Supervisor
   @registry Joseph.Sessions.Registry
+  # Longer than the ten seconds an adapter waits for a launch to run.
+  @start_timeout 30_000
 
   ## Sessions
 
@@ -397,9 +399,11 @@ defmodule Joseph.Sessions do
   already started changes nothing.
 
   A launch that fails leaves the session `failed`, with a `harness_error`
-  event, and still returns `{:ok, session}`.
+  event, and still returns `{:ok, session}`. The caller waits longer than
+  for other calls, since an adapter gives a launch ten seconds to show
+  that it ran (`Joseph.Harness.Tmux.start/3`).
   """
-  def start(session_id, meta \\ %{}), do: call(session_id, {:start, meta})
+  def start(session_id, meta \\ %{}), do: call(session_id, {:start, meta}, @start_timeout)
 
   @doc """
   Records a signal from a session's harness: `ready`, `turn_started`,

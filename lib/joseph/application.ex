@@ -54,6 +54,8 @@ defmodule Joseph.Application do
       # workspaces overlay.
       Joseph.Workspaces.Sizes,
       Joseph.Auth.Throttle,
+      # The limit on how many pushes are sent at once, by anything.
+      Joseph.Push.Slots,
       Joseph.Tasks.Dispatcher,
       # The session processes, with their registry, crash budget and
       # resumer. A restart among them leaves the other children alone;
@@ -104,9 +106,12 @@ defmodule Joseph.Application do
   end
 
   # tmux may be missing, or running and not answering. A failure is
-  # tried again a few times, later each time, and then left: each agent's
-  # launcher removes the variables whatever tmux holds.
-  @scrub_retries [:timer.seconds(30), :timer.minutes(2), :timer.minutes(10), :timer.hours(1)]
+  # tried again, later each time and then every hour, for as long as the
+  # server runs: each agent's launcher removes the variables whatever tmux
+  # holds, but a tmux that still hands them on is worth saying so about
+  # until it stops.
+  @scrub_retries [:timer.seconds(30), :timer.minutes(2), :timer.minutes(10)]
+  @scrub_every :timer.hours(1)
 
   defp scrub_tmux(retries \\ @scrub_retries) do
     result =
@@ -116,31 +121,80 @@ defmodule Joseph.Application do
         error -> {:error, Exception.message(error)}
       end
 
-    case {result, retries} do
-      {{:ok, []}, _} ->
-        :ok
+    case result do
+      {:ok, names} ->
+        if names != [],
+          do: Logger.info("Removed #{length(names)} of the server's variables from tmux")
 
-      {{:ok, names}, _} ->
-        Logger.info("Removed #{length(names)} of the server's variables from tmux")
+        report_holders()
 
-      {{:error, reason}, [wait | later]} ->
-        Logger.warning(
+      {:error, reason} ->
+        {wait, later, level} =
+          case retries do
+            [wait | later] -> {wait, later, :warning}
+            [] -> {@scrub_every, [], :error}
+          end
+
+        Logger.log(
+          level,
           "Could not clean tmux's environment (#{inspect(reason)}); " <>
             "trying again in #{div(wait, 1000)} s"
         )
 
         Process.sleep(wait)
         scrub_tmux(later)
-
-      {{:error, reason}, []} ->
-        Logger.warning("Could not clean tmux's environment (#{inspect(reason)}); giving up")
     end
+  end
+
+  # What a scrub cannot reach: tmux's own process, the agents started
+  # before the server stopped handing its variables on, and what those
+  # agents started, keep them until they exit. Said once at boot, by name
+  # only, with how to end it.
+  defp report_holders do
+    case Joseph.Harness.Tmux.holders() do
+      {:ok, holders, unread} ->
+        if holders != [], do: Logger.error(holders_text(holders))
+
+        if unread != [] do
+          Logger.warning(
+            "Could not read the environment of #{length(unread)} of tmux's processes, which may " <>
+              "hold the server's variables: #{Enum.join(unread, ", ")}"
+          )
+        end
+
+      {:error, reason} ->
+        Logger.warning(
+          "Could not check tmux's processes for the server's variables: #{inspect(reason)}"
+        )
+    end
+  rescue
+    error -> Logger.warning("Could not check tmux's processes: #{Exception.message(error)}")
+  end
+
+  @doc false
+  # The error for `Joseph.Harness.Tmux.holders/1`'s answer.
+  def holders_text(holders) do
+    names = holders |> Enum.flat_map(& &1.names) |> Enum.uniq() |> Enum.sort()
+
+    which =
+      Enum.map_join(holders, ", ", fn
+        %{kind: :tmux, pid: pid} -> "tmux's own process (#{pid})"
+        %{kind: :agent, session: session, pid: pid} -> "#{session} (#{pid})"
+        %{kind: :program, session: nil, pid: pid} -> "a program an agent left running (#{pid})"
+        %{kind: :program, session: session, pid: pid} -> "a program of #{session} (#{pid})"
+      end)
+
+    "Processes started in tmux still hold the server's variables #{Enum.join(names, ", ")}: " <>
+      "#{which}. They keep them until they exit. To end it, stop the service, " <>
+      "run `tmux -L #{Joseph.Harness.Tmux.socket()} kill-server` as its user, end any program " <>
+      "listed that is still running, and start the service again " <>
+      "(the agents are stopped and resumed); see docs/upgrading.md"
   end
 
   # Tests call the notifier's functions themselves.
   defp notifier do
     if Application.get_env(:joseph, :push_notifier, true) do
-      [{Task.Supervisor, name: Joseph.Push.TaskSupervisor}, Joseph.Push.Notifier]
+      [{Task.Supervisor, name: Joseph.Push.TaskSupervisor}, {Joseph.Push.Notifier, replay: true}]
     else
       []
     end

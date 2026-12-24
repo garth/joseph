@@ -84,6 +84,31 @@ defmodule Joseph.Harness.CopilotTest do
 
   defp json(path), do: path |> File.read!() |> Jason.decode!()
 
+  test "the operator's instruction folders are passed on unless they are the server's alone",
+       %{session: session, context: context, dir: dir} do
+    before =
+      for name <- ["COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "JOSEPH_SERVER_ONLY_ENV"],
+          do: {name, System.get_env(name)}
+
+    on_exit(fn ->
+      for {name, value} <- before,
+          do: if(value, do: System.put_env(name, value), else: System.delete_env(name))
+    end)
+
+    System.put_env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "/srv/made-up")
+    System.put_env("JOSEPH_SERVER_ONLY_ENV", "COPILOT_CUSTOM_INSTRUCTIONS_DIRS")
+    ours = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS=#{context.runtime_dir}/instructions"
+
+    assert {:ok, _} = Copilot.start(session, "Fix it.", context)
+    assert read(dir, "env") =~ ours <> "\n"
+    :ok = Copilot.stop(session)
+    File.rm!(Path.join(dir, "env"))
+
+    System.delete_env("JOSEPH_SERVER_ONLY_ENV")
+    assert {:ok, _} = Copilot.start(session, "Fix it.", context)
+    assert read(dir, "env") =~ ours <> ",/srv/made-up\n"
+  end
+
   test "start launches copilot with the joseph MCP server, hooks, instructions and brief",
        %{dir: dir, session: session, context: context} do
     assert {:ok, native_id} = Copilot.start(session, "Fix it.\nThen test it.", context)

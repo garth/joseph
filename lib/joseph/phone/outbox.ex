@@ -59,9 +59,9 @@ defmodule Joseph.Phone.Outbox do
 
   @doc """
   Queues `notification` for every app that is sent notifications and is
-  still logged in, or only for `opts[:device]`'s, or for every one but
-  those of `opts[:except]` (a device or a list of them), and offers it
-  to their connections. It has a `:title`, a `:tag`, and optionally a
+  still logged in, or only for `opts[:device]`'s, or for those of the
+  devices whose ids are in `opts[:devices]`, and offers it to their
+  connections. It has a `:title`, a `:tag`, and optionally a
   `:body`, the `:url` to open when it is pressed and a `:category`
   (`"message"`, `"permission"`, `"login"`, `"test"` or `"alert"`, the
   last for a subscription's, `Joseph.Subscriptions.Dispatcher`), which says what
@@ -80,12 +80,10 @@ defmodule Joseph.Phone.Outbox do
     now = DateTime.utc_now()
     prune(now)
 
-    except = opts[:except] |> List.wrap() |> Enum.map(& &1.id)
-
     devices =
-      opts[:device]
-      |> notified()
-      |> Enum.reject(&(&1 in except))
+      notified()
+      |> only(opts)
+      |> Repo.all()
       |> Enum.reject(&JosephWeb.Presence.looking_at?(&1, seen_in))
 
     for device_id <- devices do
@@ -113,18 +111,17 @@ defmodule Joseph.Phone.Outbox do
     length(devices)
   end
 
-  # The devices whose apps are sent notifications: all of them, or the
-  # one given if it is among them.
-  defp notified(only) do
-    query = from k in active(), where: k.notifications, select: k.device_id
+  @doc "The ids of the devices whose apps are sent notifications."
+  def reachable, do: Repo.all(notified())
 
-    query =
-      case only do
-        %Device{id: id} -> where(query, [k], k.device_id == ^id)
-        nil -> query
-      end
+  defp notified, do: from(k in active(), where: k.notifications, select: k.device_id)
 
-    Repo.all(query)
+  defp only(query, opts) do
+    case {opts[:device], opts[:devices]} do
+      {%Device{id: id}, _} -> where(query, [k], k.device_id == ^id)
+      {nil, ids} when is_list(ids) -> where(query, [k], k.device_id in ^ids)
+      {nil, nil} -> query
+    end
   end
 
   # The keys of devices that can still log in.

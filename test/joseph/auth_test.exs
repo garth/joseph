@@ -365,7 +365,8 @@ defmodule Joseph.AuthTest do
       at = Calendar.strftime(device.inserted_at, "%H:%M UTC on %-d %B")
 
       assert Auth.login_line(device) ==
-               "with a login link at #{at}, from a browser reported as Chrome on Linux"
+               "with a login link at #{at}, from a browser reported as Chrome on Linux " <>
+                 "(ID #{String.slice(id, 0, 8)})"
     end
 
     test "is announced when it logs in with the code, as the app does" do
@@ -373,7 +374,9 @@ defmodule Joseph.AuthTest do
         Auth.log_in_with_code(Auth.create_login_link().code, "Joseph app on Android")
 
       assert_receive {:device_logged_in, %Device{id: ^id, method: "code"} = device}
-      assert Auth.login_line(device) =~ ~r/\Awith a login code at .*Joseph app on Android\z/
+
+      assert Auth.login_line(device) =~
+               ~r/\Awith a login code at .*Joseph app on Android \(ID [0-9a-f]{8}\)\z/
     end
 
     test "is announced when a link is pasted where the code goes" do
@@ -388,7 +391,9 @@ defmodule Joseph.AuthTest do
       {:ok, %Device{id: id}, _} = Auth.log_in_with_password("correct horse battery", "Safari")
 
       assert_receive {:device_logged_in, %Device{id: ^id, method: "password"} = device}
-      assert Auth.login_line(device) =~ ~r/\Awith the password at .*reported as Safari\z/
+
+      assert Auth.login_line(device) =~
+               ~r/\Awith the password at .*reported as Safari \(ID [0-9a-f]{8}\)\z/
     end
 
     test "nothing is announced for a login that fails" do
@@ -434,7 +439,7 @@ defmodule Joseph.AuthTest do
   end
 
   describe "unseen_logins/1" do
-    test "gives the other devices' logins of the last day once, oldest first" do
+    test "gives the other devices' logins of the last day, oldest first, until they are seen" do
       {:ok, mine, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Mine")
       assert Auth.unseen_logins(mine) == []
 
@@ -442,11 +447,82 @@ defmodule Joseph.AuthTest do
       {:ok, second, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Second")
       :ok = Auth.revoke_device(second.id)
 
-      mine = Repo.get!(Device, mine.id)
+      assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [first.id, second.id]
+      # Giving them is not showing them.
       assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [first.id, second.id]
 
-      mine = Repo.get!(Device, mine.id)
-      assert Auth.unseen_logins(mine) == []
+      :ok = Auth.logins_seen(mine, [first.id, second.id])
+      assert Auth.unseen_logins(Repo.get!(Device, mine.id)) == []
+    end
+
+    # The mark moves only past logins that were all shown: one seen out
+    # of order does not take an unseen one with it, and two at the same
+    # instant are told apart.
+    test "the mark moves only past logins that were all seen" do
+      {:ok, mine, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Mine")
+
+      [a, b, c] =
+        for name <- ~w(A B C),
+            do: elem(Auth.log_in_with_code(Auth.create_login_link().code, name), 1)
+
+      same = DateTime.utc_now()
+      Repo.update_all(from(d in Device, where: d.id in ^[b.id, c.id]), set: [inserted_at: same])
+
+      unseen = fn ->
+        mine.id |> then(&Repo.get!(Device, &1)) |> Auth.unseen_logins() |> Enum.map(& &1.id)
+      end
+
+      # Only a later one: nothing moves.
+      :ok = Auth.logins_seen(mine, [b.id])
+      assert unseen.() == [a.id, b.id, c.id]
+
+      # The first and the third: past the first only.
+      :ok = Auth.logins_seen(mine, [a.id, c.id])
+      assert unseen.() == [b.id, c.id]
+
+      :ok = Auth.logins_seen(mine, [b.id, c.id, "not-a-login"])
+      assert unseen.() == []
+
+      # A page with an older notice does not take the mark back.
+      :ok = Auth.logins_seen(mine, [a.id])
+      assert unseen.() == []
+    end
+
+    test "logins the release before recorded without a number get the next ones" do
+      [mine, b, a] =
+        for name <- ~w(Mine B A),
+            do: elem(Auth.log_in_with_code(Auth.create_login_link().code, name), 1)
+
+      for {device, seconds} <- [{a, 10}, {b, 20}] do
+        at = DateTime.add(mine.inserted_at, seconds, :second)
+
+        Repo.update_all(from(d in Device, where: d.id == ^device.id),
+          set: [login_seq: nil, inserted_at: at]
+        )
+      end
+
+      :ok = Auth.number_logins()
+      mark = Repo.get!(Device, mine.id).login_seq
+      assert Repo.get!(Device, a.id).login_seq == mark + 1
+      assert Repo.get!(Device, b.id).login_seq == mark + 2
+    end
+
+    # The time is taken before the row is written, so a login can be
+    # recorded after another with a later time, or with the same one.
+    test "a login recorded after one that was seen is unseen, whatever its time" do
+      {:ok, mine, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Mine")
+      {:ok, seen, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Seen")
+      :ok = Auth.logins_seen(mine, [seen.id])
+
+      for seconds <- [0, -1] do
+        {:ok, late, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Late")
+        at = DateTime.add(seen.inserted_at, seconds, :second)
+        Repo.update_all(from(d in Device, where: d.id == ^late.id), set: [inserted_at: at])
+
+        mine = Repo.get!(Device, mine.id)
+        assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [late.id]
+        :ok = Auth.logins_seen(mine, [late.id])
+      end
     end
 
     test "leaves out what came before the device and what is more than a day old" do
@@ -462,12 +538,65 @@ defmodule Joseph.AuthTest do
         Repo.get!(Device, device.id)
       end
 
-      _before_mine = at.("Before mine", 31)
+      before_mine = at.("Before mine", 31)
       mine = at.("Mine", 30)
-      _too_old = at.("Too old", 25)
+      too_old = at.("Too old", 25)
       recent = at.("Recent", 1)
+      :ok = Auth.mark_alerted([before_mine, too_old])
 
       assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [recent.id]
+    end
+  end
+
+  # A login nobody has been told of waits for the next session, on
+  # whichever device that is and however long it takes.
+  describe "unseen_logins/1 of a login nobody was told of" do
+    defp log_in(name, hours_ago \\ 0) do
+      {:ok, device, _} = Auth.log_in_with_code(Auth.create_login_link().code, name)
+      at = DateTime.add(DateTime.utc_now(), -hours_ago, :hour)
+      Repo.update_all(from(d in Device, where: d.id == ^device.id), set: [inserted_at: at])
+      Repo.get!(Device, device.id)
+    end
+
+    defp unseen(device),
+      do: Device |> Repo.get!(device.id) |> Auth.unseen_logins() |> Enum.map(& &1.name)
+
+    test "is given to a session that began after it, days later too, until one has shown it" do
+      user = log_in("User", 200)
+      :ok = Auth.mark_alerted([user])
+      intruder = log_in("Intruder", 72)
+      again = log_in("User again", 48)
+      assert unseen(again) == ["Intruder"]
+
+      :ok = Auth.logins_seen(again, [intruder.id])
+      assert unseen(again) == []
+
+      # The next is given only the one that nobody has seen.
+      assert "User once more" |> log_in() |> unseen() == ["User again"]
+    end
+
+    test "is given to an older session however late it comes back" do
+      user = log_in("User", 100)
+      _intruder = log_in("Intruder", 72)
+      assert unseen(user) == ["Intruder"]
+    end
+
+    # Whoever logs in twice can have the second session show the first,
+    # which hides neither from the user for a day.
+    test "is given to the next session within the day, whoever has shown it" do
+      user = log_in("User", 30)
+      :ok = Auth.mark_alerted([user])
+      first = log_in("Intruder")
+      second = log_in("Intruder again")
+      :ok = Auth.logins_seen(second, [first.id])
+      :ok = Auth.logins_seen(first, [second.id])
+
+      assert "User again" |> log_in() |> unseen() == ["Intruder", "Intruder again"]
+    end
+
+    test "is not given to a session that began after it once somebody was told" do
+      :ok = Auth.mark_alerted([log_in("User"), log_in("Phone")])
+      assert "Tablet" |> log_in() |> unseen() == []
     end
   end
 
