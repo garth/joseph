@@ -358,12 +358,12 @@ defmodule JosephWeb.DictationChannel do
   # from Whisper and sent as "final", and nothing in the question is read.
   def handle_in("quick", _params, %{assigns: %{final: text, quick: nil}} = socket)
       when is_binary(text) do
-    device = socket.assigns.device
+    %{device: device, context: context} = socket.assigns
 
     if QuickAnswers.enabled?() and Auth.active_device?(device) do
       task =
         Task.Supervisor.async_nolink(Joseph.Dictation.TaskSupervisor, fn ->
-          QuickAnswers.answer(text, device: device)
+          QuickAnswers.answer(text, device: device, context: context)
         end)
 
       # The page waits a second longer than this before it asks for the

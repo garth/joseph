@@ -20,7 +20,7 @@ When the pass does less than it should, a short note appears for a few seconds b
 
 Opening the microphone sends the model a request of one token, so a model that went to sleep loads again while you speak. A change you undo is not made again, and words you retype in dictated text are learned when they make a term of the vocabulary (see [The glossary](#the-glossary)).
 
-Every job for the GPU goes through one queue (`Joseph.Dictation.GPU`), one at a time, because Whisper and the language model slowed each other down two to three times when they ran together. A dictation's final pass goes first, then the language model's checks, then passes for live text, which are dropped while the GPU is busy.
+Every job for the GPU goes through one queue (`Joseph.Dictation.GPU`), one at a time, because Whisper and the language model slowed each other down two to three times when they ran together. A dictation's final pass goes first, then a [quick question](#quick-answers-at-the-lock-screen), then the language model's checks of corrections, which are dropped when a quick question comes, then passes for live text, which are dropped while the GPU is busy.
 
 ### Push-to-talk from a key or a button
 
@@ -115,7 +115,7 @@ The server takes each request through these steps in order, and the first that a
 
 1. Code works out a sum ("what's 15% of 80"), a unit conversion ("how many kilometres in 10 miles"), the time here or in a large city, and the date ("how many days until Christmas"). No model is asked, and only a request that is one of these from its first word to its last counts.
 2. The weather today or tomorrow comes from Open-Meteo, for where the phone is or for a town the request names. See [The weather](#the-weather) below.
-3. A word list in code refuses anything that is not a question, is longer than 25 words, names a person ("my", "you", "she"), names something Joseph manages (tasks, mail, the calendar, files), asks for a change, leans on something said earlier, needs today's news, or says a name the server knows: a repository, a topic, an open task or a glossary term.
+3. A word list in code refuses anything that is not a question, is longer than 25 words, names a person ("my", "you", "she"), names something Joseph manages (tasks, mail, the calendar, files), asks for a change, leans on something said earlier, needs today's news, or says a name the server knows: a repository, a topic, an open task or a glossary term. It looks for a misheard name too, among everything the correction pass might have put right.
 4. The local model (`joseph-llm`) is asked whether the request is a general-knowledge question that needs nothing of the user's, and has to say yes with a probability of at least 0.99.
 5. A model answers in a sentence or two: the local one, or Anthropic's with `quick.answers = "anthropic"`.
 

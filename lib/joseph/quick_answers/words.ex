@@ -102,9 +102,15 @@ defmodule Joseph.QuickAnswers.Words do
       any?(words, @changes) -> :change
       any?(words, @earlier) or phrase?(plain, @earlier_phrases) or pointing?(words) -> :earlier
       any?(bare, @fresh) or phrase?(plain, @fresh_phrases) -> :fresh
-      phrase?(plain, names) or phrase?(Enum.join(bare, " "), names) -> :name
+      names?(plain, names) -> :name
       true -> nil
     end
+  end
+
+  @doc "Whether `plain` says one of `names`, with or without a possessive."
+  def names?(plain, names) do
+    bare = plain |> String.split() |> Enum.map_join(" ", &String.replace_suffix(&1, "'s", ""))
+    phrase?(plain, names) or phrase?(bare, names)
   end
 
   @doc """

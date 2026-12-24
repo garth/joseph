@@ -116,7 +116,7 @@ An exception anywhere in `answer/2` is `{:unlock, :error}`, and its log line has
 
 The channel answers a `quick` push from `socket.assigns.final`, the text it transcribed and pushed as `final`, and takes no text from the page.
 It answers once for each dictation, in a task under dictation's task supervisor, and replies `%{lane: "quick", kind, answer}` or `%{lane: "unlock"}` with no reason; after `:wait` (9 s), or when the task dies, it replies with the unlock and kills the task.
-The lane sorts the final text as Whisper gave it and does not wait for the correction pass, which only changes names, and names are refused anyway.
+The lane sorts the final text as Whisper gave it and does not wait for the correction pass. Before a request goes to a model or the geocoder, `Joseph.Dictation.Correction.likely/2` puts in every name it may have meant, the doubtful ones too, and one of the server's names in that reading is an unlock. A harmless word that sounds like such a name is refused with it.
 The join's reply has `quick: true` when the lane is on.
 
 On the page, the app's `assist` message carries `locked`, and `assistFinished` in `assets/js/assist.js` is given a `quick` function by the hook only when the gesture came over the lock, the join said `quick`, there are words and the app is at least `APP_QUICK_SINCE` (0.5.0), since an older app takes a state it does not know as the end and goes back to the lock screen (`CLOSE` in `Assist.kt`).

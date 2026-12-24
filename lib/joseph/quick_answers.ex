@@ -68,6 +68,9 @@ defmodule Joseph.QuickAnswers do
 
   require Logger
 
+  alias Joseph.Dictation.Correction
+  alias Joseph.Dictation.Matcher
+  alias Joseph.Dictation.Vocabulary
   alias Joseph.QuickAnswers.Classifier
   alias Joseph.QuickAnswers.Compute
   alias Joseph.QuickAnswers.Limiter
@@ -113,7 +116,8 @@ defmodule Joseph.QuickAnswers do
   The quick answer to `text`, one dictation's words, or the reason it
   waits for an unlock. `opts[:device]` is the id of the device that was
   spoken to, whose app is asked where it is when the weather is wanted.
-  `opts[:now]` is the instant it was asked, for tests.
+  `opts[:context]` is the dictation's, as `Joseph.Dictation.Correction`
+  takes it. `opts[:now]` is the instant it was asked, for tests.
   """
   def answer(text, opts \\ []) when is_binary(text) do
     started = System.monotonic_time(:millisecond)
@@ -162,16 +166,42 @@ defmodule Joseph.QuickAnswers do
 
     case Weather.asks(plain, names) do
       :none ->
-        general(text, plain, names)
+        if misheard?(text, names, opts),
+          do: {:unlock, :name},
+          else: general(text, plain, names)
 
       :private ->
         {:unlock, :private_place}
 
       {day, place} ->
-        case Weather.answer(day, place, [wind: Weather.windy?(plain)] ++ opts) do
-          {:ok, sentence} -> {:quick, :weather, sentence}
-          {:error, reason} -> {:unlock, reason}
-        end
+        if match?({:named, _name}, place) and misheard?(text, names, opts),
+          do: {:unlock, :name},
+          else: weather(day, place, [wind: Weather.windy?(plain)] ++ opts)
+    end
+  end
+
+  # The words are Whisper's own, from before the correction pass, so a
+  # private name it misheard is looked for too, in the reading that has
+  # every likely name put in. This comes before any of the words go to a
+  # model or to another service.
+  defp misheard?(text, names, opts) do
+    context = opts[:context] || %{}
+
+    # A name that is one common word ("weather" for a topic) would be heard
+    # in too many harmless questions, so it counts only when it is said.
+    sought = Enum.reject(names, &Matcher.common?/1)
+
+    context =
+      Map.put_new_lazy(context, :terms, fn -> Vocabulary.match_terms(context) ++ sought end)
+
+    likely = text |> Correction.likely(context) |> Phrase.plain()
+    likely != Phrase.plain(text) and Words.names?(likely, names)
+  end
+
+  defp weather(day, place, opts) do
+    case Weather.answer(day, place, opts) do
+      {:ok, sentence} -> {:quick, :weather, sentence}
+      {:error, reason} -> {:unlock, reason}
     end
   end
 

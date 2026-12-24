@@ -435,6 +435,26 @@ defmodule Joseph.QuickAnswersTest do
       assert sent() == []
     end
 
+    test "a request in which Whisper misheard one of those names waits as well" do
+      :ok = Joseph.Dictation.Learned.learn("the oval office", "Okapiware")
+      local_model(1.0, "An answer that must not be given.")
+      weather_says()
+
+      for text <- [
+            # A matcher's guess, sure or doubtful, and one that dictation has learned.
+            "What is okapi wear?",
+            "What is a zanzibar lecher?",
+            "What is the oval office?",
+            "What is the kestral lunch?",
+            "What is a wombat invoice ran?",
+            "What's the weather in okapi wear?"
+          ] do
+        assert {:unlock, :name} = QuickAnswers.answer(text), text
+      end
+
+      assert sent() == []
+    end
+
     test "nothing of the user's goes to a model or an outside service, and nothing is written" do
       before = counts()
       local_model(1.0, "Paris.")
