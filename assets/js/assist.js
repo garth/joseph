@@ -85,11 +85,11 @@
 // assets/test/assist.test.mjs, and the countdown in a browser, in
 // assets/test/read_aloud_dom.test.mjs.
 
-import {appAtLeast, hasApp, onApp, tellApp} from "./android.js"
+import {appSince, hasApp, onApp, tellApp} from "./android.js"
 import {PAUSE} from "./pause.js"
 
 // The first version of the Android app that can be the assistant.
-export const APP_ASSIST_SINCE = [0, 4, 0]
+export const APP_ASSIST_SINCE = [0, 4, 1]
 
 // How long the countdown before sending lasts, in seconds.
 export const SEND_AFTER = 3
@@ -251,6 +251,12 @@ export function assistDestroyed(hook) {
   stopCountdown(hook)
 }
 
+// Whether a gesture's dictation is going on or its words are about to be
+// sent. A reload of the page would lose them (stale_page.js).
+export function assistBusy() {
+  return [...hooks].some(hook => Boolean(hook.assisting || hook.countdown || hook.waiting === "unlock"))
+}
+
 // Tells the app how the dictation stands, for its screen over the lock
 // screen. Nothing happens in a browser.
 export function report(_hook, state, text) {
@@ -391,7 +397,7 @@ function stopCountdown(hook) {
 // comes back from them.
 export const AssistantSetting = {
   mounted() {
-    if (!hasApp() || !appAtLeast(APP_ASSIST_SINCE)) return
+    if (!hasApp() || !appSince(APP_ASSIST_SINCE)) return
     this.el.hidden = false
     this.state = this.el.querySelector("[data-assistant-state]")
     this.button = this.el.querySelector("[data-assistant-open]")

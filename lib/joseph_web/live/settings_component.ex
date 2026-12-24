@@ -117,6 +117,12 @@ defmodule JosephWeb.SettingsComponent do
         do: load_phones(socket),
         else: socket
 
+    # Another device logged in (`JosephWeb.Auth` passes it on).
+    socket =
+      if :devices in (assigns[:changed] || []) and socket.assigns.open,
+        do: assign(socket, :devices, Auth.list_devices()),
+        else: socket
+
     {:ok, socket}
   end
 
@@ -413,7 +419,7 @@ defmodule JosephWeb.SettingsComponent do
               Turn off
             </.action>
             <.action
-              :if={@push_state in ["off", "failed"]}
+              :if={@push_state in ["off", "failed", "refused"]}
               id="push-enable"
               variant="primary"
               phx-click="push_enable"
@@ -603,7 +609,7 @@ defmodule JosephWeb.SettingsComponent do
           </p>
         </section>
 
-        <%!-- Drawn in the Android app alone, from 0.4.0: the
+        <%!-- Drawn in the Android app alone, from 0.4.1: the
              AssistantSetting hook (assets/js/assist.js) asks the app
              whether it is the phone's digital assistant and shows the
              section. It needs dictation. --%>
@@ -653,9 +659,13 @@ defmodule JosephWeb.SettingsComponent do
                     this browser
                   </span>
                 </p>
+                <%!-- The time and ID are those a login's notice gives
+                     (`Joseph.Auth.login_line/1`), to find it by. --%>
                 <p class="text-xs text-ink-muted">
-                  Logged in {Auth.how(device)} ·
-                  last used
+                  Logged in {Auth.how(device)} at
+                  <span id={"device-#{device.id}-login"}>{Auth.login_time(device)}</span>
+                  · <span id={"device-#{device.id}-id"}>ID {Auth.short_id(device)}</span>
+                  · last used
                   <.clock
                     id={"device-#{device.id}-seen"}
                     at={device.last_seen_at || device.inserted_at}
@@ -976,11 +986,28 @@ defmodule JosephWeb.SettingsComponent do
     {:noreply, socket}
   end
 
-  # The browser reports what it can do: "on", "off", or why not.
+  # The browser reports what it can do: "on", "off", or why not. A browser
+  # that is on gives its subscription, and is on only if the server has it
+  # for this device: one the server refuses would otherwise look on and
+  # get nothing.
+  defp settings_event("push_state", %{"state" => "on"} = report, socket) do
+    device = socket.assigns.current_device
+
+    held? =
+      case report do
+        %{"subscription" => subscription} -> Push.subscribe(device, subscription) == :ok
+        # A page from before the update does not send it.
+        _ -> Push.subscribed?(device)
+      end
+
+    {:noreply,
+     socket |> assign(:push_state, if(held?, do: "on", else: "refused")) |> view_phone()}
+  end
+
   defp settings_event("push_state", %{"state" => state}, socket) do
     device = socket.assigns.current_device
     # A browser that has lost its subscription is no use to send to.
-    if state != "on" and Push.subscribed?(device), do: Push.unsubscribe(device)
+    if Push.subscribed?(device), do: Push.unsubscribe(device)
     {:noreply, socket |> assign(:push_state, state) |> view_phone()}
   end
 
@@ -1127,7 +1154,8 @@ defmodule JosephWeb.SettingsComponent do
   end
 
   defp settings_event("revoke", %{"id" => id}, socket) do
-    if id != socket.assigns.current_device.id, do: Auth.revoke_device(id)
+    device = socket.assigns.current_device
+    if id != device.id, do: Auth.revoke_device(id, device)
     {:noreply, load(socket)}
   end
 
@@ -1499,6 +1527,10 @@ defmodule JosephWeb.SettingsComponent do
 
   # In the Android app the section is drawn from `app_push/4`.
   defp push_text("app"), do: ""
+
+  defp push_text("refused"),
+    do:
+      "This browser has notifications on, but the server did not accept its subscription, so none arrive here. Turn them on again."
 
   defp push_text("failed"), do: "Turning notifications on did not work. Try again."
   defp push_text(_other), do: "Off."

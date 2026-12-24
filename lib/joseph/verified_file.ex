@@ -370,7 +370,13 @@ defmodule Joseph.VerifiedFile do
 
     if sh do
       port =
-        Port.open({:spawn_executable, program}, [:binary, :exit_status, :use_stdio, args: args])
+        Port.open({:spawn_executable, program}, [
+          :binary,
+          :exit_status,
+          :use_stdio,
+          args: args,
+          env: Joseph.ServerEnv.port()
+        ])
 
       {:ok, port, killer}
     else

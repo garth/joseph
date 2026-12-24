@@ -10,6 +10,10 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | --- | --- | --- |
 | `enable` | `false` | Runs the server as a systemd service. |
 | `package` | the flake's package | The Joseph release. |
+| `claude.package` | the flake's `claude-code` | The Claude Code package, added to the `PATH` and run as the harness's command (`JOSEPH_CLAUDE_COMMAND`). The flake pins it to a version Joseph needs: see [Harness versions](setup.md#harness-versions). `null` looks for `claude` on the `PATH`, and is the default when `nix/module.nix` is imported without the flake. |
+| `gh.package` | `pkgs.gh` | GitHub's CLI, added to the `PATH`. Workers open their pull requests with it and the server looks up a task's pull request with it. `null` leaves it to a `gh` the user has installed. |
+| `installHarnesses` | `true` | Also put `claude.package`, the packages of the other harnesses that are turned on and `gh.package` on the system `PATH`, so that the service's user can log in to each with the build the server runs. A command that the host's own `environment.systemPackages` has stays the one on the system `PATH`. |
+| `nginx.enable` | `false` | Put nginx in front of the web app as the virtual host `host`, with the websockets and hour-long timeouts it needs. The certificate goes on `services.nginx.virtualHosts.<host>` and is yours to give, and so is opening port 443. See [Behind a reverse proxy](setup.md#behind-a-reverse-proxy). |
 | `user`, `group` | `joseph` | The account the server and every agent run as. The default is a system account made for Joseph, which has no Claude Code login. Name your own account to let agents work as you. |
 | `listenAddress` | `127.0.0.1` | The address the web app listens on. |
 | `port` | `4000` | The port the web app listens on. |
@@ -29,28 +33,37 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
 | `claude.autoCompactWindow` | `233000` | The auto-compact window in tokens for Claude Code sessions, passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Claude Code compacts 33000 tokens below the window (20000 kept for the reply, a 13000 margin), so 233000 compacts at about 200000. Claude Code 2.1.331 sends no window for Opus 5.5 and Haiku 5.5, so without this they use the whole 1M window and compact at 967000. The least Claude Code accepts is 100000. The variable overrides `autoCompactWindow` in any settings file, `/autocompact` and `--autocompact`. `null` sets nothing. See [Compaction of Claude Code sessions](#compaction-of-claude-code-sessions). |
 | `codex.enable` | `true` | Offer OpenAI's Codex CLI as the harness `codex` when it is found. `false` never offers it. See [Codex](harnesses.md#codex). |
-| `codex.package` | `null` | The Codex package, added to the `PATH` and run as the harness's command. Unset, `codex` is looked for on the `PATH`. |
+| `codex.package` | the flake's `codex` | The Codex package, added to the `PATH` and run as the harness's command. The flake pins a newer release than nixpkgs has. `null` looks for `codex` on the `PATH`, and is the default when `nix/module.nix` is imported without the flake. |
 | `codex.models`, `codex.efforts` | `[ ]` | The models and effort levels a Codex session may ask for. Empty, they come from Codex's own catalogue for the account it is logged in with. |
 | `codex.sandbox` | `workspace-write` | The sandbox Codex workers run commands in: `read-only`, `workspace-write` or `danger-full-access`, or `null` for Codex's own setting. |
 | `codex.approvalPolicy` | `on-request` | When a Codex worker asks for approval: `on-request` or `never`, or `null` for Codex's own setting. |
 | `codex.approvalsReviewer` | `auto_review` | Who decides a Codex worker's approval requests: `auto_review`, Codex's automatic reviewer, or `user`, which sends each one to the web app. `null` leaves it to Codex. |
 | `copilot.enable` | `true` | Offer GitHub Copilot CLI as the harness `copilot` when it is found. `false` never offers it. See [GitHub Copilot](harnesses.md#github-copilot). |
-| `copilot.package` | `null` | The Copilot CLI package (`pkgs.github-copilot-cli`), added to the `PATH` and run as the harness's command. Unset, `copilot` is looked for on the `PATH`. |
+| `copilot.package` | `null` | The Copilot CLI package (`joseph.packages.${system}.github-copilot-cli`, or `pkgs.github-copilot-cli` with its licence allowed), added to the `PATH` and run as the harness's command. Unset, `copilot` is looked for on the `PATH`. |
 | `copilot.models`, `copilot.efforts` | `[ ]` | The models and effort levels a Copilot session may ask for. Empty, they are the ones Copilot lists for the account it is signed in with. |
 | `copilot.permissions` | `allow-tools` | How Copilot workers run: `allow-tools` (every tool and address without asking, files outside the task's folders asked about), `allow-all` (nothing asked) or `ask` (Copilot's own rules, which ask before most edits and commands). |
 | `copilot.blockForcePush` | `true` | Refuse Copilot workers a force push in every mode: `git push` with `--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec or `--no-verify`, and, through git hooks of the server's, any push that would not fast-forward a remote branch, would change a remote tag or other ref that is not a branch, or would delete one. |
 | `opencode.enable` | `true` | Offer OpenCode as the harness `opencode` when it is found. `false` never offers it. See [OpenCode](harnesses.md#opencode). |
-| `opencode.package` | `null` | The OpenCode package (`pkgs.opencode`), added to the `PATH` and run as the harness's command. Unset, `opencode` is looked for on the `PATH`. |
+| `opencode.package` | `null` | The OpenCode package (`joseph.packages.${system}.opencode` or `pkgs.opencode`), added to the `PATH` and run as the harness's command. Unset, `opencode` is looked for on the `PATH`. |
 | `opencode.models`, `opencode.efforts` | `[ ]` | The models and effort levels an OpenCode session may ask for: models named `provider/model` as OpenCode names them, and efforts that are the models' variants. Empty, they are the ones OpenCode lists for the providers it is signed in to or has configured, local servers included (see [Local models](harnesses.md#local-models)). |
 | `opencode.permissions` | `auto` | How OpenCode workers run: `auto` (OpenCode's `--auto`, which allows whatever OpenCode's own rules do not refuse; no sandbox) or `ask` (OpenCode's own rules, with each question sent to the web app as a permission request). |
 | `opencode.blockForcePush` | `true` | Refuse OpenCode workers a force push in either mode, with the same checks as `copilot.blockForcePush` except Copilot's `--deny-tool` rules. |
 | `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
+| `sshDestination` | `null` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host`. Unset, it is `user` at `host`. See [Opening a workspace in a terminal](using.md#opening-a-workspace-in-a-terminal). |
 | `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](setup.md#running-the-editor). |
 | `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
 | `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
 | `editor.reconnectionGraceTime` | `900` | Seconds the editor keeps a window's extension processes for a browser that went away without closing it. It does not end a terminal. |
 | `editor.extraArgs` | `[ ]` | Further arguments for openvscode-server. |
-| `environment` | `{ }` | Further environment variables, for the server and for agents. One whose name is the server's own does not reach agents: see [What agents get of the environment](#what-agents-get-of-the-environment). |
+| `subscriptions.topics` | `[ ]` | The MQTT topic filters a subscription may listen to. Each filter a subscription names must be within one of these. With none, no subscription is used. An empty filter, or one with a comma or a space in it, is refused. See [Notifications from MQTT](using.md#notifications-from-mqtt). |
+| `subscriptions.maxRate` | `12` | The most notifications one subscription may send in an hour. A subscription's own `rate` can lower it but not raise it. |
+| `subscriptions.totalRate` | `30` | The most notifications all the subscriptions together may send in an hour. |
+| `subscriptions.mqtt.url` | `null` | The MQTT broker, as `unix:///path/to/socket` or `mqtt://host:port`. It must be on the same machine (a Unix socket, a loopback address or `localhost`), because the connection is not encrypted. Prefer a Unix socket in a directory only the broker can write: on a loopback port, another local program that takes the port while the broker is down would be sent the password. A user or password in the URL is refused. Unset, the server connects to no broker. |
+| `subscriptions.mqtt.username` | `null` | The user the server logs in to the broker as. It is needed when `passwordFile` is set. |
+| `subscriptions.mqtt.passwordFile` | `null` | The absolute path, as a string, of a file holding that user's password, such as `"/run/secrets/mqtt-joseph"`. systemd reads it and gives the server a copy as a credential, so the server's user need not be able to read the original. A Nix path (`./password`) or a file in the Nix store is refused, since everything in the store can be read by every user. |
+| `subscriptions.mqtt.clientId` | `joseph` | The client ID the server connects with. A second client with the same ID pushes the first off the broker. |
+| `environment` | `{ }` | Further environment variables, for the server and for agents. One whose name is the server's own does not reach agents or the editor: see [What agents get of the environment](#what-agents-get-of-the-environment). The others are copied into the tmux server at each start, so tasks started after a change get the new values. |
+| `serverOnlyEnvironment` | `[ ]` | Names of further variables in the server's environment that no agent, and not the editor, is to get, such as `[ "SERVICE_API_TOKEN" ]` for a credential that something in the server reads under a name of its own. Sets `JOSEPH_SERVER_ONLY_ENV`. |
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](setup.md#restarting-and-updating-the-service).
 
@@ -76,6 +89,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_EDITOR_RESTART_FILE` | A file the server writes when a device is logged out, for whatever runs the editor to watch and restart it. The editor stays shut from the logout until it has restarted. |
 | `JOSEPH_EDITOR_RUN_FILE` | A file whose contents differ for each run of the editor, written by whatever starts it, by which the server knows the editor has restarted. Unset, it goes by the socket file, which proves less. |
 | `JOSEPH_EDITOR_HOLD_FILE` | Where the server keeps the fact that the editor is shut, so that a restart of the server does not open it. Unset, `editor-hold` in the runtime location. |
+| `JOSEPH_SSH_DESTINATION` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host` or a host alone. The NixOS module sets it from `sshDestination`. Unset, the command names the app's host (`PHX_HOST`, or the host of `JOSEPH_URL`) and SSH logs in as the user's own name. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_FILES_URL` | Not one you set: the server gives each agent the address of its own files area under this name, made from `JOSEPH_URL` (or `PHX_HOST` and `PORT`). Behind a proxy, a wrong `JOSEPH_URL` gives agents addresses that browsers cannot open. |
 | `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
@@ -107,7 +121,13 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_DICTATION_CORRECTION` | `off`, `matcher` or `local` (the default): how a dictation is corrected. `local` with no `JOSEPH_LLM_URL` is `off`. |
 | `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
+| `JOSEPH_SUBSCRIPTION_TOPICS` | The MQTT topic filters a subscription may listen to, separated by commas. |
+| `JOSEPH_SUBSCRIPTION_MAX_RATE`, `JOSEPH_SUBSCRIPTION_TOTAL_RATE` | The most notifications one subscription, and all of them together, may send in an hour. 12 and 30 by default. |
+| `JOSEPH_MQTT_URL` | The MQTT broker, `unix:///path` or `mqtt://host:port` on a loopback address or `localhost`. Without it the server connects to no broker. |
+| `JOSEPH_MQTT_USERNAME`, `JOSEPH_MQTT_PASSWORD_FILE` | The broker user, and a file holding its password. The password is never logged. |
+| `JOSEPH_MQTT_CLIENT_ID` | The client ID the server connects with. `joseph` by default. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
+| `JOSEPH_CLAUDE_COMMAND` | The Claude Code command. Without it, `claude` on the `PATH`. |
 | `JOSEPH_CODEX` | `0` or `false` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |
 | `JOSEPH_CODEX_MODELS`, `JOSEPH_CODEX_EFFORTS` | The models and effort levels a Codex session may ask for, separated by commas. Without them, those Codex's catalogue lists. |
@@ -127,7 +147,7 @@ Without the module, a location left unset is in a folder named `joseph` (`joseph
 
 ### Compaction of Claude Code sessions
 
-The module sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the service's environment, and the server's tmux server is given the same value each time the service starts (an `ExecStartPost` runs `tmux set-environment -g`), because agents take their environment from tmux, which outlives the service. Joseph's own session and every task started after the switch get it. Sessions already running keep the window they started with.
+The module sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the service's environment, and the server's tmux server is given the same value each time the service starts, with the rest of the variables agents get (see [What agents get of the environment](#what-agents-get-of-the-environment)), because agents take their environment from tmux, which outlives the service. Joseph's own session and every task started after the switch get it. Sessions already running keep the window they started with.
 
 A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in `services.joseph.environment` wins over the option. With `claude.autoCompactWindow = null` and no such entry the module sets nothing and removes the variable from the tmux server at the next start, so Claude Code decides.
 
@@ -149,12 +169,19 @@ Taken out:
 
 - every variable whose name begins `JOSEPH_`, `PHX_` or `RELEASE_`, which covers every setting in the table above with such a name and everything the release's start script exports about the release, `RELEASE_COOKIE` included;
 - `SECRET_KEY_BASE`, `DATABASE_PATH`, `PORT`, `POOL_SIZE` and `DNS_CLUSTER_QUERY`;
+- each name in `serverOnlyEnvironment` (`JOSEPH_SERVER_ONLY_ENV`, names split by commas or spaces), and with it, when it is one of git's numbered variables (`GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`), the whole of that setting, while git's other numbered settings are passed on under new numbers;
 - `BINDIR`, `ROOTDIR`, `EMU` and `PROGNAME`, which the release's start script exports for its Erlang runtime;
-- what systemd gives the unit: `INVOCATION_ID`, `JOURNAL_STREAM`, `SYSTEMD_EXEC_PID`, `NOTIFY_SOCKET`, `LISTEN_PID`, `LISTEN_FDS`, `LISTEN_FDNAMES`, `WATCHDOG_PID`, `WATCHDOG_USEC`, `CREDENTIALS_DIRECTORY`, `RUNTIME_DIRECTORY`, `STATE_DIRECTORY`, `CACHE_DIRECTORY`, `LOGS_DIRECTORY`, `CONFIGURATION_DIRECTORY`, `MEMORY_PRESSURE_WATCH`, `MEMORY_PRESSURE_WRITE`, `IO_PRESSURE_WATCH`, `IO_PRESSURE_WRITE`, `FDSTORE`, `PIDFILE`, `MAINPID`, `MANAGERPID`, `SERVICE_RESULT`, `EXIT_CODE`, `EXIT_STATUS`, the `MONITOR_*` five (`MONITOR_SERVICE_RESULT`, `MONITOR_EXIT_CODE`, `MONITOR_EXIT_STATUS`, `MONITOR_INVOCATION_ID`, `MONITOR_UNIT`) and the `TRIGGER_*` four (`TRIGGER_UNIT`, `TRIGGER_PATH`, `TRIGGER_TIMER_REALTIME_USEC`, `TRIGGER_TIMER_MONOTONIC_USEC`).
+- what systemd gives the unit: `INVOCATION_ID`, `JOURNAL_STREAM`, `LOG_NAMESPACE`, `SYSTEMD_EXEC_PID`, `NOTIFY_SOCKET`, `LISTEN_PID`, `LISTEN_PIDFDID`, `LISTEN_FDS`, `LISTEN_FDNAMES`, `WATCHDOG_PID`, `WATCHDOG_USEC`, `CREDENTIALS_DIRECTORY`, `RUNTIME_DIRECTORY`, `STATE_DIRECTORY`, `CACHE_DIRECTORY`, `LOGS_DIRECTORY`, `CONFIGURATION_DIRECTORY`, `MEMORY_PRESSURE_WATCH`, `MEMORY_PRESSURE_WRITE`, `IO_PRESSURE_WATCH`, `IO_PRESSURE_WRITE`, `CPU_PRESSURE_WATCH`, `CPU_PRESSURE_WRITE`, `FDSTORE`, `PIDFILE`, `MAINPID`, `MAINPIDFDID`, `MANAGERPID`, `MANAGERPIDFDID`, `DEBUG_INVOCATION`, `SERVICE_RESULT`, `EXIT_CODE`, `EXIT_STATUS`, the `MONITOR_*` five (`MONITOR_SERVICE_RESULT`, `MONITOR_EXIT_CODE`, `MONITOR_EXIT_STATUS`, `MONITOR_INVOCATION_ID`, `MONITOR_UNIT`) and the `TRIGGER_*` four (`TRIGGER_UNIT`, `TRIGGER_PATH`, `TRIGGER_TIMER_REALTIME_USEC`, `TRIGGER_TIMER_MONOTONIC_USEC`).
 
 Given back to each agent by name, with its own values: `JOSEPH_MCP_SOCKET`, `JOSEPH_MCP_TOKEN` and, for a task, `JOSEPH_FILES_DIR` and `JOSEPH_FILES_URL`.
 
-Everything else reaches agents as before: `PATH`, `HOME`, the locale, and whatever you set for tasks, such as `DOCKER_HOST`, a toolchain's variables, `CODEX_HOME`, `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `GH_TOKEN` or an API key. So a variable meant for tasks must not have a name that begins `JOSEPH_`, `PHX_` or `RELEASE_`.
+Everything else reaches agents as before: `PATH`, `HOME`, the locale, and whatever you set for tasks, such as `DOCKER_HOST`, a toolchain's variables, `CODEX_HOME`, `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `GH_TOKEN` or an API key. So a variable meant for tasks must not have a name that begins `JOSEPH_`, `PHX_` or `RELEASE_`, and one meant for the server alone must have such a name or be listed in `serverOnlyEnvironment`.
+
+The editor's unit (`editor.enable`) gets `environment` with the same names taken out, those in `serverOnlyEnvironment` and those a `JOSEPH_SERVER_ONLY_ENV` in `environment` lists among them, so its terminal holds none of them. Nix works that out, so it cannot take account of a `JOSEPH_SERVER_ONLY_ENV` in an `EnvironmentFile`. Such a list does not replace the one Nix made: the service adds the names in `serverOnlyEnvironment` and `environment` back to it when it starts. A name that only the file makes private, while `environment` gives it to the editor, stops the service at its start with an error saying to add the name to `serverOnlyEnvironment`, since the editor's terminal already has it. So name in the option every variable that `environment` sets and agents are not to get.
+
+With `RELEASE_DISTRIBUTION` at `none`, the module's default, the release's cookie is set to `none`: nothing uses it, and Elixir's start script puts it on `erl`'s command line, which every local user can read. The service looks at the value it starts with, from an `EnvironmentFile` too, and with anything but `none` it uses the secret in the state directory's `release_cookie`. When `ERL_AFLAGS`, `ERL_FLAGS`, another `ERL_*FLAGS`, `ELIXIR_ERL_OPTIONS` or `RELEASE_VM_ARGS` is set and `RELEASE_DISTRIBUTION` is `none`, the cookie is a new random one at each start, kept nowhere, because flags for the Erlang runtime can turn distribution on too and the service does not tell harmless ones from the others. Set `RELEASE_DISTRIBUTION` to `sname` or `name` to connect to the node with `joseph remote`. The secret is then on the command line, so any local user who reads it can connect to the node and run code as the server. Turn distribution on only where you trust every local user, or hide other users' processes (`hidepid` on `/proc`).
+
+Agents take their environment from the server's tmux server, which keeps the environment it was started with and outlives the service. So at each start the module copies into it the variables of the service's environment that agents get: the locale, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, and what `services.joseph.environment` and an `EnvironmentFile` set. The server's own variables above are left out, and so is every name you have made private. As for the server, a value from an `EnvironmentFile` wins over one from Nix. At the same time it removes from tmux every variable it did not copy, except `PATH` and the few tmux and the shell keep for themselves, so a variable that is no longer set, or that you have since made private, is gone from tmux at the next start. The copy is done before the server starts, so the agents it starts then get the new values too. Tasks started after a change get the new values, and tasks already running keep theirs. `PATH` is not copied, because tmux gives each new session the `PATH` of the server that starts it. When one of git's numbered variables is private, none of them is copied: each agent's launcher gives the agent the others, numbered again.
 
 This keeps the server's key and settings out of logs and out of a project's own `mix phx.server`, which would otherwise find the live database and port. It is not a wall between tasks and the server: see [What a task can reach](setup.md#what-a-task-can-reach).
 
@@ -179,6 +206,12 @@ workspaces:
   scratch_ttl: 7d
   repo_finish: pull-request # pull-request | push | none
   git_mode: mixed          # branch | direct | mixed
+limits:                    # messages between tasks; 0 turns one off
+  peers_per_task: 4
+  peer_reply_wait: 30m
+  chain_join_window: 30m
+links:
+  across_repositories: false
 ---
 
 # How to coordinate
@@ -211,6 +244,15 @@ Some habits are built into Joseph's own instructions, so a fresh install and an 
 | `workspaces.scratch_ttl` | How long a scratch area is kept after its task has finished: `7d`, `12h`, `30m`. |
 | `workspaces.repo_finish` | How a task in a repository has to end: `pull-request` (the default), `push` or `none`. See below. |
 | `workspaces.git_mode` | The git mode of a repository that names none in the server's configuration: `branch`, `direct` or `mixed` (the default). See [Git modes](#git-modes). |
+| `limits.peers_per_task` | How many tasks one task can be linked to at once, for [messages between tasks](using.md#tasks-that-message-each-other). Default `4`. |
+| `limits.chain_hops`, `limits.chain_messages_per_hour`, `limits.identical_messages`, `limits.chain_wall_time` | When a chain of messages between two tasks is paused for Joseph to decide: after `12` hops, `60` messages in an hour, `3` messages in a row from one task with the same words (taken as a loop), or `4h` from its first message. The messages an hour and the identical messages are counted over the two tasks' link as well as over the chain. While a chain is paused, every new message between the two tasks waits for Joseph. |
+| `limits.task_messages_per_day` | How many messages one task may send in 24 hours. Default `200`. A send over it is refused and Joseph is told. |
+| `limits.task_wall_time` | How long a task may stay open before Joseph is told, once. Default `8h`. Nothing is stopped. |
+| `limits.peer_reply_wait` | How long a task waits for a peer's reply before Joseph is told, counted from when the question reached the peer. Default `30m`. `0` means a task does not wait: a turn that ends with no report after a question gets the ordinary reminder. |
+| `limits.chain_join_window` | How long a chain of messages takes in a message that is no reply: within it of the link's latest message, a task's next message to the same peer carries that message's chain on, so that starting a new chain does not reset the chain limits. Default `30m`. `0` makes such a message start a new chain. |
+| `links.across_repositories` | Whether Joseph may link two tasks that work on different repositories. Default `false`. |
+
+The limits are there to catch loops and wasted time. A duration is written `30m`, `12h`, `7d` or `90s`, or as a number of seconds, and `0` turns any limit off. They hold whatever workspaces the tasks are in. A link across repositories lets a task that may push to one project be steered by what a task on another one sends it, so keep it off unless you often ask for work that spans projects. Joseph then links such tasks only when your request spans both.
 
 Joseph chooses where each task works:
 

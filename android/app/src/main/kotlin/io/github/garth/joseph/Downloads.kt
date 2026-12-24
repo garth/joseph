@@ -9,7 +9,6 @@ import android.webkit.URLUtil
 import android.widget.Toast
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import kotlin.concurrent.thread
 
 /**
@@ -29,7 +28,7 @@ class Downloads(private val activity: Activity, private val server: Server, priv
         type: String?,
         length: Long,
     ) {
-        if (server.destination(url) != Destination.APP) return
+        if (!server.own(url)) return
         // The name is the server's. Given the type as well, Android renames
         // a file the server sends as plain bytes to end in .bin.
         val name = URLUtil.guessFileName(url, disposition, null)
@@ -48,10 +47,10 @@ class Downloads(private val activity: Activity, private val server: Server, priv
     }
 
     private fun save(url: String, name: String, type: String?, cookies: String?) {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val headers = mapOf("User-Agent" to userAgent) + (cookies?.let { mapOf("Cookie" to it) } ?: emptyMap())
+        // A redirect is followed only while it stays on the server.
+        val connection = Fetch.open(server, url, headers)
         try {
-            connection.setRequestProperty("User-Agent", userAgent)
-            if (cookies != null) connection.setRequestProperty("Cookie", cookies)
             if (connection.responseCode != HttpURLConnection.HTTP_OK) {
                 throw IOException("the server answered ${connection.responseCode}")
             }

@@ -10,6 +10,8 @@ defmodule JosephWeb.Auth do
   import Plug.Conn
   import Phoenix.Controller
 
+  require Logger
+
   alias Joseph.Auth
 
   @session_key "device_token"
@@ -72,7 +74,7 @@ defmodule JosephWeb.Auth do
 
   @doc "Revokes the browser's device and clears its session."
   def log_out(conn) do
-    if device = conn.assigns[:current_device], do: Auth.revoke_device(device.id)
+    if device = conn.assigns[:current_device], do: Auth.revoke_device(device.id, device)
 
     conn
     |> configure_session(renew: true)
@@ -119,9 +121,18 @@ defmodule JosephWeb.Auth do
   # reaches a page that is in use, and the app, which takes no
   # notifications. When it connects, which it does again after a lost
   # connection, it also shows the logins of the last day that this
-  # device has not been shown (`Joseph.Auth.unseen_logins/1`). Logins
+  # device has not been shown, and those nobody has been told of, which
+  # can be from before its own (`Joseph.Auth.unseen_logins/1`). Logins
   # that come while one notice is still up are added to it, not put in
   # its place.
+  #
+  # A login counts as shown when the browser says the notice is on
+  # screen: the page sends the ids and the text it shows
+  # (`"logins_shown"`), and the Visibility hook sends the ids back as
+  # `"logins_seen"` once the page is visible and still shows that text
+  # (`Joseph.Auth.logins_seen/2`). A page in the background, one whose
+  # notice was replaced there, or one whose connection is lost first,
+  # leaves them for the next.
   #
   # The page also claims this browser's push subscription for this
   # device (the PushClaim hook): a browser that lost its cookie and
@@ -144,7 +155,13 @@ defmodule JosephWeb.Auth do
         {:halt, socket}
 
       {:device_logged_in, %Auth.Device{} = device}, socket ->
-        Auth.mark_logins_seen(own, device.inserted_at)
+        # Settings, if open, lists the device the notice names, so that
+        # it can be logged out at once.
+        Phoenix.LiveView.send_update(JosephWeb.SettingsComponent,
+          id: JosephWeb.SettingsComponent.id(),
+          changed: [:devices]
+        )
+
         {:halt, show_logins(socket, [device])}
 
       _message, socket ->
@@ -152,7 +169,17 @@ defmodule JosephWeb.Auth do
     end)
     |> Phoenix.LiveView.attach_hook(:push_claim, :handle_event, fn
       "push_claim", subscription, socket ->
-        Joseph.Push.subscribe(socket.assigns.current_device, subscription)
+        with {:error, _} <- Joseph.Push.subscribe(socket.assigns.current_device, subscription) do
+          Logger.warning(
+            "The push subscription of device #{Auth.short_id(socket.assigns.current_device)} " <>
+              "was refused, so it gets no notifications. Settings on it says so."
+          )
+        end
+
+        {:halt, socket}
+
+      "logins_seen", %{"ids" => ids}, socket when is_list(ids) ->
+        Auth.logins_seen(socket.assigns.current_device, Enum.filter(ids, &is_binary/1))
         {:halt, socket}
 
       _event, _params, socket ->
@@ -172,12 +199,18 @@ defmodule JosephWeb.Auth do
         do: socket.assigns.new_logins,
         else: []
 
-    devices = Enum.uniq_by(shown ++ devices, & &1.id)
+    # In the order they logged in: two logins at once can be broadcast in
+    # the other order.
+    devices = (shown ++ devices) |> Enum.uniq_by(& &1.id) |> Enum.sort_by(& &1.login_seq)
     notice = new_device_notice(devices)
 
     socket
     |> Phoenix.Component.assign(new_logins: devices, new_logins_notice: notice)
     |> Phoenix.LiveView.put_flash(:info, notice)
+    |> Phoenix.LiveView.push_event("logins_shown", %{
+      ids: Enum.map(devices, & &1.id),
+      notice: notice
+    })
   end
 
   @doc """

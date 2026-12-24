@@ -177,6 +177,21 @@ defmodule Joseph.MemoryTest do
       assert prompt =~ "was cut here"
     end
 
+    # First review of PR #241, L4: an index written by hand went into
+    # the instructions as it was.
+    test "an index with a secret in it is masked" do
+      File.mkdir_p!(Memory.dir(:joseph))
+
+      File.write!(
+        Path.join(Memory.dir(:joseph), "MEMORY.md"),
+        "- [Deploys](deploys.md) — password: hunter2\n"
+      )
+
+      prompt = Memory.index_for_prompt(:joseph)
+      assert prompt =~ "[Deploys](deploys.md)"
+      refute prompt =~ "hunter2"
+    end
+
     test "a short one is given whole, and none is empty" do
       assert Memory.index_for_prompt(:joseph) == ""
       {:ok, _} = Memory.write(:joseph, "MEMORY.md", "- [A](a.md) — a\n")

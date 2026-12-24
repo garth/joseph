@@ -109,9 +109,6 @@ defmodule Joseph.Harness.Codex do
                            view_image goals tool_suggest skill_mcp_dependency_install
                            memories)
 
-  # How many lines from the end of the screen go into a report.
-  @screen_lines 40
-
   # The prefix of the provisional ID a session has until Codex reports its own.
   @pending "pending-"
 
@@ -125,12 +122,17 @@ defmodule Joseph.Harness.Codex do
   @worker_opening """
   Nobody reads this terminal: not the user and not Joseph. A reply you \
   write here is seen by nobody. What you find or do reaches someone only through a call to \
-  a joseph tool, and every turn of yours must end with one of these three calls, made in the \
-  exec tool:
+  a joseph tool, and every turn of yours must make one of these three calls, in the exec \
+  tool:
 
       await tools.mcp__joseph__complete_task({outcome: "..."})   // the work is done
       await tools.mcp__joseph__request_input({question: "..."})  // you need an answer first
       await tools.mcp__joseph__fail_task({reason: "..."})        // you cannot finish
+
+  The tools for linked tasks are called the same way:
+
+      await tools.mcp__joseph__send_message({to: "...", body: "..."})
+      await tools.mcp__joseph__list_peers({})
 
   The joseph tools may be missing from the exec tool's description. They are on the tools \
   object all the same, and ALL_TOOLS lists them with their descriptions.
@@ -147,15 +149,20 @@ defmodule Joseph.Harness.Codex do
   @worker_closing """
   Before a turn of yours ends, check that you called complete_task, request_input or \
   fail_task in it, and if you did not, call one now: a reply left in the terminal is never \
-  seen. In complete_task, put the result itself in outcome, not an account of the work.
+  seen. The one turn that may end without them is one that sent a peer a message with \
+  expects_reply: true and now waits for its answer. In complete_task, put the result itself \
+  in outcome, not an account of the work. \
+  A question asked with request_input stays open until it is answered, even if \
+  you do more work in the same turn after asking, so do not ask it again.
   """
 
   @brief_footer """
   ---
-  From the Joseph server: nobody reads this terminal. End your turn by calling \
+  From the Joseph server: nobody reads this terminal. When the work is done, call \
   tools.mcp__joseph__complete_task in the exec tool, with the result itself (the answer, \
-  figures, findings, links) in outcome. If you need an answer first, call request_input; if \
-  you cannot finish, call fail_task.\
+  figures, findings, links) in outcome. If you need an answer first, call request_input once: \
+  the question stays open while you do anything else in that turn. If you cannot finish, \
+  call fail_task.\
   """
 
   @impl true
@@ -224,42 +231,37 @@ defmodule Joseph.Harness.Codex do
 
   @impl true
   def screen(session) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} ->
-        text =
-          screen
-          |> Screen.plain()
-          |> String.split("\n")
-          |> Enum.map(&String.trim_trailing/1)
-          |> Enum.join("\n")
-          |> String.trim("\n")
+    # The text is read with wrapped lines whole, for the masking, and the
+    # state from the rows as they show.
+    with {:ok, screen} <- Tmux.capture(session, escapes: true),
+         {:ok, joined} <- Tmux.capture(session, escapes: true, join: true) do
+      text =
+        joined
+        |> Screen.plain()
+        |> String.split("\n")
+        |> Enum.map(&String.trim_trailing/1)
+        |> Enum.join("\n")
+        |> String.trim("\n")
 
-        {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
-
-      {:error, _reason} ->
-        {:error, :gone}
+      {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
+    else
+      {:error, _reason} -> {:error, :gone}
     end
   end
 
   # Codex sends no notification when it stops at a dialog, so the server
   # reads the screen for one (see `Joseph.Harness.Codex.Screen.waiting/1`).
   @impl true
-  def screen_waiting(session) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} -> Screen.waiting(screen)
-      {:error, _reason} -> nil
-    end
-  end
+  def screen_waiting(session), do: Tmux.waiting(session, &Screen.waiting/1)
 
   @impl true
   def screen_tail(session) do
-    case Tmux.capture(session) do
+    case Tmux.capture(session, join: true) do
       {:ok, screen} ->
         screen
         |> String.split("\n")
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.reject(&(&1 == ""))
-        |> Enum.take(-@screen_lines)
         |> Enum.join("\n")
 
       _ ->

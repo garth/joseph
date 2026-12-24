@@ -62,10 +62,12 @@ test("describe says which voice reads", () => {
   assert.equal(describe("browser", null, null), "Read by this browser's default voice.")
 })
 
-test("the app speaks for the page from 0.4.0 on", () => {
+test("the app speaks for the page from 0.4.1 on", () => {
   const agent = version => `Mozilla/5.0 (Linux; Android 17) Chrome/140 Mobile JosephAndroid/${version}`
-  assert.equal(engine(agent("0.4.0")), "app")
+  assert.equal(engine(agent("0.4.1")), "app")
   assert.equal(engine(agent("0.10.1")), "app")
+  // 0.4.0 brought the camera for the login page and no speech.
+  assert.equal(engine(agent("0.4.0")), null)
   // An older app, or a browser, has the browser's voice where there is one;
   // node has none.
   assert.equal(engine(agent("0.3.0")), null)

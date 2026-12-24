@@ -138,7 +138,9 @@ defmodule Joseph.Harness.Codex.TranscriptTest do
                n: 4,
                kind: "tool_call",
                tool: "mcp__joseph__complete_task",
-               text: "outcome: done"
+               text: "outcome: done",
+               # Decoded, for Joseph.Transcript.present/2, which masks them as data.
+               arguments: %{"outcome" => "done"}
              },
              %{n: 5, kind: "tool_result", call: 4, text: "Task completed."},
              %{n: 6, kind: "said", text: "done"},

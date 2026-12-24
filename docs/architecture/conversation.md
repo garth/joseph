@@ -8,7 +8,7 @@ These are build notes for people and agents changing the code: what each part do
 
 `Joseph.Reactions`: emoji reactions in the conversation, both ways.
 Joseph's `react_to_user` tool writes a `reacted_to_user` event that names the latest message the user typed that its agent has been given (Joseph is shown no numbers for the user's messages, so the tool takes none), and a later reaction on the same message replaces an earlier one.
-The event's `quote` is the start of the user's own text, or the files' names for a message of attachments alone.
+The event's `quote` is the start of the user's own text, or the files' names for a message of attachments alone, masked whole (`Joseph.Secrets`) before it is cut; since the review of PR #172 the body of a `user_reaction` masks its quote of Joseph's message the same way, and its label.
 The session server counts such a reaction as the turn's answer when the turn began with something from the user, and then passes on no terminal text; in a turn that began with a report it does not count.
 `notify_user` takes `reactions`, one to four options that are each one emoji with an optional label, kept in the `user_notified` event.
 When any option has a label, the buttons sit inside the message under its text, each with its label shown beside the emoji, and wrap onto as many lines as they need; options with no labels are emoji alone on the message's bottom right corner, with tooltips.
@@ -23,7 +23,7 @@ A reaction sends no push notification.
 `Joseph.Replies`: a message from the user that replies to one of Joseph's.
 The dashboard's Reply button (`#messages-<seq>-reply` in `JosephWeb.ConversationComponents.bubble/1` with `reply`, hidden until hover or focus on a screen with a mouse) sends `reply`, and the dashboard keeps `reply_to` and draws `#message-reply` above the box (the composer's `above` slot; the `ReplyLine` hook in `assets/js/reply.js` cancels on Escape in the form, tested in `assets/test/reply.test.mjs`).
 `Joseph.Coordinator.send_message/2` takes `reply_to` (a seq) and `resolve/2` drops one that is not a `user_notified` of the conversation in use.
-`prepare/1` runs after `Joseph.Topics.prepare/1` in `Sessions.send_input/2`: it escapes `<joseph-reply-to` in every user body and puts `<joseph-reply-to message_id="<seq>">opening</joseph-reply-to>` first for a reply; the event keeps `reply_to` (`message`, `quote`, 200 characters).
+`prepare/1` runs after `Joseph.Topics.prepare/1` in `Sessions.send_input/2`: it escapes `<joseph-reply-to` in every user body and puts `<joseph-reply-to message_id="<seq>">opening</joseph-reply-to>` first for a reply; the event keeps `reply_to` (`message`, `quote`, 200 characters, cut from Joseph's message once the whole of it is masked).
 The reply's bubble begins with `#<id>-reply-to`, a link to `/history/<n>?at=<seq>` that `followReply` turns into a scroll when the message is on the page, and into a request to load back to it when the dashboard has not drawn it yet (see [The conversation a page at a time](web-ui.md#the-conversation-a-page-at-a-time)).
 `Joseph.Topics.project/1` files a reply under the original's topics as `reply` (between `default` and `classifier` in `@sources`), and `rebuild/1` replays `input_queued` for it.
 `run.sh` has no shot of it yet.
@@ -37,7 +37,7 @@ The user sees one stash button at most, inside the box's outline.
 The server draws two in one place (`#draft-stash`, and `#drafts-open` when there are drafts), both with the count.
 The hook keeps the class `has-text` on the box while it holds more than white space, and a rule in `assets/css/app.css` shows the one that fits: stash while there is text, restore (which opens the list) while the box is empty.
 A draft is only handed back to an empty box, so there is no swap: `take_draft` without `empty: true` is refused and the draft stays in the list.
-The same hook keeps the box's text in local storage (`data-keep`), so a reload does not lose it.
+The same hook keeps the box's text (`data-keep`: `joseph:message` on the dashboard, `joseph:input:<session id>` on a task's page), so a reload, such as `JosephWeb.StalePage`'s after an update, does not lose it. Each tab keeps its own in session storage, so a reload brings back that tab's text and never another's; a copy in local storage (`<name>:shared`, marked with the tab that wrote it) is for a tab with none of its own (a new tab, the Android app started again). Only a change made in a tab writes that copy, never a tab starting with it or reconnecting, and a box that empties takes the copy away only if its tab wrote it. A draft that a script from before 19 December 2026 kept is the bare text under the name itself; a tab with nothing newer starts with it and takes it away once it changes or sends it. When a tab's own copy cannot be written it is removed, so that a reload takes the newer copy in local storage. `assets/test/composer_keep_dom.test.mjs` checks this with two tabs in Chromium. Files chosen and not yet sent are lost at a reload: a page cannot give a file input its files back, and LiveView's uploads start only from one.
 
 ## Attachments: `Joseph.Attachments`
 

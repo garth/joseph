@@ -1,0 +1,439 @@
+# Evaluation check for what services.joseph puts around the server: the
+# harness packages and gh on the PATH of the service and, with
+# installHarnesses, of the system; JOSEPH_CLAUDE_COMMAND; the nginx front,
+# with its warnings and assertion, whose configuration `nginx -t` reads.
+# Run with
+# `nix build .#checks.<system>.module`.
+{ nixpkgs, pkgs }:
+let
+  inherit (nixpkgs) lib;
+
+  # Stand-ins for the harness packages, so that the check builds nothing
+  # unfree and downloads nothing.
+  fake =
+    name:
+    pkgs.writeShellScriptBin name "echo ${name}"
+    // {
+      meta.mainProgram = name;
+    };
+  claude = fake "claude";
+  codex = fake "codex";
+  hostCodex = pkgs.writeShellScriptBin "codex" "echo from the host";
+
+  system =
+    extra:
+    (nixpkgs.lib.nixosSystem {
+      inherit (pkgs.stdenv.hostPlatform) system;
+      modules = [
+        ../module.nix
+        {
+          services.joseph = {
+            enable = true;
+            package = pkgs.hello;
+          };
+          boot.loader.grub.enable = false;
+          fileSystems."/" = {
+            device = "none";
+            fsType = "tmpfs";
+          };
+          system.stateVersion = "25.05";
+        }
+        extra
+      ];
+    }).config;
+
+  # The part of the system PATH where the host's Codex meets the module's,
+  # joined as NixOS joins it. Of two packages with one priority the first
+  # wins, so the host's goes last here.
+  bothCodexes = pkgs.buildEnv {
+    name = "joseph-both-codexes";
+    ignoreCollisions = true;
+    paths =
+      lib.filter (p: p == codex || p == hostCodex)
+        (system {
+          services.joseph.codex.package = codex;
+          environment.systemPackages = lib.mkAfter [ hostCodex ];
+        }).environment.systemPackages;
+  };
+
+  service = extra: (system extra).systemd.services.joseph;
+  environment = extra: (service extra).environment;
+  onPath = extra: package: builtins.elem package (service extra).path;
+  installed = extra: package: builtins.elem package (system extra).environment.systemPackages;
+  warnings = extra: (system extra).warnings;
+  failing = extra: map (a: a.message) (lib.filter (a: !a.assertion) (system extra).assertions);
+
+  withClaude = {
+    services.joseph.claude.package = claude;
+  };
+
+  tls = {
+    services.joseph = {
+      host = "joseph.example";
+      url = "https://joseph.example";
+      nginx.enable = true;
+    };
+    services.nginx.virtualHosts."joseph.example" = {
+      onlySSL = true;
+      sslCertificate = "/run/credentials/nginx.service/joseph.crt";
+      sslCertificateKey = "/run/credentials/nginx.service/joseph.key";
+    };
+  };
+
+  vhost = extra: (system extra).services.nginx.virtualHosts."joseph.example";
+  location = extra: (vhost extra).locations."/";
+
+  # Whether the module warns that nginx has no HTTPS, with these options on
+  # its virtual host.
+  warnsOfHttp =
+    options:
+    lib.any (lib.hasInfix "does not listen for HTTPS") (warnings {
+      services.joseph = {
+        host = "joseph.example";
+        url = "https://joseph.example";
+        nginx.enable = true;
+      };
+      services.nginx.virtualHosts."joseph.example" = options;
+    });
+
+  # What docs/setup.md told a host to write before nginx.enable.
+  documentedLocation = {
+    services.nginx = {
+      enable = true;
+      recommendedProxySettings = true;
+      recommendedTlsSettings = true;
+      virtualHosts."joseph.example".locations."/" = {
+        proxyPass = "http://127.0.0.1:4000";
+        proxyWebsockets = true;
+        extraConfig = ''
+          proxy_read_timeout 1h;
+          proxy_send_timeout 1h;
+        '';
+      };
+    };
+  };
+
+  certificate = pkgs.runCommand "joseph-test-certificate" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir $out
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=joseph.example \
+      -keyout $out/key -out $out/crt
+  '';
+
+  # The whole of nginx's configuration for a system, with a certificate and
+  # ports that a build can use.
+  nginxConf =
+    extra:
+    (system {
+      imports = [
+        tls
+        extra
+      ];
+      services.nginx = {
+        enableReload = true;
+        defaultSSLListenPort = 8443;
+        virtualHosts."joseph.example" = {
+          sslCertificate = lib.mkForce "${certificate}/crt";
+          sslCertificateKey = lib.mkForce "${certificate}/key";
+        };
+      };
+    }).environment.etc."nginx/nginx.conf".source;
+
+  # A host's own API location beside the app's, which is to keep nginx's
+  # own timeouts.
+  apiLocation = {
+    services.nginx.virtualHosts."joseph.example".locations."/api/".proxyPass = "http://127.0.0.1:9000";
+  };
+
+  # A host that set the timeouts on the virtual host, as one that followed
+  # an earlier version of this module might.
+  hostTimeouts = {
+    services.nginx.virtualHosts."joseph.example".extraConfig = ''
+      proxy_read_timeout 1h;
+      proxy_send_timeout 1h;
+    '';
+  };
+
+  nginxConfs = {
+    "nginx.enable alone" = nginxConf { };
+    "nginx.enable with the server on ::" = nginxConf { services.joseph.listenAddress = "::"; };
+    "nginx.enable with the location the guide used to give" = nginxConf documentedLocation;
+    "nginx.enable with the timeouts on the virtual host" = nginxConf hostTimeouts;
+    "nginx.enable with a location of the host's own beside it" = nginxConf apiLocation;
+  };
+
+  failures = lib.filter (c: !c.ok) [
+    {
+      name = "no Claude Code package unless set";
+      ok = !(environment { } ? JOSEPH_CLAUDE_COMMAND);
+    }
+    {
+      name = "claude.package names the command";
+      ok = (environment withClaude).JOSEPH_CLAUDE_COMMAND == "${claude}/bin/claude";
+    }
+    {
+      name = "claude.package is on the service's PATH";
+      ok = onPath withClaude claude;
+    }
+    {
+      name = "gh is on the service's PATH by default";
+      ok = onPath { } pkgs.gh;
+    }
+    {
+      name = "gh.package null leaves gh out";
+      ok = !(onPath { services.joseph.gh.package = null; } pkgs.gh);
+    }
+    {
+      name = "the harnesses are installed for logins";
+      ok =
+        installed withClaude claude
+        && installed { services.joseph.codex.package = codex; } codex
+        && installed { } pkgs.gh;
+    }
+    {
+      name = "a harness that is turned off is not installed";
+      ok =
+        !(installed {
+          services.joseph.codex = {
+            enable = false;
+            package = codex;
+          };
+        } codex);
+    }
+    {
+      name = "installHarnesses false installs nothing";
+      ok =
+        !(installed (lib.recursiveUpdate withClaude { services.joseph.installHarnesses = false; }) claude);
+    }
+    {
+      name = "the editor's terminal gets the harnesses";
+      ok =
+        builtins.elem claude
+          (system (lib.recursiveUpdate withClaude { services.joseph.editor.enable = true; }))
+          .systemd.services.joseph-editor.path;
+    }
+    {
+      name = "no nginx unless asked";
+      ok = !(system { }).services.nginx.enable;
+    }
+    {
+      name = "nginx passes everything on to the server, with websockets";
+      ok =
+        let
+          l = location tls;
+        in
+        l.proxyPass == "http://127.0.0.1:4000"
+        && l.proxyWebsockets
+        && lib.hasInfix "proxy_read_timeout 1h" l.extraConfig;
+    }
+    {
+      # A host's other locations on the virtual host keep their own.
+      name = "nginx's timeouts are the app's location's, not the virtual host's";
+      ok =
+        # The build below checks the host's location in nginx.conf itself.
+        !lib.hasInfix "proxy_read_timeout" (vhost tls).extraConfig;
+    }
+    {
+      name = "a location of the host's own without a read timeout warns";
+      ok = lib.any (lib.hasInfix "sets no proxy_read_timeout") (
+        warnings (
+          lib.recursiveUpdate tls {
+            services.nginx.virtualHosts."joseph.example".locations."/".extraConfig = "client_max_body_size 50m;";
+          }
+        )
+      );
+    }
+    {
+      name = "the location the guide used to give and a host's own timeouts warn of nothing";
+      ok =
+        warnings (lib.recursiveUpdate tls documentedLocation) == [ ]
+        && warnings (lib.recursiveUpdate tls hostTimeouts) == [ ]
+        && warnings (
+          lib.recursiveUpdate tls {
+            services.nginx = {
+              proxyTimeout = "1h";
+              virtualHosts."joseph.example".locations."/".extraConfig = "client_max_body_size 50m;";
+            };
+          }
+        ) == [ ];
+    }
+    {
+      name = "nginx reaches a server on every address over loopback";
+      ok =
+        (location (lib.recursiveUpdate tls { services.joseph.listenAddress = "0.0.0.0"; })).proxyPass
+        == "http://127.0.0.1:4000";
+    }
+    {
+      name = "nginx reaches a server on every IPv6 address over IPv6";
+      ok =
+        (location (lib.recursiveUpdate tls { services.joseph.listenAddress = "::"; })).proxyPass
+        == "http://[::1]:4000";
+    }
+    {
+      name = "nginx with a certificate and an https url warns of nothing";
+      ok = warnings tls == [ ];
+    }
+    {
+      name = "nginx with nothing for HTTPS warns";
+      ok = warnsOfHttp { };
+    }
+    {
+      name = "nginx with an ACME certificate it does not use warns";
+      ok = warnsOfHttp { enableACME = true; } && warnsOfHttp { useACMEHost = "example"; };
+    }
+    {
+      name = "nginx with listeners for plain HTTP alone warns";
+      ok = warnsOfHttp {
+        onlySSL = true;
+        sslCertificate = "/crt";
+        sslCertificateKey = "/key";
+        listen = [
+          {
+            addr = "0.0.0.0";
+            port = 80;
+          }
+        ];
+      };
+    }
+    {
+      # services.nginx.defaultListen applies to every virtual host without
+      # listen entries of its own, and NixOS adds no HTTPS for a line of it
+      # that says ssl = false.
+      name = "nginx whose default listeners are all plain HTTP warns";
+      ok = lib.any (lib.hasInfix "does not listen for HTTPS") (warnings {
+        services.joseph = {
+          host = "joseph.example";
+          url = "https://joseph.example";
+          nginx.enable = true;
+        };
+        services.nginx.defaultListen = [
+          {
+            addr = "127.0.0.1";
+            port = 8080;
+            ssl = false;
+          }
+        ];
+        services.nginx.virtualHosts."joseph.example" = {
+          addSSL = true;
+          sslCertificate = "/crt";
+          sslCertificateKey = "/key";
+        };
+      });
+    }
+    {
+      name = "nginx whose default listeners leave HTTPS to it does not warn";
+      ok = !lib.any (lib.hasInfix "does not listen for HTTPS") (warnings {
+        services.joseph = {
+          host = "joseph.example";
+          url = "https://joseph.example";
+          nginx.enable = true;
+        };
+        services.nginx.defaultListen = [
+          { addr = "127.0.0.1"; }
+          {
+            addr = "127.0.0.1";
+            port = 8080;
+            ssl = false;
+          }
+        ];
+        services.nginx.virtualHosts."joseph.example" = {
+          addSSL = true;
+          sslCertificate = "/crt";
+          sslCertificateKey = "/key";
+        };
+      });
+    }
+    {
+      name = "nginx with an ACME certificate and forceSSL or addSSL does not warn";
+      ok =
+        !(warnsOfHttp {
+          enableACME = true;
+          forceSSL = true;
+        })
+        && !(warnsOfHttp {
+          enableACME = true;
+          addSSL = true;
+        });
+    }
+    {
+      name = "nginx without an https url warns";
+      ok = lib.any (lib.hasInfix "is not an\nhttps:// address") (
+        warnings (lib.recursiveUpdate tls { services.joseph.url = null; })
+      );
+    }
+    {
+      # As /etc/nixos had it before the module copied the variables itself.
+      name = "a host's own script that copies the environment into tmux is refused";
+      ok =
+        failing {
+          systemd.services.joseph.serviceConfig.ExecStartPost = [
+            (pkgs.writeShellScript "joseph-tmux-environment" "tmux -L joseph set-environment -g A b")
+          ];
+        } != [ ]
+        && failing {
+          systemd.services.joseph.serviceConfig.ExecStartPost = "${pkgs.tmux}/bin/tmux -L joseph set-environment -g A b";
+        } != [ ];
+    }
+    {
+      name = "another ExecStartPost is left alone";
+      ok = failing { systemd.services.joseph.serviceConfig.ExecStartPost = [ "${pkgs.coreutils}/bin/true" ]; } == [ ];
+    }
+    {
+      name = "the module's own unit passes its assertions";
+      ok = failing { } == [ ];
+    }
+    {
+      name = "nginx for localhost is refused";
+      ok = failing { services.joseph.nginx.enable = true; } != [ ];
+    }
+    {
+      name = "plain HTTP on the network warns";
+      ok = lib.any (lib.hasInfix "not a loopback") (warnings {
+        services.joseph.listenAddress = "0.0.0.0";
+      });
+    }
+    {
+      name = "the defaults warn of nothing";
+      ok = warnings { } == [ ];
+    }
+  ];
+in
+pkgs.runCommand "joseph-module-check" { nativeBuildInputs = [ pkgs.nginx ]; } (
+  if failures != [ ] then
+    "echo ${lib.escapeShellArg (lib.concatMapStringsSep ", " (c: c.name) failures)} >&2; exit 1"
+  else
+    ''
+      # nginx reads each configuration as it would at its start, with its
+      # own files in the build's folder.
+      accepts() {
+        sed -e "s|/run/nginx/|$TMPDIR/|" \
+          -e "s|^\s*http {|&\nclient_body_temp_path $TMPDIR/a; proxy_temp_path $TMPDIR/b; fastcgi_temp_path $TMPDIR/c; uwsgi_temp_path $TMPDIR/d; scgi_temp_path $TMPDIR/e; access_log off;|" \
+          "$2" > nginx.conf
+        nginx -t -e stderr -p "$TMPDIR" -c "$TMPDIR/nginx.conf" 2> result || {
+          cat result >&2
+          echo "nginx does not accept $1" >&2
+          exit 1
+        }
+      }
+      ${lib.concatStrings (
+        lib.mapAttrsToList (name: conf: "accepts ${lib.escapeShellArg name} ${conf}\n") nginxConfs
+      )}
+
+      # The host's own location keeps nginx's timeouts: the server block,
+      # less the app's location, sets none, and the app's location sets an
+      # hour.
+      conf=${nginxConf apiLocation}
+      sed -n '/^\s*server {/,$p' "$conf" > server
+      grep -q 'location /api/ {' server || { echo "nginx.conf has no location of the host's own" >&2; exit 1; }
+      if sed '/^\s*location \/ {/,/}/d' server | grep -q _timeout; then
+        echo "a location of the host's own is given the app's timeouts" >&2
+        exit 1
+      fi
+      sed -n '/^\s*location \/ {/,/}/p' server | grep -q 'proxy_read_timeout 1h' || { echo "the app's location has no hour-long timeout" >&2; exit 1; }
+
+      [ "$(${bothCodexes}/bin/codex)" = "from the host" ] || {
+        echo "the module's Codex takes the place of the host's" >&2
+        exit 1
+      }
+      touch $out
+    ''
+)

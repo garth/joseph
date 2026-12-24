@@ -109,9 +109,6 @@ defmodule Joseph.Harness.OpenCode do
 
   @permissions ~w(auto ask)
 
-  # How many lines from the end of the screen go into a report.
-  @screen_lines 40
-
   # How many times a draft left in the composer is cleared before a
   # message is typed over it.
   @clear_tries 3
@@ -123,23 +120,27 @@ defmodule Joseph.Harness.OpenCode do
   Nobody reads this terminal: not the user and not Joseph. A reply you write here is seen \
   by nobody. What you find or do reaches someone only through a call to a joseph tool. In \
   this terminal the joseph tools are named joseph_complete_task, joseph_request_input, \
-  joseph_fail_task and joseph_report_progress, and every turn of yours must end with one of \
-  the first three.
+  joseph_fail_task and joseph_report_progress, and every turn of yours must call one of \
+  the first three. The tools for linked tasks are joseph_send_message and \
+  joseph_list_peers.
   """
 
   @worker_closing """
   Before a turn of yours ends, check that you called joseph_complete_task, \
   joseph_request_input or joseph_fail_task in it, and if you did not, call one now: a reply \
-  left in the terminal is never seen. In complete_task, put the result itself in outcome, not \
-  an account of the work.
+  left in the terminal is never seen. The one turn that may end without them is one that sent \
+  a peer a message with expects_reply set to true and now waits for its answer. In \
+  complete_task, put the result itself in outcome, not an account of the work. \
+  A question asked with joseph_request_input stays open until it is answered, even if \
+  you do more work in the same turn after asking, so do not ask it again.
   """
 
   @brief_footer """
   ---
-  From the Joseph server: nobody reads this terminal. End your turn by calling \
+  From the Joseph server: nobody reads this terminal. When the work is done, call \
   joseph_complete_task with the result itself (the answer, figures, findings, links) in \
-  outcome. If you need an answer first, call joseph_request_input; if you cannot finish, call \
-  joseph_fail_task.\
+  outcome. If you need an answer first, call joseph_request_input once: the question stays \
+  open while you do anything else in that turn. If you cannot finish, call joseph_fail_task.\
   """
 
   @impl true
@@ -243,40 +244,35 @@ defmodule Joseph.Harness.OpenCode do
 
   @impl true
   def screen(session) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} ->
-        text =
-          screen
-          |> Screen.plain()
-          |> String.split("\n")
-          |> Enum.map(&String.trim_trailing/1)
-          |> Enum.join("\n")
-          |> String.trim("\n")
+    # The text is read with wrapped lines whole, for the masking, and the
+    # state from the rows as they show.
+    with {:ok, screen} <- Tmux.capture(session, escapes: true),
+         {:ok, joined} <- Tmux.capture(session, escapes: true, join: true) do
+      text =
+        joined
+        |> Screen.plain()
+        |> String.split("\n")
+        |> Enum.map(&String.trim_trailing/1)
+        |> Enum.join("\n")
+        |> String.trim("\n")
 
-        {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
-
-      {:error, _reason} ->
-        {:error, :gone}
+      {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
+    else
+      {:error, _reason} -> {:error, :gone}
     end
   end
 
   @impl true
-  def screen_waiting(session) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} -> Screen.waiting(screen)
-      {:error, _reason} -> nil
-    end
-  end
+  def screen_waiting(session), do: Tmux.waiting(session, &Screen.waiting/1)
 
   @impl true
   def screen_tail(session) do
-    case Tmux.capture(session) do
+    case Tmux.capture(session, join: true) do
       {:ok, screen} ->
         screen
         |> String.split("\n")
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.reject(&(String.trim(&1) == ""))
-        |> Enum.take(-@screen_lines)
         |> Enum.join("\n")
 
       _ ->

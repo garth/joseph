@@ -45,6 +45,8 @@ defmodule Joseph.MCP.Tools do
 
   # The most events get_task gives, each masked when it is read.
   @max_events 100
+  # get_task gives the state of this many of a task's newest inputs.
+  @max_inputs 100
 
   # How long the masking of one get_task's events may take in all; an
   # event not masked by then is withheld.
@@ -72,7 +74,13 @@ defmodule Joseph.MCP.Tools do
           "the harness, model and effort it was launched with, so a request that would " <>
           "join a session running with others comes back as ask. " <>
           "When the user attached files the work needs, give their ids in attachments " <>
-          "and say in the brief what each file is for.",
+          "and say in the brief what each file is for. " <>
+          "Give peers, with peer_purpose, to link the new task to tasks already open so " <>
+          "that they can message each other (as link_tasks does), such as a reviewer to " <>
+          "the task whose pull request it reviews; the new task's brief then ends with " <>
+          "who its peers are. A peer that cannot be linked stops the start, and the " <>
+          "refusal says why; a link refused after the task was made is listed in " <>
+          "peers_refused.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -112,6 +120,20 @@ defmodule Joseph.MCP.Tools do
                 "user asks for more or less news of this task."
           },
           attachments: @attachments,
+          peers: %{
+            type: "array",
+            items: %{type: "string"},
+            description:
+              "IDs of open tasks to link the new task to, so that they can send each " <>
+                "other messages. Needs peer_purpose. Nothing starts when a link would be " <>
+                "refused."
+          },
+          peer_purpose: %{
+            type: "string",
+            description:
+              "What the new task and its peers may message each other about, in a few " <>
+                "words, such as review of PR 240."
+          },
           topics:
             Map.put(
               @topics,
@@ -185,8 +207,10 @@ defmodule Joseph.MCP.Tools do
           "stopped_without_report for a task whose turn ended with no report and that " <>
           "now waits for a message, turn_failed for a task whose turn ended in an error " <>
           "and that now waits for a message, blocked for a task whose agent was waiting " <>
-          "at a prompt in its terminal when last heard from, or stalled for a task in a " <>
-          "turn that has gone quiet. For a task on a repository, workspace.lane is " <>
+          "at a prompt in its terminal when last heard from, stalled for a task in a " <>
+          "turn that has gone quiet, awaiting_peer for a task that waits, idle, for " <>
+          "the reply to a message it sent a peer, or peer_no_reply for one whose reply " <>
+          "did not come in time and that now waits for a message. For a task on a repository, workspace.lane is " <>
           "branch (a branch of its own, in workspace.branch, and a pull request) or " <>
           "direct (the repository's default branch, with no pull request), and " <>
           "workspace.mode is the repository's git mode. started_at is when the task's " <>
@@ -214,11 +238,14 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator, :ops],
       description:
         "Get one task with its most recent events and the state of each message sent " <>
-          "to it. The task gives its harness, model and effort as list_tasks does, and " <>
+          "to it (the newest #{@max_inputs}; earlier_inputs counts the rest). The task gives its harness, model and effort as list_tasks does, and " <>
           "started_at, ended_at and duration_seconds in the same way. Anything in the " <>
           "events that looks like a password, token or key reads as [redacted], though " <>
           "the task was given it as it was written; an event that could not be checked " <>
-          "in time has only its number, type and time, and a payload that says so.",
+          "in time has only its number, type and time, and a payload that says so. " <>
+          "A task you linked to others has messages too: its open peers, how many " <>
+          "messages it sent and received, any chain still paused, and the messages held " <>
+          "for it or from it, with why each waits.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -657,7 +684,10 @@ defmodule Joseph.MCP.Tools do
         "Ask a question you cannot answer yourself, or ask for a decision. This is the " <>
           "only way a question reaches anyone: one written as plain text at the end of " <>
           "a turn is read by nobody. Put the whole question in it, with what the reader " <>
-          "needs to answer. Your task waits until a reply is queued for it.",
+          "needs to answer. Your task waits until a reply is queued for it. The question " <>
+          "stays open until it is answered, even if you do more work in the same turn " <>
+          "after asking, so do not ask it again: the same question repeated is ignored, " <>
+          "and a different one replaces the open one.",
       inputSchema: %{
         type: "object",
         properties: %{question: @string},
@@ -762,12 +792,14 @@ defmodule Joseph.MCP.Tools do
   @history_tools Joseph.MCP.HistoryTools.names()
   @widget_tools Joseph.MCP.WidgetTools.names()
   @workspace_icon_tools Joseph.MCP.WorkspaceIconTools.names()
+  @message_tools Joseph.MCP.MessageTools.names()
   @tools @tools ++
            Joseph.MCP.ScheduleTools.definitions() ++
            Joseph.MCP.HistoryTools.definitions() ++
            MemoryTools.definitions() ++
            Joseph.MCP.WidgetTools.definitions() ++
-           Joseph.MCP.WorkspaceIconTools.definitions()
+           Joseph.MCP.WorkspaceIconTools.definitions() ++
+           Joseph.MCP.MessageTools.definitions()
 
   @doc """
   The names of every tool `role` may be given, whether or not a tool that
@@ -910,7 +942,7 @@ defmodule Joseph.MCP.Tools do
         do: min(args["events"], @max_events)
 
     with {:ok, task, events} <- Tasks.get_task(args["task_id"], events: count, caller: caller) do
-      {:ok, task, events, Joseph.Sessions.list_inputs(task.id)}
+      {:ok, task, events, Joseph.Sessions.recent_input_heads(task.id, @max_inputs)}
     end
   end
 
@@ -1059,6 +1091,11 @@ defmodule Joseph.MCP.Tools do
          do: {:ok, {:widgets, result}}
   end
 
+  defp run(caller, name, args) when name in @message_tools do
+    with {:ok, result} <- Joseph.MCP.MessageTools.run(caller, name, args),
+         do: {:ok, {:messages, result}}
+  end
+
   defp run(caller, name, args) when name in @workspace_icon_tools do
     with {:ok, result} <- Joseph.MCP.WorkspaceIconTools.run(caller, name, args),
          do: {:ok, {:workspace_icons, result}}
@@ -1083,9 +1120,17 @@ defmodule Joseph.MCP.Tools do
       priority: if(is_integer(args["priority"]), do: args["priority"]),
       progress: text(args["progress"]),
       attachments: args["attachments"],
-      workspace: workspace_spec(args["workspace"])
+      workspace: workspace_spec(args["workspace"]),
+      peers: peer_ids(args["peers"]),
+      peer_purpose: text(args["peer_purpose"])
     })
   end
+
+  # The tasks a new task is linked to: one ID alone counts as a list of one.
+  defp peer_ids(nil), do: []
+  defp peer_ids(id) when is_binary(id), do: [id]
+  defp peer_ids(ids) when is_list(ids), do: for(id <- ids, is_binary(id), do: id)
+  defp peer_ids(_other), do: []
 
   # Topic names as given: one name alone counts as a list of one, and
   # nothing at all as none.
@@ -1130,15 +1175,25 @@ defmodule Joseph.MCP.Tools do
 
   defp opts(args), do: %{reason: args["reason"], idempotency_key: args["idempotency_key"]}
 
-  # The inputs come without their bodies, which the events have. Every
-  # string an event holds is masked as it is read (`masked_events/1`).
-  defp result({:ok, %Session{} = task, events, inputs}) do
-    {:ok,
-     %{
-       task: task(task),
-       events: masked_events(events),
-       inputs: Enum.map(inputs, &(&1 |> input() |> Map.delete(:body) |> Secrets.masked_strings()))
-     }}
+  # The inputs come without their bodies, which the events have, and only
+  # the newest of them, read without their bodies too, so that a status
+  # read of a long task does not load its whole history. Every string an
+  # event holds is masked as it is read (`masked_events/1`).
+  defp result({:ok, %Session{} = task, events, {inputs, total}}) do
+    result = %{
+      task: task(task),
+      events: masked_events(events),
+      inputs: Secrets.masked_strings(inputs)
+    }
+
+    earlier = total - length(inputs)
+    result = if earlier > 0, do: Map.put(result, :earlier_inputs, earlier), else: result
+
+    # A task Joseph linked to others has its peers and its messages too.
+    case Joseph.Messages.for_task(task.id) do
+      nil -> {:ok, result}
+      messages -> {:ok, Map.put(result, :messages, Secrets.masked_strings(messages))}
+    end
   end
 
   defp result({:ok, %Session{} = task}), do: {:ok, %{task: summary(task)}}
@@ -1153,6 +1208,13 @@ defmodule Joseph.MCP.Tools do
 
     result = %{task: summary, decision: decision, rule: rule}
 
+    # Peers that start_task named and could not link all the same.
+    result =
+      case delegated do
+        %{peers_refused: refused} -> Map.put(result, :peers_refused, refused)
+        _ -> result
+      end
+
     case delegated do
       %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
       _ -> {:ok, result}
@@ -1164,7 +1226,9 @@ defmodule Joseph.MCP.Tools do
 
   # A reaction quotes the start of the user's message, which an earlier
   # conversation may have written (the reaction names the latest message
-  # the agent was given), so it is masked like the rest of the history.
+  # the agent was given). `Joseph.Reactions` masks the whole message
+  # before it cuts the quote, and the rest is masked here, like the rest
+  # of the history.
   defp result({:ok, %Event{type: "reacted_to_user"} = event}),
     do: {:ok, %{event: %{event(event) | payload: Secrets.masked_strings(event.payload)}}}
 
@@ -1181,8 +1245,13 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, {:history, result}}), do: {:ok, result}
   defp result({:ok, {:widgets, result}}), do: {:ok, result}
   defp result({:ok, {:workspace_icons, result}}), do: {:ok, result}
-  defp result({:ok, {:topics, result}}), do: {:ok, result}
-  defp result({:ok, {:memory, text}}), do: {:ok, %{result: text}}
+  defp result({:ok, {:messages, result}}), do: {:ok, result}
+  # Topic names were checked for secrets when they were written, with the
+  # rules as they were then, so they are masked again with today's.
+  defp result({:ok, {:topics, result}}), do: {:ok, Secrets.masked_strings(result)}
+  # A memory file is masked whole as it is read
+  # (`Joseph.MCP.MemoryTools`), and a listing or a refusal is masked here.
+  defp result({:ok, {:memory, text}}), do: {:ok, %{result: Secrets.masked(text)}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
 
@@ -1615,5 +1684,11 @@ defmodule Joseph.MCP.Tools do
 
   # A refusal already written out for the agent to read.
   defp message(text) when is_binary(text), do: text
+
+  # A peer that start_task names and that cannot be linked: nothing was
+  # made.
+  defp message({:peers, reason}),
+    do: "No task was started: " <> Joseph.MCP.MessageTools.message(reason)
+
   defp message(other), do: Workspaces.explain(other) || inspect(other)
 end

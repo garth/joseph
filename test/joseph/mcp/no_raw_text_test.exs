@@ -209,18 +209,18 @@ defmodule Joseph.MCP.NoRawTextTest do
 
     assert text =~ "Deploys run from the CI."
 
-    # A message sent again with the key of one from the conversation before
-    # is given that one back, masked.
-    assert {:ok, %{input: input}} =
+    # A key belongs to its sender, so a message sent with the key of one
+    # from the conversation before is a new message, not that one given
+    # back: the task has completed and takes it no more.
+    assert {:error, refusal} =
              Tools.call(second, "send_to_task", %{
                "task_id" => task.id,
                "body" => "Thanks",
                "idempotency_key" => "deploy-secret"
              })
 
-    # The body is not given back at all, and what is given is masked.
-    refute Map.has_key?(input, :body)
-    assert input.state == "delivered"
+    refute refusal =~ @password
+    refute refusal =~ @token
   end
 
   test "react_to_user gives back the quote of the user's message masked", %{session: session} do
@@ -311,7 +311,11 @@ defmodule Joseph.MCP.NoRawTextTest do
       "get_widget" => %{"id" => "deploys"},
       "apply_widget_request" => %{"request" => "nothing", "decision" => "reject"},
       "set_workspace_icon" => %{"workspace" => "no-such-project", "detect" => true},
-      "clear_workspace_icon" => %{"workspace" => "no-such-project"}
+      "clear_workspace_icon" => %{"workspace" => "no-such-project"},
+      "link_tasks" => %{"a" => task_id, "b" => missing, "purpose" => "review"},
+      "unlink_tasks" => %{"a" => task_id, "b" => missing},
+      "resume_chain" => %{"chain" => "c_999"},
+      "end_chain" => %{"chain" => "c_999", "reason" => "done"}
     }
   end
 end

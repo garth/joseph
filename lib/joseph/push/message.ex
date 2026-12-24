@@ -12,6 +12,21 @@ defmodule Joseph.Push.Message do
   def generate_key, do: :crypto.generate_key(:ecdh, @curve)
 
   @doc """
+  Whether `p256dh` (raw bytes) is a public key on the curve, which
+  `encrypt/3` can use: an uncompressed point that is not just the right
+  length.
+  """
+  def valid_key?(<<4, _::binary-size(64)>> = p256dh) do
+    {_public, private} = generate_key()
+    _ = :crypto.compute_key(:ecdh, p256dh, private, @curve)
+    true
+  rescue
+    _ -> false
+  end
+
+  def valid_key?(_p256dh), do: false
+
+  @doc """
   Encrypts `payload` for a browser whose subscription has the public key
   `p256dh` and the secret `auth` (both raw bytes). Only that browser can
   read the result.

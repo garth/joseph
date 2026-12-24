@@ -46,7 +46,7 @@ defmodule Joseph.MixProject do
       {:ecto_sqlite3, ">= 0.0.0"},
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
-      {:phoenix_live_view, "~> 1.2.0"},
+      {:phoenix_live_view, "~> 1.2.17"},
       {:lazy_html, ">= 0.1.0", only: :test},
       {:phoenix_live_dashboard, "~> 0.9.1"},
       {:ecto_sqlite3_extras, "~> 1.2"},
@@ -74,6 +74,7 @@ defmodule Joseph.MixProject do
       {:yaml_elixir, "~> 2.11"},
       {:eqrcode, "~> 0.2"},
       {:req, "~> 0.5"},
+      {:tortoise311, "~> 0.12"},
       {:earmark_parser, "~> 1.4"},
       {:tz, "~> 0.28"}
     ]

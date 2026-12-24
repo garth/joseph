@@ -255,6 +255,14 @@ defmodule Joseph.HarnessTest do
       assert {:error, {:invalid_transition, "cancelled", "starting"}} = Sessions.start(manual.id)
     end
 
+    # An adapter waits up to ten seconds for a launcher to run.
+    test "a launch may take longer than a call's usual five seconds" do
+      Fake.slow_start(5_200)
+      session = harness_session()
+
+      assert {:ok, %Session{status: "starting"}} = Sessions.start(session.id)
+    end
+
     test "a launch that fails leaves the session failed" do
       Fake.fail([:start])
       session = harness_session()
@@ -395,6 +403,9 @@ defmodule Joseph.HarnessTest do
 
       # The restarted process notices, and resumes the agent with the next input.
       assert_receive {:harness, :resume, ^id, "next"}, 1_000
+      # The message comes from inside the resume, before the session saves
+      # its status. A call is answered after that.
+      :sys.get_state(GenServer.whereis(Server.via(id)))
       assert status(session) == "running"
     end
   end

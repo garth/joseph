@@ -2435,6 +2435,7 @@ defmodule JosephWeb.DashboardLive do
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
                   stopped_without_report stalled stall_over turn_failed blocked progress
+                  peer_wait_over chain_paused chain_resumed chain_ended peer_unlinked
                   files_removed workspace_kept files_kept workspace_promoted
                   workspace_removed)
 

@@ -22,7 +22,7 @@ defmodule JosephWeb.JosephComponents do
     ~H"""
     <span
       data-attention={@attention}
-      data-tone={if(@attention, do: "warning", else: status_tone(@status))}
+      data-tone={attention_tone(@attention) || status_tone(@status)}
       data-live={@status in ~w(starting running) && !@attention}
       title={attention_title(@attention)}
       class="glass-chip"
@@ -37,6 +37,8 @@ defmodule JosephWeb.JosephComponents do
   defp attention_label("stalled"), do: "running, gone quiet"
   defp attention_label("turn_failed"), do: "stopped on an error"
   defp attention_label("blocked"), do: "waiting at a prompt"
+  defp attention_label("awaiting_peer"), do: "waiting for a peer"
+  defp attention_label("peer_no_reply"), do: "no reply from its peer"
   defp attention_label(_attention), do: nil
 
   defp attention_title("stopped_without_report"),
@@ -53,7 +55,20 @@ defmodule JosephWeb.JosephComponents do
     do:
       "The task's agent was waiting at a prompt in its terminal when the server last heard from it."
 
+  defp attention_title("awaiting_peer"),
+    do: "The task sent another task a question and waits for its reply."
+
+  defp attention_title("peer_no_reply"),
+    do:
+      "The task waited for another task's reply, which did not come in time. It waits for a message."
+
   defp attention_title(_attention), do: nil
+
+  # A task that waits for its peer needs nobody, so it keeps the colour of
+  # its status.
+  defp attention_tone(nil), do: nil
+  defp attention_tone("awaiting_peer"), do: nil
+  defp attention_tone(_attention), do: "warning"
 
   defp status_label("waiting_input"), do: "waiting for input"
   defp status_label(status), do: status
@@ -526,6 +541,37 @@ defmodule JosephWeb.JosephComponents do
   # The one icon for "Open in VS Code", in both forms of the link. It is
   # written out in full so that Tailwind finds it.
   defp code_icon, do: "hero-pencil-square-mini"
+
+  @doc """
+  A button that opens a workspace in a terminal of the user's own: it
+  copies `command`, from `Joseph.Workspaces.SshCommand.command/1`, for the
+  user to paste, and says so in a toast (`assets/js/copy_command.js`).
+  Nothing is drawn without a command.
+
+  It looks like `code_link/1` with `icon_only`, beside which it goes: a
+  small round button with a terminal prompt, titled "Open in terminal",
+  whose words for screen readers name the workspace when `name` is given.
+  """
+  attr :command, :string, default: nil
+  attr :id, :string, required: true
+  attr :name, :string, default: nil, doc: "what the command opens"
+
+  def terminal_button(assigns) do
+    ~H"""
+    <button
+      :if={@command}
+      type="button"
+      id={@id}
+      data-copy-command={@command}
+      data-copied="SSH command copied. Paste it into your terminal."
+      title="Open in terminal"
+      class="glass-btn glass-btn-quiet glass-btn-icon code-link-icon"
+    >
+      <.icon name="hero-command-line-mini" class="size-4" />
+      <span class="sr-only">{if(@name, do: "Open #{@name} in terminal", else: "Open in terminal")}</span>
+    </button>
+    """
+  end
 
   @doc """
   A project's icon (`Joseph.Workspaces.Icons`) where it has one, or the

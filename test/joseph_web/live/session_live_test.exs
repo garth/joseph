@@ -85,6 +85,14 @@ defmodule JosephWeb.SessionLiveTest do
     assert has_element?(view, "#input-send .hero-paper-airplane")
   end
 
+  test "the box keeps its unsent text in the browser, under the task's own name",
+       %{conn: conn, task: task} do
+    # A reload after an update (JosephWeb.StalePage) would otherwise lose it.
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+
+    assert has_element?(view, "textarea#input-body[data-keep='joseph:input:#{task.id}']")
+  end
+
   test "shows the harness, model and effort, and what the harness reports",
        %{conn: conn, coordinator: coordinator, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")

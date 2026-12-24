@@ -54,11 +54,13 @@
 //                                       for none; sent when a message box
 //                                       comes or goes and when the choice
 //                                       changes
-//   app -> page   {type: "ptt", down, source}
+//   app -> page   {type: "ptt", down, source, key}
 //                                       a push-to-talk button went down
 //                                       (true) or came up (false); source
 //                                       is "key" for a key the app caught,
-//                                       "flic" for a Flic button
+//                                       "flic" for a Flic button; key, on a
+//                                       press of a key the app caught,
+//                                       names it (from 0.3.1)
 //
 // The phone's assistant gesture has messages of its own, listed in
 // assist.js, and so does reading replies aloud, in read_aloud.js.
@@ -76,16 +78,15 @@ const APP = /\bJosephAndroid\//
 // Whether this page is shown by the Android app.
 export const inApp = (agent = navigator.userAgent) => APP.test(agent)
 
-// Whether this page is shown by the Android app at version `since` (a list
-// such as [0, 4, 0]) or later, by the version the app adds to the
-// browser's name for itself (android/app/build.gradle.kts has its
-// versionName). An older app has the same name but not the feature.
-export function appAtLeast(since, agent = navigator.userAgent) {
+// Whether it is shown by the app of `version` ([0, 3, 0]) or a later one,
+// by the version the app adds to the browser's name for itself
+// (android/app/build.gradle.kts has its versionName).
+export function appSince(version, agent = navigator.userAgent) {
   const found = /\bJosephAndroid\/(\d+)\.(\d+)\.(\d+)\b/.exec(agent)
   if (!found) return false
-  const version = found.slice(1).map(Number)
-  for (let i = 0; i < version.length; i++) {
-    if (version[i] !== since[i]) return version[i] > since[i]
+  const own = found.slice(1).map(Number)
+  for (let i = 0; i < own.length; i++) {
+    if (own[i] !== version[i]) return own[i] > version[i]
   }
   return true
 }

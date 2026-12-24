@@ -49,6 +49,8 @@ When editing files from a script, do not build the replacement text with Elixir 
 
 Nix: `flake.nix`, `nix/package.nix` (the release) and `nix/module.nix` (`services.joseph`). After changing dependencies, update the `hash` in `nix/package.nix`. The flake only sees files git knows about. Nix builds the release and the host module, but is not required for developing the Phoenix app.
 
+Everything a new instance of Joseph needs (packages, the harness CLIs and their version pins, services, options and configuration) is defined in this flake and `nix/module.nix`, never only in a host's NixOS configuration such as `/etc/nixos`. A change that adds a dependency or a step on the host adds it to the flake and to [docs/setup.md](docs/setup.md) in the same change. Version pins are in `nix/harnesses/default.nix`. What is truly the host's own (certificates, host names, the network, logins) gets a module option or a warning where it can, and a line in the install guide. `nix build .#checks.x86_64-linux.install` boots a machine from the module alone.
+
 ## Two different AGENTS.md files
 
 - The `AGENTS.md` in the repository root is the Phoenix-generated guidance for coding agents working on this codebase. It is imported below.
@@ -60,16 +62,16 @@ Likewise, the spec's git-backed runtime `config/` folder (policy, harness profil
 
 This is the design, and parts of it are not built; the spec's roadmap says what is. Joseph is one agent that delegates all work to worker sessions, tracks them and reports back. The server is the only owner of state.
 
-- **Session** is the unit of everything: Joseph's conversation, worker tasks and long-running sessions such as `ops` use the same model. One GenServer per session under a `DynamicSupervisor`, found via `Registry`, rebuilt from its event log on restart, with a crash budget per session.
+- **Session** is the unit of everything: Joseph's conversation and worker tasks use the same model. One GenServer per session under a `DynamicSupervisor`, found via `Registry`, rebuilt from its event log on restart, with a crash budget per session.
 - **Event log**: each session has an append-only log of numbered events (`session_id`, `seq`). It is the source of truth; the other tables can be rebuilt from it plus config. Clients subscribe from a sequence number and replay on reconnect. Fan-out is Phoenix.PubSub; attachment is Phoenix.Presence. Sessions are archived, never deleted.
 - **Input queue**: all input (clients, schedules, other sessions) is tagged with sender and device and queued; a session processes one turn at a time.
 - **Policy engine**: `start_task` evaluates the front matter of Joseph's AGENTS.md (`reuse`, `when_busy`, `max_concurrent`, limits) in code before acting, and logs each decision with the rule that produced it.
-- **MCP interface**: stdio only. Agents launch `joseph mcp`, a thin bridge to the running server over a Unix socket. The protocol layer is hand-written JSON-RPC, not a library. The tools a caller sees depend on its role (`:coordinator`, which is Joseph, `:worker` or `:ops`). The design has the web UI use the same operations over a Phoenix Channel; so far the LiveViews call the contexts directly and only the terminal and dictation have Channels.
+- **MCP interface**: stdio only. Agents launch `joseph mcp`, a thin bridge to the running server over a Unix socket. The protocol layer is hand-written JSON-RPC, not a library. The tools a caller sees depend on its role (`:coordinator`, which is Joseph, or `:worker`). The design has the web UI use the same operations over a Phoenix Channel; so far the LiveViews call the contexts directly and only the terminal and dictation have Channels.
 - **Harness adapters**: one behaviour (`start`, `resume`, `send`, `interrupt`/`stop`, `status`, `capabilities`) per harness. Claude Code, Codex, GitHub Copilot CLI and OpenCode are built. Workers run in tmux on the host and report through MCP (`report_progress`, `complete_task`), not by scraping the terminal.
 - **Workspaces** (`repo` worktree, `scratch`, `named`, `none`) are separate from sessions and are created, mounted and cleaned up by the server.
 - **Terminal**: belongs to the task. A process per session drives tmux in control mode; clients multi-attach with an optional take-control lock. The browser side is ghostty-web over a Phoenix Channel, coded against the xterm.js-compatible API.
 
-Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. In the spec's data model and not built: `config_changes`, `approvals`. Memory has no table: it is files in the vault.
+Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `session_links`, `message_chains`, `messages`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, `subscription_states`, `subscription_held`, `subscription_sent`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. In the spec's data model and not built: `config_changes`, `approvals`. Memory has no table: it is files in the vault.
 
 ## Invariants to preserve
 
@@ -127,17 +129,19 @@ The architecture files, with the modules each one covers:
 | [mcp.md](docs/architecture/mcp.md) | `Joseph.MCP`, the bridge, `Joseph.CLI` |
 | [harnesses.md](docs/architecture/harnesses.md) | `Joseph.Harness`, `Joseph.Harness.ClaudeCode`, `Joseph.ServerEnv` (what an agent's environment leaves out), `Joseph.Harness.Codex`, `Joseph.Harness.Copilot`, `Joseph.Harness.OpenCode` |
 | [secrets.md](docs/architecture/secrets.md) | `Joseph.Secrets` |
-| [workspaces.md](docs/architecture/workspaces.md) | `Joseph.Workspaces`, archive clean-up, how a repo task ends, git modes and lanes, `Joseph.Command`, the workspaces overlay and the shared overlay shell (`JosephWeb.OverlayComponents`), project icons (`Joseph.Workspaces.Icons`) |
+| [workspaces.md](docs/architecture/workspaces.md) | `Joseph.Workspaces`, archive clean-up, how a repo task ends, git modes and lanes, `Joseph.Command`, the workspaces overlay and the shared overlay shell (`JosephWeb.OverlayComponents`), project icons (`Joseph.Workspaces.Icons`), the terminal button (`Joseph.Workspaces.SshCommand`) |
 | [files.md](docs/architecture/files.md) | `Joseph.Files`, `Joseph.VerifiedFile`, the image and document viewers, `JosephWeb.Markdown`, `Joseph.Vault`, `Joseph.Memory` |
 | [terminal.md](docs/architecture/terminal.md) | `Joseph.Terminal` |
 | [web-ui.md](docs/architecture/web-ui.md) | The pages, `JosephWeb.DashboardLive`, the settings overlay, the task list, motion, the phone's header and menu, permission requests on screen (`JosephWeb.PermissionView`), liquid glass, the on-screen keyboard, the wake lock |
 | [operations.md](docs/architecture/operations.md) | `Joseph.Auth`, `Joseph.Push`, `JosephWeb.Health`, LiveDashboard and metrics, the README screenshots, Nix |
 | [widgets.md](docs/architecture/widgets.md) | `Joseph.Widgets`, `Joseph.Widgets.Requests`, feeders, bars, tabs |
 | [schedules.md](docs/architecture/schedules.md) | `Joseph.Schedules`, the rules for time and time zones |
+| [subscriptions.md](docs/architecture/subscriptions.md) | `Joseph.Subscriptions`, MQTT and the notifications it sends (`Joseph.Subscriptions.Dispatcher`, `Joseph.Subscriptions.Courier`, `Joseph.Subscriptions.Connection`) |
 | [editor.md](docs/architecture/editor.md) | `Joseph.Editor`, `JosephWeb.EditorProxy`, `Joseph.Editor.Guard` |
 | [dictation.md](docs/architecture/dictation.md) | `Joseph.Dictation` |
 | [android.md](docs/architecture/android.md) | `android/` and `assets/js/android.js`, `Joseph.Phone` (the connection the app keeps), `Joseph.Phone.Outbox` (its notifications), `Joseph.Phone.Adb` (the adb address), `Joseph.Phone.Location` (where the phone is) |
 | [usage.md](docs/architecture/usage.md) | `Joseph.Usage` |
+| [messages.md](docs/architecture/messages.md) | `Joseph.Messages` (links, chains and their limits, delivery), `Joseph.MCP.MessageTools`, `Joseph.Messages.Watch` |
 
 To find where an identifier is described, search `docs/architecture/` and `lib/` for it.
 

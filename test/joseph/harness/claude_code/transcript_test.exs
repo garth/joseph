@@ -72,6 +72,8 @@ defmodule Joseph.Harness.ClaudeCode.TranscriptTest do
       {:ok, %{entries: [call]}} = Transcript.read(session, after: 2, before: 4)
 
       assert %{n: 3, kind: "tool_call", tool: "Bash", at: "2026-11-03T09:00:04.000Z"} = call
+      # Kept for Joseph.Transcript.present/2, which masks them as data.
+      assert %{"command" => "EXPORT_API_TOKEN=" <> _, "description" => _} = call.arguments
 
       assert call.text ==
                "command: EXPORT_API_TOKEN=tok_live_4f9a8b7c6d5e ./bin/export --dry-run\n" <>

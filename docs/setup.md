@@ -19,14 +19,23 @@ The words these guides use:
 
 ## What it needs
 
-- tmux and git on the `PATH` of the server, and jq for the usage panel's Claude figures.
-- GNU coreutils, which the NixOS module puts on the `PATH`: `timeout` puts a time limit on git commands and, with `kill`, on the small `sh` helpers that open the files the server reads from the vault and the files areas (on Linux the server never opens such a file itself, so a FIFO put in its place cannot hold it up), `df` tells the clean-up of archived tasks when a disk runs short, and Copilot's catalogue and usage figures need a `dd` that takes `iflag=count_bytes`.
-- Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
-- Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as the harness `codex` when it finds `codex` on its `PATH`. See [Codex](harnesses.md#codex).
-- Optionally, GitHub Copilot CLI, installed and signed in for the same user (`copilot login`, or a `gh` sign-in, which Copilot uses). The server offers it as the harness `copilot` when it finds `copilot` on its `PATH`. See [GitHub Copilot](harnesses.md#github-copilot).
-- Optionally, OpenCode, installed for the same user. The server offers it as the harness `opencode` when it finds `opencode` on its `PATH`. Signing in to a model provider (`opencode auth login`) is optional: any provider OpenCode supports will do, and without one OpenCode has only its own free models. A model on your own hardware needs no sign-in. See [OpenCode](harnesses.md#opencode) and [Local models](harnesses.md#local-models).
-- A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
+On NixOS the flake brings everything the server and its agents run, and the module puts it on their `PATH`:
+
+- tmux and git, and jq for the usage panel's Claude figures.
+- GNU coreutils: `timeout` puts a time limit on git commands and, with `kill`, on the small `sh` helpers that open the files the server reads from the vault and the files areas (on Linux the server never opens such a file itself, so a FIFO put in its place cannot hold it up), `df` tells the clean-up of archived tasks when a disk runs short, and Copilot's catalogue and usage figures need a `dd` that takes `iflag=count_bytes`.
+- Claude Code, at the version the flake pins ([Harness versions](#harness-versions)). Workers run as the user the server runs as, with that user's tools, files and logins, so Claude Code is logged in as that user.
+- OpenAI's Codex CLI, pinned the same way and offered as the harness `codex` whether or not anyone has logged in to it. Log in with `codex login` before you choose it, or a task in it waits at Codex's sign-in screen; `codex.enable = false` stops offering it. See [Codex](harnesses.md#codex).
+- GitHub's CLI, `gh`, which workers open pull requests with.
+- Optionally, GitHub Copilot CLI and OpenCode. The flake has a package for each; set `copilot.package` and `opencode.package` to offer them as the harnesses `copilot` and `opencode`. Copilot is signed in with `copilot login` or a `gh` sign-in. OpenCode can sign in to a model provider (`opencode auth login`) but need not: any provider OpenCode supports will do, without one it has only its own free models, and a model on your own hardware needs no sign-in. See [GitHub Copilot](harnesses.md#github-copilot), [OpenCode](harnesses.md#opencode) and [Local models](harnesses.md#local-models).
+
+You bring:
+
+- A NixOS host whose configuration is a flake.
+- A Claude account for Claude Code, a GitHub account that can push to the repositories you give Joseph, and accounts for any other harness you turn on.
+- A browser. Notifications, dictation and installing the app need the app to be reached over HTTPS, or from `localhost`. From any other device that means a host name, a certificate and a proxy in front: see [Behind a reverse proxy](#behind-a-reverse-proxy).
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
+
+Without the NixOS module (a release or a checkout you run yourself), put tmux, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
 
 ### What a task can reach
 
@@ -36,80 +45,131 @@ Two things narrow the gap without closing it. An agent's environment holds none 
 
 ## Install on NixOS
 
-Add the flake as an input of your host's flake and import the module:
+Everything here comes from the flake and the module. Nothing has to be added to the host's configuration by hand beyond the options below, the certificate and the logins.
 
-```nix
-{
-  inputs.joseph.url = "github:garth/joseph";
+1. Add the flake as an input of your host's flake and import its module:
 
-  outputs = { nixpkgs, joseph, ... }: {
-    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
-      modules = [
-        joseph.nixosModules.default
-        {
-          services.joseph = {
-            enable = true;
-            user = "garth";
-            group = "users";
-            host = "joseph.example";
-            origins = [ "https://joseph.example" ];
-            repos.albaticket = "/home/garth/src/albaticket";
-            repos.fitness = {
-              path = "/home/garth/src/fitness";
-              mode = "direct";
-            };
-            pushContact = "mailto:you@example.com";
-            extraPackages = [ ];
-          };
-        }
-      ];
-    };
-  };
-}
-```
+   ```nix
+   {
+     inputs = {
+       nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+       joseph.url = "github:garth/joseph";
+     };
+
+     outputs = { nixpkgs, joseph, ... }: {
+       nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+         system = "x86_64-linux";
+         modules = [
+           ./configuration.nix
+           joseph.nixosModules.default
+           ({ pkgs, ... }: {
+             services.joseph = {
+               enable = true;
+               user = "alice";
+               group = "users";
+               host = "joseph.example";
+               url = "https://joseph.example";
+               repos.website = "/home/alice/src/website";
+               repos.notes = {
+                 path = "/home/alice/src/notes";
+                 mode = "direct";
+               };
+               pushContact = "mailto:you@example.com";
+
+               # Optional harnesses beside Claude Code and Codex.
+               copilot.package = joseph.packages.${pkgs.stdenv.hostPlatform.system}.github-copilot-cli;
+               opencode.package = joseph.packages.${pkgs.stdenv.hostPlatform.system}.opencode;
+
+               # HTTPS in front (see "Behind a reverse proxy").
+               nginx.enable = true;
+             };
+
+             services.nginx.virtualHosts."joseph.example" = {
+               enableACME = true;
+               forceSSL = true;
+             };
+             security.acme = {
+               acceptTerms = true;
+               defaults.email = "you@example.com";
+             };
+             networking.firewall.allowedTCPPorts = [ 80 443 ];
+           })
+         ];
+       };
+     };
+   }
+   ```
+
+   Leave out `user` and `group` to run the server as an account of its own, `joseph`, made for it. Agents then have that account's tools and logins, not yours.
+
+2. Clone each repository you list in `repos` as the server's user, at the path you gave, and check that the user can push to it.
+3. `nixos-rebuild switch`, then go on to [First run](#first-run).
 
 [NixOS module options](configuration.md#nixos-module-options) lists every option with its default, and [Environment variables](configuration.md#environment-variables) the settings that have no option of their own.
 
-The service's `PATH` also takes in the user's own profile, so agents find what the user has installed.
+The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. A variable that tasks need, such as `DOCKER_HOST` or a toolchain's, goes in `services.joseph.environment`; the module copies it into the tmux server the agents run in at each start (see [What agents get of the environment](configuration.md#what-agents-get-of-the-environment)).
 
 The server runs its own database migrations when it starts, so an update needs no step of its own for them. The service makes the directories in `paths.*` when it starts, if they are missing. The exception is `paths.config`, which it never makes. That folder is optional: until you put an `AGENTS.md` there, the starter policy applies (see [Delegation policy: AGENTS.md](configuration.md#delegation-policy-agentsmd)).
 
-The module puts a `joseph` command on the system `PATH` for `joseph login`.
+The module puts a `joseph` command on the system `PATH` for `joseph login`, and, unless `installHarnesses = false`, the harness CLIs and `gh` too, so that the server's user logs in to each with the build the server runs. Where the host installs one of them itself, the host's stays on the system `PATH`.
 
-The licence is not a free one. The flake allows its own package; if you build it through the overlay instead, allow it yourself with `nixpkgs.config.allowUnfreePredicate`.
+The licences of Joseph, Claude Code and Copilot are not free ones. The flake allows them for its own packages, so the host needs no `allowUnfreePredicate` for them. If you build Joseph through `overlays.default` instead, or take Claude Code or Copilot from the host's nixpkgs, allow them yourself with `nixpkgs.config.allowUnfreePredicate`.
+
+### Harness versions
+
+nixpkgs is often behind the harnesses, and Joseph needs recent ones: Claude Code 2.1.354 is the first that knows Opus 5.6. So the flake pins Claude Code and Codex to releases it names in `nix/harnesses/default.nix`, 2.1.357 and 0.177.0 at the time of writing, and the flake's module sets `claude.package` and `codex.package` to them. Where nixpkgs has caught up with a pin, its own package is used.
+
+- `nix flake update joseph` brings the pins of the newer Joseph along with it.
+- `packages.<system>.claude-code`, `.codex`, `.github-copilot-cli` and `.opencode` are the builds the module runs, for use elsewhere on the host, and `overlays.harnesses` puts the two pinned ones into a nixpkgs of your own.
+- To run another build, set `claude.package` or `codex.package` yourself. `null` makes the server look for the command on the `PATH`.
+
+`nix build .#checks.x86_64-linux.harnesses` builds the pinned CLIs and checks their versions, and `nix build .#checks.x86_64-linux.install` starts a NixOS machine with nothing but the flake's module and checks that the server answers and the CLIs are installed (it needs KVM).
 
 ### Behind a reverse proxy
 
-The server speaks plain HTTP on `listenAddress` and `port`. To reach it over HTTPS, put a proxy in front and tell the server the address browsers use:
+The server speaks plain HTTP on `listenAddress` and `port`. To reach it over HTTPS, put a proxy in front and tell the server the address browsers use. `nginx.enable` sets up nginx for you, as the virtual host `host`:
 
 ```nix
 {
   services.joseph = {
-    listenAddress = "127.0.0.1";
-    port = 4000;
     host = "joseph.example";
     url = "https://joseph.example";
+    nginx.enable = true;
   };
 
+  # The certificate is the host's: from Let's Encrypt,
+  services.nginx.virtualHosts."joseph.example" = {
+    enableACME = true;
+    forceSSL = true;
+  };
+  # or from your own CA:
+  # services.nginx.virtualHosts."joseph.example" = {
+  #   onlySSL = true;
+  #   sslCertificate = "/path/to/joseph.crt";
+  #   sslCertificateKey = "/path/to/joseph.key";
+  # };
+}
+```
+
+The module warns at build time when nginx does not listen for HTTPS on the virtual host (`enableACME` needs `forceSSL` or `addSSL` beside it, and `services.nginx.defaultListen` lines that all say `ssl = false` give it none), when `url` is not an `https://` address, and when the server listens on an address other than loopback with no `https://` address in front. Opening the firewall (443, and 80 for Let's Encrypt) is the host's to do, as is a certificate's renewal and any VPN that the address is reached through.
+
+`nginx.enable` comes to the same as writing this yourself, which you can do instead, for nginx or for another proxy. The timeouts are the location's alone, so other locations on the virtual host keep nginx's own. With both, what your location sets wins, and an `extraConfig` of yours takes the place of the module's whole, so keep the timeouts in it (the module warns when `proxy_read_timeout` is missing):
+
+```nix
+{
   services.nginx = {
     enable = true;
     recommendedProxySettings = true;
     recommendedTlsSettings = true;
 
-    virtualHosts."joseph.example" = {
-      onlySSL = true;
-      sslCertificate = "/path/to/joseph.crt";
-      sslCertificateKey = "/path/to/joseph.key";
-
-      locations."/" = {
-        proxyPass = "http://127.0.0.1:4000";
-        proxyWebsockets = true;
-        # A terminal can sit quiet for a long time.
-        extraConfig = ''
-          proxy_read_timeout 1h;
-          proxy_send_timeout 1h;
-        '';
-      };
+    virtualHosts."joseph.example".locations."/" = {
+      proxyPass = "http://127.0.0.1:4000";
+      proxyWebsockets = true;
+      # A terminal can sit quiet for a long time.
+      extraConfig = ''
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+      '';
     };
   };
 }
@@ -126,16 +186,16 @@ The server speaks plain HTTP on `listenAddress` and `port`. To reach it over HTT
 
 After the first `nixos-rebuild switch`, as the user the service runs as:
 
-1. Sign in to Claude Code: run `claude` once and follow its login. Joseph and its tasks use that login.
+1. Sign in to Claude Code: run `claude` once and follow its login (`sudo -u joseph -i claude` with the default account). Joseph and its tasks use that login.
    The module also makes Claude Code compact at about 200000 tokens (`claude.autoCompactWindow`; see [Compaction of Claude Code sessions](configuration.md#compaction-of-claude-code-sessions)).
 2. Sign in to GitHub: `gh auth login`. Tasks open pull requests with `gh` and push with that user's credentials, so check that the user can push to each listed repository (see [How a task in a repository ends](configuration.md#how-a-task-in-a-repository-ends)).
-3. If you want the `codex` harness: `codex login` (see [Codex](harnesses.md#codex)).
+3. For the `codex` harness: `codex login` (see [Codex](harnesses.md#codex)). It is installed already; `codex.enable = false` leaves it out.
 4. If you want the `copilot` harness: nothing more when `gh auth status` shows you signed in, otherwise `copilot login` (see [GitHub Copilot](harnesses.md#github-copilot)).
-5. If you want the `opencode` harness: install it (`services.joseph.opencode.package = pkgs.opencode;`, or any install that puts `opencode` on the server's `PATH`), then `opencode auth login` for the provider you want to use. `opencode auth list` shows what it is signed in to (see [OpenCode](harnesses.md#opencode)).
+5. If you want the `opencode` harness: install it (`services.joseph.opencode.package`, as in the example above, or any install that puts `opencode` on the server's `PATH`), then `opencode auth login` for the provider you want to use. `opencode auth list` shows what it is signed in to (see [OpenCode](harnesses.md#opencode)).
 6. Restart the service if you installed or signed in to a harness after it started (`sudo systemctl restart joseph`), since it looks for `codex`, `copilot` and `opencode` when it starts.
 7. Check that it is up: `curl -fsS http://127.0.0.1:4000/health` (see [Health check](#health-check)).
 8. Optionally, put an `AGENTS.md` in `paths.config`. Without one the starter policy applies (see [Delegation policy: AGENTS.md](configuration.md#delegation-policy-agentsmd)).
-9. Log in from a browser: `joseph login` prints a link, a QR code and a short code (see [Log in](using.md#log-in)).
+9. Log in from a browser: `joseph login` prints a link, a QR code and a short code, and the login page can scan the QR code with the device's camera (see [Log in](using.md#log-in)).
 10. In **Settings**, set a password, so that you can log in later without the terminal, and choose the harness, model and effort for Joseph and for tasks.
 11. On each device, turn on notifications in **Settings** and install the app (see [Notifications and installing the app](using.md#notifications-and-installing-the-app)).
 12. Say something to Joseph. If it does not answer, open **Terminal and log** above the conversation and look at its terminal, which shows any sign-in or trust question the agent is waiting at.
@@ -194,6 +254,49 @@ The hold is kept in `JOSEPH_EDITOR_HOLD_FILE`, or `editor-hold` in the runtime l
 
 In development the editor works only at the address the server is configured with, `http://localhost:<PORT>`, since its websockets must come from that origin. `http://127.0.0.1:<PORT>` is another origin and gets no terminal.
 
+## Connecting to an MQTT broker
+
+The server can listen to an MQTT broker on the same machine and notify your devices when a message arrives, such as one from NUT when the UPS goes on battery. [Notifications from MQTT](using.md#notifications-from-mqtt) covers the subscription files.
+
+1. Give the server a way into the broker that can read the topics it needs and write nothing. The server's agents run as the server's user, so any password the server can read, they can read too, a systemd credential included. The safer way has no password: a Unix socket listener that takes anonymous clients, lets them read only the topics the server needs, and only the server's user may open. With NixOS's Mosquitto:
+
+   ```nix
+   services.mosquitto.listeners = [
+     # ...the other listeners
+     {
+       address = "/run/mosquitto/joseph.sock";
+       port = 0;
+       omitPasswordAuth = true;
+       settings.allow_anonymous = true;
+       acl = [ "topic read home/storage/alerts/ups" ];
+     }
+   ];
+   # Mosquitto makes the socket mosquitto:mosquitto 0770; let the server's
+   # user (garth here) open it too. "-" leaves the broker running if this fails.
+   systemd.services.mosquitto.serviceConfig.ExecStartPost = [
+     "-+${pkgs.acl}/bin/setfacl -m u:garth:rw /run/mosquitto/joseph.sock"
+   ];
+   ```
+
+   Only root and the broker can write in `/run/mosquitto`, so nothing else can take the socket's place while the broker is down. Setting the broker's `max_packet_size` (such as `services.mosquitto.settings.max_packet_size = 262144;`) also keeps a large message from reaching the server, which reads each packet whole before it drops one over 64 KB.
+
+2. Tell the server where the broker is and which topics a subscription may use:
+
+   ```nix
+   services.joseph.subscriptions = {
+     topics = [ "home/storage/alerts/ups" ];
+     mqtt.url = "unix:///run/mosquitto/joseph.sock";
+   };
+   ```
+
+   A broker user with a password works too, on the socket or on a loopback port: set `mqtt.username` and `mqtt.passwordFile` (`mqtt.url = "mqtt://127.0.0.1:1883";` for the port). `passwordFile` is a string. Do not write it as a Nix path (`./mqtt-password`) or point it into the Nix store: anything in the store can be read by every user, and the server refuses both. On a loopback port, while the broker is down, any program on the machine can take the port, and the server would send it the password at its next try.
+
+3. Rebuild. The server starts without the broker and connects when the broker is up. It connects again by itself after the broker restarts, waiting up to a minute between tries. It connects only while at least one subscription is in use.
+
+The connection is plain MQTT 3.1.1 with no TLS, so the server refuses a broker that is not on the same machine. A password is kept out of the server's log.
+
+`subscriptions.maxRate` (12) is the most notifications one subscription may send in an hour, and `subscriptions.totalRate` (30) the most for all of them together. A subscription file can ask for fewer, never more.
+
 ## Health check
 
 `GET /health` (or `HEAD`) answers `200` with `{"status":"ok"}` when the app is up and its database answers a query, and `503` with `{"status":"unavailable"}` when the database does not. It needs no login and says nothing about you, your sessions or the configuration, so a monitor or a script run after a deploy can call it:
@@ -234,7 +337,7 @@ Every log line from a session's process, or from the process that drives its ter
 
 - The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), what you chose under **Settings** (the harness, model, effort and progress level, how many days archived tasks' files are kept and the memory switch), when the widgets last changed and when you last looked at them, and each schedule's last and next run. Back it up with whatever you use.
 - Agents run in a tmux server kept for them. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
-- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, `coordinator/` and `repos/`, Joseph's memory (see [Memory](using.md#memory)), `widgets/`, the widgets and their arrangement (see [Widgets](using.md#widgets)), and `dictation/`, the dictation glossary and what dictation has learned. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
+- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, `coordinator/` and `repos/`, Joseph's memory (see [Memory](using.md#memory)), `widgets/`, the widgets and their arrangement (see [Widgets](using.md#widgets)), `dictation/`, the dictation glossary and what dictation has learned, and `subscriptions/`, the MQTT subscriptions. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](using.md#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
 - Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question. Claude Code asks about the repository a worktree belongs to, so that covers the task worktrees, and the direct lane works in the listed checkout itself.
 - Codex is told on its command line that the session's working directory, and nothing else, is trusted, so nothing is written to `~/.codex/config.toml`. In a git worktree that is enough, though Codex's own question would trust the whole repository. Codex keeps its rollouts in `~/.codex/sessions/`.

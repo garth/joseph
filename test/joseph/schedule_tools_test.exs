@@ -269,6 +269,49 @@ defmodule Joseph.ScheduleToolsTest do
     end
   end
 
+  # Review of PR #172, finding 12: a failed send quotes the name of the
+  # session it was for, and the tools gave the outcome as it was stored.
+  describe "the last outcome" do
+    test "is masked, as the session's name is", %{coordinator: coordinator} do
+      {:ok, _} =
+        Schedules.write(
+          "poke",
+          "---\nevery: 1h\naction: send-to-session\nsession: \"ops pwd: swordfish\"\n---\nPoke.\n"
+        )
+
+      Joseph.Schedules.Scheduler.run(~U[2027-07-01 10:00:00Z])
+      assert [{"poke", "failed"}] = Joseph.Schedules.Scheduler.run(~U[2027-07-01 11:00:00Z])
+
+      assert {:ok, %{schedules: [listed]}} = Tools.call(coordinator, "list_schedules", %{})
+
+      assert {:ok, %{schedule: whole}} =
+               Tools.call(coordinator, "get_schedule", %{"id" => "poke"})
+
+      for described <- [listed, whole] do
+        assert described.last_outcome =~ "failed: no open session is called ops pwd: [redacted]"
+        refute inspect(described) =~ "swordfish"
+      end
+    end
+
+    test "is masked before it is cut when it is stored" do
+      token = "ghp_" <> String.duplicate("a1B2c3D4e5", 3) <> "f6G7h8"
+      name = String.duplicate("x", 160) <> " " <> token
+
+      {:ok, _} =
+        Schedules.write(
+          "poke",
+          "---\nevery: 1h\naction: send-to-session\nsession: \"#{name}\"\n---\nPoke.\n"
+        )
+
+      Joseph.Schedules.Scheduler.run(~U[2027-07-01 10:00:00Z])
+      assert [{"poke", "failed"}] = Joseph.Schedules.Scheduler.run(~U[2027-07-01 11:00:00Z])
+
+      outcome = Joseph.Repo.get(Joseph.Schedules.State, "poke").last_outcome
+      refute outcome =~ "ghp_"
+      assert outcome =~ "[redacted]"
+    end
+  end
+
   describe "the other tools" do
     test "pause_schedule pauses and resumes", %{coordinator: coordinator} do
       {:ok, _} = create(coordinator, %{"id" => "often", "every" => "30m"})
