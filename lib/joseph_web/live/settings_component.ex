@@ -546,6 +546,45 @@ defmodule JosephWeb.SettingsComponent do
           </div>
         </section>
 
+        <%!-- The choice is kept in this browser, so the KeepScreenOnSetting
+             hook (assets/js/wake_lock.js) ticks the box and says where
+             things stand, and the server never draws its inside again. --%>
+        <section
+          id="screen"
+          phx-hook="KeepScreenOnSetting"
+          phx-update="ignore"
+          class="glass-solid settings-card p-5"
+        >
+          <h2 class="text-sm font-bold">Screen on this device</h2>
+          <label class="mt-3 flex cursor-pointer items-start gap-3 rounded-xl bg-well p-3 ring-1 ring-rim transition hover:bg-fill has-[:checked]:bg-fill-hover has-[:checked]:ring-2 has-[:checked]:ring-primary has-[:disabled]:cursor-default">
+            <input
+              type="checkbox"
+              id="keep-screen-on"
+              data-keep-on
+              aria-describedby="keep-screen-on-state"
+              class="mt-0.5 size-4 shrink-0 accent-[var(--color-primary)]"
+            />
+            <span class="text-sm font-semibold">Keep the screen on while Joseph is open</span>
+          </label>
+          <p
+            id="keep-screen-on-state"
+            data-keep-on-state
+            role="status"
+            class="mt-2 text-sm text-ink-muted"
+          >
+          </p>
+          <p
+            id="keep-screen-on-note"
+            data-keep-on-note
+            class="mt-1 text-sm text-ink-muted"
+          >
+            {if @dictation,
+              do:
+                "Either way, the screen stays on while you dictate and while a reply is read aloud.",
+              else: "Either way, the screen stays on while a reply is read aloud."}
+          </p>
+        </section>
+
         <%!-- The key is kept in this browser, so the PushToTalkSetting hook
              (assets/js/ptt.js) fills the list and keeps the choice, and the
              server never draws its inside again. --%>

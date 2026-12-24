@@ -88,6 +88,22 @@ const PAGE = `<!doctype html>
   }
   Object.defineProperty(window, "speechSynthesis", {value: synth, configurable: true})
   window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
+  // A Screen Wake Lock that is always granted. The page is not on HTTPS, so
+  // the browser gives it none.
+  window.locks = []
+  Object.defineProperty(Navigator.prototype, "wakeLock", {
+    configurable: true,
+    get: () => ({
+      request: async () => {
+        const lock = new EventTarget()
+        lock.released = false
+        lock.release = async () => { lock.released = true }
+        locks.push(lock)
+        return lock
+      },
+    }),
+  })
+  window.screenHeld = () => locks.filter(lock => !lock.released).length
   window.finishSpeech = () => { const was = pending; pending = []; was.forEach(u => u.onend && u.onend({})) }
 
   document.getElementById("message-form").addEventListener("submit", e => { e.preventDefault(); submits++ })
@@ -292,6 +308,47 @@ test("reading replies aloud with the browser's voice", {skip}, async t => {
     assert.equal((await state()).stored, null)
   })
 })
+
+for (const app of [false, true]) {
+  test(`the screen is kept on while a reply is read, in ${app ? "the app" : "a browser"}`, {skip}, async t => {
+    const page = await open(t, {app})
+    const add = (seq, html) => page.evaluate(([s, h]) => window.add(s, h), [seq, html])
+    const held = async () => {
+      await settle(page)
+      return page.evaluate(() => window.screenHeld())
+    }
+    const finish = async () => {
+      if (!app) return page.evaluate(() => window.finishSpeech())
+      const {said} = await page.evaluate(() => window.state())
+      const {id} = said.findLast(m => m.type === "speak")
+      await page.evaluate(id => window.fromApp({type: "speech", id, state: "done"}), id)
+    }
+
+    // The setting for the screen is off, and so is reading aloud.
+    await add(4, "<p>Not read.</p>")
+    assert.equal(await held(), 0)
+
+    await page.check("#settings-read-aloud-on")
+    assert.equal(await held(), 0)
+    await add(5, "<p>First.</p>")
+    await add(6, "<p>Second.</p>")
+    assert.equal(await held(), 1)
+    await finish()
+    assert.equal(await held(), 1, "the second reply is being read")
+    await finish()
+    assert.equal(await held(), 0)
+
+    await add(7, "<p>Stopped.</p>")
+    assert.equal(await held(), 1)
+    await page.click("#read-aloud-stop")
+    assert.equal(await held(), 0)
+
+    await add(8, "<p>Cut short.</p>")
+    assert.equal(await held(), 1)
+    await page.evaluate(() => window.dictation("listening"))
+    assert.equal(await held(), 0, "the dictation's own hold is the Dictation hook's")
+  })
+}
 
 test("reading replies aloud in the Android app, and the assistant's send", {skip}, async t => {
   const page = await open(t, {app: true})

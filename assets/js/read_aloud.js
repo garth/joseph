@@ -54,6 +54,7 @@
 
 import {appSince, onApp, tellApp} from "./android.js"
 import {speechOf} from "./speech_text.js"
+import {screenReason, READ_ALOUD} from "./wake_lock.js"
 
 export const SETTING = "joseph:read-aloud"
 // The first version of the Android app that speaks for the page.
@@ -254,6 +255,9 @@ export function onSpeaking(callback) {
   listeners.add(callback)
   return () => listeners.delete(callback)
 }
+
+// The screen stays on while something is being read (wake_lock.js).
+onSpeaking(screenReason(READ_ALOUD))
 
 function browserSpeak(item) {
   const synth = window.speechSynthesis

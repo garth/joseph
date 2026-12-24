@@ -11,6 +11,12 @@ The notes are kept as they were written, so an older one can name a page that ha
 - After a dictation, sending a message now clears the strip of corrections and learns from words you retyped just before sending. A slip in the page had stopped both, so the strip stayed after sending, and a word retyped less than two seconds before sending was not learnt.
 - A debug build of the app is now called "Joseph debug" on the phone (or "Joseph dev", after its `joseph.debug.suffix`), and a release is still "Joseph", so the copies can be told apart.
 
+## 24 December 2026: keeping the screen on is a setting
+
+- Joseph no longer keeps the screen on by itself. Until now every page asked the browser to, with no switch. It is now a setting for each device, off by default, devices already in use included: to have it back, tick **Keep the screen on while Joseph is open** under **Screen on this device** in **Settings**. See [Keeping the screen on](using.md#keeping-the-screen-on).
+- The screen still stays on while you dictate and while a reply is read aloud, whichever way the setting is.
+- The Android app needs no new build.
+
 ## 24 December 2026: scan the login QR code
 
 - The login page has a **Scan QR code** button on devices with a camera, over HTTPS. It reads the QR code that `joseph login` prints and logs in with it. Typing the code and pasting the link work as before. See [Log in](using.md#log-in).

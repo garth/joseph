@@ -50,6 +50,11 @@
 // text each have a timeout, and a dropped connection while the audio is
 // on its way fails the dictation at once. The microphone is let go as
 // soon as anything ends the dictation.
+//
+// The screen is kept on while a dictation listens or waits for its text,
+// whatever the setting says (assets/js/wake_lock.js). Every way of starting
+// one and of ending one goes through setState, which takes that reason and
+// gives it back.
 
 import {userSocket} from "./user_socket.js"
 import {frame, insertText, clock, RATE} from "./pcm.js"
@@ -64,6 +69,7 @@ import {createHold} from "./mic_hold.js"
 import {holdEdge, holdMounted, holdDestroyed} from "./ptt.js"
 import {pauseWatch} from "./pause.js"
 import {assistMounted, assistDestroyed, assistFinished, report} from "./assist.js"
+import {screenReason, DICTATION} from "./wake_lock.js"
 
 const HOLD_MS = 300
 const TOKEN_MS = 5000
@@ -178,6 +184,8 @@ export const Dictation = {
     this.liveSeq = 0
     this.tracked = null
     this.changes = []
+    // This box's own reason to keep the screen on.
+    this.keepScreenOn = screenReason(DICTATION)
 
     // The user's own edits, followed through the dictated words.
     const box = this.box()
@@ -349,6 +357,8 @@ export const Dictation = {
     window.clearTimeout(this.learnTimer)
     if (this.correcting) this.correcting.channel.leave()
     document.removeEventListener("visibilitychange", this.hidden)
+    // Before anything that could fail: this box wants the screen no more.
+    this.keepScreenOn(false)
     if (this.state !== "idle") this.cancel()
   },
 
@@ -431,6 +441,7 @@ export const Dictation = {
 
   setState(state) {
     this.state = state
+    this.keepScreenOn(state === "listening" || state === "transcribing")
     // A dictation that has ended is held by nothing.
     if (state === "idle" || state === "error") this.holder = null
     // Reading aloud (read_aloud.js) stops while the microphone is open.

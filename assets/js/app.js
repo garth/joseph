@@ -47,7 +47,7 @@ import {WidgetsArrange, WidgetsPanel, WidgetTime} from "./widgets"
 import {OverlayBack, OverlayPanel} from "./overlay"
 import {WidgetTabs} from "./widget_tabs"
 import {inApp, watchAndroid} from "./android"
-import {keepAwake} from "./wake_lock"
+import {pageAwake, KeepScreenOnSetting} from "./wake_lock"
 import {installDropZone} from "./drop_zone"
 import {cardFocusTarget} from "./card_focus"
 import {TaskMotion} from "./task_motion"
@@ -78,7 +78,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone(), reloaded}),
-  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, ReadAloud, ReadAloudSetting, AssistantSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, KeepScreenOnSetting, ReadAloud, ReadAloudSetting, AssistantSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
@@ -158,7 +158,8 @@ watchViewport(window, {keep: element => liveSocket.js().ignoreAttributes(element
 watchAndroid()
 // Say so when the server will refuse this page's sockets.
 checkOrigin({app: inApp()})
-keepAwake()
+// Keeps the screen on, where this device has that switched on.
+pageAwake()
 installDropZone()
 
 // The service worker shows notifications and makes Joseph installable.
