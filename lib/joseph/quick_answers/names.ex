@@ -16,7 +16,7 @@ defmodule Joseph.QuickAnswers.Names do
 
   alias Joseph.Dictation.Vocabulary
   alias Joseph.Repo
-  alias Joseph.Sessions
+  alias Joseph.Sessions.Session
   alias Joseph.Topics.Topic
   alias Joseph.Workspaces
 
@@ -31,11 +31,15 @@ defmodule Joseph.QuickAnswers.Names do
   def list do
     glossary = Vocabulary.glossary()
 
+    # Every open task, however many there are and however old: one that is
+    # left out is a name the word list lets through.
     tasks =
-      [kinds: ["worker", "long-running"], order: :newest, limit: 50]
-      |> Sessions.list_sessions()
-      |> Enum.filter(&(&1.status in @open and is_binary(&1.name)))
-      |> Enum.map(& &1.name)
+      Repo.all(
+        from s in Session,
+          where: s.kind in ["worker", "long-running"] and s.status in @open,
+          where: not is_nil(s.name),
+          select: s.name
+      )
 
     [
       ["joseph"],

@@ -397,6 +397,17 @@ defmodule Joseph.QuickAnswersTest do
       end
     end
 
+    test "an open task's name is refused on however many newer tasks there are" do
+      for n <- 1..51 do
+        done = create_session(%{name: "Finished errand #{n}"})
+        done |> Ecto.Changeset.change(status: "completed") |> Joseph.Repo.update!()
+      end
+
+      names = Names.list()
+      assert "wombat invoice run" in names
+      refute "finished errand 1" in names
+    end
+
     test "a request that says one of those names waits for an unlock, whatever the classifier says" do
       local_model(1.0, "An answer that must not be given.")
 
