@@ -14,7 +14,8 @@ defmodule Joseph.Command do
   `--kill-after` `KILL` never reaches a grandchild that ignores `TERM`.
   After a timeout `run/3` therefore sends `KILL` to the group itself. The
   group's ID is the process ID of `timeout`, which a small `sh` wrapper
-  records in a file for the purpose.
+  writes as the first line of the output, down the pipe that only the
+  server reads, and which is taken off before the output is given back.
 
   What this ends is the program and whatever is still in its process
   group: a wrapper shell's children, or the `ssh` behind a `git fetch`. A
@@ -84,32 +85,33 @@ defmodule Joseph.Command do
     {kill_after, opts} = Keyword.pop(opts, :kill_after, @kill_after_ms)
     {guard?, opts} = Keyword.pop(opts, :guard, true)
     {max_output, opts} = Keyword.pop(opts, :max_output, @max_output)
-    opts = Keyword.put(opts, :into, Joseph.Command.Output.new(max_output))
     # Not the server's secrets or settings: these commands have no use for
     # them, and some work on files that a task can write to.
     opts = Keyword.update(opts, :env, Joseph.ServerEnv.child(), &Joseph.ServerEnv.child/1)
 
     case if(guard?, do: timeout_program()) do
-      nil -> run_unguarded(program, args, timeout, opts)
-      guard -> run_guarded(guard, program, args, {timeout, kill_after}, opts)
+      nil ->
+        opts = Keyword.put(opts, :into, Joseph.Command.Output.new(max_output))
+        run_unguarded(program, args, timeout, opts)
+
+      guard ->
+        ref = make_ref()
+        output = Joseph.Command.Output.new(max_output, header: {self(), ref})
+        run_guarded(guard, program, args, {timeout, kill_after}, ref, [into: output] ++ opts)
     end
   end
 
-  defp run_guarded(guard, program, args, {timeout, kill_after}, opts) do
+  defp run_guarded(guard, program, args, {timeout, kill_after}, ref, opts) do
     # `timeout` is given the path System.cmd/3 would use, and the same
     # error when there is none.
     path = System.find_executable(program) || raise ErlangError, original: :enoent
-
-    pid_file =
-      Path.join(System.tmp_dir!(), "joseph-command-#{System.unique_integer([:positive])}")
 
     # `exec` keeps the shell's process ID for `timeout`, and `timeout`
     # makes itself the leader of a group of that ID.
     limit = [
       "-c",
-      ~s(echo $$ > "$1"; shift; exec "$@"),
+      ~s(echo $$; exec "$@"),
       "sh",
-      pid_file,
       guard,
       "--kill-after=#{seconds(kill_after)}",
       seconds(timeout),
@@ -125,25 +127,29 @@ defmodule Joseph.Command do
         # exit with either code by itself, so the clock decides.
         {output, status} when status in [124, 137] ->
           if System.monotonic_time(:millisecond) - started >= timeout do
-            kill_group(pid_file)
+            kill_group(ref)
             :timeout
           else
             {output, status}
           end
 
         :timeout ->
-          kill_group(pid_file)
+          kill_group(ref)
           :timeout
 
         {:too_large, kept} ->
-          kill_group(pid_file)
+          kill_group(ref)
           too_large(program, kept)
 
         result ->
           result
       end
     after
-      File.rm(pid_file)
+      receive do
+        {^ref, _} -> :ok
+      after
+        0 -> :ok
+      end
     end
   end
 
@@ -183,14 +189,16 @@ defmodule Joseph.Command do
   # `timeout` has gone, but something that ignored TERM may be left in its
   # group. A group with a member left cannot have its ID given to another,
   # and one with none is simply not found.
-  defp kill_group(pid_file) do
-    with {:ok, text} <- File.read(pid_file),
-         {pgid, _} when pgid > 1 <- Integer.parse(text) do
-      # The shell's own `kill`, which takes a negative ID for a group.
-      System.cmd("sh", ["-c", ~s(kill -KILL -- "-$1"), "sh", Integer.to_string(pgid)],
-        stderr_to_stdout: true,
-        env: Joseph.ServerEnv.child()
-      )
+  defp kill_group(ref) do
+    receive do
+      {^ref, pgid} ->
+        # The shell's own `kill`, which takes a negative ID for a group.
+        System.cmd("sh", ["-c", ~s(kill -KILL -- "-$1"), "sh", Integer.to_string(pgid)],
+          stderr_to_stdout: true,
+          env: Joseph.ServerEnv.child()
+        )
+    after
+      0 -> :ok
     end
 
     :ok

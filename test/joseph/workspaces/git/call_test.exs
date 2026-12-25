@@ -463,6 +463,37 @@ defmodule Joseph.Workspaces.Git.CallTest do
       put_jail(System.find_executable("bwrap"))
     end
 
+    # The program stands in for SSH, and looks in the temporary folder
+    # while git waits for it.
+    test "keeps git's error output in a pipe, out of the temporary folder", context do
+      shared = Path.join(context.tmp, "shared")
+      seen = Path.join(context.tmp, "seen")
+      ssh = Path.join(context.tmp, "ssh")
+      File.mkdir_p!(shared)
+      put_env("TMPDIR", shared)
+
+      File.write!(ssh, """
+      #!/bin/sh
+      ls -A '#{shared}' > '#{seen}'
+      head -c 1000000 /dev/zero | tr '\\0' x >&2
+      exit 1
+      """)
+
+      File.chmod!(ssh, 0o755)
+      put_hosts(["host.invalid"])
+      git!(context.main, ["config", "remote.origin.url", "ssh://host.invalid/a/b"])
+      global = Path.join(context.tmp, "global")
+      File.write!(global, "[core]\n\tsshCommand = #{ssh}\n")
+      put_env("GIT_CONFIG_GLOBAL", global)
+      put_env("GIT_SSH_COMMAND", nil)
+
+      assert {:error, {:git, message}} = Git.fetch(context.main, "origin")
+      assert File.read!(seen) == ""
+      assert message =~ ~r/\Ax{1000}/
+      assert byte_size(message) <= 65_536
+      assert File.ls!(shared) == []
+    end
+
     # A submodule's own configuration is one the settings do not reach.
     test "holds what a submodule's settings run", context do
       sub = submodule(context)

@@ -628,33 +628,47 @@ defmodule Joseph.Workspaces.Git.Call do
   # program the repository names prints, is never taken for a file name
   # or a ref. The error output is given back only when the command fails,
   # first and no more than 64 KB of it.
-  defp apart(program, args, opts) do
-    private_folder(fn dir ->
-      errors = Path.join(dir, "errors")
-      wrapper = ~s(f="$1"; shift; exec "$@" 2>"$f")
+  #
+  # The error output comes back through a pipe, never a file, and the
+  # shell keeps the first 64 KB of it and throws the rest away. It
+  # writes that after the output, followed by its length, so that
+  # both come down the one pipe that `Command.run/3` reads.
+  @trailer 11
 
-      case Command.run("sh", ["-c", wrapper, "sh", errors, program | args], opts) do
-        {output, 0} -> {output, 0}
-        {output, status} -> {error_output(dir) <> output, status}
-        :timeout -> :timeout
-      end
-    end)
+  @apart """
+  exec 2>/dev/null
+  set -o pipefail || exit 125
+  exec 4>&1
+  e=$("$@" 2>&1 >&4 4>&- | { head -c #{@error_output}; cat >/dev/null; echo .; } 4>&-)
+  s=$?
+  e=${e%.}
+  exec 4>&-
+  printf '%s\\n%010d' "$e" "$(printf '%s' "$e" | wc -c)"
+  exit "$s"
+  """
+
+  defp apart(program, args, opts) do
+    case Command.run("sh", ["-c", @apart, "sh", program | args], opts) do
+      {output, status} -> parted(output, status)
+      :timeout -> :timeout
+    end
   end
 
-  defp error_output(dir) do
-    case Joseph.VerifiedFile.open(dir, ["errors"]) do
-      {:ok, file} ->
-        try do
-          case Joseph.VerifiedFile.pread(file, 0, @error_output) do
-            {:ok, text} -> text
-            _ -> ""
-          end
-        after
-          Joseph.VerifiedFile.close(file)
-        end
+  defp parted(output, status) do
+    size = byte_size(output)
 
-      :error ->
-        ""
+    with true <- size >= @trailer,
+         "\n" <> digits <- binary_part(output, size - @trailer, @trailer),
+         {length, ""} when length >= 0 and length <= size - @trailer and length <= @error_output <-
+           Integer.parse(digits) do
+      rest = size - @trailer - length
+      errors = binary_part(output, rest, length)
+      output = binary_part(output, 0, rest)
+
+      if status == 0, do: {output, 0}, else: {errors <> output, status}
+    else
+      # Cut short, as when the output passed `Command.run/3`'s limit.
+      _ -> {output, if(status == 0, do: 1, else: status)}
     end
   end
 
