@@ -759,7 +759,7 @@ defmodule Joseph.Sessions.Server do
 
     state =
       case presence do
-        :exited -> harness_failed(state, :agent_exited)
+        :exited -> agent_gone(state)
         # A terminal that did not answer now is not asked for its screen
         # as well: each question would hold this process up again.
         :unknown -> state
@@ -785,6 +785,47 @@ defmodule Joseph.Sessions.Server do
       end
 
     {:noreply, check_waiting(state)}
+  end
+
+  # The agent of a session in a turn has gone while the server was up. If
+  # it ended by itself, the session fails. If the whole terminal server
+  # ended and took every agent with it, as when tmux is killed, the turn
+  # was only interrupted. Another session may have started a new one since,
+  # so one that is younger than the turn counts as well. When nobody can
+  # say, the next check asks again.
+  defp agent_gone(state) do
+    began = Sessions.turn_started_at(state.session.id) || state.session.started_at
+
+    case Harness.terminal_since(state.session) do
+      :none ->
+        interrupted(state)
+
+      {:ok, since} ->
+        if began && DateTime.after?(since, began),
+          do: interrupted(state),
+          else: harness_failed(state, :agent_exited)
+
+      {:error, _reason} ->
+        state
+    end
+  end
+
+  # The agent went in the middle of a turn through no fault of its own. The
+  # session stays open and idle, and its next input resumes the agent with
+  # its context. Nobody can say whether the agent read what was typed in
+  # before it went, so that goes back in the queue, and an input that waits
+  # resumes the agent at once. A task with none would sit there with nobody
+  # told, so the session upstream is told. It is told before the status
+  # changes: a server that stops in between tells it again with the same
+  # key, which counts once. Joseph has nobody to report to.
+  defp interrupted(state) do
+    state =
+      state |> expire_permissions("harness_exited") |> requeue_sent() |> drop_progress_reminders()
+
+    if state.session.kind == "worker" and not outstanding?(state),
+      do: Joseph.Tasks.report_interrupted(state.session, state.status_seq)
+
+    signal_status(state, "idle", "harness_exited")
   end
 
   # Not if it was cancelled or launched some other way in the meantime. An
@@ -896,7 +937,9 @@ defmodule Joseph.Sessions.Server do
           note_held(state, input, :terminal_timeout)
 
         {:error, reason} ->
-          harness_failed(state, reason)
+          if adapter.status(state.session) == :exited,
+            do: agent_gone(state),
+            else: harness_failed(state, reason)
       end
     else
       _ -> state
@@ -2652,11 +2695,7 @@ defmodule Joseph.Sessions.Server do
   end
 
   # Finishes a launch that was cut short, and sees to an agent that should
-  # be working and has gone, as after a reboot. One with input waiting is
-  # resumed with that. A task with none would sit there with nobody told,
-  # so it fails and reports upstream, as it does when the agent goes while
-  # the server is up (`check_agent/1`). Joseph has nobody to report to, and
-  # is resumed by the next message.
+  # be working and has gone, as after a reboot (`interrupted/1`).
   defp recover_status(%{session: %Session{status: status} = session} = state)
        when status in ["starting", "running"] do
     case Harness.fetch(session.harness) do
@@ -2665,14 +2704,8 @@ defmodule Joseph.Sessions.Server do
           status == "starting" and is_nil(session.native_session_id) ->
             resume_launch(state)
 
-          # Nobody can say whether the agent read what was typed in before
-          # it went, so that goes back in the queue for when it is resumed.
           adapter.status(session) == :exited ->
-            state = requeue_sent(state)
-
-            if session.kind == "worker" and not outstanding?(state),
-              do: harness_failed(state, :agent_exited),
-              else: signal_status(state, "idle", "harness_exited")
+            interrupted(state)
 
           true ->
             state

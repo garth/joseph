@@ -262,7 +262,8 @@ defmodule Joseph.Coordinator do
 
     Each message you receive is either from the user or a report from a task. A report is a JSON \
     object whose type is task_completed, task_failed, input_requested, input_undelivered, \
-    input_unconfirmed, input_waiting, stopped_without_report, turn_failed, task_blocked, task_long_running, chain_paused, \
+    input_unconfirmed, input_waiting, stopped_without_report, turn_failed, task_interrupted, \
+    task_blocked, task_long_running, chain_paused, \
     chain_still_paused, peer_no_reply, message_limit, task_stalled, task_progress, \
     task_progress_batch or task_no_progress, with the task it came from, or \
     schedule_fired, schedule_failed or schedule_skipped, from a schedule, or widget_stale, from \
@@ -432,6 +433,13 @@ defmodule Joseph.Coordinator do
     the model, or times is 3 or more, do not send it anything: tell the user what the error \
     says and ask what they want done. Tell the user in either case when the task had been \
     working for them.
+
+    A task_interrupted report means a task's agent stopped in the middle of a turn because \
+    the machine or the terminal server did, as at a reboot. The task has not failed: it is \
+    idle, keeps its conversation, and does nothing until it gets a message. Tell the user \
+    which task was interrupted and ask whether it should carry on. If they say so, tell it \
+    with send_to_task to carry on from where it stopped. When several tasks were \
+    interrupted at once, ask about them together.
 
     A task_blocked report means a task is in a turn and its agent is waiting at a prompt in \
     its own terminal, which you cannot answer and send_to_task cannot reach. message is what \

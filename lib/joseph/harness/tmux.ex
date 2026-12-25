@@ -749,6 +749,20 @@ defmodule Joseph.Harness.Tmux do
   def probe_result({:error, reason}), do: {:error, reason}
 
   @doc """
+  When the tmux server started, to the second, or `:none` when none runs.
+  `{:error, reason}` when tmux could not be asked.
+  """
+  def server_since do
+    with {:ok, output} <- tmux(["display-message", "-p", "\#{start_time}"]),
+         {seconds, ""} <- output |> String.trim() |> Integer.parse() do
+      DateTime.from_unix(seconds)
+    else
+      {:error, _reason} = error -> if probe_result(error) == :gone, do: :none, else: error
+      _ -> {:error, :unreadable}
+    end
+  end
+
+  @doc """
   Types `text` into the session and presses Enter. The text goes in as one
   paste, so line breaks in it do not submit it early.
 

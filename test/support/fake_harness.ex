@@ -88,6 +88,15 @@ defmodule Joseph.Harness.Fake do
   @impl true
   def last_launch(_session), do: config()[:last_launch] || :none
 
+  @doc """
+  Sets what `terminal_since/1` answers: `:none` for a terminal server that
+  has gone, or the time it started. Without it, it has been up all along.
+  """
+  def terminal_since_is(answer), do: put(:terminal_since, answer)
+
+  @impl true
+  def terminal_since(_session), do: config()[:terminal_since] || {:ok, ~U[2000-01-01 00:00:00Z]}
+
   @impl true
   def interrupt(session), do: record(:interrupt, session, nil)
 

@@ -21,7 +21,9 @@ A test that kills a session process should first wait for it to finish recoverin
 
 ### Input, questions and completion
 
-A session whose agent has gone in the middle of a turn fails and tells its parent. The check every 5 seconds finds this while the server is up, and `recover_status/1` after a restart. After a restart a session with input waiting is resumed with that input and does not fail, and Joseph's own session goes to `idle`, since it has no parent to tell.
+A session whose agent has gone in the middle of a turn is either interrupted or failed. The check every 5 seconds finds this while the server is up (`agent_gone/1`), and `recover_status/1` after a restart.
+After a restart it counts as interrupted, since a reboot or the end of tmux is the usual cause. While the server is up it does only when the tmux server has gone or is younger than the turn (`Joseph.Harness.terminal_since/1`), as after `tmux kill-server`; an agent that ended by itself fails its session, and the parent is told. When tmux does not answer, the next check asks again. An agent that was the only one ends the tmux server with it, so that counts as interrupted too.
+An interrupted session goes to `idle` (`interrupted/1`), and its next input resumes the agent with its context. An input that waits does so at once. A task with none sends one `task_interrupted` report upstream, keyed by the event that began the turn, and its progress reminders are cancelled so that none wakes it. Joseph's own session has no parent to tell.
 Input for an agent in the middle of a turn goes in at once where the harness can take it (`interject/2`, state `sent`) and otherwise waits for the end of the turn.
 A terminal that does not answer in time (`{:error, :timeout}` from the adapter, or a `status/1` of `:unknown`) does not fail a session or lose input. The input stays `queued`, `input_held` is written once with the reason `terminal_timeout`, a warning is logged, and the next check on the agent (every 5 seconds) tries again. A launch that ran out of time is settled first: an agent that did start is kept, with its input marked delivered, and only one that cannot start any more is launched again ([harnesses.md](harnesses.md#a-start-that-gets-no-answer)). A launch that fails for any other reason still fails the session. A terminal that gives no answer while the input is typed is another matter, below.
 A task that asked a question (`request_input`) stays `waiting_input` through a restart and through a permission request that closes beside it.
@@ -45,8 +47,12 @@ Both pages have a live region, `#message-status` (`message_status/1`), which rea
 
 ### A message that waits
 
-A `queued` input is tried again for as long as it takes. `check_waiting/1` writes `input_waiting`, sets `attention` to `message_waiting` and reports upstream when a start, or an input whose agent has nothing to do, has been held for two minutes (`:waiting_after`, `nil` in tests). A terminal that does not answer counts during a turn too; a draft or a dialog then does not, since the input waits for the end of the turn anyway. The mark goes when the input does, and the parent is told once for each input.
-The reason is on the task's page, and on the dashboard for Joseph's own session, which has nobody above it to tell (`waiting_message/1`, `#waiting-<session id>`).
+A `queued` input is tried again for as long as it takes. `check_waiting/1` writes `input_waiting`, sets `attention` to `message_waiting` and reports upstream when a start, or an input whose agent has nothing to do, has been held for two minutes (`:waiting_after`, `nil` in tests). A terminal that does not answer counts during a turn too; a draft or a dialog then does not, since the input waits for the end of the turn anyway. The parent is told once for each input.
+An input that the user sent again is marked at the first refusal, also during a turn, so the page says at once that it waits; the report upstream still takes the two minutes.
+The mark goes with the event that settles the input. A wait that ends with nothing delivered, as when a dialog takes the place of a silent terminal during a turn, writes `input_wait_over`, so an open page looks again.
+The reason is on the task's page, and on the dashboard for Joseph's own session, which has nobody above it to tell (`JosephWeb.JosephComponents.waiting_message/1`, `#waiting-<session id>`).
+The card shows the message with **Drop** (`Joseph.Sessions.drop_waiting/3`), for the user only. The session's process handles it, and all typing happens in that process, so a message is never both dropped and typed in. One that has gone in by then, or that the agent was started with, gives `{:error, :settled}`, and the page says that it was too late. Nothing is dropped during a start. The messages behind a dropped one go on.
+For a draft the card says to clear the box and not to press Enter: the server types the message in itself, so Enter would send it twice.
 The tests of both are `test/joseph/slow_terminal_test.exs`, `test/joseph/unconfirmed_message_test.exs` and `test/joseph_web/live/unconfirmed_message_test.exs`.
 
 ### How a task ends: `Joseph.Tasks.Endings`

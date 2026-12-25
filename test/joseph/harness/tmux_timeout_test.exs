@@ -88,6 +88,23 @@ defmodule Joseph.Harness.TmuxTimeoutTest do
     String.trim(pid)
   end
 
+  test "a tmux server that is up says since when, and one that was killed is gone", ctx do
+    assert {:ok, since} = Tmux.server_since()
+    assert DateTime.diff(DateTime.utc_now(), since) in 0..60
+
+    {_, 0} = System.cmd(ctx.real, ["-L", ctx.socket, "kill-server"])
+    assert wait_for(fn -> Tmux.server_since() == :none end)
+    assert Tmux.status(ctx.session) == :exited
+
+    # Another session's agent starts a new one.
+    dir = Path.join(ctx.dir, "other")
+    File.mkdir_p!(dir)
+    :ok = Tmux.start(%Session{id: Ecto.UUID.generate()}, ["sleep", "60"], dir)
+    assert {:ok, again} = Tmux.server_since()
+    refute DateTime.before?(again, since)
+    assert Tmux.status(ctx.session) == :exited
+  end
+
   test "a tmux server that has stopped does not hold up its caller", ctx do
     pid = server_pid(ctx)
     ctx.set.(timeout: 300)

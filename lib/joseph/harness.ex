@@ -124,7 +124,17 @@ defmodule Joseph.Harness do
   @callback interject(Session.t(), input :: String.t(), opts :: keyword()) ::
               :ok | {:hold, reason :: atom()} | :unsure | {:error, term()}
 
-  @optional_callbacks interject: 3, last_launch: 1
+  @doc """
+  Since when the terminal server that the session's agent runs in has been
+  up, to the second, or `:none` when none runs. The session server asks it
+  about an agent that has gone, to tell one that ended by itself from one
+  that ended with every other, as at `tmux kill-server`. `{:error, reason}`
+  when it could not be found out. Only an adapter whose agents run outside
+  Joseph's tmux needs this callback.
+  """
+  @callback terminal_since(Session.t()) :: {:ok, DateTime.t()} | :none | {:error, term()}
+
+  @optional_callbacks interject: 3, last_launch: 1, terminal_since: 1
 
   @doc "Pauses the current turn."
   @callback interrupt(Session.t()) :: :ok | {:error, term()}
@@ -358,6 +368,17 @@ defmodule Joseph.Harness do
         else: Joseph.Harness.Tmux.last_launch(session)
     else
       :error -> :none
+    end
+  end
+
+  @doc "Since when the session's terminal server has been up, as `terminal_since/1` says."
+  def terminal_since(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness) do
+      if exports?(adapter, :terminal_since, 1),
+        do: adapter.terminal_since(session),
+        else: Joseph.Harness.Tmux.server_since()
+    else
+      :error -> {:error, :unknown_harness}
     end
   end
 

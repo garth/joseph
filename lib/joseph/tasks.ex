@@ -1281,6 +1281,24 @@ defmodule Joseph.Tasks do
   end
 
   @doc """
+  Tells the session upstream of `session` that its agent stopped in the
+  middle of a turn because the machine or the terminal server did, and that
+  the task is idle and waits for a message. `turn` is the number of the
+  event that began the turn, so it is told once for each turn.
+  """
+  def report_interrupted(%Session{} = session, turn) do
+    payload = %{
+      message:
+        "The task was interrupted: its agent stopped in the middle of a turn, as happens " <>
+          "when the machine restarts. The task has not failed. It is idle, keeps its " <>
+          "conversation, and does nothing more until it gets a message."
+    }
+
+    notify_upstream(session, "task_interrupted", payload, "interrupted:#{session.id}:#{turn}")
+    :ok
+  end
+
+  @doc """
   Tells the session upstream of `session` that its agent is in a turn and
   waiting at a prompt in its terminal that nobody has been asked to
   answer. `payload` has `:kind`, the harness's name for the prompt,

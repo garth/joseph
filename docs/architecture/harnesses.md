@@ -32,6 +32,7 @@ The launcher takes the claim by renaming it before it exports or runs anything, 
 
 A session is never killed because its name was taken. `Tmux.status/1` gives `:exited` for one whose last start was given up, so nothing is typed into a shell that is about to end.
 After a restart of the server, `Tmux.last_launch/1` reads the claim. An agent that ran is taken over by its ID, and the input it was given is marked delivered (`resume_launch/1` and `hand_over/2` in `Joseph.Sessions.Server`), both for a first launch and for one that resumes an agent.
+`terminal_since/1` says since when the terminal server has been up, to the second. By default that is tmux's `start_time` (`Tmux.server_since/0`), and only an adapter whose agents run outside Joseph's tmux needs its own. The session's process uses it to tell an agent that ended by itself from one that ended with tmux ([sessions.md](sessions.md#input-questions-and-completion)).
 An agent with no claim at all, started by a server that wrote none, is taken over too when the restart falls in the middle of its start. Nothing says what it was given, so the oldest waiting input is held as one that may have arrived.
 On a machine where every `new-session` takes longer than 10 seconds and is made only after that, no agent starts: the session goes on trying and does not fail, and says so after two minutes ([sessions.md](sessions.md#a-message-that-waits)). A session of that name that something else made is held for in the same way.
 
