@@ -76,7 +76,7 @@ test("speechOf gives the chunks of a message", () => {
 
 test("a bare domain with a path or a query is left out, in text or in inline code", () => {
   assert.deepEqual(sentences(el("p", "Reset it at example.com/reset?token=abc123 today")), ["Reset it at today."])
-  assert.deepEqual(sentences(el("p", "Open ", el("code", "joseph.tail.llia.ms/files/x"), " now")), ["Open now."])
+  assert.deepEqual(sentences(el("p", "Open ", el("code", "joseph.example.com/files/x"), " now")), ["Open now."])
   assert.deepEqual(sentences(el("p", "It runs on localhost:4000/dev and api.example.org:8443/v1?key=1")), ["It runs on and."])
   assert.deepEqual(sentences(el("p", "Ask 10.0.0.7:8080/status")), ["Ask."])
   assert.deepEqual(sentences(el("p", el("a", "example.com/a/b"), " is gone")), ["is gone."])
