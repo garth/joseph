@@ -226,15 +226,8 @@ defmodule JosephWeb.TerminalChannelTest do
   test "what a program copies is pushed, and a paste is typed", %{id: id, socket: socket} do
     {:ok, _, socket} = attach(socket, id)
 
-    # The user drags over some text, and the program copies it.
-    copy = "echo wait-$((1 + 1)); read -r _; printf 'for the browser' | tmux load-buffer -\r"
-    ref = push(socket, "input", %{"data" => copy})
+    ref = push(socket, "input", %{"data" => "printf 'for the browser' | tmux load-buffer -\r"})
     assert_reply ref, :ok
-    output_with("wait-2")
-
-    ref = push(socket, "input", %{"data" => "\e[<0;3;4M\e[<0;9;4m\r"})
-    assert_reply ref, :ok
-
     assert_push "clipboard", %{text: "for the browser"}, 2_000
 
     ref = push(socket, "input", %{"data" => "stty -echo; echo ready; cat -v\r"})

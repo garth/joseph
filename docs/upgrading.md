@@ -4,7 +4,7 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 25 December 2026: the server's own git, and copies from the terminal
+## 25 December 2026: the server's own git
 
 - The git commands the server runs no longer use anything a repository's own configuration names: hooks, filters, credential helpers, an SSH command. Those on local files run in a sandbox (bubblewrap, which the NixOS module brings). Git run by you or by an agent works as before. Without the NixOS module, set `JOSEPH_GIT_JAIL` to the path of `bwrap`; the server logs a warning at start when it is not set. [How the server uses git](setup.md#how-the-server-uses-git) has the rest.
 - The server fetches only from github.com, gitlab.com, codeberg.org, bitbucket.org and local paths. Before you update, add every other host that a listed repository's remotes use to `services.joseph.gitHosts`, or tasks on those repositories fail at the fetch. `git -C <checkout> remote -v` shows them.
@@ -12,7 +12,6 @@ The notes are kept as they were written, so an older one can name a page that ha
 - A fetch by the server now updates `refs/remotes/<remote>/*` and nothing else, whatever fetch refspec the repository has.
 - In a repository with Git LFS, run `git lfs pull` in a new worktree. A repository with git-crypt needs the direct lane, as [How the server uses git](setup.md#how-the-server-uses-git) explains.
 - The server no longer runs git's automatic maintenance when it fetches. Git still does it when you or an agent commit, fetch or merge.
-- Text that a program in a task's terminal copies reaches your clipboard only just after you have selected something there with the mouse, and only in that window. Copies made with the keyboard (Claude Code's `/copy`) or with an OSC 52 sequence no longer arrive. A copy whose text that terminal's screen does not show stays on the server too. Shift and drag, and the copy button, work as before.
 
 ## 24 December 2026: what happens to messages on a slow machine
 

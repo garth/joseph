@@ -93,7 +93,6 @@ defmodule Joseph.Harness.Tmux do
         error
     end
     |> without_message_log()
-    |> without_program_clipboard()
   end
 
   # What became of a start that tmux did not answer, or refused because
@@ -979,12 +978,6 @@ defmodule Joseph.Harness.Tmux do
     )
   end
 
-  @doc """
-  The text the pane `pane` (a tmux pane ID, such as `%3`) shows now, with
-  the lines the pane wrapped joined.
-  """
-  def screen("%" <> _ = pane), do: tmux(["capture-pane", "-p", "-J", "-t", pane])
-
   @doc "The text of the paste buffer `name`, exactly as it was copied."
   def buffer(name) when is_binary(name) do
     tmux(["show-buffer", "-b", name])
@@ -1042,23 +1035,6 @@ defmodule Joseph.Harness.Tmux do
   end
 
   defp without_message_log(error), do: error
-
-  @doc """
-  The tmux command that stops a program in a pane from making a paste
-  buffer with an OSC 52 sequence. A copy made with `tmux load-buffer`
-  still works, and `Joseph.Terminal` decides whether it goes any further.
-  """
-  def no_program_clipboard, do: ["set-option", "-s", "set-clipboard", "external"]
-
-  # Set at every start, since a tmux server outlives Joseph's and may have
-  # been told otherwise by an older release. `Joseph.Terminal` sets it too,
-  # and says so when tmux refuses.
-  defp without_program_clipboard(:ok) do
-    _ = tmux(no_program_clipboard())
-    :ok
-  end
-
-  defp without_program_clipboard(error), do: error
 
   @doc "The name of the server's tmux socket, as `tmux -L` takes it."
   def socket, do: Keyword.get(config(), :socket, "joseph")
