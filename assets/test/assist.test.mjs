@@ -1,6 +1,6 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {assistStep, afterText, madeUp} from "../js/assist.js"
+import {assistStep, afterText, madeUp, spoken} from "../js/assist.js"
 
 test("a message box for Joseph's conversation starts the dictation", () => {
   assert.equal(assistStep({joseph: true, path: "/"}), "start")
@@ -61,4 +61,25 @@ test("a draft and a dictation that ran to its longest stay as they were", () => 
   assert.equal(afterText({text: "Thank you.", wasEmpty: false, faint: true}), "draft")
   assert.equal(afterText({text: "Thank you.", wasEmpty: true, faint: true, limited: true}), "long")
   assert.equal(afterText({text: "", wasEmpty: true, faint: true}), "nothing")
+})
+
+// What Elixir's String.trim takes from around a text, which
+// test/joseph/phone/unlock_test.exs holds it to.
+const TRIMMED = [
+  9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233,
+  8239, 8287, 12288,
+]
+
+test("the words that are signed are trimmed as the server trims them", () => {
+  assert.equal(spoken("  Send the report\r\nto Dana \n"), "Send the report\nto Dana")
+  assert.equal(spoken("\u0085Send it\u0085"), "Send it")
+  assert.equal(spoken("\ufeffSend it\ufeff"), "\ufeffSend it\ufeff")
+  assert.equal(spoken(" \n "), "")
+
+  const taken = []
+  for (let code = 0; code <= 0xffff; code++) {
+    if (code >= 0xd800 && code <= 0xdfff) continue
+    if (spoken(String.fromCharCode(code)) === "") taken.push(code)
+  }
+  assert.deepEqual(taken, TRIMMED)
 })

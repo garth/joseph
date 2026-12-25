@@ -52,6 +52,46 @@ class AssistTest {
     }
 
     @Test
+    fun aQuickQuestionShowsItsWordsAndThenTheAnswer() {
+        assertEquals(Cover.ASKING, assist.cover("asking", "What is twelve times twelve?"))
+        assertEquals("What is twelve times twelve?", assist.words)
+        assertEquals(listOf(Button.DISCARD, Button.UNLOCK), Cover.ASKING.buttons)
+        // The answer takes the words' place, with the same two ways on.
+        assertEquals(Cover.ANSWER, assist.cover("answer", "144."))
+        assertNull(assist.words)
+        assertFalse(Cover.ANSWER.words)
+        assertEquals(listOf(Button.DISCARD, Button.UNLOCK), Cover.ANSWER.buttons)
+    }
+
+    @Test
+    fun aQuestionTheServerWillNotAnswerGoesOnToTheUnlock() {
+        assist.cover("asking", "Did Zebedee reply?")
+        assertEquals(Cover.UNLOCK_TO_SEND, assist.cover("sending", "Did Zebedee reply?"))
+        assertEquals("Did Zebedee reply?", assist.words)
+    }
+
+    @Test
+    fun aQuickAnswerIsReadOnceAGestureAndOnlyWhenAsked() {
+        // No gesture, no reading: any page of the origin can send the state.
+        assertFalse(assist.reads("answer", true, "144."))
+        assist.requested()
+        assertFalse(assist.reads("asking", true, "What is twelve times twelve?"))
+        assertFalse(assist.reads("sending", true, "Book a table"))
+        assertTrue(assist.reads("answer", true, "144."))
+        assertFalse(assist.reads("answer", true, "And a second one."))
+
+        // With read-aloud off the answer is shown and not read, and a later one is not read either.
+        assist.requested()
+        assertFalse(assist.reads("answer", false, "144."))
+        assertFalse(assist.reads("answer", true, "144."))
+
+        assist.requested()
+        assertFalse(assist.reads("answer", true, " "))
+        assist.requested()
+        assertFalse(assist.reads("answer", true, null))
+    }
+
+    @Test
     fun theWordsShowWhileTheyAreSpoken() {
         assist.requested()
         assertEquals(Cover.LISTENING, assist.cover("listening", null))

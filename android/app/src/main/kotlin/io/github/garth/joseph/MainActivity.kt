@@ -233,8 +233,17 @@ class MainActivity : ComponentActivity() {
     }
     private var presentWatched = false
 
+    /** Whether Android wanted the user to authenticate when the gesture came over the lock screen. */
+    private var deviceLocked = false
+
+    /** The key that shows the server the phone is unlocked. */
+    private val unlockKey = UnlockKey()
+
     /** When read-aloud may read with the phone locked. */
     private val lockedReading = LockedReading()
+
+    /** Whether a quick answer has been read aloud and may still be going on. */
+    private var answerRead = false
 
     /** Stops what is read when the screen goes off, unless it is the reply to the gesture, and stops the countdown or the wait for an unlock. */
     private val screenOff = object : BroadcastReceiver() {
@@ -520,11 +529,27 @@ class MainActivity : ComponentActivity() {
                 val text = Assist.textOf(message)
                 if (state == "sent") lockedReading.assistSent()
                 if (assist.buzz(state)) buzz()
+                // A quick answer is for the cover. If the phone was
+                // unlocked while the server worked it out there is none,
+                // and the page sends the words to Joseph as it would have,
+                // unless the phone has locked again since.
+                if (state == "answer" && !overLock) {
+                    return tellPage(UnlockProof.open(getSystemService(KeyguardManager::class.java).isKeyguardLocked))
+                }
                 showCover(assist.cover(state, text), text)
+                if (overLock && text != null && assist.reads(state, message.optBoolean("speak"), text)) {
+                    lockedReading.answer()
+                    answerRead = true
+                    speech.speak(Assist.ANSWER_ID, Speech.pieces(listOf(text)))
+                }
             }
             "unlock" -> {
                 page = reply
                 unlock()
+            }
+            "unlock-proof" -> {
+                page = reply
+                proveUnlock(message)
             }
             "speak" -> {
                 page = reply
@@ -660,6 +685,7 @@ class MainActivity : ComponentActivity() {
         ask(R.string.connection_stop, R.string.connection_stop_yes) {
             ConnectionService.stop(this)
             identity.forget()
+            unlockKey.forget()
             // What the server sent was for the connection that is going.
             Notices(this).clear()
             tellConnection()
@@ -1077,10 +1103,14 @@ class MainActivity : ComponentActivity() {
             Assist.trusted(roleHeld, launcher, systemApp(launcher))
         Log.i(ASSIST_LOG, "assist ${intent.action} from $launcher, assistant $roleHeld: ${if (trusted) "taken" else "refused"}")
         if (!trusted) return
+        stopAnswer()
         unlocks.over()
         assist.requested()
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard.isKeyguardLocked) {
             overLock = true
+            ConnectionService.leave.given()
+            deviceLocked = keyguard.isDeviceLocked
             setShowWhenLocked(true)
             setTurnScreenOn(true)
             if (!presentWatched) {
@@ -1120,31 +1150,51 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // The page is told whether the gesture came to a locked phone: only
+    // then does it ask the server for a quick answer before an unlock. A
+    // lock screen that a swipe dismisses is not a locked phone.
     private fun offerAssist() {
-        if (assist.waiting()) page?.postMessage(JSONObject().put("type", "assist").toString())
+        if (!assist.waiting()) return
+        val locked = UnlockProof.locked(overLock, deviceLocked)
+        page?.postMessage(JSONObject().put("type", "assist").put("locked", locked).toString())
+    }
+
+    // A quick answer being read aloud stops when the user is done with it
+    // or makes the gesture again.
+    private fun stopAnswer() {
+        if (!answerRead) return
+        answerRead = false
+        speechStarted?.stop()
     }
 
     // The page has words to send, and asks for the phone to be unlocked
     // first. It is told "open" if it already was, "locked" once the user
     // has unlocked it, and "unlock-failed" if they did not. Only the unlock
-    // asked for here counts, and only until it is given up (Unlocks).
+    // asked for here counts, and only until it is given up (Unlocks). A lock screen
+    // that goes without the user authenticating (a swipe, or a trusted
+    // place or watch holding the phone open) counts as "open": Android
+    // dismisses it at once, and that shows nothing of who holds the phone.
     private fun unlock() {
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (!keyguard.isKeyguardLocked) {
             leaveLock()
-            tellPage(JSONObject().put("type", "unlocked").put("was", "open"))
+            tellPage(UnlockProof.open(keyguardLocked = false))
             return
         }
         // The app is not over the lock screen, or the screen is off, so nobody
         // is looking at it. A prompt put up now would wait for the next
         // unlock, whatever that was for.
-        if (!overLock || !getSystemService(PowerManager::class.java).isInteractive) return tellPage(JSONObject().put("type", "unlock-failed"))
+        if (!overLock || !getSystemService(PowerManager::class.java).isInteractive) return tellPage(UnlockProof.cancelled())
+        // The prompt is already up for these words: the user pressed
+        // "Unlock and send" while the server still looked at them.
+        if (unlocks.asking) return
+        val authenticates = keyguard.isDeviceLocked
         val request = unlocks.ask()
         covering?.let { showCover(Assist.asked(it), coverDetail) }
         val failed = {
             if (unlocks.failed(request)) {
                 backedOut()
-                tellPage(JSONObject().put("type", "unlock-failed"))
+                tellPage(UnlockProof.cancelled())
             }
         }
         onceDrawn {
@@ -1156,7 +1206,7 @@ class MainActivity : ComponentActivity() {
                     override fun onDismissSucceeded() {
                         if (!unlocks.succeeded(request)) return
                         leaveLock()
-                        tellPage(JSONObject().put("type", "unlocked").put("was", "locked"))
+                        tellPage(JSONObject().put("type", "unlocked").put("was", UnlockProof.was(authenticates)))
                     }
 
                     override fun onDismissCancelled() = failed()
@@ -1198,6 +1248,34 @@ class MainActivity : ComponentActivity() {
         covering?.let { showCover(Assist.backedOut(it), coverDetail) }
     }
 
+    // A page is about to send words the gesture heard, and asks for the
+    // signature that shows the server the phone is unlocked. Android lets
+    // the key sign only while it is, and the app does not ask it to while
+    // Android says the phone is locked (UnlockProof.prove). The signing
+    // can take a moment in the phone's secure chip, so it has a thread of
+    // its own.
+    private fun proveUnlock(message: JSONObject) {
+        val asked = UnlockProof.asked(message) ?: return
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        val bytes = UnlockProof.signed(server.origin, asked.nonce, asked.text)
+        Thread {
+            val signature = UnlockProof.prove(
+                locked = { keyguard.isDeviceLocked },
+                sign = { unlockKey.sign(bytes) },
+                pause = { Thread.sleep(UnlockProof.RETRY_MS) },
+            )
+            runOnUiThread {
+                if (signature == null) {
+                    // The key may be gone or be a new one. The connection tells the server which it is.
+                    ConnectionService.tellState(this)
+                    tellPage(UnlockProof.failed(asked.id))
+                } else {
+                    tellPage(UnlockProof.answer(asked.id, server.origin, signature))
+                }
+            }
+        }.start()
+    }
+
     private fun tellPage(message: JSONObject) {
         page?.postMessage(message.toString())
     }
@@ -1206,6 +1284,8 @@ class MainActivity : ComponentActivity() {
     // app no longer shows over the lock screen.
     private fun leaveLock() {
         overLock = false
+        ConnectionService.leave.over()
+        deviceLocked = false
         setShowWhenLocked(false)
         setTurnScreenOn(false)
         cover.visibility = View.GONE
@@ -1242,6 +1322,8 @@ class MainActivity : ComponentActivity() {
                 Assist.Cover.LOGIN -> R.string.assist_login
                 Assist.Cover.LONG -> R.string.assist_long
                 Assist.Cover.UNSURE -> R.string.assist_unsure
+                Assist.Cover.ASKING -> R.string.assist_asking
+                Assist.Cover.ANSWER -> R.string.assist_answer
                 Assist.Cover.CLOSE -> R.string.assist_failed
             }
         )
@@ -1249,13 +1331,13 @@ class MainActivity : ComponentActivity() {
             state.words && assist.words != null -> "\u201c${Assist.fitted(assist.words.orEmpty(), state)}\u201d"
             // Until the first words are heard, or with no live text.
             state == Assist.Cover.LISTENING -> getString(R.string.assist_listening_detail)
-            state == Assist.Cover.FAILED -> detail
+            state == Assist.Cover.FAILED || state == Assist.Cover.ANSWER -> detail
             else -> null
         }
         coverWords.textSize = if (coverWords.text.length <= Assist.LARGE_CHARS + 3) 26f else 20f
         // Android dims the screen under its prompt, and the light theme's
         // colours are too close to each other to be read through that.
-        val prompt = state == Assist.Cover.UNLOCK_TO_SEND
+        val prompt = unlocks.asking || state == Assist.Cover.UNLOCK_TO_SEND
         cover.setBackgroundColor(getColor(if (prompt) R.color.cover_prompt else R.color.surface))
         val ink = getColor(if (prompt) R.color.cover_prompt_ink else R.color.cover_ink)
         coverTitle.setTextColor(ink)
@@ -1270,11 +1352,14 @@ class MainActivity : ComponentActivity() {
                         when (button) {
                             Assist.Button.STOP -> R.string.assist_stop
                             Assist.Button.UNLOCK -> when (state) {
-                                Assist.Cover.UNLOCK_TO_SEND, Assist.Cover.NOT_SENT, Assist.Cover.UNSURE ->
+                                Assist.Cover.UNLOCK_TO_SEND, Assist.Cover.NOT_SENT, Assist.Cover.UNSURE, Assist.Cover.ASKING ->
                                     R.string.assist_unlock_send
+                                Assist.Cover.ANSWER -> R.string.assist_ask_joseph
                                 else -> R.string.assist_unlock
                             }
-                            Assist.Button.DISCARD -> R.string.assist_discard
+                            // With an answer shown there is nothing left to send.
+                            Assist.Button.DISCARD ->
+                                if (state == Assist.Cover.ANSWER) R.string.assist_done else R.string.assist_discard
                             Assist.Button.DONE -> R.string.assist_done
                         }
                     )
@@ -1295,6 +1380,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pressed(button: Assist.Button) {
+        if (button != Assist.Button.STOP) stopAnswer()
         when (button) {
             Assist.Button.STOP -> tellPage(JSONObject().put("type", "assist-stop"))
             Assist.Button.UNLOCK -> unlock()

@@ -28,6 +28,11 @@ defmodule Joseph.Phone.Key do
     field :adb_kind, :string
     field :adb_node, :string
     field :adb_at, :utc_datetime_usec
+    # The key the app can sign with only while the phone is unlocked, in
+    # the same form as `public_key`, and whether the phone has a secure
+    # screen lock, as the app last said (`Joseph.Phone.Unlock`).
+    field :unlock_key, :string
+    field :lock_secure, :boolean
     field :connected_at, :utc_datetime_usec
     field :disconnected_at, :utc_datetime_usec
 

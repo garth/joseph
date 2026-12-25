@@ -22,6 +22,13 @@
 // speech only sound well above it that lasts: a single loud frame neither
 // counts as speech nor breaks a pause.
 
+// One length of quiet does not fit every pause either: 1.5 s is long
+// after "what time is it" and short in the middle of a sentence. So after
+// a short quiet (askMs) the watch says so, the hook asks the server
+// whether the sentence sounded finished (Joseph.Dictation.Turn), and the
+// answer sets how long this one pause must last (setQuiet). The next
+// pause starts from quietMs again, and with no answer nothing changes.
+
 export const PAUSE = {
   // The least a frame's level must be to be speech. The worklet's level is
   // the frame's loudness times eight, so this is a little above the hiss
@@ -35,8 +42,14 @@ export const PAUSE = {
   // Speech that must be heard before a pause may end the dictation, so a
   // cough does not.
   speechMs: 300,
-  // The quiet after speech that ends it.
+  // The quiet after speech that ends it, unless the server has said
+  // otherwise of this pause.
   quietMs: 1500,
+  // The quiet after speech at which the server is asked, and the least
+  // and the most it may make a pause.
+  askMs: 300,
+  leastQuietMs: 400,
+  mostQuietMs: 5000,
   // With no speech by then, nothing is going to be said.
   waitMs: 8000,
   // The longest such a dictation lasts.
@@ -59,8 +72,15 @@ export const PAUSE = {
 // says nothing more. Its heard() says what it heard: speechMs, the length
 // of the speech, clearMs, how much of it was clear, faint, whether that
 // was too little, and the room's level (floor) and the loudest frame
-// (peak), which the Dictation hook puts in its trace.
-export function pauseWatch(options = {}) {
+// (peak), which the Dictation hook puts in its trace, and quietMs, the
+// quiet so far.
+//
+// `on.quiet(ms)` is called once in each pause, when the quiet after
+// speech reaches askMs, and `on.speech()` when speech begins again after
+// it. setQuiet(ms) sets how long the pause that on.quiet told of must
+// last, within leastQuietMs and mostQuietMs, and null puts quietMs back;
+// it answers false, and changes nothing, when there is no such pause.
+export function pauseWatch(options = {}, on = {}) {
   const limits = {...PAUSE, ...options}
   let time = 0
   let speech = 0
@@ -75,6 +95,9 @@ export function pauseWatch(options = {}) {
   let run = {ms: 0, clearMs: 0}
   let speaking = false
   let done = false
+  // Whether on.quiet has told of the pause now, and how long it must last.
+  let asked = false
+  let wait = limits.quietMs
 
   const end = said => {
     done = true
@@ -98,6 +121,11 @@ export function pauseWatch(options = {}) {
           clear += run.clearMs
           run = {ms: 0, clearMs: 0}
           quiet = 0
+          wait = limits.quietMs
+          if (asked) {
+            asked = false
+            on.speech?.()
+          }
           return null
         }
       } else {
@@ -106,12 +134,28 @@ export function pauseWatch(options = {}) {
         floor += (level - floor) * (1 - Math.exp(-ms / limits.riseMs))
       }
       quiet += ms
-      if (speech >= limits.speechMs) return quiet < limits.quietMs ? null : end("pause")
+      if (speech >= limits.speechMs) {
+        if (quiet >= wait) return end("pause")
+        // A loud frame that may be the start of speech asks nothing.
+        if (!asked && !loud && quiet >= limits.askMs) {
+          asked = true
+          on.quiet?.(quiet)
+        }
+        return null
+      }
       return time < limits.waitMs ? null : end("nothing")
+    },
+    setQuiet(ms) {
+      if (done || !asked) return false
+      if (ms === null || ms === undefined) wait = limits.quietMs
+      else if (Number.isFinite(ms)) wait = Math.min(limits.mostQuietMs, Math.max(limits.leastQuietMs, ms))
+      else return false
+      return true
     },
     heard() {
       return {
         speechMs: speech,
+        quietMs: quiet,
         clearMs: clear,
         faint: clear < limits.clearMs,
         floor: floor ?? 0,

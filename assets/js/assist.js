@@ -41,6 +41,34 @@
 // hint to check them. Over the lock screen the app shows them and offers
 // to unlock and send them, or to throw them away.
 //
+// A locked phone can be given a quick answer without being unlocked (the
+// quick lane, Joseph.QuickAnswers on the server). When the app says the
+// gesture came over the lock screen and the server offers the lane, the
+// page first asks the server, on the dictation's own channel, whether the
+// words are a question it may answer there: a sum, a conversion, the time,
+// the weather or a short general question. The server judges the text it
+// wrote down itself, so the page sends no words with the question. An
+// answer goes to the app's screen, which shows it and reads it aloud if
+// reading aloud is on, with "Done" and "Ask Joseph": the first throws the
+// words away, the second unlocks and sends them to Joseph as above.
+// Nothing of the exchange reaches Joseph's conversation otherwise.
+// Anything the server will not answer, and an answer that does not come
+// in QUICK_WAIT_MS, goes on to the unlock as before. The screen stays on
+// while the server decides and while the app reads the answer aloud
+// (wake_lock.js), because the screen going off ends both.
+//
+// Where the app can show the server that the phone is unlocked
+// (Joseph.Phone.Unlock on the server, UnlockKey in the app), the words
+// are sent with its proof. The dictation's final text comes with a nonce,
+// and when the words are about to go, the page has the app sign the nonce
+// and the words with a key that Android lets it use only while the phone
+// is unlocked. The signature goes to the server with the message, in the
+// form's hidden field, and the server takes the message only if it holds.
+// Without a nonce the field says only that the gesture is sending, which
+// the server lets through for a phone that gave it no such key. If the
+// app cannot sign (the phone is locked after all), the words stay in the
+// box, unsent.
+//
 // A draft already in the box is never sent this way: the words are added
 // to it and the user sends it themselves. The box counts as a draft if it
 // held anything when the dictation started or holds more than its words
@@ -53,9 +81,13 @@
 //
 // The messages with the app (android.js lists the others):
 //
-//   app -> page   {type: "assist"}      the assistant gesture: start a
+//   app -> page   {type: "assist", locked}
+//                                       the assistant gesture: start a
 //                                       dictation in the conversation; sent
-//                                       again after each hello until taken
+//                                       again after each hello until taken.
+//                                       `locked` is true when the app shows
+//                                       over the lock screen (from
+//                                       APP_QUICK_SINCE)
 //   page -> app   {type: "assist-taken"}
 //                                       the page has started it
 //   page -> app   {type: "assist-state", state, text}
@@ -74,8 +106,13 @@
 //                                       longest and its words were kept),
 //                                       "unsure" (the words, in text, may
 //                                       not be the user's and were kept),
-//                                       "login" (the page wants a login
-//                                       first), "sent" or "idle"
+//                                       "asking" (the server is deciding
+//                                       whether it may answer the words,
+//                                       in text, over the lock screen),
+//                                       "answer" (text is its answer, and
+//                                       `speak` says whether to read it
+//                                       aloud), "login" (the page wants a
+//                                       login first), "sent" or "idle"
 //   app -> page   {type: "assist-stop"} the app's screen was tapped: stop
 //                                       listening
 //   app -> page   {type: "assist-discard"}
@@ -84,9 +121,24 @@
 //   app -> page   {type: "unlocked", was}
 //                                       the phone is unlocked: "open" if
 //                                       it already was, "locked" if the
-//                                       user has just unlocked it
-//   app -> page   {type: "unlock-failed"}
-//                                       the user did not unlock
+//                                       user has just unlocked it. "open"
+//                                       also answers an "answer" that came
+//                                       once the phone was unlocked
+//   app -> page   {type: "unlock-failed", answer}
+//                                       the user did not unlock. `answer`
+//                                       is true when it is about an
+//                                       "answer" that came to a phone
+//                                       locked again meanwhile, which the
+//                                       app does not show
+//   page -> app   {type: "unlock-proof", id, nonce, text}
+//                                       sign the server's nonce and the
+//                                       words about to be sent, to show
+//                                       that the phone is unlocked
+//   app -> page   {type: "unlock-proof", id, origin, signature}
+//                                       the signature, in Base64, and the
+//                                       server's address it was made for;
+//                                       or {..., id, failed: true} when
+//                                       the app could not sign
 //   app -> page   {type: "screen-off"}  the phone's screen went off
 //
 // And for the settings (AssistantSetting):
@@ -106,9 +158,30 @@
 
 import {appSince, hasApp, onApp, tellApp} from "./android.js"
 import {PAUSE} from "./pause.js"
+import {readAloudOn} from "./read_aloud.js"
+import {screenReason, QUICK_ANSWER} from "./wake_lock.js"
 
 // The first version of the Android app that can be the assistant.
 export const APP_ASSIST_SINCE = [0, 4, 1]
+
+// The first version of the Android app that says whether the gesture came
+// over the lock screen and shows a quick answer there.
+export const APP_QUICK_SINCE = [0, 5, 0]
+
+// How long the page waits for the server's answer to a quick question, in
+// milliseconds. The server gives up a second sooner (the `wait` of
+// Joseph.QuickAnswers).
+export const QUICK_WAIT_MS = 10_000
+
+// The id the app reads a quick answer aloud under (Assist.ANSWER_ID in the
+// Android app), and the longest the screen stays on for it, in
+// milliseconds, if the app never says that it has finished.
+export const ANSWER_ID = "quick-answer"
+export const ANSWER_READ_MS = 90_000
+
+// How long the page waits for the app to sign the proof that the phone is
+// unlocked, in milliseconds.
+export const PROOF_WAIT_MS = 5000
 
 // How long the countdown before sending lasts, in seconds.
 export const SEND_AFTER = 3
@@ -197,13 +270,16 @@ function attached(box) {
 const hooks = new Set()
 // When the gesture waiting to be taken came, or null.
 let pending = null
+// Whether the app said that gesture came over the lock screen.
+let pendingLocked = false
 let installed = false
 
 function install() {
   if (installed) return
   installed = true
-  onApp("assist", () => {
+  onApp("assist", ({locked}) => {
     pending = Date.now()
+    pendingLocked = locked === true
     take()
   })
   onApp("assist-stop", () => {
@@ -221,11 +297,41 @@ function install() {
       // other reason by the time they are.
       if (hook.assisting) hook.screenWentOff = true
       if (hook.countdown) keep(hook)
-      else notUnlocked(hook)
+      // A question still with the server waits for an unlock. Its answer
+      // is dropped, since nobody was watching for it.
+      else if (hook.quick) {
+        hook.quick = null
+        letScreenGo()
+        keep(hook)
+      }
+      // An answered question is finished with: its words do not stay in
+      // the box as a draft.
+      else if (hook.answered) discard(hook)
+      // The app is signing for words about to go.
+      else if (hook.proving) {
+        stopProving(hook)
+        keep(hook)
+      } else notUnlocked(hook)
     }
   })
-  onApp("unlock-failed", () => {
-    for (const hook of hooks) notUnlocked(hook)
+  onApp("speech", ({id, state}) => {
+    if (id === ANSWER_ID && state !== "start") letScreenGo()
+  })
+  onApp("unlock-failed", ({answer}) => {
+    for (const hook of hooks) {
+      if (hook.quick) hook.quick.backedOut = true
+      // With an answer on the app's screen, a cancelled unlock ("Ask
+      // Joseph") changes nothing: the answer stays there and its question
+      // is still answered. Only an answer the app could not show, because
+      // the phone was unlocked meanwhile and has locked again, leaves the
+      // question waiting.
+      if (hook.answered && answer === true) {
+        hook.answered = false
+        hook.waiting = "unlock"
+        letScreenGo()
+        notUnlocked(hook, leftWords(hook) ?? undefined)
+      } else notUnlocked(hook)
+    }
   })
 }
 
@@ -260,13 +366,37 @@ function take() {
   pending = null
   tellApp({type: "assist-taken"})
   // Whatever an earlier gesture left waiting (an unlock not given, a
-  // countdown) is over: this one's words decide what is sent.
+  // countdown) is over: this one's words decide what is sent. A question
+  // that was answered is finished with, and its words leave the box, so
+  // that the next one is not taken for an addition to a draft.
   for (const each of hooks) {
-    each.waiting = null
+    if (each.answered) forget(each)
+    settle(each)
     each.screenWentOff = false
     stopCountdown(each)
+    each.proof = null
   }
-  hook.assist()
+  hook.assist({locked: pendingLocked})
+}
+
+// Nothing waits for an unlock or for a quick answer any more.
+function settle(hook) {
+  hook.waiting = null
+  hook.quick = null
+  hook.answered = false
+  letScreenGo()
+  stopProving(hook)
+}
+
+// The screen is kept on for a quick answer. The dictation gives its own
+// reason back as the server is asked, and the app's voice is not one that
+// read_aloud.js follows.
+const screenOn = screenReason(QUICK_ANSWER)
+let screenTimer = null
+
+function letScreenGo() {
+  window.clearTimeout(screenTimer)
+  screenOn(false)
 }
 
 // A message box for Joseph's conversation was drawn. A gesture that came
@@ -280,12 +410,21 @@ export function assistMounted(hook) {
 export function assistDestroyed(hook) {
   hooks.delete(hook)
   stopCountdown(hook)
+  letScreenGo()
 }
 
-// Whether a gesture's dictation is going on or its words are about to be
-// sent. A reload of the page would lose them (stale_page.js).
+// Whether a gesture's dictation is going on, its words are about to be
+// sent (counted down, waiting for the unlock or being signed for), or the
+// server is asked for a quick answer or has given one that is still on
+// the app's screen. A reload of the page would lose them (stale_page.js).
+// An answer leaves with "Done", an unlock, a new gesture or the screen
+// going off, so it does not hold the reload back for long.
 export function assistBusy() {
-  return [...hooks].some(hook => Boolean(hook.assisting || hook.countdown || hook.waiting === "unlock"))
+  return [...hooks].some(hook =>
+    Boolean(
+      hook.assisting || hook.countdown || hook.waiting === "unlock" || hook.quick || hook.answered || hook.proving
+    )
+  )
 }
 
 // Where the words a gesture left in the box are kept, so that they are
@@ -336,16 +475,24 @@ export function leftFromGesture(hook) {
 
 // Tells the app how the dictation stands, for its screen over the lock
 // screen. Nothing happens in a browser.
-export function report(_hook, state, text) {
-  tellApp(text === undefined ? {type: "assist-state", state} : {type: "assist-state", state, text})
+export function report(_hook, state, text, more = {}) {
+  tellApp(text === undefined ? {type: "assist-state", state} : {type: "assist-state", state, text, ...more})
 }
 
 // The dictation the gesture started has its final text, which the hook
-// has put in the box.
-export function assistFinished(hook, {text, wasEmpty, limited = false, faint = false}) {
+// has put in the box. `quick`, given when the gesture came over the lock
+// screen and the server offers the quick lane, asks the server about the
+// words and resolves to its reply, or to null when none came.
+// `proof` is the server's nonce for showing that the phone is unlocked
+// when these words are sent, if it asks for that.
+export function assistFinished(
+  hook,
+  {text, wasEmpty, limited = false, faint = false, quick = null, proof = null},
+) {
   const box = hook.box()
   const next = afterText({text, wasEmpty, box: box ? box.value : undefined, attached: attached(box), limited, faint})
-  hook.waiting = null
+  settle(hook)
+  hook.proof = typeof proof === "string" && proof !== "" ? proof : null
   if (next === "long" || next === "unsure" || next === "send") {
     if (wasEmpty && box && box.value.trim() === text.trim()) leave(hook, box.value)
   }
@@ -363,6 +510,13 @@ export function assistFinished(hook, {text, wasEmpty, limited = false, faint = f
     report(hook, "unsure", text)
     return hook.hint("Not sent: check that these are your words")
   }
+  // With the screen off nobody would see the answer.
+  if (quick && !hook.screenWentOff && hasApp() && appSince(APP_QUICK_SINCE)) return askQuick(hook, text, quick)
+  toUnlock(hook, text)
+}
+
+// The words are ready to go, once the phone is unlocked for them.
+function toUnlock(hook, text) {
   hook.waiting = "unlock"
   if (hook.screenWentOff) return notUnlocked(hook, text)
   report(hook, "sending", text)
@@ -371,23 +525,145 @@ export function assistFinished(hook, {text, wasEmpty, limited = false, faint = f
   else unlocked(hook)
 }
 
+// Over the lock screen the server is asked first whether it may answer
+// the words there. Meanwhile the app's screen shows them and offers the
+// unlock, which sends them to Joseph without waiting for the answer. A
+// reply that comes after the user has unlocked, thrown the words away or
+// made a new gesture is dropped.
+function askQuick(hook, text, quick) {
+  const asked = {backedOut: false}
+  hook.quick = asked
+  hook.waiting = "unlock-again"
+  screenOn(true)
+  report(hook, "asking", text)
+  quick().then(reply => {
+    if (hook.quick !== asked || hook.waiting !== "unlock-again") return
+    hook.quick = null
+    const answer = reply && reply.lane === "quick" && typeof reply.answer === "string" ? reply.answer.trim() : ""
+    const speak = readAloudOn()
+    if (answer !== "" && speak) screenTimer = window.setTimeout(letScreenGo, ANSWER_READ_MS)
+    else letScreenGo()
+    if (answer === "") {
+      if (!asked.backedOut) return toUnlock(hook, text)
+      // The user has already backed out of an unlock for these words.
+      hook.waiting = "unlock"
+      return notUnlocked(hook, text)
+    }
+    hook.answered = true
+    report(hook, "answer", answer, {speak})
+  })
+}
+
 // The phone is open for these words, whether the user has just unlocked it
 // or it already was. Either way there is a moment to stop them.
 function unlocked(hook) {
   if (hook.waiting !== "unlock" && hook.waiting !== "unlock-again") return
-  hook.waiting = null
+  settle(hook)
   countdown(hook)
 }
 
 function send(hook) {
   stopCountdown(hook)
+  stopProving(hook)
   const box = hook.box()
   if (!box || !box.form || box.value.trim() === "") return report(hook, "idle")
-  // Files attached meanwhile would go with the words unseen, and the user
-  // is not watching a page out of sight or one taking a new dictation.
-  if (attached(box) || document.visibilityState !== "visible" || hook.state !== "idle") return keep(hook)
+  if (held(hook, box)) return keep(hook)
+  const nonce = hook.proof
+  hook.proof = null
+  // The server gave no nonce: it asks this phone, or this browser, for no
+  // proof. The send still says that the gesture made it.
+  if (!nonce || !hasApp()) return submit(hook, box, "1")
+  prove(hook, box, nonce, 2)
+}
+
+// Files attached meanwhile would go with the words unseen, and the user
+// is not watching a page out of sight or one taking a new dictation.
+function held(hook, box) {
+  return attached(box) || document.visibilityState !== "visible" || hook.state !== "idle"
+}
+
+// The words as the server will read them: it takes the white space from
+// around a message, and the signature is over what is left. Elixir's
+// String.trim takes Unicode's White_Space, which has U+0085 and not
+// U+FEFF, and JavaScript's trim is the other way round.
+export function spoken(text) {
+  return text.replace(/\r\n/g, "\n").replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
+}
+
+function wording(box) {
+  return spoken(box.value)
+}
+
+// Sends the box's words as the gesture's, with `mark` in the form's
+// hidden field for this one send: the app's proof, or "1" for none.
+function submit(hook, box, mark) {
+  const field = box.form.querySelector("[data-assist-mark]")
+  if (field) field.value = mark
   box.form.requestSubmit()
+  // LiveView has read the form by now. What the user sends next is their
+  // own.
+  if (field) field.value = ""
   report(hook, "sent")
+}
+
+// Has the app sign `nonce` and the words, then sends them with the
+// signature. A correction that changes the words meanwhile has them
+// signed once more. The user's own typing stops it, as it stops the
+// countdown, and so does a new gesture or a discard (stopProving).
+function prove(hook, box, nonce, tries) {
+  const text = wording(box)
+  const typed = () => {
+    if (hook.ours || hook.proving !== proving) return
+    stopProving(hook)
+    keep(hook)
+  }
+  const proving = {stop: () => box.removeEventListener("input", typed)}
+  hook.proving = proving
+  box.addEventListener("input", typed)
+  askProof(nonce, text).then(proof => {
+    if (hook.proving !== proving) return
+    stopProving(hook)
+    if (box.value.trim() === "") return report(hook, "idle")
+    if (!proof) {
+      keep(hook)
+      return hook.hint("Not sent: the phone did not show that it was unlocked")
+    }
+    if (held(hook, box)) return keep(hook)
+    if (wording(box) === text) return submit(hook, box, JSON.stringify({nonce, ...proof}))
+    if (tries > 1) return prove(hook, box, nonce, tries - 1)
+    keep(hook)
+  })
+}
+
+function stopProving(hook) {
+  const proving = hook.proving
+  if (!proving) return
+  hook.proving = null
+  proving.stop()
+}
+
+let asked = 0
+
+// Asks the app for its signature over `nonce` and `text`: resolves to
+// {origin, signature}, or to null when the app could not sign or did not
+// answer in PROOF_WAIT_MS.
+function askProof(nonce, text) {
+  return new Promise(resolve => {
+    const id = ++asked
+    let stop = () => {}
+    const done = proof => {
+      window.clearTimeout(timer)
+      stop()
+      resolve(proof)
+    }
+    const timer = window.setTimeout(() => done(null), PROOF_WAIT_MS)
+    stop = onApp("unlock-proof", reply => {
+      if (reply.id !== id) return
+      const whole = typeof reply.origin === "string" && typeof reply.signature === "string" && !reply.failed
+      done(whole ? {origin: reply.origin, signature: reply.signature} : null)
+    })
+    tellApp({type: "unlock-proof", id, nonce, text})
+  })
 }
 
 // The countdown is stopped and the words stay in the box, unsent.
@@ -399,11 +675,17 @@ function keep(hook) {
 
 function discard(hook) {
   if (!hook.waiting) return
-  hook.waiting = null
+  forget(hook)
+  report(hook, "idle")
+}
+
+// Throws the kept words away.
+function forget(hook) {
+  settle(hook)
   stopCountdown(hook)
+  hook.proof = null
   const box = hook.box()
   if (box) hook.write(box, "", 0)
-  report(hook, "idle")
 }
 
 // The countdown above the box, which shows the words that will go, all of

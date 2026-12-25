@@ -348,6 +348,13 @@ let
   dictation = cfg.dictation;
   localModel = dictation.enable && dictation.correction.backend == "local";
   interim = dictation.enable && dictation.interim.enable;
+  turn = dictation.enable && dictation.turn.enable;
+
+  # joseph-voice needs Python with numpy and onnxruntime and nothing else.
+  voicePython = pkgs.python3.withPackages (ps: [
+    ps.numpy
+    ps.onnxruntime
+  ]);
 
   # A whisper-server, and a request after it starts that compiles the
   # shaders before the first dictation needs them.
@@ -1260,7 +1267,8 @@ in
         and a local model that checks doubtful corrections. See
         docs/dictation.md for the hardware it needs. It adds the units
         `joseph-whisper`, `joseph-whisper-interim` for live text and, with
-        the local correction backend, `joseph-llm`
+        the local correction backend, `joseph-llm`. `turn.enable` adds
+        `joseph-voice`
       '';
 
       gpu = mkOption {
@@ -1357,6 +1365,139 @@ in
           type = types.listOf types.str;
           default = [ ];
           description = "Further arguments for the live `whisper-server`.";
+        };
+      };
+
+      turn = {
+        enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Judge the end of speech in a dictation that a pause ends (the
+            phone's assistant gesture) with a turn model, so that a
+            finished sentence is sent sooner and a pause in the middle of
+            one does not cut it off. It adds the unit `joseph-voice`, a
+            small service on 127.0.0.1 that runs the model on the CPU.
+            What the verdicts do is set by `mode`.
+          '';
+        };
+        mode = mkOption {
+          type = types.enum [
+            "shadow"
+            "on"
+          ];
+          default = "shadow";
+          description = ''
+            `shadow` works out a verdict at each pause and only logs it,
+            with what the user did next, so that the model can be judged
+            on real use before it changes anything: the dictation ends
+            as it does without the model. `on` acts on the verdicts.
+            The log lines begin `dictation turn:` and hold numbers and
+            fixed words, never audio or text.
+          '';
+        };
+        model = mkOption {
+          type = types.path;
+          default = pkgs.fetchurl {
+            name = "smart-turn-v3.2-cpu.onnx";
+            url = "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx";
+            hash = "sha256-K7AmMWsUpmBIanWxczzT+6uML9AxTcmve+SfjMqWfk8=";
+          };
+          defaultText = lib.literalMD "Smart Turn v3.2, the CPU build (8.7 MB), pinned to a Hugging Face revision";
+          description = ''
+            The turn model, an ONNX file that takes Whisper's log-mel
+            features of the last eight seconds of audio (1 × 80 × 800)
+            and gives the probability that the speaker has finished.
+            Smart Turn v3.2 (BSD 2-Clause) takes about 25 ms a verdict on
+            a Ryzen 7 7735HS.
+          '';
+        };
+        port = mkOption {
+          type = types.port;
+          default = 8784;
+          description = "The port `joseph-voice` listens on, on 127.0.0.1.";
+        };
+        threads = mkOption {
+          type = types.ints.positive;
+          default = 2;
+          description = "CPU threads the turn model uses.";
+        };
+      };
+
+      quick = {
+        enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Answer a short request spoken at the locked phone (the
+            assistant gesture) on the lock screen, without an unlock and
+            without Joseph: a sum, a conversion, the time, the date, the
+            weather, or a question of general knowledge.
+            Everything else waits for an unlock as before. The lane has
+            no tools and reads no conversation, task, file or memory.
+            General questions are sorted by the local correction model
+            (`correction.backend = "local"`); without it only what the
+            server computes and the weather are answered.
+          '';
+        };
+        answers = mkOption {
+          type = types.enum [
+            "local"
+            "anthropic"
+          ];
+          default = "local";
+          description = ''
+            What answers a question of general knowledge: `local`, the
+            local correction model, or `anthropic`, Anthropic's API,
+            which is sent a fixed instruction and the words of the
+            request and nothing else. It needs `keyFile`.
+          '';
+        };
+        model = mkOption {
+          type = types.str;
+          default = "claude-haiku-5-5";
+          description = "The model asked when `answers` is `anthropic`.";
+        };
+        keyFile = mkOption {
+          type = types.nullOr types.path;
+          default = null;
+          example = "/run/secrets/joseph-quick-anthropic-key";
+          description = ''
+            A file holding an Anthropic API key, for `answers =
+            "anthropic"`, readable by the server's user. Give it as a
+            path outside the Nix store (a string, or a secret from
+            sops-nix or agenix). The server reads it at each request and
+            never logs it. Agents run as the same user and can read it
+            too, so use a key made for this with a spending limit.
+          '';
+        };
+        place = {
+          name = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "Leeds";
+            description = ''
+              Optional: the place the weather is for when the phone
+              cannot say where it is, as it is said in the answer. The
+              name is not sent anywhere.
+            '';
+          };
+          latitude = mkOption {
+            type = types.nullOr types.float;
+            default = null;
+            example = 53.8;
+            description = ''
+              The place's latitude. It is rounded to two decimal places,
+              about a kilometre, and sent with the longitude to
+              api.open-meteo.com, which is sent nothing else.
+            '';
+          };
+          longitude = mkOption {
+            type = types.nullOr types.float;
+            default = null;
+            example = -1.55;
+            description = "The place's longitude.";
+          };
         };
       };
 
@@ -2079,6 +2220,33 @@ in
           the CPU and rocm has no effect. Set gpu = true to use ROCm.
         '';
 
+        assertions = [
+          {
+            assertion = !(dictation.quick.enable && dictation.quick.answers == "anthropic") || dictation.quick.keyFile != null;
+            message = ''
+              services.joseph.dictation.quick.answers is "anthropic", which
+              needs services.joseph.dictation.quick.keyFile, a file holding
+              an Anthropic API key.
+            '';
+          }
+          {
+            assertion =
+              let
+                place = dictation.quick.place;
+                set = builtins.filter (value: value != null) [
+                  place.name
+                  place.latitude
+                  place.longitude
+                ];
+              in
+              builtins.length set == 0 || builtins.length set == 3;
+            message = ''
+              services.joseph.dictation.quick.place needs its name, latitude
+              and longitude together, or none of them.
+            '';
+          }
+        ];
+
         # Mesa's Vulkan drivers in /run/opengl-driver, where the Vulkan loader
         # looks for them.
         hardware.graphics.enable = mkIf dictation.gpu (lib.mkDefault true);
@@ -2115,6 +2283,47 @@ in
               # Behind the final pass's server when both want the CPU.
               Nice = 10;
             };
+        };
+
+        # The end of speech: a turn model on the CPU. It needs no GPU, no
+        # network beyond the loopback and no files but its own model, and
+        # it logs nothing of what it is sent.
+        systemd.services.joseph-voice = mkIf turn {
+          description = "Joseph dictation: turn model (end of speech)";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig = engine "joseph-voice" // {
+            SupplementaryGroups = [ ];
+            PrivateDevices = true;
+            DeviceAllow = [ ];
+            ExecStart = utils.escapeSystemdExecArgs [
+              "${voicePython}/bin/python3"
+              "-I"
+              "${./voice/joseph_voice.py}"
+              "--model"
+              dictation.turn.model
+              "--port"
+              (toString dictation.turn.port)
+              "--threads"
+              (toString dictation.turn.threads)
+            ];
+            ExecStartPost = utils.escapeSystemdExecArgs [
+              "${pkgs.curl}/bin/curl"
+              "-sf"
+              "-o"
+              "/dev/null"
+              "--retry"
+              "30"
+              "--retry-connrefused"
+              "--retry-delay"
+              "1"
+              "http://127.0.0.1:${toString dictation.turn.port}/health"
+            ];
+            TimeoutStartSec = 60;
+            MemoryMax = "512M";
+            SystemCallArchitectures = "native";
+            CapabilityBoundingSet = "";
+          };
         };
 
         systemd.services.joseph-llm = mkIf localModel {
@@ -2203,6 +2412,30 @@ in
           JOSEPH_WHISPER_INTERIM_URL = "http://127.0.0.1:${toString dictation.interim.port}";
           JOSEPH_DICTATION_INTERIM_EVERY = toString dictation.interim.every;
         }
+        // lib.optionalAttrs turn {
+          JOSEPH_VOICE_URL = "http://127.0.0.1:${toString dictation.turn.port}";
+          JOSEPH_DICTATION_TURN = dictation.turn.mode;
+        }
+        // lib.optionalAttrs dictation.quick.enable (
+          {
+            JOSEPH_QUICK = "1";
+            JOSEPH_QUICK_ANSWERS = dictation.quick.answers;
+            JOSEPH_QUICK_MODEL = dictation.quick.model;
+          }
+          // lib.optionalAttrs (dictation.quick.keyFile != null) {
+            # A string, so that the file is not copied into the store.
+            JOSEPH_QUICK_KEY_FILE = toString dictation.quick.keyFile;
+          }
+          // lib.optionalAttrs (dictation.quick.place.name != null) {
+            JOSEPH_QUICK_PLACE = dictation.quick.place.name;
+          }
+          // lib.optionalAttrs (dictation.quick.place.latitude != null) {
+            JOSEPH_QUICK_LATITUDE = toString dictation.quick.place.latitude;
+          }
+          // lib.optionalAttrs (dictation.quick.place.longitude != null) {
+            JOSEPH_QUICK_LONGITUDE = toString dictation.quick.place.longitude;
+          }
+        )
         // lib.optionalAttrs localModel {
           JOSEPH_LLM_URL = "http://127.0.0.1:${toString dictation.correction.local.port}";
           JOSEPH_LLM_RESTART_FILE = "/run/joseph/llm-restart";

@@ -188,14 +188,15 @@ None of it has a test on a real iPhone, so check there after changing it.
 The drop zone's overlay (`.attach-drop` in `app.css`) shows while the zone has the class `attach-drop-over`, which `installDropZone` in `assets/js/drop_zone.js` (called once from `app.js`) sets from `dragover` events that carry files, over the zone or any child of it. LiveView's own `phx-drop-target-active` counts `dragenter` and `dragleave` and was left on when a drag left the window, so the overlay does not use it. The class comes off when a `dragleave` has no `relatedTarget`, on drop, dragend, Escape and window blur, and when no `dragover` has come for half a second. `assets/test/drop_zone_dom.test.mjs` tests it in Chromium and WebKit.
 
 The screen wake lock: `assets/js/wake_lock.js` keeps the screen on with the Screen Wake Lock API while the page is visible and there is a reason to.
-There are named reasons, and the lock is held while any stands: the setting (off by default, switched on for each device), `DICTATION` and `READ_ALOUD`.
+There are named reasons, and the lock is held while any stands: the setting (off by default, switched on for each device), `DICTATION`, `READ_ALOUD` and `QUICK_ANSWER`.
 A reason other than the setting is taken with `hold(name)`, which answers the function that gives it back; `screenReason(name)` makes an on and off switch of that, one for each holder, so that two of a name are given back one at a time.
 The lock goes a microtask after the last reason, so that one reason following another keeps it.
 The `Dictation` hook holds `DICTATION` from `setState` while it is `listening` or `transcribing`, which every way of starting and ending a dictation goes through (the microphone, held or tapped, a held key, the app's buttons), and gives it back when it is destroyed.
 `read_aloud.js` holds `READ_ALOUD` while the speaker has something being read (`onSpeaking`), in the app and in a browser alike.
+`assist.js` holds `QUICK_ANSWER` from the question to the server's reply and, when the Android app reads the answer aloud, until the app's `speech` message says that the reading has ended, or for `ANSWER_READ_MS` at the longest. The app reads that answer itself, so `onSpeaking` does not see it.
 The choice is `joseph:keep-screen-on` in `localStorage` (`"1"`, or absent), like the push-to-talk key, and a `storage` event carries it to other tabs.
 `app.js` calls `pageAwake()`, so every page has one controller (`keepAwake`), and the settings section `#screen` (the `KeepScreenOnSetting` hook, `phx-update="ignore"`: the checkbox `#keep-screen-on` and the line `#keep-screen-on-state`) uses the same one.
 The lock is released on `visibilitychange` to hidden and on `pagehide`, and asked for again when the page shows.
 A refusal, or a release by the browser while the page is visible, is said in the line under the checkbox (only with the setting on) and not retried until the page is next shown, the box is ticked again or another reason is taken.
 The Android app has no code of its own for this: its WebView is left to answer the request.
-`assets/test/wake_lock.test.mjs` tests it, and `assets/test/wake_lock_dictation_dom.test.mjs` tests it with the `Dictation` hook in Chromium and `read_aloud_dom.test.mjs` with reading aloud.
+`assets/test/wake_lock.test.mjs` tests it, and `assets/test/wake_lock_dictation_dom.test.mjs` tests it with the `Dictation` hook in Chromium and `read_aloud_dom.test.mjs` with reading aloud, and `quick_dom.test.mjs` with a quick answer.

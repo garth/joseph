@@ -24,6 +24,14 @@ package io.github.garth.joseph
  * word that the request may go: the page counts down once the phone is
  * open, with a way to stop it.
  *
+ * The page is told with `assist` whether the gesture came over a lock
+ * screen that asks the user to authenticate ([UnlockProof.locked]). If it did, and the server answers quick questions, the page asks
+ * the server about the words before it asks for an unlock: the cover says
+ * so ([Cover.ASKING]), and then shows the answer ([Cover.ANSWER]), which
+ * is read aloud if the page says to ([reads]). Nothing of the conversation
+ * is in such an answer, and the words go to Joseph only if the user then
+ * unlocks for it.
+ *
  * Android tells an app nothing of the power button being let go (it keeps
  * the key to itself), so the dictation ends on a pause or a tap, which the
  * page decides.
@@ -56,12 +64,28 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
     /** Whether the gesture's buzz is still to come. */
     private var buzzOwed = false
 
+    /** Whether the gesture's quick answer may still be read aloud. */
+    private var answerOwed = false
+
     /** The gesture came. */
     fun requested() {
         since = clock()
         unansweredSince = since
         words = null
         buzzOwed = true
+        answerOwed = true
+    }
+
+    /**
+     * Whether to read a quick answer aloud for the page's `assist-state`:
+     * one answer a gesture, and only when the page says to (read-aloud is
+     * on). Any page of the server's origin can send the state, so without
+     * a gesture nothing is read, and a second answer is not.
+     */
+    fun reads(state: String, speak: Boolean, text: String?): Boolean {
+        if (state != "answer" || !answerOwed) return false
+        answerOwed = false
+        return speak && !text.isNullOrBlank()
     }
 
     /**
@@ -132,6 +156,16 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
          */
         UNSURE(true, listOf(Button.DISCARD, Button.UNLOCK)),
 
+        /** The server is asked whether it can answer the words with the phone locked. */
+        ASKING(true, listOf(Button.DISCARD, Button.UNLOCK)),
+
+        /**
+         * A quick answer, which is shown in place of the words. Nothing
+         * was sent to Joseph: unlocking sends the words, and the other
+         * button throws them away.
+         */
+        ANSWER(false, listOf(Button.DISCARD, Button.UNLOCK)),
+
         /** Nothing more to show: the app goes back to the lock screen. */
         CLOSE(false, emptyList()),
     }
@@ -155,7 +189,7 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         const val WAIT_MS = 15_000L
 
         /** The page's states whose text is the user's words. An error's is not. */
-        private val WITH_WORDS = setOf("listening", "transcribing", "sending", "kept", "unsure")
+        private val WITH_WORDS = setOf("listening", "transcribing", "sending", "kept", "unsure", "asking")
 
         /** The most of the words the cover shows in large letters, about six lines on a phone. */
         const val LARGE_CHARS = 150
@@ -178,12 +212,15 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
          * prompt is up or the user is speaking they are large ([LARGE_CHARS]).
          */
         fun fitted(words: String, cover: Cover): String {
-            val most = if (cover == Cover.NOT_SENT || cover == Cover.UNSURE) MOST_CHARS else LARGE_CHARS
+            val most = if (cover.words && Button.UNLOCK in cover.buttons) MOST_CHARS else LARGE_CHARS
             if (words.length <= most) return words
             val end = words.takeLast(most)
             val space = end.indexOf(' ')
             return "\u2026" + if (space in 0 until end.length - 1) end.substring(space + 1) else end
         }
+
+        /** The id a quick answer is read aloud under. It is none of the page's, so the page ignores what it hears of it. */
+        const val ANSWER_ID = "quick-answer"
 
         /** The intent that means the assistant gesture. */
         const val ACTION = "android.intent.action.ASSIST"
@@ -242,6 +279,8 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
             "login" -> Cover.LOGIN
             "long" -> Cover.LONG
             "unsure" -> Cover.UNSURE
+            "asking" -> Cover.ASKING
+            "answer" -> Cover.ANSWER
             // "sent" comes only once the phone is unlocked, and "idle" when
             // the words were thrown away or the dictation was cancelled.
             else -> Cover.CLOSE

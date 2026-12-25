@@ -12,6 +12,10 @@ package io.github.garth.joseph
  * comes only after an unlock or with the phone already open. It may start
  * while the phone is locked and goes on if the phone locks.
  *
+ * A quick answer to a question asked over the lock screen is read there
+ * too ([answer]). It holds nothing of the conversation, and it stops when
+ * the screen goes off.
+ *
  * Nothing here needs Android, so it is tested on its own.
  */
 class LockedReading(private val clock: () -> Long = System::currentTimeMillis) {
@@ -31,6 +35,11 @@ class LockedReading(private val clock: () -> Long = System::currentTimeMillis) {
         sentAt = null
         reply = at != null && clock() - at <= REPLY_MS
         return !locked || reply
+    }
+
+    /** A quick answer starts being read over the lock screen. It is no reply of Joseph's, so it stops at the lock. */
+    fun answer() {
+        reply = false
     }
 
     /** Whether the reading going on must stop now the phone has locked. */

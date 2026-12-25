@@ -473,6 +473,13 @@ defmodule JosephWeb.SettingsComponent do
             {adb_text(@phone.adb)}
             <.clock id="phone-adb-time" at={@phone.adb.at} />
           </p>
+          <p
+            :if={@phone_view in [:connected, :waiting] && @phone && lock_text(@phone)}
+            id="phone-lock"
+            class="mt-1 text-sm text-ink-muted"
+          >
+            {lock_text(@phone)}
+          </p>
           <div
             :if={@phone_view in [:connected, :waiting] && @phone_location}
             id="phone-location"
@@ -1494,12 +1501,19 @@ defmodule JosephWeb.SettingsComponent do
 
   defp location_other(_view, _device), do: nil
 
+  # The switch covers the quick lane's weather too, which no notification
+  # tells of (`Joseph.Phone.Location.nearby/2`).
+  @weather_reads "Asking the locked phone about the weather, where the server offers " <>
+                   "quick answers, also reads it, to about a kilometre and for the " <>
+                   "forecast only. That shows no notification, and it works with " <>
+                   "notifications blocked."
+
   # Whether Joseph may ask where the phone is (`Joseph.Phone.Location`),
   # as the app says: the switch is on the phone.
   defp location_text("on"),
     do:
       "On. Joseph may ask where this phone is, and the phone shows a notification " <>
-        "each time it does."
+        "each time it does. " <> @weather_reads
 
   defp location_text("permission"),
     do:
@@ -1514,14 +1528,16 @@ defmodule JosephWeb.SettingsComponent do
   defp location_text("notifications"),
     do:
       "On, but Android does not let the app show notifications, or the \"Phone access\" " <>
-        "kind is blocked. The phone gives its location only when it can show you that it " <>
-        "was read, so allow them for Joseph in the phone's settings."
+        "kind is blocked. The phone gives Joseph its location only when it can show you that " <>
+        "it was read, so allow them for Joseph in the phone's settings. " <> @weather_reads
 
   defp location_text(_off),
     do:
       "Off. Turned on, Joseph asks where this phone is only when you ask for something " <>
         "that needs it, at most once a minute and a few times an hour, and the phone shows " <>
-        "a notification each time. Nothing is tracked, and the server keeps no record of " <>
+        "a notification each time. " <>
+        @weather_reads <>
+        " Nothing is tracked, and the server keeps no record of " <>
         "where the phone was. A place Joseph is given is in what Joseph has read, though: " <>
         "it goes to the model Joseph runs on and stays in Joseph's transcript on the " <>
         "server, and what Joseph then says about it stays in the conversation like any " <>
@@ -1537,6 +1553,26 @@ defmodule JosephWeb.SettingsComponent do
     do:
       "adb is reached at #{Joseph.Phone.Adb.target(adb)}, by Wireless debugging, " <>
         "as the phone said at"
+
+  # What the app said of the phone's screen lock, for the assistant
+  # gesture (`Joseph.Phone.Unlock`). An app from before it said anything
+  # gets no line.
+  defp lock_text(%{lock_secure: false}),
+    do:
+      "This phone has no screen lock with a PIN, a pattern or a password, so the " <>
+        "assistant gesture sends what it hears without an unlock."
+
+  defp lock_text(%{unlock: true}),
+    do:
+      "Words the assistant gesture hears over the lock screen are sent only once " <>
+        "Android confirms to the server that the phone is unlocked."
+
+  defp lock_text(%{lock_secure: true}),
+    do:
+      "This phone cannot confirm an unlock to the server, which needs Android 15, " <>
+        "so for the assistant gesture the app's own word is taken."
+
+  defp lock_text(_status), do: nil
 
   defp phone_time(:connected, %{connected_at: at}), do: at
   defp phone_time(:waiting, %{connected_at: at}), do: at

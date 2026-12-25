@@ -126,6 +126,18 @@ defmodule JosephWeb.ComposerComponents do
             class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3.5 pr-1 text-sm outline-none pointer-coarse:min-h-11 pointer-coarse:py-2.5"
             {@rest}
           ></textarea>
+          <%!-- The mark of a send that the phone's assistant gesture makes,
+          with the app's proof that the phone is unlocked
+          (assets/js/assist.js, Joseph.Phone.Unlock). The page fills it for
+          that one send, so it is the browser's to keep too. --%>
+          <input
+            :if={@joseph}
+            type="hidden"
+            id={"#{@id}-assist-mark"}
+            name={@form[:assist].name}
+            value=""
+            data-assist-mark
+          />
         </div>
         <.attach_button id="attach-files" for={@attach_form} inline />
         <.dictation_button :if={@dictation} id={@id} session={@session} assist={@joseph} />

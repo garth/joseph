@@ -5,7 +5,9 @@
 //     until somebody does;
 //   * dictation: one is listening or waiting for its text
 //     (assets/js/dictation.js);
-//   * reading aloud: a reply is being read (assets/js/read_aloud.js).
+//   * reading aloud: a reply is being read (assets/js/read_aloud.js);
+//   * a quick answer: the server is asked for one over the lock screen, or
+//     the Android app is reading it (assets/js/assist.js).
 //
 // The lock is held while any of them stands, so the end of one never drops
 // another's. With none, the device's own screen timeout applies. A reason
@@ -32,6 +34,7 @@ export const STORAGE_KEY = "joseph:keep-screen-on"
 // The reasons besides the setting.
 export const DICTATION = "dictation"
 export const READ_ALOUD = "read-aloud"
+export const QUICK_ANSWER = "quick-answer"
 
 // Where the setting stands, for the settings: "unsupported", "off" (not
 // chosen, whatever other reason holds the lock), "held", "waiting" (chosen,

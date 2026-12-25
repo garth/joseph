@@ -35,6 +35,25 @@ class LockedReadingTest {
     }
 
     @Test
+    fun aQuickAnswerStopsWhenTheScreenGoesOff() {
+        rule.answer()
+        assertTrue(rule.stopOnLock())
+        // It does so even when a reply to an earlier gesture was being read.
+        rule.assistSent()
+        assertTrue(rule.mayStart(locked = true))
+        assertFalse(rule.stopOnLock())
+        rule.answer()
+        assertTrue(rule.stopOnLock())
+    }
+
+    @Test
+    fun aQuickAnswerDoesNotUseUpTheReplysTurn() {
+        rule.assistSent()
+        rule.answer()
+        assertTrue(rule.mayStart(locked = true))
+    }
+
+    @Test
     fun aReplyLongAfterTheAssistIsNotRead() {
         rule.assistSent()
         now += LockedReading.REPLY_MS + 1

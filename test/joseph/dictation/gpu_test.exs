@@ -42,6 +42,35 @@ defmodule Joseph.Dictation.GPUTest do
     assert Task.await(check) == :check
   end
 
+  test "the checks that run or wait give way to a quick question, and a final pass does not" do
+    running = submit(:check, held(:running))
+    started(:running)
+    waiting = submit(:check, held(:waiting))
+    wait_for(%{check: 1})
+
+    quick = submit(:quick, held(:quick))
+    assert Task.await(running) == {:error, :busy}
+    assert Task.await(waiting) == {:error, :busy}
+    quick_pid = started(:quick)
+
+    # A check that comes later waits for its turn.
+    check = submit(:check, held(:check))
+    wait_for(%{check: 1})
+    send(quick_pid, :go)
+    assert Task.await(quick) == :quick
+    send(started(:check), :go)
+    assert Task.await(check) == :check
+
+    final = submit(:final, held(:final))
+    final_pid = started(:final)
+    quick = submit(:quick, held(:quick))
+    wait_for(%{quick: 1})
+    send(final_pid, :go)
+    assert Task.await(final) == :final
+    send(started(:quick), :go)
+    assert Task.await(quick) == :quick
+  end
+
   test "an interim pass is refused rather than queued while the GPU is busy" do
     first = submit(:final, held(:first))
     pid = started(:first)
