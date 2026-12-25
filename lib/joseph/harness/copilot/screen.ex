@@ -82,24 +82,28 @@ defmodule Joseph.Harness.Copilot.Screen do
 
   This only reports what a person should see to; nothing is answered from
   it, so a dialog that is not drawn whole is still reported.
+
+  The server passes no options. A test gives `:timeout`, the milliseconds
+  the masking may take (`Joseph.Secrets.mask/2`), so that a busy machine
+  does not have the question withheld.
   """
-  def waiting(screen) when is_binary(screen) do
+  def waiting(screen, opts \\ []) when is_binary(screen) do
     case dialog(screen) do
       %{chosen: {_n, _label}, rows: rows} ->
         lines = Enum.map(rows, &unbox/1)
         first = Enum.find_index(rows, &(String.trim(&1) =~ @option)) || length(rows)
         text = Enum.join(lines, "\n")
-        %{kind: kind(text), message: question(Enum.take(lines, first), text)}
+        %{kind: kind(text), message: question(Enum.take(lines, first), opts)}
 
       _ ->
-        loose_waiting(screen)
+        loose_waiting(screen, opts)
     end
   end
 
   # A dialog that is not drawn as a whole box at the bottom of the screen:
   # the first marked answer anywhere, and the question above it. Only ever
   # reported, never answered.
-  defp loose_waiting(screen) do
+  defp loose_waiting(screen, opts) do
     lines =
       screen
       |> String.split("\n")
@@ -110,7 +114,7 @@ defmodule Joseph.Harness.Copilot.Screen do
            Enum.find_index(screen |> String.split("\n") |> Enum.map(&plain/1), &(&1 =~ @chosen)) do
       above = Enum.take(lines, first_option(lines, chosen))
       text = Enum.join(lines, "\n")
-      %{kind: kind(text), message: question(above, text)}
+      %{kind: kind(text), message: question(above, opts)}
     else
       _ -> nil
     end
@@ -439,10 +443,10 @@ defmodule Joseph.Harness.Copilot.Screen do
   # asks something, as one line. What is above the answers is masked
   # whole before it is cut, so that a private key whose first line is
   # above the cut is still found.
-  defp question(above, _text) do
+  defp question(above, opts) do
     paragraphs =
       above
-      |> masked_lines()
+      |> masked_lines(opts)
       |> Enum.take(-@question_lines)
       |> Enum.map(&if(&1 =~ ~r/^[─╭╰]/u, do: "", else: &1))
       |> Enum.chunk_by(&(String.trim(&1) == ""))
@@ -461,8 +465,12 @@ defmodule Joseph.Harness.Copilot.Screen do
     end
   end
 
-  defp masked_lines(lines),
-    do: lines |> Enum.join("\n") |> Joseph.Secrets.masked(rows: true) |> String.split("\n")
+  defp masked_lines(lines, opts) do
+    lines
+    |> Enum.join("\n")
+    |> Joseph.Secrets.masked([rows: true] ++ Keyword.take(opts, [:timeout]))
+    |> String.split("\n")
+  end
 
   @doc "A line or a screen without its control sequences."
   def plain(text), do: String.replace(text, @sequence, "")
