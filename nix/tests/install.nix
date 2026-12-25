@@ -50,7 +50,7 @@ pkgs.testers.runNixOSTest {
     with subtest("the sandbox for the server's git works for the service's user"):
         jail = "${pkgs.bubblewrap}/bin/bwrap"
         assert f"JOSEPH_GIT_JAIL={jail}" in environment, environment
-        as_joseph(f"{jail} --unshare-all --ro-bind /nix/store /nix/store -- ${pkgs.git}/bin/git --version")
+        as_joseph(f"{jail} --unshare-all --clearenv --dev /dev --ro-bind /nix/store /nix/store -- ${pkgs.git}/bin/git --version")
 
     with subtest("a restart copies the variables for tasks into tmux"):
         as_joseph(f"{tmux} new-session -d -s probe sleep 600")
