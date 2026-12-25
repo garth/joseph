@@ -122,8 +122,9 @@ defmodule Joseph.Sessions.Server do
           permissions: %{},
           # The input last written about as held back, with the reason.
           held: nil,
-          # Since when the next input, or the start of the agent, has been
-          # held back by a terminal that should have taken it.
+          # Which input, or the start of the agent (`nil`), has been held
+          # back by a terminal that should have taken it, and since when, or
+          # `:told` once that has been reported.
           waiting_since: nil,
           # When an input was typed and got no answer, until that is told.
           unconfirmed_since: nil,
@@ -433,8 +434,8 @@ defmodule Joseph.Sessions.Server do
         reply(:ok, state)
 
       inputs ->
-        {_inputs, state} = transact(state, &refused_completion!(&1, inputs, meta))
-        reply(:ok, calm(state))
+        {_inputs, state} = transact(state, &calm(refused_completion!(&1, inputs, meta)))
+        reply(:ok, state)
     end
   end
 
@@ -577,11 +578,29 @@ defmodule Joseph.Sessions.Server do
         reply({:error, :already_delivered}, state)
 
       %Input{state: waiting} = input when waiting in ["queued", "unconfirmed"] ->
-        {input, state} = transact(state, &cancel_input!(&1, input, meta))
-        reply({:ok, input}, state |> calm() |> maybe_deliver())
+        {input, state} = transact(state, &calm(cancel_input!(&1, input, meta)))
+        reply({:ok, input}, maybe_deliver(state))
 
       input ->
         reply({:ok, input}, state)
+    end
+  end
+
+  # The user gives up a message that waits. Whatever types it does so in
+  # this process, so one that is still queued here is not on its way,
+  # unless the agent was started with it. A start takes the oldest input
+  # with it and may be under way, so nothing is dropped during one.
+  def handle_call({:drop_waiting, input_seq, meta}, _from, state) do
+    with %Session{status: status} when status != "starting" <- state.session,
+         %Input{state: "queued"} = input <-
+           Repo.get_by(Input, session_id: state.session.id, seq: input_seq),
+         false <- launched_with?(state, input) do
+      {input, state} = transact(state, &cancel_input!(&1, input, meta))
+      # The messages behind it go on.
+      state = %{state | held: nil, waiting_since: nil} |> maybe_deliver() |> check_waiting()
+      reply({:ok, input}, state)
+    else
+      _ -> reply({:error, :settled}, state |> maybe_deliver() |> check_waiting())
     end
   end
 
@@ -592,8 +611,9 @@ defmodule Joseph.Sessions.Server do
     case unconfirmed(state) do
       %Input{} = input when is_integer(hold) ->
         if told(state, input) == hold do
-          {input, state} = transact(state, &resolve_input!(&1, input, action, meta))
-          state = state |> calm() |> maybe_deliver()
+          {input, state} = transact(state, &calm(resolve_input!(&1, input, action, meta)))
+          # One that has to wait now says so at once.
+          state = state |> maybe_deliver() |> check_waiting()
           reply({:ok, Repo.get_by!(Input, session_id: input.session_id, seq: input.seq)}, state)
         else
           reply({:error, :settled}, state)
@@ -896,13 +916,16 @@ defmodule Joseph.Sessions.Server do
     opts = [typing: fn -> set_input!(input, "unconfirmed") end]
 
     given =
-      if state |> inputs_in(["queued"]) |> Enum.any?(&sent_again?/1),
+      if resent_waits?(state),
         do: adapter.send(state.session, input.body, [check: true] ++ opts),
         else: apply(adapter, operation, [state.session, input.body, opts])
 
     with {:error, _reason} <- given, do: set_input!(input, "queued")
     given
   end
+
+  # Whether an input that a person chose to send again is still to go in.
+  defp resent_waits?(state), do: state |> inputs_in(["queued"]) |> Enum.any?(&sent_again?/1)
 
   defp sent_again?(input) do
     match?(
@@ -998,9 +1021,12 @@ defmodule Joseph.Sessions.Server do
          true <- same_text?(input.body, prompt),
          [_only] <- Enum.filter(bodies(state), &same_text?(&1, prompt)) do
       {_input, state} =
-        transact(state, &mark_delivered!(&1, input, %{body: input.body, reason: "seen_by_agent"}))
+        transact(state, fn state ->
+          payload = %{body: input.body, reason: "seen_by_agent"}
+          state |> mark_delivered!(input, payload) |> calm()
+        end)
 
-      calm(%{state | unconfirmed_since: nil})
+      %{state | unconfirmed_since: nil}
     else
       _ -> state
     end
@@ -1014,11 +1040,13 @@ defmodule Joseph.Sessions.Server do
   defp same_text?(a, b), do: plain_text(a) == plain_text(b)
   defp plain_text(text), do: text |> String.replace(["\r\n", "\r"], "\n") |> String.trim()
 
-  # Takes the mark off a session that no longer waits for that choice.
-  defp calm(%{session: %Session{attention: "message_unconfirmed"}} = state),
-    do: set_attention!(state, kept_attention(state, state.session.status))
+  # Takes the mark off a session that no longer waits for that choice, in
+  # the transaction that settles it, so that a page that looks again at its
+  # event finds the mark gone.
+  defp calm({result, %{session: %Session{attention: "message_unconfirmed"}} = state}),
+    do: {result, set_attention!(state, kept_attention(state, state.session.status))}
 
-  defp calm(state), do: state
+  defp calm({result, state}), do: {result, state}
 
   defp resolve_input!(state, input, "drop", meta), do: cancel_input!(state, input, meta)
 
@@ -1162,28 +1190,60 @@ defmodule Joseph.Sessions.Server do
   # does not answer, or by text in the box of an agent that has nothing to
   # do, is marked for the page and reported upstream, once. During a turn a
   # box with text in it, or a dialog, is no trouble: the input waits for the
-  # turn to end.
+  # turn to end. An input that a person has just sent again is another
+  # matter: it is marked at once, also during a turn, so that they see that
+  # it waits and why.
   defp check_waiting(state) do
     limit = Application.get_env(:joseph, :waiting_after, :timer.minutes(2))
-    told? = state.session.attention == "message_waiting"
 
     case kept_waiting(state) do
       nil ->
-        state = if told?, do: set_attention!(state, nil), else: state
-        %{state | waiting_since: nil}
-
-      _ when told? or limit == nil ->
-        state
+        wait_over(%{state | waiting_since: nil})
 
       {input, reason} ->
-        since = state.waiting_since || now_ms()
-        waited = now_ms() - since
+        seq = input && input.seq
+        since = waiting_since(state, seq)
+        waited = if since == :told, do: 0, else: now_ms() - since
+        due? = limit != nil and since != :told and waited >= limit
+        payload = %{input_seq: seq, reason: to_string(reason), minutes: div(waited, 60_000)}
 
-        if waited >= limit,
-          do: tell_waiting(state, input, reason, waited),
-          else: %{state | waiting_since: since}
+        state = %{state | waiting_since: {seq, if(due?, do: :told, else: since)}}
+        # Told already, and marked again after a turn that took the mark off.
+        mark? = due? or since == :told or resent_waits?(state)
+        state = if mark?, do: mark_waiting(state, payload), else: state
+        if due?, do: Joseph.Tasks.report_waiting(state.session, input, payload)
+        state
     end
   end
+
+  defp waiting_since(%{waiting_since: {seq, since}}, seq), do: since
+  defp waiting_since(_state, _seq), do: now_ms()
+
+  defp mark_waiting(%{session: %Session{attention: "message_waiting"}} = state, _payload),
+    do: state
+
+  defp mark_waiting(state, payload) do
+    {_event, state} =
+      transact(state, fn state ->
+        state = set_attention!(state, "message_waiting")
+        insert_event!(state, %{type: "input_waiting", payload: payload})
+      end)
+
+    state
+  end
+
+  # A wait can end with nothing delivered, as when a turn begins. The event
+  # is what has the pages look again.
+  defp wait_over(%{session: %Session{attention: "message_waiting"}} = state) do
+    {_event, state} =
+      transact(state, fn state ->
+        state |> set_attention!(nil) |> insert_event!(%{type: "input_wait_over"})
+      end)
+
+    state
+  end
+
+  defp wait_over(state), do: state
 
   # Takes the mark of a wait off with the event that ends it, which is what
   # has the pages look again. If more still waits, it is marked again.
@@ -1196,31 +1256,17 @@ defmodule Joseph.Sessions.Server do
     do: {Repo.one(state.session.id |> queued_inputs() |> limit(1)), :not_started}
 
   defp kept_waiting(%{held: {seq, reason}, session: %Session{status: status}} = state)
-       when reason == :terminal_timeout or (status in @ready and reason != :open_question) do
-    case next_queued(state) do
-      %Input{seq: ^seq} = input -> unless progress_reminder?(input), do: {input, reason}
+       when reason != :open_question do
+    with true <- reason == :terminal_timeout or status in @ready or resent_waits?(state),
+         %Input{seq: ^seq} = input <- next_queued(state),
+         false <- progress_reminder?(input) do
+      {input, reason}
+    else
       _ -> nil
     end
   end
 
   defp kept_waiting(_state), do: nil
-
-  defp tell_waiting(state, input, reason, waited) do
-    payload = %{
-      input_seq: input && input.seq,
-      reason: to_string(reason),
-      minutes: div(waited, 60_000)
-    }
-
-    {_event, state} =
-      transact(state, fn state ->
-        state = set_attention!(state, "message_waiting")
-        insert_event!(state, %{type: "input_waiting", payload: payload})
-      end)
-
-    Joseph.Tasks.report_waiting(state.session, input, payload)
-    state
-  end
 
   # The agent was waiting and has been given the input, which starts a turn.
   defp deliver!(state, input) do

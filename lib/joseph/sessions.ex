@@ -1023,18 +1023,40 @@ defmodule Joseph.Sessions do
   end
 
   @doc """
-  Why the session's next message, or its start, waits, as the adapter or
-  the server last gave it (`draft`, for example), or `nil`. It is for a
-  session whose attention is `message_waiting`.
+  What waits in a session whose attention is `message_waiting`: a map with
+  `:reason`, as the adapter or the server last gave it (`"draft"`, for
+  example), and `:input`, the message that `drop_waiting/3` can drop. That
+  is `nil` when it is the agent's start that waits. `nil` for any other
+  session.
   """
-  def waiting_reason(session_id) do
-    Repo.one(
-      from e in Event,
-        where: e.session_id == ^session_id and e.type in ["input_held", "input_waiting"],
-        order_by: [desc: e.seq],
-        limit: 1,
-        select: fragment("json_extract(?, '$.reason')", e.payload)
-    )
+  def waiting_message(%Session{attention: "message_waiting", id: id} = session) do
+    last =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^id and e.type in ["input_held", "input_waiting"],
+          order_by: [desc: e.seq],
+          limit: 1
+      )
+
+    seq = if last && session.status != "starting", do: last.payload["input_seq"]
+
+    %{
+      reason: last && last.payload["reason"],
+      input: seq && Repo.get_by(Input, session_id: id, seq: seq, state: "queued")
+    }
+  end
+
+  def waiting_message(%Session{}), do: nil
+
+  @doc """
+  Drops a message that waits to be typed in, as the user chose on the page.
+  The session's own process does the typing, so by the time it answers here
+  the message has either gone to the agent or never will.
+  `{:error, :settled}` when it has gone, or was settled some other way.
+  Nothing is taken out of the agent's terminal.
+  """
+  def drop_waiting(session_id, input_seq, meta \\ %{}) do
+    call(session_id, {:drop_waiting, input_seq, meta})
   end
 
   @doc """

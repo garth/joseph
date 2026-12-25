@@ -404,7 +404,9 @@ defmodule Joseph.Coordinator do
     started; draft, a message to be sent again waits for the terminal's input box to be \
     empty; dialog, the terminal shows a prompt or a screen the server does not know. Tell \
     the user which task it is and why it waits. For a draft or a dialog, say that they can \
-    clear it in the terminal on the task's page.
+    clear it in the terminal on the task's page. For a draft, tell them not to press Enter \
+    there, even if the text is the message: the server types the message in once the box is \
+    empty. The page also has a button to drop the message, which only the user can do.
 
     A stopped_without_report report means a task's turn ended and it neither asked for input \
     nor finished, even after the server reminded it once to use its tools. The task is idle \

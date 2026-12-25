@@ -65,6 +65,8 @@ defmodule Joseph.SlowTerminalTest do
     %{dir: dir, real: real, socket: socket, set: set, parent: parent, session: session}
   end
 
+  defp waiting(ctx), do: ctx.session.id |> Sessions.get_session() |> Sessions.waiting_message()
+
   defp slow(ctx, command, at), do: SlowTmux.slow(ctx.dir, command, at)
 
   defp say(ctx, text), do: Sessions.send_input(ctx.session.id, %{body: text, sender: "user"})
@@ -492,7 +494,7 @@ defmodule Joseph.SlowTerminalTest do
       assert StandInAgent.box(ctx.dir) == "write x"
       assert heard(ctx) == ["the brief"]
       assert attention(ctx) == "message_waiting"
-      assert Sessions.waiting_reason(ctx.session.id) == "draft"
+      assert %{reason: "draft", input: %{body: "write x"}} = waiting(ctx)
 
       # A turn goes by, and it waits again.
       :ok = Sessions.signal(ctx.session.id, "turn_started", %{"prompt" => "typed by hand"})
@@ -506,6 +508,73 @@ defmodule Joseph.SlowTerminalTest do
       settled(ctx, "write x", "delivered")
       assert attention(ctx) == nil
       assert heard?(ctx, ["the brief", "write x"])
+    end
+
+    test "says at once that it waits when it is sent again during a turn", ctx do
+      # How long a message may wait before that is reported does not matter.
+      Application.put_env(:joseph, :waiting_after, :timer.minutes(2))
+      {_input, hold} = unanswered(ctx, "write x", "send-keys", "before")
+      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "write x" end)
+      :ok = Sessions.signal(ctx.session.id, "turn_started", %{"prompt" => "typed by hand"})
+      assert status(ctx) == "running"
+
+      {:ok, %{state: "queued"}} = Sessions.resolve_input(ctx.session.id, hold, "send_again")
+      assert attention(ctx) == "message_waiting"
+      assert %{reason: "draft", input: %{body: "write x"}} = waiting(ctx)
+
+      for _ <- 1..3, do: check(ctx)
+      assert attention(ctx) == "message_waiting"
+      assert Enum.count(types(ctx), &(&1 == "input_waiting")) == 1
+      assert told(ctx) == ["input_unconfirmed"]
+
+      # Joseph hears of it once it has waited for long.
+      Application.put_env(:joseph, :waiting_after, 0)
+      for _ <- 1..3, do: check(ctx)
+      assert told(ctx) == ["input_unconfirmed", "input_waiting"]
+
+      type(ctx, ["C-u"])
+      settled(ctx, "write x", "sent")
+      assert attention(ctx) == nil
+      assert heard?(ctx, ["the brief", "write x"])
+    end
+
+    test "can be dropped while it waits, and what came after it goes on", ctx do
+      {input, hold} = unanswered(ctx, "write x", "send-keys", "before")
+      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "write x" end)
+      {:ok, %{state: "queued"}} = Sessions.resolve_input(ctx.session.id, hold, "send_again")
+      {:ok, _} = say(ctx, "and y")
+      check(ctx)
+      type(ctx, ["C-u"])
+      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "" end)
+
+      # It may have arrived the first time, so it is not `cancelled`.
+      assert {:ok, %{state: "dropped"}} = Sessions.drop_waiting(ctx.session.id, input.seq)
+      assert attention(ctx) == nil
+      settled(ctx, "and y", "delivered")
+      assert heard?(ctx, ["the brief", "and y"])
+      assert Sessions.drop_waiting(ctx.session.id, input.seq) == {:error, :settled}
+    end
+
+    test "is not dropped once it is being typed", ctx do
+      {input, hold} = unanswered(ctx, "write x", "send-keys", "before")
+      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "write x" end)
+      {:ok, %{state: "queued"}} = Sessions.resolve_input(ctx.session.id, hold, "send_again")
+      type(ctx, ["C-u"])
+      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "" end)
+
+      # The choice comes while the server is at it.
+      slow(ctx, "send-keys", "after")
+      pid = GenServer.whereis(Server.via(ctx.session.id))
+      send(pid, :check_agent)
+      assert wait_for(fn -> "write x" in heard(ctx) end)
+      drop = Task.async(fn -> Sessions.drop_waiting(ctx.session.id, input.seq) end)
+      assert Task.await(drop, 30_000) == {:error, :settled}
+
+      # The terminal gave no answer, so the user is asked again.
+      check(ctx)
+      assert {%{seq: seq}, again} = Sessions.unconfirmed_input(ctx.session.id)
+      assert {seq, again > hold} == {input.seq, true}
+      assert heard(ctx) == ["the brief", "write x"]
     end
 
     test "is not asked about when the server stops before it is typed again", ctx do

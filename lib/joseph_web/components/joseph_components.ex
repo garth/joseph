@@ -1150,7 +1150,8 @@ defmodule JosephWeb.JosephComponents do
   it may not be read out.
   """
   attr :unconfirmed?, :boolean, required: true
-  attr :waiting?, :boolean, default: false
+  attr :waiting?, :boolean, required: true
+  attr :who, :string, default: "Joseph"
 
   def message_status(assigns) do
     ~H"""
@@ -1159,16 +1160,25 @@ defmodule JosephWeb.JosephComponents do
         <% @unconfirmed? -> %>
           A message may not have arrived. Choose whether to send it again or drop it.
         <% @waiting? -> %>
-          Joseph has not been able to take a message.
+          {upcase_first(@who)} has not been able to take a message.
         <% true -> %>
       <% end %>
     </p>
     """
   end
 
-  @doc "A message to Joseph that has waited a long time, and why."
+  defp upcase_first(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
+
+  @doc """
+  A message that has waited a long time, or one sent again that waits, and
+  why, with a button to drop it. `waiting` is what
+  `Joseph.Sessions.waiting_message/1` gives. A start that waits has no
+  message to drop. `who` and `terminal?` are as in `unconfirmed_message/1`.
+  """
   attr :session, :map, required: true
-  attr :reason, :string, required: true
+  attr :waiting, :map, required: true
+  attr :who, :string, default: "the task"
+  attr :terminal?, :boolean, default: false
 
   def waiting_message(assigns) do
     ~H"""
@@ -1182,21 +1192,47 @@ defmodule JosephWeb.JosephComponents do
         class="flex items-center gap-2 font-semibold text-warning"
       >
         <.icon name="hero-exclamation-triangle-mini" class="size-4 shrink-0" />
-        Joseph has not been able to take a message
+        {upcase_first(@who)} has not been able to {if @session.status == "starting",
+          do: "start",
+          else: "take a message"}
       </h2>
-      <p class="text-ink">
-        {waiting_reason(@reason)} Nothing is lost, and the server keeps trying.
+      <pre
+        :if={@waiting.input}
+        id={"waiting-#{@session.id}-body"}
+        tabindex="0"
+        aria-label="The message"
+        class="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
+      >{@waiting.input.body}</pre>
+      <p id={"waiting-#{@session.id}-reason"} class="text-ink">
+        {waiting_reason(@waiting.reason)} Nothing is lost, and the server keeps trying.
+        <%= if @waiting.input do %>
+          If you drop the message, the server never types it in, and later messages go on.
+        <% end %>
       </p>
       <.link
+        :if={@terminal?}
         id={"waiting-#{@session.id}-terminal"}
         navigate={"/sessions/#{@session.id}"}
         class="inline-block underline decoration-ink-faint underline-offset-2"
       >Look at the terminal</.link>
+      <div :if={@waiting.input} class="flex flex-wrap gap-2">
+        <.action
+          id={"drop-waiting-#{@session.id}"}
+          variant="danger"
+          phx-click={
+            "drop_waiting"
+            |> JS.push(value: %{session: @session.id, input: @waiting.input.seq})
+            |> JS.focus(to: "#message-status")
+          }
+        >
+          <.icon name="hero-x-mark" class="size-4" /> Drop
+        </.action>
+      </div>
     </section>
     """
   end
 
-  @doc "Why a message waits, from what `Joseph.Sessions.waiting_reason/1` gives."
+  @doc "Why a message waits, from the reason `Joseph.Sessions.waiting_message/1` gives."
   def waiting_reason("not_started"),
     do: "It isn't known whether the agent started, because the terminal gave no answer."
 
@@ -1205,10 +1241,10 @@ defmodule JosephWeb.JosephComponents do
 
   def waiting_reason("draft"),
     do:
-      "A message to be sent again waits because there is text in the terminal's input box. " <>
-        "If it is the message, press Enter there to send it. Otherwise clear it there. " <>
-        "A prompt the agent suggests can't be cleared: type something else there and send " <>
-        "it, and the message goes in after it."
+      "A message to be sent again waits until the terminal's input box is empty. Clear the " <>
+        "box there and don't send what is in it, even if it is the message: the server then " <>
+        "types the message in once. A prompt the agent suggests can't be cleared: type " <>
+        "something else there and send it, and the message goes in after it."
 
   def waiting_reason("dialog"),
     do:
@@ -1242,6 +1278,29 @@ defmodule JosephWeb.JosephComponents do
 
       {:error, _} ->
         {:error, "The message could not be settled."}
+    end
+  end
+
+  @doc """
+  Drops a message from the button of `waiting_message/1`, on behalf of the
+  logged-in `device`. Returns `{:ok, message}` or `{:error, message}`.
+  """
+  def drop_waiting(%{"session" => id, "input" => seq}, device) when is_integer(seq) do
+    meta = %{sender: "user", device: device.id, reason: "dropped_by_user"}
+
+    case Joseph.Sessions.answered(fn -> Joseph.Sessions.drop_waiting(id, seq, meta) end) do
+      {:ok, _input} ->
+        {:ok, "Dropped. Nothing was taken out of the terminal's input box."}
+
+      {:error, :settled} ->
+        {:error, "Too late to drop: that message has already gone in or been settled."}
+
+      {:error, :unanswered} ->
+        {:error,
+         "The session did not answer in time. If the message is still here in a moment, choose again."}
+
+      {:error, _} ->
+        {:error, "The message could not be dropped."}
     end
   end
 

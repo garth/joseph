@@ -671,7 +671,13 @@ defmodule JosephWeb.DashboardLive do
                 who="Joseph"
                 terminal?
               />
-              <.waiting_message :if={@waiting} session={@coordinator} reason={@waiting} />
+              <.waiting_message
+                :if={@waiting}
+                session={@coordinator}
+                waiting={@waiting}
+                who="Joseph"
+                terminal?
+              />
               <.permission
                 :for={{event, name, topics} <- @permissions}
                 event={event}
@@ -2026,9 +2032,16 @@ defmodule JosephWeb.DashboardLive do
     {:noreply, load_coordinator(socket)}
   end
 
-  def handle_event("resolve_message", params, socket) do
+  def handle_event(event, params, socket) when event in ["resolve_message", "drop_waiting"] do
+    device = socket.assigns.current_device
+
+    result =
+      if event == "drop_waiting",
+        do: drop_waiting(params, device),
+        else: resolve_message(params, device)
+
     socket =
-      case resolve_message(params, socket.assigns.current_device) do
+      case result do
         {:ok, message} -> put_flash(socket, :info, message)
         {:error, message} -> put_flash(socket, :error, message)
       end
@@ -2938,8 +2951,10 @@ defmodule JosephWeb.DashboardLive do
   defp load_held(socket) do
     case load_coordinator(socket, :keep) do
       %{assigns: %{coordinator: %Session{id: id} = joseph}} = socket ->
-        waiting = if joseph.attention == "message_waiting", do: Sessions.waiting_reason(id)
-        assign(socket, unconfirmed: Sessions.unconfirmed_input(id), waiting: waiting)
+        assign(socket,
+          unconfirmed: Sessions.unconfirmed_input(id),
+          waiting: Sessions.waiting_message(joseph)
+        )
 
       socket ->
         assign(socket, unconfirmed: nil, waiting: nil)

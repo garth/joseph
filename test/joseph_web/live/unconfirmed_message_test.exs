@@ -149,8 +149,132 @@ defmodule JosephWeb.UnconfirmedMessageTest do
     send(pid, :check_agent)
     :sys.get_state(pid)
 
-    assert has_element?(view, "#attention", "Not able to take a message")
-    assert has_element?(view, "#attention-message", "text in the terminal's input box")
-    assert has_element?(view, "#attention-message", "A prompt the agent suggests")
+    card = "#waiting-#{task.id}"
+    assert has_element?(view, card, "The task has not been able to take a message")
+    assert has_element?(view, card <> "-body", "Next")
+    assert has_element?(view, "#message-status", "The task has not been able to take a message")
+    refute has_element?(view, "#attention")
+
+    # To press Enter there would have the message go in twice.
+    reason = view |> element(card <> "-reason") |> render()
+    assert reason =~ "Clear the box"
+    assert reason =~ "types the message in once"
+    assert reason =~ "A prompt the agent suggests"
+    refute reason =~ "press Enter"
+  end
+
+  defp waits(%{task: task}) do
+    Fake.unsure(false)
+    Fake.hold_send(:draft)
+    Application.put_env(:joseph, :waiting_after, 0)
+    on_exit(fn -> Application.put_env(:joseph, :waiting_after, nil) end)
+    :ok = Sessions.signal(task.id, "turn_ended")
+    {:ok, _} = Sessions.send_input(task.id, %{body: "Next", sender: "user"})
+    {:ok, _} = Sessions.send_input(task.id, %{body: "And then", sender: "user"})
+    check(task)
+  end
+
+  defp check(task) do
+    pid = GenServer.whereis(Server.via(task.id))
+    send(pid, :check_agent)
+    :sys.get_state(pid)
+  end
+
+  describe "a message that waits" do
+    setup :waits
+
+    test "can be dropped on the task's page, and the next one goes on",
+         %{conn: conn, task: task} do
+      {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+      assert has_element?(view, "#drop-waiting-#{task.id}[phx-click*='#message-status']")
+
+      Fake.hold_send(nil)
+      html = view |> element("#drop-waiting-#{task.id}") |> render_click()
+      assert html =~ "Dropped."
+      assert state(task, "Next") == "cancelled"
+      assert state(task, "And then") == "delivered"
+      refute has_element?(view, "#waiting-#{task.id}")
+    end
+
+    test "that has gone in before the choice is not dropped, and the page says so",
+         %{conn: conn, task: task} do
+      {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+      seq = Enum.find(Sessions.list_inputs(task.id), &(&1.body == "Next")).seq
+      Fake.hold_send(nil)
+      check(task)
+
+      html = render_click(view, "drop_waiting", %{"session" => task.id, "input" => seq})
+      assert html =~ "Too late to drop"
+      assert state(task, "Next") == "delivered"
+    end
+
+    test "that a launch took with it is not dropped", %{task: task} do
+      seq = Enum.find(Sessions.list_inputs(task.id), &(&1.body == "Next")).seq
+      Fake.launched({:ran, %{native_session_id: "native-" <> task.id, input_seq: seq}})
+
+      assert Sessions.drop_waiting(task.id, seq) == {:error, :settled}
+      assert state(task, "Next") == "delivered"
+    end
+
+    test "is not dropped when the choice comes while it is typed in", %{task: task} do
+      seq = Enum.find(Sessions.list_inputs(task.id), &(&1.body == "Next")).seq
+      Fake.hold_send(nil)
+      Fake.slow_send(300)
+      send(GenServer.whereis(Server.via(task.id)), :check_agent)
+
+      assert Sessions.drop_waiting(task.id, seq) == {:error, :settled}
+      assert state(task, "Next") == "delivered"
+      assert_received {:harness, :send, _id, "Next"}
+    end
+  end
+
+  # A terminal that gives no answer is trouble also during a turn. Once it
+  # answers with a dialog, the message only waits for the turn to end.
+  test "an open page loses the card when a wait is no trouble any more",
+       %{conn: conn, task: task} do
+    Application.put_env(:joseph, :waiting_after, 0)
+    on_exit(fn -> Application.put_env(:joseph, :waiting_after, nil) end)
+    Fake.unsure(false)
+    Fake.times_out([:interject])
+    {:ok, _} = Sessions.send_input(task.id, %{body: "Next", sender: "user"})
+    check(task)
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    assert has_element?(view, "#waiting-#{task.id}", "The terminal gives no answer")
+
+    Fake.times_out([])
+    Fake.hold(:dialog)
+    check(task)
+    refute has_element?(view, "#waiting-#{task.id}")
+    assert has_element?(view, "#events", "No longer waiting")
+    assert state(task, "Next") == "queued"
+  end
+
+  test "an open page loses the label when the message is settled elsewhere",
+       %{conn: conn, task: task} do
+    in_doubt(task, "Use main")
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    assert render(view) =~ "did a message arrive?"
+
+    {_input, hold} = Sessions.unconfirmed_input(task.id)
+    {:ok, _} = Sessions.resolve_input(task.id, hold, "drop")
+    refute render(view) =~ "did a message arrive?"
+  end
+
+  test "Joseph's own message that waits can be dropped above the conversation",
+       %{conn: conn, coordinator: coordinator} do
+    waits(%{task: running(coordinator)})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#permissions #waiting-#{coordinator.id}-body", "Next")
+    Fake.hold_send(nil)
+    view |> element("#drop-waiting-#{coordinator.id}") |> render_click()
+    assert state(coordinator, "Next") == "cancelled"
+    refute has_element?(view, "#waiting-#{coordinator.id}")
+  end
+
+  defp running(coordinator) do
+    {:ok, _} = Sessions.set_status(coordinator.id, "starting")
+    {:ok, _} = Sessions.set_status(coordinator.id, "running")
+    coordinator
   end
 end

@@ -219,7 +219,9 @@ defmodule JosephWeb.SessionLive do
         />
 
         <section
-          :if={@session.attention not in [nil, "awaiting_peer", "message_unconfirmed"]}
+          :if={
+            @session.attention not in [nil, "awaiting_peer", "message_unconfirmed", "message_waiting"]
+          }
           id="attention"
           role="status"
           class="glass glass-card glass-warm p-3.5 text-sm"
@@ -236,12 +238,22 @@ defmodule JosephWeb.SessionLive do
           >{@attention_message}</pre>
         </section>
 
-        <.message_status unconfirmed?={@unconfirmed != nil} />
+        <.message_status
+          unconfirmed?={@unconfirmed != nil}
+          waiting?={@waiting != nil}
+          who={agent_name(@session)}
+        />
         <.unconfirmed_message
           :if={@unconfirmed}
           input={elem(@unconfirmed, 0)}
           hold={elem(@unconfirmed, 1)}
-          who={if @session.kind == "coordinator", do: "Joseph", else: "the task"}
+          who={agent_name(@session)}
+        />
+        <.waiting_message
+          :if={@waiting}
+          session={@session}
+          waiting={@waiting}
+          who={agent_name(@session)}
         />
 
         <%!-- The tasks Joseph linked this one to, which it can message. --%>
@@ -596,9 +608,16 @@ defmodule JosephWeb.SessionLive do
     {:noreply, assign(socket, :files, Joseph.Files.list(socket.assigns.session.id))}
   end
 
-  def handle_event("resolve_message", params, socket) do
+  def handle_event(event, params, socket) when event in ["resolve_message", "drop_waiting"] do
+    device = socket.assigns.current_device
+
+    result =
+      if event == "drop_waiting",
+        do: drop_waiting(params, device),
+        else: resolve_message(params, device)
+
     {kind, message} =
-      case resolve_message(params, socket.assigns.current_device) do
+      case result do
         {:ok, message} -> {:info, message}
         {:error, message} -> {:error, message}
       end
@@ -683,6 +702,7 @@ defmodule JosephWeb.SessionLive do
     |> assign_topics(session)
     |> assign(:permissions, Sessions.open_permissions(session.id))
     |> assign(:unconfirmed, Sessions.unconfirmed_input(session.id))
+    |> assign(:waiting, Sessions.waiting_message(session))
     |> assign(:peers, Messages.page_links(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
   end
@@ -708,6 +728,10 @@ defmodule JosephWeb.SessionLive do
     |> assign(:topics, topics)
     |> assign(:colour, Joseph.Topics.colour(topics))
   end
+
+  # What the cards about its messages call the session's agent.
+  defp agent_name(%Session{kind: "coordinator"}), do: "Joseph"
+  defp agent_name(_session), do: "the task"
 
   # The latest progress note of a session that is still open.
   defp latest_note(%Session{id: id} = session) do
@@ -747,10 +771,6 @@ defmodule JosephWeb.SessionLive do
     last_event(id, "blocked", fn event -> get(event, "screen") || get(event, "message") end)
   end
 
-  # Why the start or the next message waits.
-  defp attention_message(%Session{attention: "message_waiting", id: id}),
-    do: id |> Sessions.waiting_reason() |> waiting_reason()
-
   defp attention_message(_session), do: nil
 
   defp last_event(id, type, fun) do
@@ -768,7 +788,6 @@ defmodule JosephWeb.SessionLive do
   defp attention_heading("turn_failed"), do: "Stopped on an error"
   defp attention_heading("blocked"), do: "Waiting at a prompt in its terminal"
   defp attention_heading("peer_no_reply"), do: "No reply from its peer"
-  defp attention_heading("message_waiting"), do: "Not able to take a message"
   defp attention_heading(_attention), do: "Needs a look"
 
   defp attention_advice("stopped_without_report"),
@@ -797,11 +816,6 @@ defmodule JosephWeb.SessionLive do
       "The task sent another task a question and stopped to wait for the reply, which " <>
         "did not come in time. Joseph has been told. The task does nothing until it gets " <>
         "a message."
-
-  defp attention_advice("message_waiting"),
-    do:
-      "A message, or the start, has been waiting for some time. Nothing is lost, and the " <>
-        "server keeps trying."
 
   defp attention_advice(_attention), do: nil
 
@@ -840,6 +854,7 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "input_requeued"}), do: "Message queued again"
   defp event_title(%{type: "input_unconfirmed"}), do: "Message may not have arrived"
   defp event_title(%{type: "input_waiting"}), do: "Still waiting"
+  defp event_title(%{type: "input_wait_over"}), do: "No longer waiting"
   defp event_title(%{type: "input_dropped"}), do: "Message dropped, though it may have arrived"
   defp event_title(%{type: "user_notified"}), do: "Said to the user"
   defp event_title(%{type: "policy_decision"} = event), do: "Policy: #{get(event, "decision")}"
