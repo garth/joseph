@@ -858,6 +858,21 @@ in
       '';
     };
 
+    gitHosts = mkOption {
+      type = types.listOf (types.strMatching "[A-Za-z0-9.:-]+");
+      default = [ ];
+      example = [ "git.example.com" ];
+      description = ''
+        Hosts the server's own git may fetch from, on top of github.com,
+        gitlab.com, codeberg.org and bitbucket.org. The server fetches a
+        repository's remote before it makes a task's worktree, and it
+        refuses a remote on any other host, so a repository whose remote
+        is on a host of your own needs that host here. Name it as the
+        remote's address does: an SSH alias from `~/.ssh/config` is
+        named as the alias.
+      '';
+    };
+
     secretKeyBaseFile = mkOption {
       type = types.nullOr types.path;
       default = null;
@@ -1697,6 +1712,7 @@ in
             JOSEPH_CLI = "${cfg.package}/bin/joseph";
             # The sandbox for the server's own git commands.
             JOSEPH_GIT_JAIL = lib.getExe pkgs.bubblewrap;
+            JOSEPH_GIT_HOSTS = lib.concatStringsSep "," cfg.gitHosts;
             JOSEPH_REPOS = repos;
             JOSEPH_REPO_MODES = repoModes;
             RELEASE_TMP = "/run/joseph/release";

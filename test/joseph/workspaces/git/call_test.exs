@@ -56,6 +56,7 @@ defmodule Joseph.Workspaces.Git.CallTest do
     assert Git.current_branch(tree) == "one"
     assert Git.ref_exists?(tree, "main")
     assert Git.fetch(main, "origin") == :ok
+    assert Git.fetch(tree, "origin") == :ok
     assert Git.default_branch(main, "origin") == "main"
     assert Git.fast_forward(main, "refs/remotes/origin/main") == :ok
     assert Git.add_worktree(main, new, "new", "main") == :ok
@@ -172,6 +173,55 @@ defmodule Joseph.Workspaces.Git.CallTest do
         refute File.exists?(context.marks), marks(context)
       end
 
+      test "a worktree is made, found and removed through a linked folder", context do
+        linked = Path.join(context.tmp, "linked")
+        File.ln_s!(Path.join(context.tmp, "trees"), linked)
+        path = Path.join(linked, "made")
+
+        assert Git.add_worktree(context.main, path, "made", "main") == :ok
+        assert File.read!(Path.join(context.tmp, "trees/made/a.txt")) == "a\n"
+        assert Git.worktree_registered?(context.main, path)
+        assert Git.uncommitted(path) == {:ok, []}
+        assert Git.remove_worktree(context.main, path) == :ok
+        refute File.exists?(Path.join(context.tmp, "trees/made"))
+        refute Git.worktree_registered?(context.main, path)
+      end
+
+      test "a worktree is not made where a file is in the way", context do
+        File.write!(Path.join(context.tmp, "in-the-way"), "")
+        path = Path.join(context.tmp, "in-the-way/made")
+        assert {:error, {:git, message}} = Git.add_worktree(context.main, path, "made", "main")
+        assert message =~ "in-the-way"
+      end
+
+      test "what a program prints as it runs is not taken for a file name", context do
+        sub = submodule(context)
+        filter!(sub, "echo made-up-file-name >&2\nexec #{System.find_executable("cat")}")
+        File.write!(Path.join(sub, "a.txt"), "b\n")
+
+        assert Git.uncommitted(context.tree) == {:ok, [".gitmodules", "sub"]}
+      end
+
+      test "a repository with SHA-256 objects and refs in a table is fetched into", context do
+        new = ~w(init --quiet --object-format=sha256 --ref-format=reftable -b main)
+        git!(context.tmp, new ++ ["--bare", "remote256.git"])
+        git!(context.tmp, new ++ ["clone256"])
+        clone = Path.join(context.tmp, "clone256")
+        git!(clone, ["remote", "add", "origin", Path.join(context.tmp, "remote256.git")])
+
+        git!(
+          clone,
+          ~w(-c user.name=T -c user.email=t@example.invalid commit --quiet --allow-empty -m one)
+        )
+
+        git!(clone, ["push", "--quiet", "origin", "main"])
+        git!(clone, ["update-ref", "-d", "refs/remotes/origin/main"])
+
+        assert Git.fetch(clone, "origin") == :ok
+        assert Git.ref_exists?(clone, "refs/remotes/origin/main")
+        assert Git.default_branch(clone, "origin") == "main"
+      end
+
       test "a missing object is not fetched for a command that reads", context do
         git!(context.main, ["config", "remote.origin.promisor", "true"])
         git!(context.main, ["config", "extensions.partialClone", "origin"])
@@ -225,17 +275,57 @@ defmodule Joseph.Workspaces.Git.CallTest do
       refute File.exists?(context.marks), marks(context)
     end
 
-    test "whose name looks like an option is a name", context do
+    test "whose name looks like an option is a name, and not fetched from", context do
       name = "--upload-pack=#{context.program}"
       git!(context.main, ["config", "remote.#{name}.url", Path.join(context.tmp, "remote.git")])
-      assert Git.fetch(context.main, name) == :ok
+      assert {:error, {:git, message}} = Git.fetch(context.main, name)
+      assert message =~ "remote named"
       assert Git.remote_url(context.main, name) == Path.join(context.tmp, "remote.git")
       refute File.exists?(context.marks), marks(context)
+    end
+
+    test "on a host that is not on the list is not reached", context do
+      git!(context.main, ["config", "remote.origin.url", "git@example.invalid:a/b.git"])
+      global = Path.join(context.tmp, "global")
+      File.write!(global, "[core]\n\tsshCommand = #{context.program}\n")
+      put_env("GIT_CONFIG_GLOBAL", global)
+      put_env("GIT_SSH_COMMAND", nil)
+
+      assert {:error, {:git, message}} = Git.fetch(context.main, "origin")
+      assert message =~ "example.invalid"
+      assert Git.default_branch(context.main, "origin") == nil
+      refute File.exists?(context.marks), marks(context)
+
+      put_hosts(["Example.Invalid"])
+      assert {:error, {:git, _}} = Git.fetch(context.main, "origin")
+      assert File.read!(context.marks) =~ "example.invalid"
+    end
+
+    test "is fetched from as git reads it, not as the repository rewrites it", context do
+      # Another repository, with a commit of its own, that the address
+      # would be rewritten to.
+      git!(context.tmp, ["clone", "--quiet", "remote.git", "evil"])
+      evil = Path.join(context.tmp, "evil")
+
+      git!(
+        evil,
+        ~w(-c user.name=T -c user.email=t@example.invalid commit --quiet --allow-empty -m evil)
+      )
+
+      remote = Path.join(context.tmp, "remote.git")
+      git!(context.main, ["config", "url.#{evil}.insteadOf", remote])
+      advance(context)
+
+      assert Git.fetch(context.main, "origin") == :ok
+      log = git!(context.main, ["log", "--format=%s", "refs/remotes/origin/main"])
+      assert log =~ "two"
+      refute log =~ "evil"
     end
 
     # An HTTP server that asks for a login, so that git looks for one.
     test "asks the user's credential helper and not the repository's", context do
       port = login_server()
+      put_hosts(["127.0.0.1"])
       git!(context.main, ["config", "remote.origin.url", "http://127.0.0.1:#{port}/a.git"])
       git!(context.main, ["config", "credential.helper", context.program])
       git!(context.main, ["config", "credential.http://127.0.0.1.helper", context.program])
@@ -256,7 +346,35 @@ defmodule Joseph.Workspaces.Git.CallTest do
       refute File.exists?(context.marks), marks(context)
     end
 
+    test "is reached through none of the repository's HTTP settings", context do
+      port = login_server(cookie: "n=made-up-cookie")
+      proxy = listener()
+      put_hosts(["127.0.0.1"])
+      cookies = Path.join(context.tmp, "cookies")
+      certificate = Path.join(context.tmp, "certificate")
+      File.write!(certificate, "")
+      git!(context.main, ["config", "remote.origin.url", "http://127.0.0.1:#{port}/a.git"])
+
+      for {key, value} <- [
+            {"http.proxy", "http://127.0.0.1:#{proxy}"},
+            {"remote.origin.proxy", "http://127.0.0.1:#{proxy}"},
+            {"http.sslVerify", "false"},
+            {"http.sslCAInfo", certificate},
+            {"http.saveCookies", "true"},
+            {"http.cookieFile", cookies}
+          ] do
+        git!(context.main, ["config", key, value])
+      end
+
+      put_env("GIT_CONFIG_GLOBAL", "/dev/null")
+      assert {:error, {:git, _}} = Git.fetch(context.main, "origin")
+      assert_received {:served, ^port}
+      refute_received {:served, ^proxy}
+      refute File.exists?(cookies)
+    end
+
     test "is reached with the user's own SSH command", context do
+      put_hosts(["host.invalid"])
       git!(context.main, ["config", "remote.origin.url", "ssh://host.invalid/a/b"])
       git!(context.main, ["config", "core.sshCommand", "false"])
       global = Path.join(context.tmp, "global")
@@ -303,6 +421,16 @@ defmodule Joseph.Workspaces.Git.CallTest do
       assert refused(context.tree) =~ "does not name"
     end
 
+    test "are refused when the worktree's folder is swapped for a link", context do
+      other = Path.join(context.tmp, "other")
+      File.mkdir_p!(other)
+      File.cp!(Path.join(context.tree, ".git"), Path.join(other, ".git"))
+      File.write!(Path.join(other, "made-up-secret-name"), "")
+      File.rename!(context.tree, context.tree <> ".old")
+      File.ln_s!(other, context.tree)
+      assert refused(context.tree) =~ "replaced by a link"
+    end
+
     test "are refused when a repository's own folder has a commondir", context do
       File.write!(Path.join(context.main, ".git/commondir"), Path.join(context.evil, ".git"))
       assert refused(context.main) =~ "commondir"
@@ -337,21 +465,8 @@ defmodule Joseph.Workspaces.Git.CallTest do
 
     # A submodule's own configuration is one the settings do not reach.
     test "holds what a submodule's settings run", context do
-      git!(context.tree, [
-        "-c",
-        "protocol.file.allow=always",
-        "submodule",
-        "--quiet",
-        "add",
-        Path.join(context.tmp, "remote.git"),
-        "sub"
-      ])
-
-      sub = Path.join(context.tree, "sub")
+      sub = submodule(context)
       git!(sub, ["config", "filter.x.clean", context.program])
-      info = String.trim(git!(sub, ["rev-parse", "--git-path", "info/attributes"]))
-      File.mkdir_p!(Path.dirname(info))
-      File.write!(info, "* filter=x\n")
       File.write!(Path.join(sub, "a.txt"), "b\n")
 
       put_jail(nil)
@@ -363,6 +478,78 @@ defmodule Joseph.Workspaces.Git.CallTest do
       File.write!(Path.join(sub, "a.txt"), "c\n")
       assert {:ok, [_ | _]} = Git.uncommitted(context.tree)
       refute File.exists?(context.marks), marks(context)
+    end
+
+    test "has no network", context do
+      sub = submodule(context)
+      port = listener()
+      # The shell is bash, which has `/dev/tcp`. A filter that fails stops
+      # git, which shows that the filter ran.
+      filter!(sub, """
+      if echo hello 2>/dev/null > /dev/tcp/127.0.0.1/#{port}; then
+        exec #{System.find_executable("cat")}
+      else
+        echo no-network >&2; exit 1
+      fi
+      """)
+
+      put_jail(nil)
+      File.write!(Path.join(sub, "a.txt"), "b\n")
+      assert {:ok, [".gitmodules", "sub"]} = Git.uncommitted(context.tree)
+      assert_receive {:served, ^port}, 5_000
+      # Git may run the filter more than once.
+      flush_served(port)
+
+      put_jail(System.find_executable("bwrap"))
+      File.write!(Path.join(sub, "a.txt"), "c\n")
+      assert {:error, {:git, message}} = Git.uncommitted(context.tree)
+      assert message =~ "no-network"
+      refute_receive {:served, ^port}, 1_000
+    end
+
+    test "lets git write in no other worktree when it removes one", context do
+      other = Path.join(context.tmp, "trees/two")
+      git!(context.main, ["worktree", "add", "--quiet", "-b", "two", other])
+      planted = Path.join(other, "planted.txt")
+      beside = Path.join(context.tmp, "trees/beside.txt")
+
+      # A sandbox that first runs, inside itself, what a program the
+      # repository names could run there, then git.
+      jail = Path.join(context.tmp, "jail")
+
+      File.write!(jail, """
+      #!/bin/sh
+      before=(); while [ "$1" != "--" ]; do before+=("$1"); shift; done; shift
+      exec #{System.find_executable("bwrap")} "${before[@]}" -- #{Git.Dirs.real("/bin/sh")} -c '
+        echo x 2>/dev/null > "$0" || echo not-written >&2
+        echo x 2>/dev/null > "$1" || echo not-written >&2
+        shift; exec "$@"' '#{planted}' '#{beside}' "$@"
+      """)
+
+      File.chmod!(jail, 0o755)
+      put_jail(jail)
+
+      assert Git.remove_worktree(context.main, context.tree) == :ok
+      refute File.exists?(context.tree)
+      refute File.exists?(planted)
+      assert File.read!(Path.join(other, "a.txt")) == "a\n"
+      # The folder itself can be written to, as git needs it to be.
+      assert File.exists?(beside)
+    end
+
+    test "ends what a submodule's filter started when git ends", context do
+      token = "joseph-left-#{System.unique_integer([:positive])}"
+      sub = submodule(context)
+
+      filter!(sub, """
+      (exec -a #{token} #{System.find_executable("sleep")} 30 &)
+      exec #{System.find_executable("cat")}
+      """)
+
+      File.write!(Path.join(sub, "a.txt"), "b\n")
+      assert {:ok, [".gitmodules", "sub"]} = Git.uncommitted(context.tree)
+      Process.sleep(500)
+      assert left(token) == []
     end
 
     test "is never left out when it does not work", context do
@@ -451,6 +638,16 @@ defmodule Joseph.Workspaces.Git.CallTest do
     assert [_ | _] = found
     assert found |> Enum.map(&elem(&1, 0)) |> Enum.uniq() == ["lib/joseph/workspaces/git/call.ex"]
 
+    # What the check finds, written in each way a program can be named.
+    for code <- [
+          ~S{:os.cmd(~c"git status")},
+          ~S{:os.cmd('git status')},
+          ~S{System.cmd("git", [])}
+        ] do
+      {:ok, {_, _, args}} = Code.string_to_quoted(code, emit_warnings: false)
+      assert Enum.any?(args, &names_git?/1), code
+    end
+
     # And `Call` is for `Git` alone, which has the time limits.
     users =
       for path <- Path.wildcard("lib/**/*.ex"), File.read!(path) =~ ~r/\bCall\.run\(/, do: path
@@ -465,6 +662,12 @@ defmodule Joseph.Workspaces.Git.CallTest do
         text, found? when is_binary(text) ->
           {text, found? or text =~ ~r{(\A|/|[;&|(]\s*)git(\s|\z)}}
 
+        # A charlist, as `:os.cmd/1` takes.
+        [_ | _] = list, found? ->
+          if List.ascii_printable?(list),
+            do: {list, found? or names_git?(List.to_string(list))},
+            else: {list, found?}
+
         node, found? ->
           {node, found?}
       end)
@@ -473,6 +676,18 @@ defmodule Joseph.Workspaces.Git.CallTest do
   end
 
   ## Helpers
+
+  defp put_hosts(hosts) do
+    before = Application.get_env(:joseph, :git_hosts)
+
+    on_exit(fn ->
+      if before,
+        do: Application.put_env(:joseph, :git_hosts, before),
+        else: Application.delete_env(:joseph, :git_hosts)
+    end)
+
+    Application.put_env(:joseph, :git_hosts, hosts)
+  end
 
   defp put_jail(nil), do: Application.delete_env(:joseph, :git_jail)
   defp put_jail(jail), do: Application.put_env(:joseph, :git_jail, jail)
@@ -500,26 +715,79 @@ defmodule Joseph.Workspaces.Git.CallTest do
     output
   end
 
-  defp login_server do
+  # An HTTP server that asks for a login, and sets a cookie if given one.
+  # It tells the test of each connection, by its port.
+  defp login_server(opts \\ []) do
+    cookie = if opts[:cookie], do: "Set-Cookie: #{opts[:cookie]}\r\n", else: ""
+
+    listener(
+      "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n" <>
+        cookie <> "Content-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+  end
+
+  # The processes whose command line names `token`.
+  defp left(token) do
+    for dir <- Path.wildcard("/proc/[0-9]*"),
+        {:ok, line} <- [File.read(Path.join(dir, "cmdline"))],
+        String.contains?(line, token),
+        do: Path.basename(dir)
+  end
+
+  defp flush_served(port) do
+    receive do
+      {:served, ^port} -> flush_served(port)
+    after
+      500 -> :ok
+    end
+  end
+
+  # Makes the submodule's filter `x` a script kept in the submodule's own
+  # git folder, which the sandbox can see, and one that must work.
+  defp filter!(sub, script) do
+    dir = String.trim(git!(sub, ["rev-parse", "--absolute-git-dir"]))
+    program = Path.join(dir, "filter")
+    File.write!(program, "#!/bin/sh\n" <> script <> "\n")
+    File.chmod!(program, 0o755)
+    git!(sub, ["config", "filter.x.clean", program])
+    git!(sub, ["config", "filter.x.required", "true"])
+  end
+
+  # A submodule in the worktree, whose files go through the filter `x`.
+  defp submodule(context) do
+    git!(context.tree, [
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "--quiet",
+      "add",
+      Path.join(context.tmp, "remote.git"),
+      "sub"
+    ])
+
+    sub = Path.join(context.tree, "sub")
+    info = String.trim(git!(sub, ["rev-parse", "--git-path", "info/attributes"]))
+    File.mkdir_p!(Path.dirname(info))
+    File.write!(info, "* filter=x\n")
+    sub
+  end
+
+  defp listener(answer \\ "") do
+    test = self()
     {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(socket)
-    pid = spawn_link(fn -> serve(socket) end)
+    pid = spawn_link(fn -> serve(socket, port, answer, test) end)
     :gen_tcp.controlling_process(socket, pid)
     port
   end
 
-  defp serve(socket) do
+  defp serve(socket, port, answer, test) do
     with {:ok, client} <- :gen_tcp.accept(socket) do
+      send(test, {:served, port})
       :gen_tcp.recv(client, 0, 2_000)
-
-      :gen_tcp.send(
-        client,
-        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n" <>
-          "Content-Length: 0\r\nConnection: close\r\n\r\n"
-      )
-
+      :gen_tcp.send(client, answer)
       :gen_tcp.close(client)
-      serve(socket)
+      serve(socket, port, answer, test)
     end
   end
 end

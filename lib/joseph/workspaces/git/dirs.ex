@@ -18,7 +18,10 @@ defmodule Joseph.Workspaces.Git.Dirs do
   git does not look for them again.
 
   A `.git` that is a symbolic link is refused, and so is a repository's
-  own `.git` folder with a `commondir` in it, which git would follow.
+  own `.git` folder with a `commondir` in it, which git would follow. So
+  is a linked worktree whose folder, or a folder above it, has been
+  swapped for a link since git wrote its path down: git writes the path
+  with every link followed, so a link on it now leads somewhere else.
   """
 
   @enforce_keys [:git_dir, :common_dir]
@@ -138,12 +141,18 @@ defmodule Joseph.Workspaces.Git.Dirs do
     with {:common, {:ok, common}} <- {:common, line(Path.join(git_dir, "commondir"))},
          {:common, true} <- {:common, same?(Path.expand(common, git_dir), common_dir)},
          {:back, {:ok, back}} <- {:back, line(Path.join(git_dir, "gitdir"))},
-         {:back, true} <- {:back, same?(Path.expand(back, git_dir), dot_git)},
+         back = Path.expand(back, git_dir),
+         {:back, true} <- {:back, same?(back, dot_git)},
+         # Git writes the path with no links in it. One that has a link in
+         # it now has had its folder, or one above, swapped for a link to
+         # somewhere else.
+         {:link, true} <- {:link, real(back) == back},
          {:whole, true} <- {:whole, repository?(common_dir)} do
       {:ok, %__MODULE__{work_tree: dir, git_dir: git_dir, common_dir: common_dir}}
     else
       {:common, _} -> {:error, "#{git_dir}/commondir does not name the repository it is in"}
       {:back, _} -> {:error, "#{git_dir} belongs to another worktree than #{dir}"}
+      {:link, _} -> {:error, "the folder #{git_dir}/gitdir names has been replaced by a link"}
       {:whole, _} -> {:error, "#{common_dir} is not a git repository"}
     end
   end

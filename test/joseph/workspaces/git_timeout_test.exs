@@ -17,10 +17,14 @@ defmodule Joseph.Workspaces.GitTimeoutTest do
 
     git = Application.get_env(:joseph, :git_timeout)
     local = Application.get_env(:joseph, :git_local_timeout)
+    hosts = Application.get_env(:joseph, :git_hosts)
+    # A host the server's git may fetch from (`Joseph.Workspaces.Git.Hosts`).
+    Application.put_env(:joseph, :git_hosts, ["127.0.0.1"])
 
     on_exit(fn ->
       restore(:git_timeout, git)
       restore(:git_local_timeout, local)
+      restore(:git_hosts, hosts)
     end)
 
     :ok

@@ -258,8 +258,9 @@ defmodule Joseph.Workspaces.Git do
     end
   end
 
+  # Git lists each worktree by its path with every link followed.
   defp listed?(listing, path) do
-    path = Path.expand(path)
+    path = Dirs.real(path)
 
     listing
     |> String.split("\n")

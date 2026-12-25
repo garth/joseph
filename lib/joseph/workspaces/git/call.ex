@@ -24,18 +24,35 @@ defmodule Joseph.Workspaces.Git.Call do
       work on local files run in a sandbox. It has no network, no home
       folder and none of the server's environment, and it can read the
       checkout and its git folder alone. A command that has to change
-      something can write to that and nothing else.
+      something can write to that and nothing else. Removing a worktree
+      leaves the folders beside it read-only.
+    * Paths are given to git with every link followed, so that a folder
+      that is a link names the same worktree as git lists.
+    * What git prints on its error stream is kept apart from its output,
+      so that no line a filter prints is taken for a file name.
 
-  The user's own configuration still counts: their credential helpers,
-  their `core.sshCommand` and the files they ignore everywhere. It is
-  the repository's that does not, and agents and people who use git in
-  the repository themselves are not affected.
+  For commands that work on local files the user's own configuration
+  still counts: their credential helpers, their `core.sshCommand` and the
+  files they ignore everywhere. It is the repository's that does not, and
+  agents and people who use git in the repository themselves are not
+  affected. The sandbox also covers a submodule, which has a
+  configuration of its own, and a configuration that changes between the
+  look at it and the command.
 
-  The sandbox also covers a submodule, which has a configuration of its
-  own, and a configuration that changes between the look at it and the
-  command. Commands that talk to a remote need the network and the user's
-  login, so they run outside it. They use no filters, and what they do
-  use is set whatever the look finds.
+  Commands that talk to a remote need the network and the user's login,
+  so they run outside the sandbox, and never with the repository's
+  configuration. Each runs with a git folder of its own, which the server
+  writes: a configuration that holds the format version, the extensions
+  the repository needs and the one remote with its URL and refspec, and
+  links to the repository's objects and refs. Fetch is given the refspec
+  itself. The remote's host must be one in `Joseph.Workspaces.Git.Hosts`.
+  The global configuration is not read, apart from the user's credential
+  helpers and SSH command; settings an operator needs, such as a proxy or
+  a certificate, come from `GIT_CONFIG_*` variables in the server's
+  environment. With the sandbox set, the folder is in a mount of its own,
+  read-only and out of every other process's reach. Without it the folder
+  is a private one in the temporary folder, which other processes of the
+  same user could change while git runs.
 
   With a sandbox set that does not work, the commands fail. They are
   never run without it instead.
@@ -44,7 +61,7 @@ defmodule Joseph.Workspaces.Git.Call do
   require Logger
 
   alias Joseph.{Command, ServerEnv}
-  alias Joseph.Workspaces.Git.Dirs
+  alias Joseph.Workspaces.Git.{Dirs, Hosts}
 
   # Git runs a hook that its configuration defines when `hook.<event>` is
   # enabled, whatever `core.hooksPath` says. These are the events the
@@ -84,6 +101,7 @@ defmodule Joseph.Workspaces.Git.Call do
           Command.result() | {:refused, String.t()}
   def run(dir, args, opts) do
     kind = kind(args)
+    args = real_paths(args)
     timeout = Keyword.fetch!(opts, :timeout)
 
     with {:ok, dirs} <- dirs(dir),
@@ -117,6 +135,21 @@ defmodule Joseph.Workspaces.Git.Call do
 
   def kind(args),
     do: raise(ArgumentError, "the server does not run git #{Enum.join(Enum.take(args, 2), " ")}")
+
+  # The sandbox is made of the folders' real paths, and git writes the
+  # path it is given in the repository's list, so it is given the same.
+  defp real_paths(["worktree", "add" | rest]), do: ["worktree", "add" | real_target(rest)]
+  defp real_paths(["worktree", "remove", path]), do: ["worktree", "remove", Dirs.real(path)]
+
+  defp real_paths(["worktree", "move", from, to]),
+    do: ["worktree", "move", Dirs.real(from), Dirs.real(to)]
+
+  defp real_paths(args), do: args
+
+  defp real_target(["-b", branch | rest]), do: ["-b", branch | real_target(rest)]
+  defp real_target(["-" <> _ = option | rest]), do: [option | real_target(rest)]
+  defp real_target([path | rest]), do: [Dirs.real(path) | rest]
+  defp real_target([]), do: []
 
   defp dirs(nil), do: {:ok, nil}
 
@@ -190,35 +223,30 @@ defmodule Joseph.Workspaces.Git.Call do
 
   defp allowed(_args, _config), do: :ok
 
+  defp command(:network, dirs, args, config, timeout),
+    do: remote_command(dirs, args, config, timeout)
+
   defp command(kind, dirs, args, config, timeout) do
-    jail = Application.get_env(:joseph, :git_jail)
+    jail = jail()
     args = harden(args)
 
-    if kind in [:read, :write] and jail not in [nil, "", false] do
+    if kind in [:read, :write] and jail do
       jailed(jail, kind, dirs, args, config, timeout)
     else
-      # A program is not started with a variable that is set and empty,
-      # because a port takes that for one to remove, so `env` sets those.
-      {empty, variables} = Enum.split_with(environment(dirs, config), &match?({_name, ""}, &1))
-
-      Command.run(
-        "env",
-        for({name, ""} <- empty, do: name <> "=") ++ [git(), "-C", top(dirs) | args],
-        stderr_to_stdout: true,
-        env: variables,
-        timeout: timeout
-      )
+      with_env(git(), ["-C", top(dirs) | args], environment(dirs, config), timeout)
     end
   end
 
   defp git, do: System.find_executable("git") || raise(ErlangError, original: :enoent)
 
-  # The program at the other end of a remote on this machine is named by
-  # the repository too, and so is the one that checks signatures.
-  defp harden(["fetch" | rest]),
-    do: ["fetch", "--upload-pack=git-upload-pack", "--no-recurse-submodules" | rest]
+  defp jail do
+    case Application.get_env(:joseph, :git_jail) do
+      jail when jail in [nil, "", false] -> nil
+      jail -> jail
+    end
+  end
 
-  defp harden(["ls-remote" | rest]), do: ["ls-remote", "--upload-pack=git-upload-pack" | rest]
+  # The program that checks signatures is named by the repository.
   defp harden(["merge" | rest]), do: ["merge", "--no-verify-signatures" | rest]
   defp harden(args), do: args
 
@@ -311,6 +339,325 @@ defmodule Joseph.Workspaces.Git.Call do
   defp helper?(key),
     do: String.starts_with?(key, "credential.") and String.ends_with?(key, ".helper")
 
+  ## Talking to a remote
+
+  # `fetch` and `ls-remote` read none of the repository's configuration.
+  # They run with a git folder of the server's making: a configuration it
+  # writes, with the remote's address and nothing else of the
+  # repository's, and links to the repository's objects and refs, which
+  # are what a fetch reads and writes. With a sandbox the folder is made
+  # inside it, on a file system of its own that is read-only once made,
+  # so nothing outside can change it while git runs. Without one it is a
+  # folder in the server's temporary folder, which a program running as
+  # the server's user could still change during the fetch.
+  @private_dir "/dev/joseph-git"
+  @error_output 65_536
+  @links ~w(objects refs logs packed-refs reftable shallow)
+
+  defp remote_command(nil, _args, _config, _timeout),
+    do: {:refused, "the server talks to a remote only from a repository"}
+
+  defp remote_command(dirs, [command | _] = args, config, timeout) do
+    {own, theirs} = Enum.split_with(config, &planted?/1)
+
+    with {:ok, options, remote, rest} <- remote_args(args),
+         {:ok, url} <- remote_url(config, remote, dirs),
+         :ok <- Hosts.check(url),
+         {:ok, text} <- private_config(own, config, remote, url) do
+      args =
+        case command do
+          "fetch" ->
+            # With a refspec given, git also refuses a group of remotes.
+            ["fetch", "--upload-pack=git-upload-pack", "--no-recurse-submodules"] ++
+              ["--no-write-fetch-head" | options] ++ ["--", remote, refspec(remote)]
+
+          "ls-remote" ->
+            ["ls-remote", "--upload-pack=git-upload-pack" | options] ++ ["--", remote | rest]
+        end
+
+      links =
+        for name <- @links,
+            path = Path.join(dirs.common_dir, name),
+            exists?(path),
+            do: {name, path}
+
+      run_remote(jail(), text, links, args, remote_environment(theirs), timeout)
+    end
+  end
+
+  defp refspec(remote), do: "+refs/heads/*:refs/remotes/#{remote}/*"
+
+  # The options, the remote's name and what follows it. A fetch takes the
+  # remote's name alone.
+  defp remote_args([command | args]) do
+    case Enum.split_while(args, &(&1 != "--")) do
+      {options, ["--", remote | rest]} when command == "ls-remote" or rest == [] ->
+        if remote =~ ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\z/ and
+             not String.contains?(remote, ".."),
+           do: {:ok, options, remote, rest},
+           else: {:refused, "the server does not fetch from a remote named #{inspect(remote)}"}
+
+      _ ->
+        raise ArgumentError, "git #{command} takes the remote after --"
+    end
+  end
+
+  # The address a fetch uses, which is the remote's first. An empty one
+  # takes back those before it. A path is taken from the top of the
+  # checkout, as git does, since the command does not run there.
+  defp remote_url(config, remote, dirs) do
+    key = "remote.#{remote}."
+
+    urls =
+      Enum.reduce(config, [], fn
+        {_scope, ^key <> "url", ""}, _urls -> []
+        {_scope, ^key <> "url", url}, urls -> urls ++ [url]
+        _setting, urls -> urls
+      end)
+
+    cond do
+      last(config, key <> "vcs") ->
+        {:refused, "the remote is reached through a helper, which the server does not use"}
+
+      urls == [] ->
+        {:refused, "there is no remote named #{remote}"}
+
+      true ->
+        url = hd(urls)
+
+        if Hosts.host(url) == :local and not String.starts_with?(url, "file:"),
+          do: {:ok, Path.expand(url, top(dirs))},
+          else: {:ok, url}
+    end
+  end
+
+  # The configuration of the server's git folder: what git needs to read
+  # the repository's objects and refs, and the remote.
+  defp private_config(own, config, remote, url) do
+    version = last(own, "core.repositoryformatversion") || "0"
+
+    found =
+      if version == "1",
+        do: for({_scope, "extensions." <> name, value} <- own, do: {name, value}),
+        else: []
+
+    with true <-
+           version in ["0", "1"] || {:refused, "the repository's format is not one git reads"},
+         {:ok, extensions} <- extensions(found) do
+      promisor? = List.keyfind(extensions, "partialclone", 0) == {"partialclone", remote}
+      filter = last(config, "remote.#{remote}.partialclonefilter")
+
+      remote_settings =
+        [{"url", url}, {"fetch", refspec(remote)}] ++
+          if(promisor?, do: [{"promisor", "true"}], else: []) ++
+          if(promisor? and filter, do: [{"partialclonefilter", filter}], else: [])
+
+      sections = [
+        {"core",
+         [{"repositoryformatversion", version}, {"bare", "true"}, {"logallrefupdates", "true"}]},
+        {"extensions", extensions},
+        {"remote \"#{remote}\"", remote_settings}
+      ]
+
+      text =
+        for {section, settings} <- sections, settings != [] do
+          [
+            "[",
+            section,
+            "]\n"
+            | for({key, value} <- settings, do: ["\t", key, " = ", quote_value(value), "\n"])
+          ]
+        end
+
+      if Enum.any?(remote_settings, fn {_key, value} -> value =~ ~r/[\x00-\x1f\x7f]/ end),
+        do: {:refused, "the remote's settings hold characters the server does not pass on"},
+        else: {:ok, IO.iodata_to_binary(text)}
+    end
+  end
+
+  # The extensions git needs to read the repository. A repository with one
+  # the server does not know is refused, as git would refuse it.
+  defp extensions(found) do
+    Enum.reduce_while(Enum.uniq_by(Enum.reverse(found), &elem(&1, 0)), {:ok, []}, fn
+      {name, value}, {:ok, kept} ->
+        known =
+          case name do
+            name when name in ~w(objectformat compatobjectformat) -> value in ~w(sha1 sha256)
+            "refstorage" -> value in ~w(files reftable)
+            "partialclone" -> value =~ ~r/\A[A-Za-z0-9_][A-Za-z0-9_.\/-]*\z/
+            "preciousobjects" -> value in ~w(true false yes no on off 1 0)
+            name when name in ~w(worktreeconfig noop) -> :skip
+            _ -> false
+          end
+
+        case known do
+          true ->
+            {:cont, {:ok, [{name, value} | kept]}}
+
+          :skip ->
+            {:cont, {:ok, kept}}
+
+          false ->
+            {:halt,
+             {:refused, "the repository uses extensions.#{name}, which the server does not know"}}
+        end
+    end)
+  end
+
+  defp quote_value(value),
+    do:
+      ~s(") <> (value |> String.replace("\\", "\\\\") |> String.replace(~s("), ~s(\\"))) <> ~s(")
+
+  defp exists?(path), do: match?({:ok, _}, File.lstat(path))
+
+  # The user's own credential helpers, which are in the global
+  # configuration, given to git as the server's settings: git reads no
+  # global configuration here, so nothing else in that file counts.
+  defp remote_environment(theirs) do
+    users =
+      for {"global", "credential." <> _ = key, value} <- theirs,
+          String.ends_with?(key, ~w(.helper .username .usehttppath)),
+          do: {key, value}
+
+    settings = ServerEnv.git_settings() ++ users ++ @settings
+
+    @variables ++
+      [{"GIT_WORK_TREE", nil}, {"GIT_COMMON_DIR", nil}, {"GIT_CONFIG_GLOBAL", "/dev/null"}] ++
+      Map.to_list(ServerEnv.git_variables(settings)) ++
+      [
+        {"GIT_ALLOW_PROTOCOL", variable("GIT_ALLOW_PROTOCOL") || @protocols},
+        {"GIT_SSH_COMMAND", ssh_command(theirs)},
+        # Set and empty, these two mean that there is no such program.
+        {"GIT_ASKPASS", variable("GIT_ASKPASS") || last(theirs, "core.askpass") || ""},
+        {"GIT_PROXY_COMMAND", variable("GIT_PROXY_COMMAND") || ""}
+      ]
+  end
+
+  # In a sandbox that sees the whole machine, as the user's login and SSH
+  # need it to, but has a git folder of its own. The configuration comes
+  # in on a pipe, so that no file of it is there to be changed first.
+  defp run_remote(jail, text, links, args, variables, timeout) when is_binary(jail) do
+    wrapper = ~s(printf '%s' "$JOSEPH_GIT_CONFIG_TEXT" | exec "$@" 3<&0 </dev/null)
+
+    argv =
+      ["--die-with-parent", "--dev-bind", "/", "/", "--dev", "/dev", "--tmpfs", @private_dir] ++
+        [
+          "--file",
+          "3",
+          @private_dir <> "/config",
+          "--symlink",
+          "refs/heads/main",
+          @private_dir <> "/HEAD"
+        ] ++
+        Enum.flat_map(links, fn {name, path} ->
+          ["--symlink", path, Path.join(@private_dir, name)]
+        end) ++
+        ["--remount-ro", @private_dir, "--unsetenv", "JOSEPH_GIT_CONFIG_TEXT", "--", git() | args]
+
+    with_env(
+      "sh",
+      ["-c", wrapper, "sh", jail | argv],
+      [{"GIT_DIR", @private_dir}, {"JOSEPH_GIT_CONFIG_TEXT", text} | variables],
+      timeout
+    )
+  end
+
+  defp run_remote(nil, text, links, args, variables, timeout) do
+    private_folder(fn dir -> run_in(dir, text, links, args, variables, timeout) end)
+  end
+
+  defp run_in(dir, text, links, args, variables, timeout) do
+    with :ok <- File.write(Path.join(dir, "config"), text, [:exclusive]),
+         :ok <- File.ln_s("refs/heads/main", Path.join(dir, "HEAD")),
+         :ok <-
+           Enum.reduce_while(links, :ok, fn {name, path}, :ok ->
+             case File.ln_s(path, Path.join(dir, name)) do
+               :ok -> {:cont, :ok}
+               error -> {:halt, error}
+             end
+           end) do
+      with_env(git(), args, [{"GIT_DIR", dir} | variables], timeout)
+    else
+      {:error, reason} ->
+        {:refused, "the server could not make a git folder: #{:file.format_error(reason)}"}
+    end
+  end
+
+  # A new folder that only the server's user can enter, removed after
+  # `fun` has run with it. A name that is taken is never used.
+  defp private_folder(fun) do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "joseph-git-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+      )
+
+    case File.mkdir(dir) do
+      :ok ->
+        try do
+          case File.chmod(dir, 0o700) do
+            :ok -> fun.(dir)
+            {:error, reason} -> folder_refused(reason)
+          end
+        after
+          File.rm_rf(dir)
+        end
+
+      {:error, reason} ->
+        folder_refused(reason)
+    end
+  end
+
+  defp folder_refused(reason),
+    do: {:refused, "the server could not make a folder for git: #{:file.format_error(reason)}"}
+
+  # A program is not started with a variable that is set and empty,
+  # because a port takes that for one to remove, so `env` sets those.
+  defp with_env(program, args, variables, timeout) do
+    {empty, variables} = Enum.split_with(variables, &match?({_name, ""}, &1))
+
+    apart("env", for({name, ""} <- empty, do: name <> "=") ++ [program | args],
+      cd: "/",
+      env: variables,
+      timeout: timeout
+    )
+  end
+
+  # Runs a program with what it writes to its error output kept apart
+  # from its output, which is read as git's answer: a warning, or what a
+  # program the repository names prints, is never taken for a file name
+  # or a ref. The error output is given back only when the command fails,
+  # first and no more than 64 KB of it.
+  defp apart(program, args, opts) do
+    private_folder(fn dir ->
+      errors = Path.join(dir, "errors")
+      wrapper = ~s(f="$1"; shift; exec "$@" 2>"$f")
+
+      case Command.run("sh", ["-c", wrapper, "sh", errors, program | args], opts) do
+        {output, 0} -> {output, 0}
+        {output, status} -> {error_output(dir) <> output, status}
+        :timeout -> :timeout
+      end
+    end)
+  end
+
+  defp error_output(dir) do
+    case Joseph.VerifiedFile.open(dir, ["errors"]) do
+      {:ok, file} ->
+        try do
+          case Joseph.VerifiedFile.pread(file, 0, @error_output) do
+            {:ok, text} -> text
+            _ -> ""
+          end
+        after
+          Joseph.VerifiedFile.close(file)
+        end
+
+      :error ->
+        ""
+    end
+  end
+
   ## In the sandbox
 
   defp jailed(jail, kind, dirs, args, config, timeout) do
@@ -336,39 +683,50 @@ defmodule Joseph.Workspaces.Git.Call do
           {"GIT_COMMITTER_EMAIL", "joseph@localhost"}
         ]
 
-    made = make_target(args)
+    case make_target(args) do
+      {:error, path, reason} ->
+        {"fatal: could not create directory '#{path}': #{:file.format_error(reason)}\n", 128}
 
-    result =
-      Command.run(
-        jail,
-        (~w(--unshare-all --clearenv --dev /dev --tmpfs /tmp --dir /var/empty) ++
-           Enum.flat_map(~w(/nix/store /usr /bin /lib /lib64), &["--ro-bind-try", &1, &1]) ++
-           binds(ignore_binds ++ folders(kind, dirs, args)) ++
-           for({name, value} when is_binary(value) <- variables, do: ["--setenv", name, value]))
-        |> List.flatten()
-        |> Kernel.++(["--", git, "-C", top(dirs) | args]),
-        stderr_to_stdout: true,
-        cd: "/",
-        timeout: timeout
-      )
+      {:ok, made} ->
+        result = jailed(jail, kind, dirs, args, variables, ignore_binds, timeout)
+        # `rmdir` takes an empty folder only, so a checkout that is there stays.
+        if made && not match?({_, 0}, result), do: File.rmdir(made)
+        result
+    end
+  end
 
-    # `rmdir` takes an empty folder only, so a checkout that is there stays.
-    if made && not match?({_, 0}, result), do: File.rmdir(made)
-    result
+  defp jailed(jail, kind, dirs, args, variables, ignore_binds, timeout) do
+    apart(
+      jail,
+      (~w(--die-with-parent --unshare-all --clearenv --dev /dev --tmpfs /tmp --dir /var/empty) ++
+         Enum.flat_map(~w(/nix/store /usr /bin /lib /lib64), &["--ro-bind-try", &1, &1]) ++
+         binds(ignore_binds ++ folders(kind, dirs, args)) ++
+         for({name, value} when is_binary(value) <- variables, do: ["--setenv", name, value]))
+      |> List.flatten()
+      |> Kernel.++(["--", Dirs.real(git()), "-C", top(dirs) | args]),
+      cd: "/",
+      timeout: timeout
+    )
   end
 
   # `worktree add` is given an empty folder to fill, since the sandbox can
   # only be given a folder that exists.
   defp make_target(["worktree", "add" | rest]) do
-    path = Dirs.real(target(rest))
+    path = target(rest)
 
-    if not File.exists?(path) do
-      File.mkdir_p!(path)
-      path
+    cond do
+      File.exists?(path) ->
+        {:ok, nil}
+
+      true ->
+        case File.mkdir_p(path) do
+          :ok -> {:ok, path}
+          {:error, reason} -> {:error, path, reason}
+        end
     end
   end
 
-  defp make_target(_args), do: nil
+  defp make_target(_args), do: {:ok, nil}
 
   # The path among the arguments of `worktree add`.
   defp target(["-b", _branch | rest]), do: target(rest)
@@ -392,16 +750,47 @@ defmodule Joseph.Workspaces.Git.Call do
       end
 
     for(path <- [dirs.work_tree | borrowed(dirs)], path, do: {:read, path}) ++
-      for(path <- [dirs.git_dir, dirs.common_dir | write], path, do: {:write, Dirs.real(path)})
+      for(path <- [dirs.git_dir, dirs.common_dir | write], path, do: {:write, Dirs.real(path)}) ++
+      beside(args)
   end
+
+  # The folder a removed worktree is in is open to writing, so that git
+  # can take the worktree out of it, and the others in it, which are
+  # other tasks' worktrees, are mounted over it read-only. A link among
+  # them leads to nothing in the sandbox but what is mounted already.
+  defp beside(["worktree", "remove", path]) do
+    parent = Path.dirname(path)
+
+    case File.ls(parent) do
+      {:ok, names} ->
+        for name <- names,
+            other = Path.join(parent, name),
+            other != path,
+            match?(
+              {:ok, %File.Stat{type: type}} when type in [:directory, :regular],
+              File.lstat(other)
+            ),
+            do: {:keep, other}
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  defp beside(_args), do: []
 
   # `worktree list` says which worktrees have gone, so it has to see that
   # the others are there. Each is known by its `.git` file, which is all
   # that is shown of it.
   defp listed(["worktree", "list" | _], dirs) do
     for file <- Path.wildcard(Path.join(dirs.common_dir, "worktrees/*/gitdir")),
-        {:ok, %File.Stat{type: :regular, size: size}} when size < 8_192 <- [File.lstat(file)],
-        {:ok, text} <- [File.read(file)],
+        {:ok, text} <- [
+          small_file(dirs.common_dir, [
+            "worktrees",
+            file |> Path.dirname() |> Path.basename(),
+            "gitdir"
+          ])
+        ],
         path = text |> String.trim_trailing("\n") |> Path.expand(Path.dirname(file)),
         Path.basename(path) == ".git",
         match?({:ok, %File.Stat{type: :regular}}, File.lstat(path)),
@@ -420,7 +809,7 @@ defmodule Joseph.Workspaces.Git.Call do
   defp borrowed(objects, found, depth) do
     next =
       for folder <- objects,
-          {:ok, text} <- [File.read(Path.join(folder, "info/alternates"))],
+          {:ok, text} <- [small_file(folder, ["info", "alternates"])],
           line <- String.split(text, "\n", trim: true),
           not String.starts_with?(line, "#"),
           path = line |> Path.expand(folder) |> Dirs.real(),
@@ -433,6 +822,11 @@ defmodule Joseph.Workspaces.Git.Call do
     borrowed(next, found ++ next, depth - 1)
   end
 
+  # A file a task can write to, which may have been made large, or a FIFO
+  # that would never be read to its end.
+  defp small_file(folder, names),
+    do: Joseph.VerifiedFile.read_whole(Dirs.real(folder), names, 8_192, hard_links: true)
+
   # Outer folders first, since a later mount covers an earlier one. What
   # is in a folder that can be written to needs no mount of its own.
   defp binds(folders) do
@@ -440,12 +834,13 @@ defmodule Joseph.Workspaces.Git.Call do
 
     folders
     |> Enum.reject(fn {mode, path} ->
-      Enum.any?(written, &(within?(path, &1) and (mode == :read or path != &1)))
+      mode != :keep and Enum.any?(written, &(within?(path, &1) and (mode == :read or path != &1)))
     end)
     |> Enum.uniq()
     |> Enum.sort_by(fn {_mode, path} -> byte_size(path) end)
     |> Enum.flat_map(fn
       {:read, path} -> ["--ro-bind", path, path]
+      {:keep, path} -> ["--ro-bind-try", path, path]
       {:write, path} -> ["--bind", path, path]
     end)
   end
