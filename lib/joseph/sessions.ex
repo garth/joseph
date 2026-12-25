@@ -1053,13 +1053,16 @@ defmodule Joseph.Sessions do
   @doc """
   The last event that left open whether the agent has an input
   (`input_unconfirmed`) or that put it back in the queue after it was
-  typed in (`input_requeued`), or `nil`.
+  typed in (`input_requeued`), or `nil`. Every delivery asks for it, so it
+  reads the partial index `events_input_doubt_index`. The types are written
+  out in SQL because SQLite uses that index only for the same words, and
+  Ecto makes a subquery of `in`.
   """
   def last_doubt(session_id, input_seq) do
     Repo.one(
       from e in Event,
         where: e.session_id == ^session_id,
-        where: e.type in ["input_unconfirmed", "input_requeued"],
+        where: fragment("? IN ('input_unconfirmed', 'input_requeued')", e.type),
         where: fragment("json_extract(?, '$.input_seq')", e.payload) == ^input_seq,
         order_by: [desc: e.seq],
         limit: 1

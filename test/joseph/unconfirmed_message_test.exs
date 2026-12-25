@@ -92,4 +92,27 @@ defmodule Joseph.UnconfirmedMessageTest do
 
     assert Sessions.unconfirmed_input(task.id) == nil
   end
+
+  # Every delivery asks for it, in a log that can hold hundreds of
+  # thousands of events.
+  test "whether a message was sent again is looked up in an index, not by reading the log",
+       %{task: task} do
+    handler = "last-doubt-#{task.id}"
+    test = self()
+
+    tell = fn _event, _times, query, _config ->
+      if self() == test, do: send(test, {:asked, query.query, query.params})
+    end
+
+    :telemetry.attach(handler, [:joseph, :repo, :query], tell, nil)
+    assert Sessions.last_doubt(task.id, 1) == nil
+    :telemetry.detach(handler)
+
+    assert_received {:asked, query, params}
+    %{rows: rows} = Repo.query!("EXPLAIN QUERY PLAN " <> query, params)
+    plan = rows |> List.flatten() |> Enum.filter(&is_binary/1) |> Enum.join(" ")
+    assert plan =~ "USING INDEX events_input_doubt_index (session_id=? AND <expr>=?)"
+    refute plan =~ "SCAN"
+    refute plan =~ "TEMP B-TREE"
+  end
 end
