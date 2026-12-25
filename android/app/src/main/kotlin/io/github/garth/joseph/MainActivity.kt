@@ -283,6 +283,9 @@ class MainActivity : ComponentActivity() {
         // the buttons, so the band is not needed.
         window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
+        // The volume keys change the volume replies are read at, whether or
+        // not one is being read.
+        volumeControlStream = ReadingSound.STREAM
 
         web = PageView(this, ::released)
         unreachable = unreachableView()

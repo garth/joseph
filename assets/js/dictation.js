@@ -169,8 +169,8 @@ function stopTracks(stream) {
 
 // The stream of the last dictation, kept switched off for a few minutes so
 // that the next one does not make iOS ask for the microphone again (see
-// assets/js/mic_hold.js). One for the page, whichever composer used it.
-const hold = createHold()
+// assets/js/mic_hold.js). The Android app does not keep it. One for the page, whichever composer used it.
+const hold = createHold(inApp() ? {ms: 0} : {})
 // Hidden pages let it go at once: a phone shows its microphone indicator
 // for a live stream, and an iPhone mutes it in the background anyway.
 document.addEventListener("visibilitychange", () => {

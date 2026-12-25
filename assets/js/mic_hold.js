@@ -11,6 +11,11 @@
 // stopped for good after `ms` with no use, when the page is hidden, or
 // when the browser ends it.
 //
+// Joseph's Android app is not to hold it (`ms: 0`): the app grants the
+// microphone itself, so nothing is asked, and Android is in call mode for as
+// long as the WebView has a microphone open. The volume keys then change the
+// call volume, whatever is being heard.
+//
 // It is pure apart from the timer functions it is given, so that the tests
 // can run it without a browser.
 
@@ -70,11 +75,11 @@ export function createHold({ms = HOLD_MS, setTimer = setTimeout, clearTimer = cl
     },
 
     // Switches the stream off and keeps it, or stops it when it cannot be
-    // used again. A stream held already is stopped in favour of this one.
+    // used again or is not to be held. A stream held already is stopped in favour of this one.
     keep(stream) {
       if (!stream) return
       drop()
-      if (!usable(stream)) {
+      if (ms <= 0 || !usable(stream)) {
         stop(stream)
         return
       }

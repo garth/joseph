@@ -163,6 +163,7 @@ The settings section `#settings-read-aloud` is filled by the `ReadAloudSetting` 
 `joseph-speech` (`nix/speech/joseph_speech.py`, `services.joseph.speech`) runs Piper on the CPU behind `POST /speak?voice=NAME` on loopback: the text is the body and the answer a WAV file, 16-bit mono at the voice's own rate (22,050 Hz for the default).
 It loads every voice at the start and speaks a word with each, so the first request is not slower than the rest.
 Piper pads each sentence with 110 to 260 ms of quiet at both ends, so `trimmed` cuts that to 40 ms before and 60 ms after, and 0.35 s of quiet is put after each sentence.
+Piper makes each sentence as loud as its loudest sample allows, which left them between -14 and -23 LUFS. `levelled` brings each to the same loudness, about -16 LUFS, and turns down the few milliseconds around a peak that would then be too loud.
 Text is escaped so that `[[ ]]`, which Piper reads as phonemes, is read as text.
 It is a program of its own because Piper is under the GPL, version 3 or later; the script carries that licence, with its text in `nix/speech/COPYING`, and nothing of the server may be imported into it.
 
@@ -188,6 +189,7 @@ A piece that cannot be made ends the reading after the ones before it, with a no
 `browserPlayer` schedules the pieces in one `AudioContext`, one after the other with no gap.
 Browsers keep that context suspended until the user touches the page, so a tap or a key resumes it while read-aloud is on, a reading held back says so after `BLOCKED_MS` and is given up after `GIVE_UP_MS`.
 On an iPhone it sets `navigator.audioSession.type` to `playback` while it reads, so that the silent switch does not mute a reply, except while `micHeld` in `mic_hold.js` says that the page holds a microphone's stream.
+The page keeps that stream for `HOLD_MS` after a dictation, except in the Android app, where `dictation.js` lets it go at once: on the Pixel the phone stayed in call mode while the stream was held, and the volume keys changed the call volume during a reading.
 `appPlayer` sends the pieces to the Android app ([android.md](android.md#the-assistant-gesture-and-reading-aloud)).
 A quick answer over the lock screen goes through `readAnswer` in `read_aloud.js`, a reader beside the speaker's with an `appPlayer` of its own, since a player remembers one reading.
 When the phone's own voice reads the answer, the app starts it from the `assist-state`, so the page calls `holdForAnswer` just before that and `answerSpoken` when the app's `speech` message says that the reading is over, or after `ANSWER_READ_MS` if none comes.

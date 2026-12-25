@@ -2,7 +2,6 @@ package io.github.garth.joseph
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.speech.tts.TextToSpeech
@@ -40,10 +39,7 @@ class Speech(private val context: Context, private val tell: (JSONObject) -> Uni
     private var current: String? = null
 
     private val audio = context.getSystemService(AudioManager::class.java)
-    private val attributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANT)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-        .build()
+    private val attributes = ReadingSound.attributes()
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(attributes)
         .setOnAudioFocusChangeListener { change -> if (Player.stopsFor(change)) stop() }

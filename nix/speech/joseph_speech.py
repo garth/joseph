@@ -89,6 +89,19 @@ KEEP_BEFORE_SECONDS = 0.04
 KEEP_AFTER_SECONDS = 0.06
 
 
+# How loud speech is made: the average of its louder moments, of 32,767.
+# It comes to about -16 LUFS, which is usual for a podcast. Piper leaves each
+# sentence as loud as its one loudest sample allows, so that one came out up
+# to 8 dB louder than the next. No sentence is raised by more than MOST_GAIN.
+LOUDNESS = 6400
+MOST_GAIN = 4.0
+
+# What the peaks are held to, and how many seconds before a peak the sound
+# starts to go down for it.
+CEILING = 31000
+AHEAD_SECONDS = 0.004
+
+
 def plain(text):
     """The text as Piper may read it: no control characters, and no `[[`,
     which Piper takes as the start of raw phonemes."""
@@ -105,6 +118,33 @@ def trimmed(samples, rate):
         return samples[:0]
     start = max(0, int(loud[0]) - int(rate * KEEP_BEFORE_SECONDS))
     return samples[start : int(loud[-1]) + 1 + int(rate * KEEP_AFTER_SECONDS)]
+
+
+def levelled(samples, rate):
+    """The 16-bit samples at LOUDNESS. Peaks that would then pass CEILING
+    are turned down smoothly, with the few milliseconds around them."""
+    import numpy
+
+    frame = max(1, rate // 20)
+    if samples.size < frame:
+        return samples
+    sound = samples.astype(numpy.float32)
+    power = numpy.square(sound[: sound.size // frame * frame]).reshape(-1, frame).mean(axis=1)
+    # The pauses between words are not counted: 20 dB below the loudest moment.
+    loudness = float(numpy.sqrt(power[power >= power.max() / 100].mean()))
+    if loudness < 1:
+        return samples
+    sound *= min(LOUDNESS / loudness, MOST_GAIN)
+    # The turning down each moment needs, spread to the moments around it
+    # and then averaged over as many, so that it is at its full by the peak.
+    ahead = max(1, int(rate * AHEAD_SECONDS))
+    needed = numpy.minimum(1, CEILING / numpy.maximum(numpy.abs(sound), 1))
+    needed = numpy.pad(needed, 2 * ahead, constant_values=1)
+    windows = numpy.lib.stride_tricks.sliding_window_view(needed, 2 * ahead + 1)
+    lowest = windows.min(axis=1)
+    total = numpy.concatenate(([0.0], numpy.cumsum(lowest, dtype=numpy.float64)))
+    gain = (total[2 * ahead + 1 :] - total[: -2 * ahead - 1]) / (2 * ahead + 1)
+    return numpy.clip(sound * gain, -32767, 32767).astype(numpy.int16)
 
 
 def parts(sounds, most=SOUNDS_AT_ONCE):
@@ -214,14 +254,14 @@ class Voice:
         return wav(sound, self.rate) if sound else None
 
     def make(self, sounds):
-        """The 16-bit samples of these sounds, as loud as Piper makes a sentence."""
+        """The 16-bit samples of these sounds."""
         import numpy
 
         audio = numpy.atleast_1d(self.piper.phoneme_ids_to_audio(self.piper.phonemes_to_ids(sounds)))
         loudest = numpy.max(numpy.abs(audio), initial=0)
         if loudest < 1e-8:
             return numpy.zeros(0, dtype=numpy.int16)
-        return trimmed((audio / loudest * 32767).astype(numpy.int16), self.rate)
+        return levelled(trimmed((audio / loudest * 32767).astype(numpy.int16), self.rate), self.rate)
 
 
 class Patient(io.RawIOBase):
@@ -381,6 +421,19 @@ def self_test():
     assert trimmed(said, 1000).tolist() == [5] * 40 + [-32768, 900] + [-5] * 60
     assert trimmed(said[4990:5010], 1000).tolist() == said[4990:5010].tolist()
     assert trimmed(said[:9], 1000).size == 0
+    # Two sentences, one of them with a single loud moment, end up as loud
+    # as each other, with no peak past the ceiling and nothing turned round.
+    tone = numpy.sin(numpy.arange(22050) * 0.06)
+    even, spiked = tone * 32000, tone * 3000
+    spiked[11000:11020] *= 10
+    for given in [even, spiked]:
+        given = given.astype(numpy.int16)
+        got = levelled(given, 22050)
+        assert got.size == given.size and abs(int(numpy.abs(got).max())) <= CEILING + 1
+        assert abs(numpy.sqrt(numpy.square(got[:9000].astype(float)).mean()) / LOUDNESS - 1) < 0.1
+        assert (got.astype(int) * given >= 0).all()
+    assert numpy.abs(levelled((tone * 100).astype(numpy.int16), 22050)).max() <= 100 * MOST_GAIN
+    assert levelled(said[:0], 22050).size == 0 and not levelled(numpy.zeros(5000, numpy.int16), 22050).any()
     # A long sentence is parted at its last comma, then at a space, and
     # nothing of it is lost.
     listed = list("ab, cd ef, gh ij kl")
