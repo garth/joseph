@@ -249,22 +249,17 @@ defmodule Joseph.Harness.Copilot do
   def resume(_session, _input, _context), do: {:error, :no_native_session_id}
 
   @impl true
-  def send(session, input) do
-    Tmux.submit(session, input, runtime(session), &Screen.state/1)
+  def send(session, input, opts \\ []) do
+    state = if opts[:check], do: &Screen.state/1
+    dir = Paths.session_dir(:runtime, session.id)
+    Tmux.submit(session, input, dir, state: state, typing: opts[:typing])
   end
-
-  @impl true
-  def last_launch(session), do: Tmux.last_launch(session)
-
-  defp runtime(session), do: Paths.session_dir(:runtime, session.id)
 
   # Copilot queues a message typed while it works and gives it to the
   # agent. It is typed only when the prompt is on the screen and empty;
   # in a dialog the Enter that sends it would answer the dialog.
   @impl true
-  def interject(session, input) do
-    Tmux.submit(session, input, runtime(session), &Screen.state/1)
-  end
+  def interject(session, input, opts \\ []), do: send(session, input, [check: true] ++ opts)
 
   @impl true
   def interrupt(session), do: Tmux.send_key(session, "Escape")

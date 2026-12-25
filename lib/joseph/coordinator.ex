@@ -392,19 +392,19 @@ defmodule Joseph.Coordinator do
     An input_unconfirmed report means that a message was typed into a task's terminal, but the \
     terminal gave no answer, so nobody knows whether it arrived. body is the message. The \
     server neither repeats nor removes it, and later messages to the task wait behind it. \
-    Tell the user straight away with notify_user: which task and which message, that it may \
-    have arrived, that its text may still be in the terminal's input box, and that they can \
-    choose to send it again, which could repeat it, or to drop it. The task's page has both \
-    buttons. Do not choose for them. When they answer you, call resolve_message with the \
-    report's hold. Do not send the same message with send_to_task instead.
+    Only the user can settle it, on the task's page, which has a button to send it again, \
+    which could repeat it, and one to drop it. Tell them straight away with notify_user: which \
+    task and which message, that it may have arrived, and to choose on the task's page. You \
+    have no tool for it. Do not send the same message with send_to_task instead.
 
     An input_waiting report means that a message for a task, or the task's start, has waited \
     for the number of minutes given and is still waiting. The server goes on trying, so \
     nothing is lost. reason says why: terminal_timeout, the terminal gives no answer; \
-    not_started, it is not known whether the agent started; draft, there is text in the \
-    terminal's input box, which may be somebody's; dialog, the terminal shows a prompt or \
-    a screen the server does not know. Tell the user which task it is and why it waits. For \
-    a draft or a dialog, say that they can clear it in the terminal on the task's page.
+    unreadable, its screen cannot be read; not_started, it is not known whether the agent \
+    started; draft, a message to be sent again waits for the terminal's input box to be \
+    empty; dialog, the terminal shows a prompt or a screen the server does not know. Tell \
+    the user which task it is and why it waits. For a draft or a dialog, say that they can \
+    clear it in the terminal on the task's page.
 
     A stopped_without_report report means a task's turn ended and it neither asked for input \
     nor finished, even after the server reminded it once to use its tools. The task is idle \

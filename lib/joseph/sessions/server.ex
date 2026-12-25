@@ -434,7 +434,7 @@ defmodule Joseph.Sessions.Server do
 
       inputs ->
         {_inputs, state} = transact(state, &refused_completion!(&1, inputs, meta))
-        reply(:ok, state)
+        reply(:ok, calm(state))
     end
   end
 
@@ -585,10 +585,9 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # What a person, or Joseph for them, chose about an input that is not
-  # known to have arrived. `hold` is the number of the event that said so,
-  # so a choice made twice, or on a page that is out of date, changes
-  # nothing about a later try.
+  # What a person chose about an input that is not known to have arrived.
+  # `hold` is the number of the event that said so, so a choice made twice,
+  # or on a page that is out of date, changes nothing about a later try.
   def handle_call({:resolve_input, hold, action, meta}, _from, state) do
     case unconfirmed(state) do
       %Input{} = input when is_integer(hold) ->
@@ -860,7 +859,7 @@ defmodule Joseph.Sessions.Server do
       given =
         if launched_with?(state, input),
           do: :ok,
-          else: type_in(input, &adapter.interject(state.session, &1))
+          else: type_in(state, input, adapter, :interject)
 
       case given do
         :ok ->
@@ -886,26 +885,37 @@ defmodule Joseph.Sessions.Server do
 
   defp maybe_deliver(state), do: state
 
-  # Has `give` type the input into the agent's terminal. That it may have
-  # arrived is written down first, so that a server that stops in the
-  # middle holds the input (`not_confirmed/2`) and does not send it twice.
-  # An answer that says it was not typed puts it back.
-  defp type_in(input, give) do
-    set_input!(input, "unconfirmed")
+  # Has the adapter type the input into the agent's terminal. That it may
+  # have arrived is written down just before it is typed, so that a server
+  # that stops in the middle holds the input (`not_confirmed/2`) and does
+  # not send it twice. An error puts it back. The text of an input that a
+  # person chose to send again may still be in the agent's box, so until
+  # that one has gone in, text is typed only into a prompt that is known to
+  # be empty.
+  defp type_in(state, input, adapter, operation) do
+    opts = [typing: fn -> set_input!(input, "unconfirmed") end]
 
-    case give.(input.body) do
-      given when given in [:ok, :unsure] ->
-        given
+    given =
+      if state |> inputs_in(["queued"]) |> Enum.any?(&sent_again?/1),
+        do: adapter.send(state.session, input.body, [check: true] ++ opts),
+        else: apply(adapter, operation, [state.session, input.body, opts])
 
-      not_typed ->
-        set_input!(input, "queued")
-        not_typed
-    end
+    with {:error, _reason} <- given, do: set_input!(input, "queued")
+    given
+  end
+
+  defp sent_again?(input) do
+    match?(
+      %Event{type: "input_requeued", payload: %{"reason" => "send_again"}},
+      Sessions.last_doubt(input.session_id, input.seq)
+    )
   end
 
   defp set_input!(input, to) do
     Repo.update_all(
-      from(i in Input, where: i.session_id == ^input.session_id and i.seq == ^input.seq),
+      from(i in Input,
+        where: i.session_id == ^input.session_id and i.seq == ^input.seq and i.state != ^to
+      ),
       set: [state: to, updated_at: DateTime.utc_now()]
     )
   end
@@ -1006,7 +1016,7 @@ defmodule Joseph.Sessions.Server do
 
   # Takes the mark off a session that no longer waits for that choice.
   defp calm(%{session: %Session{attention: "message_unconfirmed"}} = state),
-    do: set_attention!(state, nil)
+    do: set_attention!(state, kept_attention(state, state.session.status))
 
   defp calm(state), do: state
 
@@ -1150,8 +1160,9 @@ defmodule Joseph.Sessions.Server do
   # An input is tried again for as long as it takes, and so is a start, but
   # not in silence. One held back for `:waiting_after` by a terminal that
   # does not answer, or by text in the box of an agent that has nothing to
-  # do, is reported upstream, once. During a turn a box with text in it, or
-  # a dialog, is no trouble: the input waits for the turn to end.
+  # do, is marked for the page and reported upstream, once. During a turn a
+  # box with text in it, or a dialog, is no trouble: the input waits for the
+  # turn to end.
   defp check_waiting(state) do
     limit = Application.get_env(:joseph, :waiting_after, :timer.minutes(2))
     told? = state.session.attention == "message_waiting"
@@ -1174,6 +1185,13 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # Takes the mark of a wait off with the event that ends it, which is what
+  # has the pages look again. If more still waits, it is marked again.
+  defp moved_on(%{session: %Session{attention: "message_waiting"}} = state),
+    do: set_attention!(state, nil)
+
+  defp moved_on(state), do: state
+
   defp kept_waiting(%{launch_held: true} = state),
     do: {Repo.one(state.session.id |> queued_inputs() |> limit(1)), :not_started}
 
@@ -1194,13 +1212,13 @@ defmodule Joseph.Sessions.Server do
       minutes: div(waited, 60_000)
     }
 
-    {event, state} =
+    {_event, state} =
       transact(state, fn state ->
         state = set_attention!(state, "message_waiting")
         insert_event!(state, %{type: "input_waiting", payload: payload})
       end)
 
-    Joseph.Tasks.report_waiting(state.session, input, payload, event.seq)
+    Joseph.Tasks.report_waiting(state.session, input, payload)
     state
   end
 
@@ -1214,7 +1232,9 @@ defmodule Joseph.Sessions.Server do
     input = input |> Ecto.Changeset.change(state: "delivered") |> Repo.update!()
 
     {_event, state} =
-      insert_event!(state, %{
+      state
+      |> moved_on()
+      |> insert_event!(%{
         type: "input_delivered",
         sender: input.sender,
         device: input.device,
@@ -1228,7 +1248,9 @@ defmodule Joseph.Sessions.Server do
     input = input |> Ecto.Changeset.change(state: "sent") |> Repo.update!()
 
     {_event, state} =
-      insert_event!(state, %{
+      state
+      |> moved_on()
+      |> insert_event!(%{
         type: "input_sent",
         sender: input.sender,
         device: input.device,
@@ -1803,7 +1825,12 @@ defmodule Joseph.Sessions.Server do
     {event, state} =
       transact(state, fn state ->
         {_session, state} = change_status!(state, "idle", %{reason: "turn_failed"})
-        state = set_attention!(state, "turn_failed")
+
+        state =
+          if state.session.attention == "message_unconfirmed",
+            do: state,
+            else: set_attention!(state, "turn_failed")
+
         insert_event!(state, %{type: "turn_failed", payload: payload})
       end)
 
@@ -2521,7 +2548,7 @@ defmodule Joseph.Sessions.Server do
             {:error, :timeout}
 
           _alive ->
-            type_in(input, &adapter.send(session, &1))
+            type_in(state, input, adapter, :send)
         end
 
       :error ->
@@ -3096,7 +3123,9 @@ defmodule Joseph.Sessions.Server do
     input = input |> Ecto.Changeset.change(state: to) |> Repo.update!()
 
     {_event, state} =
-      insert_event!(state, %{
+      state
+      |> moved_on()
+      |> insert_event!(%{
         type: "input_" <> to,
         sender: meta[:sender] || "server",
         device: meta[:device],

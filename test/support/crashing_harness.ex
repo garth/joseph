@@ -37,7 +37,10 @@ defmodule Joseph.Harness.Crashing do
   def resume(_session, _input, _context), do: :ok
 
   @impl true
-  def send(_session, _input), do: :ok
+  def send(_session, _input, _opts), do: :ok
+
+  @impl true
+  def last_launch(_session), do: :none
 
   @impl true
   def interrupt(_session), do: :ok

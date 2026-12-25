@@ -50,9 +50,8 @@ defmodule Joseph.ReactionsTmuxTest do
 
     # The agent is a program that writes down what is typed into it.
     out = Path.join(dir, "typed.txt")
-    at_prompt = fn _screen -> :prompt end
-    :ok = Tmux.submit(session, "cat > typed.txt", dir, at_prompt)
-    :ok = Tmux.submit(session, input.body, dir, at_prompt)
+    :ok = Tmux.submit(session, "cat > typed.txt", dir)
+    :ok = Tmux.submit(session, input.body, dir)
     :ok = Tmux.send_key(session, "C-d")
 
     assert read_when_written(out) == input.body <> "\n"

@@ -443,10 +443,9 @@ defmodule Joseph.Harness.CopilotTest do
     session: session,
     context: context
   } do
-    File.cp!("test/support/fixtures/copilot/idle.screen", Path.join(dir, "screen"))
     assert {:ok, _} = Copilot.start(session, nil, context)
     read(dir, "args")
-    assert wait_for(fn -> Copilot.send(session, "Next step.") == :ok end)
+    assert :ok = Copilot.send(session, "Next step.")
     assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "Next step.\n"} end)
   end
 

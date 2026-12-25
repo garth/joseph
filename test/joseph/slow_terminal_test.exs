@@ -2,8 +2,8 @@ defmodule Joseph.SlowTerminalTest do
   @moduledoc """
   A session with a real tmux that is slow, or stopped, at the wrong moment:
   its agent is never ended for it, and a message that got no answer waits
-  for somebody to choose, with nothing typed or erased. The agent is a stand-in with an input box like
-  Claude Code's (`Joseph.StandInAgent`).
+  for the user to choose, with nothing typed or erased. The agent is a
+  stand-in with an input box like Claude Code's (`Joseph.StandInAgent`).
   """
   use Joseph.DataCase, async: false
 
@@ -306,14 +306,11 @@ defmodule Joseph.SlowTerminalTest do
       assert told(ctx) == ["input_unconfirmed"]
     end
 
-    test "tells its own ID and what it got when it takes the brief", ctx do
-      native = Ecto.UUID.generate()
-      data = %{"session_id" => native, "prompt" => "the brief"}
-      :ok = Sessions.signal(ctx.session.id, "turn_started", data)
+    test "says what it got when it takes the brief", ctx do
+      :ok = Sessions.signal(ctx.session.id, "turn_started", %{"prompt" => "the brief"})
       check(ctx)
 
       assert input(ctx, "the brief") == "delivered"
-      assert Sessions.get_session(ctx.session.id).native_session_id == native
       assert StandInAgent.starts(ctx.dir) == 1
       assert told(ctx) == []
     end
@@ -477,18 +474,69 @@ defmodule Joseph.SlowTerminalTest do
       assert "input_dropped" in types(ctx)
       refute "input_cancelled" in types(ctx)
 
-      # The next one does not join what is still in the box, and Joseph
-      # hears that it waits.
-      {:ok, _} = say(ctx, "how are you?")
+      # The next one goes in as any message does, behind what is still in
+      # the box, which the page says before the choice.
+      assert StandInAgent.box(ctx.dir) == "write x"
+      {:ok, %{state: "delivered"}} = say(ctx, " and y")
+      assert heard?(ctx, ["the brief", "write x and y"])
+      assert told(ctx) == ["input_unconfirmed"]
+    end
+
+    test "waits to be sent again until its first text is out of the box, told once", ctx do
+      {_input, hold} = unanswered(ctx, "write x", "send-keys", "before")
+      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "write x" end)
+      {:ok, %{state: "queued"}} = Sessions.resolve_input(ctx.session.id, hold, "send_again")
+      {:ok, _} = say(ctx, "and y")
       for _ <- 1..3, do: check(ctx)
+
       assert StandInAgent.box(ctx.dir) == "write x"
       assert heard(ctx) == ["the brief"]
-      assert input(ctx, "how are you?") == "queued"
+      assert attention(ctx) == "message_waiting"
+      assert Sessions.waiting_reason(ctx.session.id) == "draft"
+
+      # A turn goes by, and it waits again.
+      :ok = Sessions.signal(ctx.session.id, "turn_started", %{"prompt" => "typed by hand"})
+      :ok = Sessions.signal(ctx.session.id, "turn_ended")
+      for _ <- 1..3, do: check(ctx)
+      assert attention(ctx) == "message_waiting"
       assert told(ctx) == ["input_unconfirmed", "input_waiting"]
 
+      # The box shows a suggestion once it is empty.
       type(ctx, ["C-u"])
-      settled(ctx, "how are you?", "delivered")
-      assert heard?(ctx, ["the brief", "how are you?"])
+      settled(ctx, "write x", "delivered")
+      assert attention(ctx) == nil
+      assert heard?(ctx, ["the brief", "write x"])
+    end
+
+    test "is not asked about when the server stops before it is typed again", ctx do
+      {_input, hold} = unanswered(ctx, "write x", "paste-buffer", "before")
+      slow(ctx, "capture-pane", "before")
+      ctx.set.(timeout: 20_000)
+      read? = fn -> SlowTmux.asked?(ctx.dir, "capture-pane") end
+
+      stop_during(ctx, read?, fn ->
+        Sessions.resolve_input(ctx.session.id, hold, "send_again")
+      end)
+
+      settled(ctx, "write x", "delivered")
+      assert heard?(ctx, ["the brief", "write x"])
+      assert told(ctx) == ["input_unconfirmed"]
+    end
+
+    test "keeps its mark over a turn that failed, until it is settled", ctx do
+      unanswered(ctx, "write x", "send-keys", "after")
+      :ok = Sessions.signal(ctx.session.id, "turn_started")
+      :ok = Sessions.signal(ctx.session.id, "turn_failed", %{"error" => "overloaded"})
+      assert attention(ctx) == "message_unconfirmed"
+
+      :ok = Sessions.signal(ctx.session.id, "turn_started")
+
+      assert {:error, {:unread_input, [%{seq: seq}]}} =
+               Sessions.set_status(ctx.session.id, "completed")
+
+      :ok = Sessions.refusal_sent(ctx.session.id, [seq])
+      assert input(ctx, "write x") == "delivered"
+      assert attention(ctx) == nil
     end
 
     test "is never said to be cancelled before the agent had it", ctx do
@@ -500,13 +548,13 @@ defmodule Joseph.SlowTerminalTest do
     end
 
     test "leaves what a person types as it is", ctx do
-      {input, _hold} = unanswered(ctx, "hi", "paste-buffer", "before")
+      {_input, hold} = unanswered(ctx, "hi", "paste-buffer", "before")
       type(ctx, ["-l", "my own words"])
       assert wait_for(fn -> StandInAgent.box(ctx.dir) == "my own words" end)
 
-      for _ <- 1..3, do: check(ctx)
-      {:ok, _} = Sessions.cancel_input(ctx.session.id, input.seq)
       {:ok, _} = say(ctx, "next")
+      for _ <- 1..3, do: check(ctx)
+      {:ok, _} = Sessions.resolve_input(ctx.session.id, hold, "send_again")
       for _ <- 1..3, do: check(ctx)
       Process.sleep(200)
 
@@ -544,8 +592,11 @@ defmodule Joseph.SlowTerminalTest do
         {:ok, _} = say(ctx, "one")
         assert heard?(ctx, ["the brief", "one"])
         :ok = Sessions.signal(ctx.session.id, "turn_ended")
+        # As on a release that never read the screen: it is not asked for.
+        slow(ctx, "capture-pane", "before")
         {:ok, _} = say(ctx, "two")
         assert heard?(ctx, ["the brief", "one", "two"])
+        refute SlowTmux.asked?(ctx.dir, "capture-pane")
       end)
 
     refute log =~ "did not answer in time"

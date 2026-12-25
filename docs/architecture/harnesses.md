@@ -37,12 +37,15 @@ On a machine where every `new-session` takes longer than 10 seconds and is made 
 
 ### A message that gets no answer
 
-`Tmux.submit/4` reads the screen first, through the adapter's `Screen.state`, and types only at an empty prompt. For a draft or a dialog it answers `{:hold, state}` and types nothing.
+An ordinary message goes in as it always has: `send/3` types it without reading the screen (OpenCode's reads it to clear the composer), and `interject/3`, during a turn, types only at an empty prompt.
+The option `check: true` is for a message the user chose to send again, whose first text may still be in the box, and for those behind it. `Tmux.submit/4` then reads the screen first (`:state`), types only at an empty prompt, and otherwise answers `{:hold, state}`.
+Claude Code's suggested prompt counts as empty there (`Screen.without_suggestion/1` in `Joseph.Harness.ClaudeCode`): one letter in reverse video under the cursor and the rest of the line faint, which nothing a person types is. With a 256-colour theme the rest is grey, and a suggestion too long for the line wraps. Neither can be told from a draft, so the message waits and the page says why.
+The caller's `:typing` runs just before the paste, once everything that can be tried again is done.
 A paste or an Enter that got no answer gives `:unsure`. The text may be in the box, may get there when tmux catches up, or may have been sent, and the screen cannot tell these apart. So the server never repeats an Enter, clears a box or compares the screen with its own text.
 `:ok` means that tmux took the paste and the Enter. A failure before the paste is an error, and the input is tried again.
 
 What the session's process then does is in [sessions.md](sessions.md#a-message-nobody-knows-the-fate-of).
-What remains: reading the screen and typing are separate tmux commands. A dialog that opens after the screen was read gets the paste and the Enter, and a word that someone types in that moment goes with the message.
+With `check: true`, reading the screen and typing are separate tmux commands. A dialog that opens after the screen was read gets the paste and the Enter, and a word that someone types in that moment goes with the message.
 
 `test/joseph/harness/tmux_timeout_test.exs` and `test/joseph/slow_terminal_test.exs` try each of these against a real tmux that hangs before or after it does a command (`Joseph.SlowTmux`) or is stopped with `kill -STOP`, with a stand-in for the agent (`Joseph.StandInAgent`).
 
@@ -186,8 +189,10 @@ Joseph's agent is launched with `OPENCODE_DISABLE_CLAUDE_CODE=1`, so it reads no
 
 ### Messages and the screen
 
-`send/2` and `interject/2` both go through `Joseph.Harness.Tmux.submit/4`, which types only while the composer is on the screen and empty (its hint text counts as empty) and otherwise answers `{:hold, reason}`. The session server writes one `input_held` event and tries again at each `:check_agent`.
-OpenCode can put a failed turn's text back in the composer. It is left there, since it cannot be told from a person's draft, and the next message waits until someone clears it.
+`send/3` first clears a draft from the composer (`C-u`, up to three times), since OpenCode can put a failed turn's text back there and it would go at the head of the next message, then types the message and presses Enter (`Joseph.Harness.Tmux.submit/4`). While a dialog is on the screen, or the screen cannot be read, it types nothing and answers `{:hold, reason}`: Enter would answer the dialog. The session server takes that from `send/3` as it does from `interject/3`, writing one `input_held` event and trying again at each `:check_agent`.
+`interject/3` types a message mid-turn only while the composer is on the screen and empty, and otherwise holds it.
+A message that is sent again (`check: true`) clears nothing, because the draft may be that message.
+OpenCode's `turn_started` hook carries no prompt text, so a message in doubt is never settled by the agent and the user is always asked.
 `Joseph.Harness.OpenCode.Screen` reads `capture-pane -e`: the composer is the lines that begin with `┃` above a border of `╹▀▀▀`, the last of them the footer (agent, model and variant, separated by " · "), and only the columns inside the border count, since a sidebar may be drawn beside it. Both are anchored to the screen's real bottom: OpenCode leaves the last row blank, and only that one blank row is passed over. Above it must come the status line, the border and the footer, with the composer's `┃` rows running unbroken up from the footer; or a dialog's last row (the folder) and its buttons ("Allow once"), both with the bar, with the "△ Permission required" title found going up through the same unbroken block of `┃` rows. Text in the conversation that looks like a composer or a dialog, however it is followed, is drawn above these rows and is not taken for either. The stand-in in `open_code_test.exs` draws a fixture down to the pane's bottom row (`put_screen/2`), as OpenCode does.
 `Screen.state/1` gives `:prompt`, `:draft` or `:dialog`, and `Screen.waiting/1` reports the "Permission required" dialog as `approval_prompt`, which `screen_waiting/1` passes to the session server's check.
 The screen fixtures are in `test/support/fixtures/open_code/`.

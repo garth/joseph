@@ -31,7 +31,7 @@ defmodule Joseph.StandInAgent do
         body="Do you want to create x?\\r\\n ❯ 1. Yes\\r\\n   2. No\\r\\n"
       else
         inside=${text//$'\\n'/\\\\r\\\\n  }
-        [ -z "$text" ] && inside='\\e[2mTry "write a test"\\e[0m'
+        [ -z "$text" ] && inside='\\e[7mT\\e[0;2mry "write a test"\\e[0m'
         body="$rule\\r\\n❯\\u00a0$inside\\r\\n$rule\\r\\n  ? for shortcuts\\r\\n"
       fi
       if [ "$body" != "$shown" ]; then

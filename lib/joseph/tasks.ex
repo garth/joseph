@@ -566,7 +566,8 @@ defmodule Joseph.Tasks do
   how far it has got: `delivered` to an agent that was waiting, `sent` to
   one in the middle of a turn, or `queued` until the agent can take it.
   `unconfirmed` means that the terminal gave no answer when it was typed,
-  so nobody knows whether the agent has it (`resolve_message/5`).
+  so nobody knows whether the agent has it. The user settles that on the
+  task's page.
 
   Whatever the state, the input is not dropped: the task cannot complete
   without its agent being shown it, and if the task fails or is cancelled
@@ -587,17 +588,6 @@ defmodule Joseph.Tasks do
         idempotency_key: opts[:idempotency_key],
         attachments: attachments
       })
-    end
-  end
-
-  @doc """
-  Settles a task's message that may or may not have arrived, as the user
-  chose: `"send_again"` or `"drop"`. `hold` is the number its
-  `input_unconfirmed` report gives.
-  """
-  def resolve_message(%Session{} = caller, id, hold, action, opts \\ %{}) do
-    with {:ok, task} <- fetch_task(id) do
-      Sessions.resolve_input(task.id, hold, action, meta(caller, opts))
     end
   end
 
@@ -1208,11 +1198,12 @@ defmodule Joseph.Tasks do
   @doc """
   Tells the session upstream of `session` that a message was typed into the
   task's terminal and that nobody knows whether it arrived. The task gets
-  nothing more until somebody chooses (`Joseph.Sessions.resolve_input/4`),
-  with `seq`, the number of the event that said so, as `hold`.
+  nothing more until the user chooses on its page
+  (`Joseph.Sessions.resolve_input/4`). `seq` is the number of the event
+  that said so.
   """
   def report_unconfirmed(%Session{} = session, input, seq) do
-    payload = Map.put(told_input(session, input), :hold, seq)
+    payload = told_input(session, input)
     notify_upstream(session, "input_unconfirmed", payload, "unconfirmed:#{session.id}:#{seq}")
     :ok
   end
@@ -1220,12 +1211,12 @@ defmodule Joseph.Tasks do
   @doc """
   Tells the session upstream of `session` that a message, or the start of
   the task, has been held back for a while and is still tried. `payload`
-  has `:reason` and `:minutes`, and `seq` is the number of the event that
-  recorded it.
+  has `:reason` and `:minutes`. It is told once for each message.
   """
-  def report_waiting(%Session{} = session, input, payload, seq) do
+  def report_waiting(%Session{} = session, input, payload) do
     payload = Map.merge(payload, told_input(session, input))
-    notify_upstream(session, "input_waiting", payload, "waiting:#{session.id}:#{seq}")
+    key = "waiting:#{session.id}:#{payload.input_seq}"
+    notify_upstream(session, "input_waiting", payload, key)
     :ok
   end
 

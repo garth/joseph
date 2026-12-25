@@ -48,11 +48,13 @@ defmodule Joseph.Harness.TmuxTimeoutTest do
 
   defp state(ctx) do
     {:ok, screen} = Tmux.capture(ctx.session, escapes: true)
-    screen |> Tmux.unfaint() |> Screen.state()
+    read(screen)
   end
 
-  defp submit(ctx, text),
-    do: Tmux.submit(ctx.session, text, ctx.dir, &(&1 |> Tmux.unfaint() |> Screen.state()))
+  defp read(screen), do: screen |> Screen.without_suggestion() |> Screen.state()
+
+  # As a message that is sent again goes in, which reads the screen first.
+  defp submit(ctx, text), do: Tmux.submit(ctx.session, text, ctx.dir, state: &read/1)
 
   # As the session server does, which tries again at each of its checks.
   defp until_settled(fun, tries \\ 60) do
@@ -132,6 +134,19 @@ defmodule Joseph.Harness.TmuxTimeoutTest do
     assert submit(ctx, "again") == {:hold, :draft}
     assert StandInAgent.box(ctx.dir) == "hello"
     assert lines(ctx) == []
+  end
+
+  test "a message goes in with the screen not read, unless that is asked for", ctx do
+    typing = fn -> send(self(), {:typing, StandInAgent.box(ctx.dir)}) end
+    slow(ctx, "capture-pane", "before")
+    assert :ok = Tmux.submit(ctx.session, "hello", ctx.dir, typing: typing)
+    assert_received {:typing, ""}
+    assert wait_for(fn -> lines(ctx) == ["hello"] end)
+
+    ctx.set.(timeout: 1_000, command: ctx.wrapper)
+    opts = [state: &read/1, typing: typing]
+    assert {:error, :timeout} = Tmux.submit(ctx.session, "again", ctx.dir, opts)
+    refute_received {:typing, _box}
   end
 
   test "the same text sent twice goes in twice", ctx do

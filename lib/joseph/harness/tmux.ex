@@ -752,12 +752,6 @@ defmodule Joseph.Harness.Tmux do
   Types `text` into the session and presses Enter. The text goes in as one
   paste, so line breaks in it do not submit it early.
 
-  `state` is the adapter's reader of the screen, which gives `:prompt`,
-  `:draft` or `:dialog` for a capture with its colours. For a draft or a
-  dialog nothing is typed and the answer is `{:hold, state}`: Enter would
-  send the draft along with the text, or answer the dialog. What is in the
-  box is never cleared: it may be a person's.
-
   `{:error, reason}` means that the agent does not have the text, which may
   be given again. `:unsure` means that tmux did not answer when the text
   was pasted or when Enter was pressed. The text may then be in the agent's
@@ -765,11 +759,18 @@ defmodule Joseph.Harness.Tmux do
   screen cannot say which: a box is empty after a message was sent, and
   also before a slow agent has drawn it. So nothing more is typed, and the
   text must not be sent again unless a person chooses that.
+
+  Options:
+
+    * `:state` is the adapter's reader of the screen, which gives `:prompt`,
+      `:draft` or `:dialog` for a capture with its colours. With it nothing
+      is typed unless the screen shows an empty prompt, and the answer is
+      otherwise `{:hold, state}`. Without it the screen is not read.
+    * `:typing` is a function called just before the text is pasted.
   """
-  def submit(%Session{} = session, text, runtime_dir, state) do
-    with {:ok, screen} <- capture(session, escapes: true),
-         :prompt <- state.(screen),
-         :ok <- paste(session, text, runtime_dir) do
+  def submit(%Session{} = session, text, runtime_dir, opts \\ []) do
+    with :prompt <- shown(session, opts[:state]),
+         :ok <- paste(session, text, runtime_dir, opts[:typing] || fn -> :ok end) do
       Process.sleep(@paste_settle_ms)
 
       case send_key(session, "Enter") do
@@ -784,26 +785,20 @@ defmodule Joseph.Harness.Tmux do
     end
   end
 
-  # Faint text, up to the sequence that ends it or the end of the line, and
-  # every other control sequence.
-  # An attribute has one digit, which tells faint from a colour's number.
-  @faint ~r/\e\[(?:[013-9];)*2m.*?(?=\e\[(?:0|22)?(?:;[0-9;]*)?m|$)/um
-  @sequence ~r/\e\[[0-9;:?]*[A-Za-z]/
+  defp shown(_session, nil), do: :prompt
 
-  @doc """
-  A capture with its colours as plain text, without what is drawn faint:
-  the hints that agents put in an empty input box.
-  """
-  def unfaint(screen) do
-    screen |> String.replace(@faint, "") |> String.replace(@sequence, "")
+  defp shown(session, state) do
+    with {:ok, screen} <- capture(session, escapes: true), do: state.(screen)
   end
 
-  defp paste(session, text, runtime_dir) do
+  defp paste(session, text, runtime_dir, typing) do
     buffer = name(session)
     file = Path.join(runtime_dir, "input")
     File.write!(file, text)
 
     with {:ok, _} <- tmux(["load-buffer", "-b", buffer, file]) do
+      typing.()
+
       case tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]) do
         {:ok, _} -> :ok
         {:error, :timeout} -> :unsure

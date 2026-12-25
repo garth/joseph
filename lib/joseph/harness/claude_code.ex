@@ -136,25 +136,20 @@ defmodule Joseph.Harness.ClaudeCode do
   def resume(_session, _input, _context), do: {:error, :no_native_session_id}
 
   @impl true
-  def send(session, input) do
-    # The suggestion Claude Code draws faint in an empty prompt is no draft.
-    state = &(&1 |> Tmux.unfaint() |> Screen.state())
-    Tmux.submit(session, input, runtime(session), state)
+  def send(session, input, opts \\ []) do
+    state = if opts[:check], do: &(&1 |> Screen.without_suggestion() |> Screen.state())
+    dir = Paths.session_dir(:runtime, session.id)
+    Tmux.submit(session, input, dir, state: state, typing: opts[:typing])
   end
-
-  @impl true
-  def last_launch(session), do: Tmux.last_launch(session)
-
-  defp runtime(session), do: Paths.session_dir(:runtime, session.id)
 
   # Claude Code takes a message typed while it works and reads it at its
   # next step. The message is typed only when the prompt is on the screen
   # and empty; in a dialog the Enter that sends it would answer the dialog.
   @impl true
-  def interject(session, input) do
+  def interject(session, input, opts \\ []) do
     with {:ok, screen} <- Tmux.capture(session) do
       case Screen.state(screen) do
-        :prompt -> send(session, input)
+        :prompt -> send(session, input, opts)
         other -> {:hold, other}
       end
     end
@@ -250,18 +245,6 @@ defmodule Joseph.Harness.ClaudeCode do
   # time tmux last saw the pane change says whether it is still going.
   @impl true
   def last_output(session), do: Tmux.last_output(session)
-
-  # The server gives Claude Code its ID at launch. Only an agent that was
-  # taken over with nothing written about its start has to say it itself.
-  @impl true
-  def native_session_id(%{native_session_id: nil}, %{"session_id" => id}) when is_binary(id) do
-    case Ecto.UUID.cast(id) do
-      {:ok, id} -> id
-      :error -> nil
-    end
-  end
-
-  def native_session_id(_session, _data), do: nil
 
   # The `StopFailure` hook gives the kind of error as `error`, sometimes
   # more as `error_details`, and the text Claude Code showed for it as

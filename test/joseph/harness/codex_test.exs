@@ -191,10 +191,9 @@ defmodule Joseph.Harness.CodexTest do
     session: session,
     context: context
   } do
-    File.cp!("test/support/fixtures/codex/idle.screen", Path.join(dir, "screen"))
     assert {:ok, _} = Codex.start(session, nil, context)
     read(dir, "args")
-    assert wait_for(fn -> Codex.send(session, "Next step.") == :ok end)
+    assert :ok = Codex.send(session, "Next step.")
     assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "Next step.\n"} end)
   end
 

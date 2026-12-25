@@ -33,17 +33,20 @@ One that fails or is cancelled with such input sends an `input_undelivered` repo
 
 ### A message nobody knows the fate of
 
-An input is written down as `unconfirmed` just before it is typed (`type_in/2`), so a server that stops at that moment finds it so and does not type it again. An answer from the adapter makes it `delivered` or `sent`, or `queued` again when nothing was typed. `:unsure` leaves it `unconfirmed`.
+An input is written down as `unconfirmed` just before it is typed (`type_in/4`, from the adapter's `:typing`), so a server that stops at that moment finds it so and does not type it again. An answer from the adapter makes it `delivered` or `sent`, or `queued` again when nothing was typed. `:unsure` leaves it `unconfirmed`.
 While a session has one, `next_queued/1` gives nothing, so later inputs wait in order. The state is a column, and a restart changes nothing about it.
-Only two things settle it. A `turn_started` hook that carries the text of the prompt marks it `delivered` with the reason `seen_by_agent` (`confirm_by_prompt/2`); a text the session has had twice is never settled that way, because the hook may be about the other one. Otherwise somebody chooses, through `Joseph.Sessions.resolve_input/4`: `send_again` queues it once more, and `drop` makes it `dropped`.
+Only two things settle it. A `turn_started` hook that carries the text of the prompt marks it `delivered` with the reason `seen_by_agent` (`confirm_by_prompt/2`); a text the session has had twice is never settled that way, because the hook may be about the other one. Otherwise the user chooses, on the page, through `Joseph.Sessions.resolve_input/4`: `send_again` queues it once more, and `drop` makes it `dropped`.
+An input that is sent again, and any that goes in while it is still queued, is typed only at an empty prompt (`check: true`, [harnesses.md](harnesses.md#a-message-that-gets-no-answer)). After a drop, messages go in as usual, so text left in the box goes in with the next one, and the card says so.
 After 5 seconds (`:unconfirmed_grace`), which leaves a hook time to arrive, `check_unconfirmed/1` writes `input_unconfirmed`, sets `attention` to `message_unconfirmed` and reports upstream, once for each try. The event's `seq` is the `hold` that a choice names, so a second tap or a page that is out of date gets `{:error, :settled}`. A progress reminder of the server's own is given up in silence.
 `cancel_input/3` never touches the terminal. An input the agent never had becomes `cancelled`, and one that was typed in with no answer becomes `dropped`, also when it had been queued again since (`Joseph.Sessions.known/1`).
 A `complete_task` is refused for an `unconfirmed` input as for an unread one, and the refusal hands the text over. The agent may then see it twice, and the input is settled.
-The task's page shows the message with **Send again** and **Drop** (`JosephWeb.JosephComponents.unconfirmed_message/1`, `#unconfirmed-<session id>`), the dashboard does the same for a message to Joseph's own session, and Joseph has the tool `resolve_message`.
+The task's page shows the message with **Send again** and **Drop** (`JosephWeb.JosephComponents.unconfirmed_message/1`, `#unconfirmed-<session id>`), and the dashboard does the same for a message to Joseph's own session. Joseph is told once and has no tool for it.
+Both pages have a live region, `#message-status` (`message_status/1`), which reads out that a choice is needed and takes the focus from the button that was pressed.
 
 ### A message that waits
 
-A `queued` input is tried again for as long as it takes. `check_waiting/1` writes `input_waiting`, sets `attention` to `message_waiting` and reports upstream when a start, or an input whose agent has nothing to do, has been held for two minutes (`:waiting_after`, `nil` in tests). A terminal that does not answer counts during a turn too; a draft or a dialog then does not, since the input waits for the end of the turn anyway. The mark goes when the input does.
+A `queued` input is tried again for as long as it takes. `check_waiting/1` writes `input_waiting`, sets `attention` to `message_waiting` and reports upstream when a start, or an input whose agent has nothing to do, has been held for two minutes (`:waiting_after`, `nil` in tests). A terminal that does not answer counts during a turn too; a draft or a dialog then does not, since the input waits for the end of the turn anyway. The mark goes when the input does, and the parent is told once for each input.
+The reason is on the task's page, and on the dashboard for Joseph's own session, which has nobody above it to tell (`waiting_message/1`, `#waiting-<session id>`).
 The tests of both are `test/joseph/slow_terminal_test.exs`, `test/joseph/unconfirmed_message_test.exs` and `test/joseph_web/live/unconfirmed_message_test.exs`.
 
 ### How a task ends: `Joseph.Tasks.Endings`

@@ -1,13 +1,14 @@
 defmodule Joseph.UnconfirmedMessageTest do
   @moduledoc """
-  A message that may or may not have arrived, as Joseph is told of it and
-  settles it with its tools. `Joseph.SlowTerminalTest` has the terminal's
+  A message that may or may not have arrived, as Joseph is told of it.
+  `Joseph.SlowTerminalTest` has the terminal's
   side.
   """
   use Joseph.DataCase
 
   import Joseph.SessionHelpers
 
+  alias Joseph.Coordinator
   alias Joseph.Harness.Fake
   alias Joseph.MCP.Tools
   alias Joseph.Sessions
@@ -42,71 +43,43 @@ defmodule Joseph.UnconfirmedMessageTest do
   defp state(task, body),
     do: Enum.find(Sessions.list_inputs(task.id), &(&1.body == body)).state
 
-  defp resolve(joseph, task, hold, action),
-    do:
-      Tools.call(joseph, "resolve_message", %{
-        "task_id" => task.id,
-        "hold" => hold,
-        "action" => action
-      })
-
   defp in_doubt(%{joseph: joseph, task: task}, body) do
     {:ok, %{state: "unconfirmed"}} = Tasks.send_to_task(joseph, task.id, body)
     check(task)
-    [%{"hold" => hold, "body" => ^body}] = reports(joseph, "input_unconfirmed")
-    hold
   end
 
-  test "is told to Joseph once, and get_task shows it", %{joseph: joseph, task: task} = ctx do
-    hold = in_doubt(ctx, "Use main")
+  test "is told to Joseph once, which has no tool to settle it",
+       %{joseph: joseph, task: task} = ctx do
+    in_doubt(ctx, "Use main")
     for _ <- 1..3, do: check(task)
 
-    assert [_] = reports(joseph, "input_unconfirmed")
+    assert [%{"body" => "Use main"}] = reports(joseph, "input_unconfirmed")
     assert {:ok, result} = Tools.call(joseph, "get_task", %{"task_id" => task.id})
-    assert %{hold: ^hold, body: "Use main"} = result.unconfirmed_message
     assert result.task.attention == "message_unconfirmed"
+
+    {_input, hold} = Sessions.unconfirmed_input(task.id)
+    args = %{"task_id" => task.id, "hold" => hold, "action" => "drop"}
+    assert :unknown_tool = Tools.call(joseph, "resolve_message", args)
+    assert state(task, "Use main") == "unconfirmed"
+
+    [_, about] = String.split(Coordinator.instructions(), "An input_unconfirmed report means")
+    [about, _] = String.split(about, "An input_waiting report means")
+    assert about =~ "on the task's page"
   end
 
-  test "goes in again, before what waits behind it, when Joseph passes that on",
+  test "is checked for an empty prompt when it is sent again, and no other is",
        %{joseph: joseph, task: task} = ctx do
-    hold = in_doubt(ctx, "Use main")
+    in_doubt(ctx, "Use main")
     {:ok, %{state: "queued"}} = Tasks.send_to_task(joseph, task.id, "And test it")
     Fake.unsure(false)
+    {_input, hold} = Sessions.unconfirmed_input(task.id)
 
-    assert {:ok, _} = resolve(joseph, task, hold, "send_again")
-    check(task)
-    assert state(task, "Use main") == "sent"
-    assert state(task, "And test it") == "sent"
-
-    # The same choice made twice does nothing the second time.
-    assert {:error, message} = resolve(joseph, task, hold, "send_again")
-    assert message =~ "no longer waiting for a choice"
-
-    assert {:ok, result} = Tools.call(joseph, "get_task", %{"task_id" => task.id})
-    refute Map.has_key?(result, :unconfirmed_message)
-    assert result.task.attention == nil
-  end
-
-  test "is dropped, and the next one goes on, when Joseph passes that on",
-       %{joseph: joseph, task: task} = ctx do
-    hold = in_doubt(ctx, "Use main")
-    Fake.unsure(false)
-    assert {:ok, _} = resolve(joseph, task, hold, "drop")
-    assert state(task, "Use main") == "dropped"
-    assert {:ok, %{state: "sent"}} = Tasks.send_to_task(joseph, task.id, "And test it")
-  end
-
-  test "is settled by nothing but one of the two choices",
-       %{joseph: joseph, task: task} = ctx do
-    hold = in_doubt(ctx, "Use main")
-
-    for {hold, action} <- [{to_string(hold), "drop"}, {nil, "drop"}, {hold, "press"}] do
-      assert {:error, message} = resolve(joseph, task, hold, action)
-      assert message =~ "hold must be a whole number"
-    end
-
-    assert {:error, _} = resolve(joseph, task, hold + 1, "drop")
-    assert state(task, "Use main") == "unconfirmed"
+    {:ok, %{state: "sent"}} = Sessions.resolve_input(task.id, hold, "send_again")
+    id = task.id
+    assert_received {:harness, :interject, ^id, "Use main"}
+    assert_received {:harness, :send_checked, ^id, "Use main"}
+    assert_received {:harness, :interject, ^id, "And test it"}
+    refute_received {:harness, :send_checked, ^id, _body}
   end
 
   test "is reported as in doubt when the task is cancelled",

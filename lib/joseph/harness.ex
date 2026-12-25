@@ -69,7 +69,7 @@ defmodule Joseph.Harness do
   @doc """
   Delivers the next queued message to a live agent that is waiting for one.
 
-  `{:hold, reason}` means, as for `c:interject/2`, that the agent cannot
+  `{:hold, reason}` means, as for `c:interject/3`, that the agent cannot
   take it at this moment: nothing was given to it, the message stays
   queued and the server tries again.
 
@@ -78,13 +78,22 @@ defmodule Joseph.Harness do
   it, and the server holds it until a person says whether to send it
   again (`Joseph.Sessions.resolve_input/4`). After `{:error, :timeout}`
   the agent does not have the message for certain, and the server tries
-  again. Both are the same for `c:interject/2`.
+  again. Both are the same for `c:interject/3`.
+
+  Options:
+
+    * `check: true` is for a message that a person chose to send again
+      after an `:unsure`. The adapter then types it only when the agent's
+      screen shows an empty prompt that it recognises, clears nothing, and
+      answers `{:hold, reason}` otherwise, in the middle of a turn too.
+    * `:typing` is a function that the adapter calls just before the
+      message can reach the agent, and not at all when it holds it.
 
   From `c:start/3` and `c:resume/3` `{:error, :timeout}` means that no
   agent runs from that launch, and none will. One that did start, however
   late the terminal was to say so, is `{:ok, native_session_id}` or `:ok`.
   """
-  @callback send(Session.t(), input :: String.t()) ::
+  @callback send(Session.t(), input :: String.t(), opts :: keyword()) ::
               :ok | {:hold, reason :: atom()} | :unsure | {:error, term()}
 
   @doc """
@@ -93,8 +102,8 @@ defmodule Joseph.Harness do
   agent, with the `:native_session_id` and `:input_seq` of its context, or
   `:none`, after which that launch never will. A note with nothing in it is
   for an agent that runs and that nothing is known about. `{:error, reason}`
-  when it could not be found out yet. Without this callback a launch that
-  was cut short is made again.
+  when it could not be found out yet. Only an adapter that does not start
+  its agent with `Joseph.Harness.Tmux.start/3` needs this callback.
   """
   @callback last_launch(Session.t()) ::
               {:ran, %{native_session_id: String.t() | nil, input_seq: integer() | nil}}
@@ -112,10 +121,10 @@ defmodule Joseph.Harness do
   message stays queued and the server tries again. The adapter must be
   sure of that: text that reaches a dialog can answer it.
   """
-  @callback interject(Session.t(), input :: String.t()) ::
+  @callback interject(Session.t(), input :: String.t(), opts :: keyword()) ::
               :ok | {:hold, reason :: atom()} | :unsure | {:error, term()}
 
-  @optional_callbacks interject: 2, last_launch: 1
+  @optional_callbacks interject: 3, last_launch: 1
 
   @doc "Pauses the current turn."
   @callback interrupt(Session.t()) :: :ok | {:error, term()}
@@ -343,10 +352,12 @@ defmodule Joseph.Harness do
 
   @doc "What became of the last launch, as the `last_launch/1` callback says."
   def last_launch(%Session{harness: harness} = session) do
-    with {:ok, adapter} <- fetch(harness), true <- exports?(adapter, :last_launch, 1) do
-      adapter.last_launch(session)
+    with {:ok, adapter} <- fetch(harness) do
+      if exports?(adapter, :last_launch, 1),
+        do: adapter.last_launch(session),
+        else: Joseph.Harness.Tmux.last_launch(session)
     else
-      _ -> :none
+      :error -> :none
     end
   end
 

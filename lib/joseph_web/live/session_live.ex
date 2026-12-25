@@ -236,6 +236,7 @@ defmodule JosephWeb.SessionLive do
           >{@attention_message}</pre>
         </section>
 
+        <.message_status unconfirmed?={@unconfirmed != nil} />
         <.unconfirmed_message
           :if={@unconfirmed}
           input={elem(@unconfirmed, 0)}
@@ -748,20 +749,9 @@ defmodule JosephWeb.SessionLive do
 
   # Why the start or the next message waits.
   defp attention_message(%Session{attention: "message_waiting", id: id}),
-    do: last_event(id, "input_waiting", &waiting_reason(get(&1, "reason")))
+    do: id |> Sessions.waiting_reason() |> waiting_reason()
 
   defp attention_message(_session), do: nil
-
-  defp waiting_reason("not_started"),
-    do: "It isn't known whether the agent started, because the terminal gave no answer."
-
-  defp waiting_reason("terminal_timeout"), do: "The terminal gives no answer."
-  defp waiting_reason("draft"), do: "There is text in the terminal's input box."
-
-  defp waiting_reason("dialog"),
-    do: "The terminal shows a prompt, or a screen the server does not know."
-
-  defp waiting_reason(_reason), do: nil
 
   defp last_event(id, type, fun) do
     id
@@ -810,8 +800,8 @@ defmodule JosephWeb.SessionLive do
 
   defp attention_advice("message_waiting"),
     do:
-      "A message, or the task's start, has been waiting for some time. Nothing is lost, and " <>
-        "the server keeps trying. If something is in the way in the terminal, clear it there."
+      "A message, or the start, has been waiting for some time. Nothing is lost, and the " <>
+        "server keeps trying."
 
   defp attention_advice(_attention), do: nil
 

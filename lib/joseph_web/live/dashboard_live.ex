@@ -653,8 +653,9 @@ defmodule JosephWeb.DashboardLive do
           later in the page and its frost runs up to the top of the screen,
           so on the same level it was drawn over the requests and blurred
           them. Below the scrim of the phone's task sheet (z-30). --%>
+          <.message_status unconfirmed?={@unconfirmed != nil} waiting?={@waiting != nil} />
           <section
-            :if={@permissions != [] or @unconfirmed}
+            :if={(@permissions != [] or @unconfirmed) || @waiting}
             id="permissions"
             phx-hook="Underlay"
             data-underlay="--permissions-space"
@@ -670,6 +671,7 @@ defmodule JosephWeb.DashboardLive do
                 who="Joseph"
                 terminal?
               />
+              <.waiting_message :if={@waiting} session={@coordinator} reason={@waiting} />
               <.permission
                 :for={{event, name, topics} <- @permissions}
                 event={event}
@@ -2031,7 +2033,7 @@ defmodule JosephWeb.DashboardLive do
         {:error, message} -> put_flash(socket, :error, message)
       end
 
-    {:noreply, load_unconfirmed(socket)}
+    {:noreply, load_held(socket)}
   end
 
   def handle_event(decision, params, socket) when decision in ["allow", "deny"] do
@@ -2069,7 +2071,7 @@ defmodule JosephWeb.DashboardLive do
         else: socket
 
     socket =
-      if String.starts_with?(event.type, "input_"), do: load_unconfirmed(socket), else: socket
+      if String.starts_with?(event.type, "input_"), do: load_held(socket), else: socket
 
     {:noreply, socket}
   end
@@ -2928,15 +2930,21 @@ defmodule JosephWeb.DashboardLive do
         {event, session_title(session), task_topics(session.id, socket.assigns.coordinator)}
       end
 
-    socket |> assign(:permissions, permissions) |> load_unconfirmed()
+    socket |> assign(:permissions, permissions) |> load_held()
   end
 
   # Joseph's own message that may or may not have arrived. No other agent
   # is told of it, so the conversation asks the user itself.
-  defp load_unconfirmed(%{assigns: %{coordinator: %Session{id: id}}} = socket),
-    do: assign(socket, :unconfirmed, Sessions.unconfirmed_input(id))
+  defp load_held(socket) do
+    case load_coordinator(socket, :keep) do
+      %{assigns: %{coordinator: %Session{id: id} = joseph}} = socket ->
+        waiting = if joseph.attention == "message_waiting", do: Sessions.waiting_reason(id)
+        assign(socket, unconfirmed: Sessions.unconfirmed_input(id), waiting: waiting)
 
-  defp load_unconfirmed(socket), do: assign(socket, :unconfirmed, nil)
+      socket ->
+        assign(socket, unconfirmed: nil, waiting: nil)
+    end
+  end
 
   # Whether a message is shown in `view`: every message when there is no
   # filter. Under a task, Joseph's messages about the task. Under a topic,

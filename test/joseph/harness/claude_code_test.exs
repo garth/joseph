@@ -387,11 +387,10 @@ defmodule Joseph.Harness.ClaudeCodeTest do
   end
 
   test "send types the input and submits it", %{dir: dir, session: session, context: context} do
-    File.write!(Path.join(dir, "screen"), @working)
     {:ok, _} = ClaudeCode.start(session, nil, context)
     read(dir, "args")
 
-    assert wait_for(fn -> ClaudeCode.send(session, "Use the main branch.") == :ok end)
+    assert :ok = ClaudeCode.send(session, "Use the main branch.")
     assert typed(dir, "Use the main branch.\n") == "Use the main branch.\n"
   end
 
@@ -419,7 +418,6 @@ defmodule Joseph.Harness.ClaudeCodeTest do
        %{dir: dir, session: session, context: context} do
     assert ClaudeCode.last_output(session) == nil
 
-    File.write!(Path.join(dir, "screen"), @working)
     {:ok, _} = ClaudeCode.start(session, nil, context)
     read(dir, "args")
     assert %DateTime{} = first = wait_for(fn -> ClaudeCode.last_output(session) end)

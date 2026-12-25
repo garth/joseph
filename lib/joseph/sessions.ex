@@ -1023,6 +1023,21 @@ defmodule Joseph.Sessions do
   end
 
   @doc """
+  Why the session's next message, or its start, waits, as the adapter or
+  the server last gave it (`draft`, for example), or `nil`. It is for a
+  session whose attention is `message_waiting`.
+  """
+  def waiting_reason(session_id) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^session_id and e.type in ["input_held", "input_waiting"],
+        order_by: [desc: e.seq],
+        limit: 1,
+        select: fragment("json_extract(?, '$.reason')", e.payload)
+    )
+  end
+
+  @doc """
   An input as it stands with the agent. One that is queued again after it
   was typed in is not known to be new to the agent, so its state here is
   `unconfirmed`.

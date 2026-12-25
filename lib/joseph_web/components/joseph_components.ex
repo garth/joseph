@@ -8,6 +8,8 @@ defmodule JosephWeb.JosephComponents do
 
   import JosephWeb.CoreComponents, only: [icon: 1]
 
+  alias Phoenix.LiveView.JS
+
   @doc """
   A session's status as a small coloured label.
 
@@ -1104,8 +1106,9 @@ defmodule JosephWeb.JosephComponents do
       >{@input.body}</pre>
       <p class="text-ink">
         The terminal gave no answer when it was typed in, so it isn't known whether {@who} got it.
-        The text may still be in the terminal's input box, and sending it again could repeat it.
-        Later messages wait until you choose.
+        The text may still be in the terminal's input box. Sending it again could repeat it, and
+        waits until that box is empty. If you drop it, clear that box first, or the text goes in
+        with the next message. Later messages wait until you choose.
       </p>
       <.link
         :if={@terminal?}
@@ -1117,20 +1120,14 @@ defmodule JosephWeb.JosephComponents do
         <.action
           id={"send-again-#{@input.session_id}"}
           variant="primary"
-          phx-click="resolve_message"
-          phx-value-session={@input.session_id}
-          phx-value-hold={@hold}
-          phx-value-action="send_again"
+          phx-click={settle(@input.session_id, @hold, "send_again")}
         >
           <.icon name="hero-arrow-path" class="size-4" /> Send again
         </.action>
         <.action
           id={"drop-#{@input.session_id}"}
           variant="danger"
-          phx-click="resolve_message"
-          phx-value-session={@input.session_id}
-          phx-value-hold={@hold}
-          phx-value-action="drop"
+          phx-click={settle(@input.session_id, @hold, "drop")}
         >
           <.icon name="hero-x-mark" class="size-4" /> Drop
         </.action>
@@ -1139,23 +1136,102 @@ defmodule JosephWeb.JosephComponents do
     """
   end
 
+  # The buttons go with the card, so the focus moves to `message_status/1`,
+  # and not to a box, which would open a phone's keyboard.
+  defp settle(session_id, hold, action) do
+    "resolve_message"
+    |> JS.push(value: %{session: session_id, hold: hold, action: action})
+    |> JS.focus(to: "#message-status")
+  end
+
+  @doc """
+  Says to a screen reader that a message waits for a choice, or waits. It
+  is always on the page, since a live region that appears with its text in
+  it may not be read out.
+  """
+  attr :unconfirmed?, :boolean, required: true
+  attr :waiting?, :boolean, default: false
+
+  def message_status(assigns) do
+    ~H"""
+    <p id="message-status" role="status" aria-label="Held messages" tabindex="-1" class="sr-only">
+      <%= cond do %>
+        <% @unconfirmed? -> %>
+          A message may not have arrived. Choose whether to send it again or drop it.
+        <% @waiting? -> %>
+          Joseph has not been able to take a message.
+        <% true -> %>
+      <% end %>
+    </p>
+    """
+  end
+
+  @doc "A message to Joseph that has waited a long time, and why."
+  attr :session, :map, required: true
+  attr :reason, :string, required: true
+
+  def waiting_message(assigns) do
+    ~H"""
+    <section
+      id={"waiting-#{@session.id}"}
+      aria-labelledby={"waiting-#{@session.id}-heading"}
+      class="glass glass-card glass-warm space-y-2.5 p-3.5 text-sm"
+    >
+      <h2
+        id={"waiting-#{@session.id}-heading"}
+        class="flex items-center gap-2 font-semibold text-warning"
+      >
+        <.icon name="hero-exclamation-triangle-mini" class="size-4 shrink-0" />
+        Joseph has not been able to take a message
+      </h2>
+      <p class="text-ink">
+        {waiting_reason(@reason)} Nothing is lost, and the server keeps trying.
+      </p>
+      <.link
+        id={"waiting-#{@session.id}-terminal"}
+        navigate={"/sessions/#{@session.id}"}
+        class="inline-block underline decoration-ink-faint underline-offset-2"
+      >Look at the terminal</.link>
+    </section>
+    """
+  end
+
+  @doc "Why a message waits, from what `Joseph.Sessions.waiting_reason/1` gives."
+  def waiting_reason("not_started"),
+    do: "It isn't known whether the agent started, because the terminal gave no answer."
+
+  def waiting_reason(reason) when reason in ["terminal_timeout", "unreadable"],
+    do: "The terminal gives no answer."
+
+  def waiting_reason("draft"),
+    do:
+      "A message to be sent again waits because there is text in the terminal's input box. " <>
+        "If it is the message, press Enter there to send it. Otherwise clear it there. " <>
+        "A prompt the agent suggests can't be cleared: type something else there and send " <>
+        "it, and the message goes in after it."
+
+  def waiting_reason("dialog"),
+    do:
+      "The terminal shows a prompt, or a screen the server does not know. Answer or close it there."
+
+  def waiting_reason(_reason), do: nil
+
   @doc """
   Settles a message from the buttons of `unconfirmed_message/1`, on behalf
   of the logged-in `device`. Returns `{:ok, message}` or `{:error, message}`.
   """
   def resolve_message(%{"session" => id, "hold" => hold, "action" => action}, device)
       when action in ["send_again", "drop"] do
-    hold = String.to_integer(hold)
     meta = %{sender: "user", device: device.id}
 
     case Joseph.Sessions.answered(fn ->
            Joseph.Sessions.resolve_input(id, hold, action, meta)
          end) do
       {:ok, _input} when action == "send_again" ->
-        {:ok, "The message is sent again as soon as the terminal can take it."}
+        {:ok, "The message goes in again once the terminal's input box is empty."}
 
       {:ok, _input} ->
-        {:ok, "Dropped. Any text left in the terminal's input box is still there."}
+        {:ok, "Dropped. Nothing was taken out of the terminal's input box."}
 
       {:error, :settled} ->
         {:error, "That message has already been settled."}

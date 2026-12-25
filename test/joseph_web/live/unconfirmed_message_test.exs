@@ -40,6 +40,10 @@ defmodule JosephWeb.UnconfirmedMessageTest do
 
     in_doubt(task, "Use <main>")
 
+    # Read out as it appears, and where the focus goes from its buttons.
+    assert has_element?(view, "#message-status[role=status][tabindex='-1']", "Choose whether")
+    assert has_element?(view, "#drop-#{task.id}[phx-click*='#message-status']")
+    assert has_element?(view, "#unconfirmed-#{task.id}", "clear that box first")
     assert has_element?(view, "#unconfirmed-#{task.id}", "may not have arrived")
     assert has_element?(view, "#unconfirmed-#{task.id}", "still be in the terminal's input box")
     assert has_element?(view, "#unconfirmed-#{task.id}", "could repeat it")
@@ -80,7 +84,7 @@ defmodule JosephWeb.UnconfirmedMessageTest do
     html =
       render_click(view, "resolve_message", %{
         "session" => task.id,
-        "hold" => to_string(hold + 1),
+        "hold" => hold + 1,
         "action" => "drop"
       })
 
@@ -103,6 +107,35 @@ defmodule JosephWeb.UnconfirmedMessageTest do
     refute has_element?(view, "#permissions")
   end
 
+  test "Joseph's own message that waits shows on an open page, with why, until it goes in",
+       %{conn: conn, coordinator: coordinator} do
+    Application.put_env(:joseph, :waiting_after, 0)
+    on_exit(fn -> Application.put_env(:joseph, :waiting_after, nil) end)
+    Fake.unsure(false)
+    Fake.hold_send(:dialog)
+    {:ok, _} = Sessions.set_status(coordinator.id, "starting")
+    {:ok, _} = Sessions.set_status(coordinator.id, "running")
+    {:ok, _} = Sessions.set_status(coordinator.id, "idle")
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#permissions")
+
+    {:ok, %{state: "queued"}} =
+      Sessions.send_input(coordinator.id, %{body: "What is new?", sender: "user"})
+
+    pid = GenServer.whereis(Server.via(coordinator.id))
+    send(pid, :check_agent)
+    :sys.get_state(pid)
+
+    assert has_element?(view, "#permissions #waiting-#{coordinator.id}", "shows a prompt")
+    assert has_element?(view, "#waiting-#{coordinator.id}-terminal")
+    assert has_element?(view, "#message-status", "not been able to take a message")
+
+    Fake.hold_send(nil)
+    send(pid, :check_agent)
+    :sys.get_state(pid)
+    refute has_element?(view, "#permissions")
+  end
+
   test "a message that has waited a long time has its reason on the page",
        %{conn: conn, task: task} do
     Application.put_env(:joseph, :waiting_after, 0)
@@ -118,5 +151,6 @@ defmodule JosephWeb.UnconfirmedMessageTest do
 
     assert has_element?(view, "#attention", "Not able to take a message")
     assert has_element?(view, "#attention-message", "text in the terminal's input box")
+    assert has_element?(view, "#attention-message", "A prompt the agent suggests")
   end
 end

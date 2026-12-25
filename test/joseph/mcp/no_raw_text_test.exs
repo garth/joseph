@@ -279,7 +279,6 @@ defmodule Joseph.MCP.NoRawTextTest do
         "body" => "Thanks",
         "idempotency_key" => "deploy-secret"
       },
-      "resolve_message" => %{"task_id" => missing, "hold" => 1, "action" => "drop"},
       "cancel_task" => %{"task_id" => missing},
       "archive_task" => %{"task_id" => missing},
       "notify_user" => %{"message" => "Hello again"},
