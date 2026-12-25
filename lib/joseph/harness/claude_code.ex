@@ -120,6 +120,7 @@ defmodule Joseph.Harness.ClaudeCode do
   @impl true
   def start(session, brief, context) do
     native_id = Ecto.UUID.generate()
+    context = Map.put(context, :native_session_id, native_id)
 
     with :ok <- launch(session, ["--session-id", native_id], brief, context) do
       {:ok, native_id}
@@ -135,24 +136,22 @@ defmodule Joseph.Harness.ClaudeCode do
   def resume(_session, _input, _context), do: {:error, :no_native_session_id}
 
   @impl true
-  def send(session, input) do
-    Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+  def send(session, input, opts \\ []) do
+    state = if opts[:check], do: &(&1 |> Screen.without_suggestion() |> Screen.state())
+    dir = Paths.session_dir(:runtime, session.id)
+    Tmux.submit(session, input, dir, state: state, typing: opts[:typing])
   end
 
   # Claude Code takes a message typed while it works and reads it at its
   # next step. The message is typed only when the prompt is on the screen
   # and empty; in a dialog the Enter that sends it would answer the dialog.
   @impl true
-  def interject(session, input) do
-    case Tmux.capture(session) do
-      {:ok, screen} ->
-        case Screen.state(screen) do
-          :prompt -> send(session, input)
-          other -> {:hold, other}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
+  def interject(session, input, opts \\ []) do
+    with {:ok, screen} <- Tmux.capture(session) do
+      case Screen.state(screen) do
+        :prompt -> send(session, input, opts)
+        other -> {:hold, other}
+      end
     end
   end
 
@@ -359,7 +358,7 @@ defmodule Joseph.Harness.ClaudeCode do
     with :ok <- trust(config, context) do
       Tmux.start(
         session,
-        Tmux.launcher(context.runtime_dir, argv, launch_env(context)),
+        Tmux.launcher(context.runtime_dir, argv, launch_env(context), context),
         context.cwd
       )
     end

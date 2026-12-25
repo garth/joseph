@@ -44,6 +44,11 @@ defmodule JosephWeb.ComposerComponents do
   attr :form, :any, required: true
   attr :upload, :any, required: true
   attr :notice, :string, default: nil
+
+  attr :unconfirmed, :list,
+    default: [],
+    doc: "the stored files of a message whose sending got no answer"
+
   attr :attach_form, :string, default: "attach-form"
   attr :class, :any, default: nil
   attr :dictation, :boolean, default: nil, doc: "defaults to `Joseph.Dictation.enabled?/0`"
@@ -66,10 +71,16 @@ defmodule JosephWeb.ComposerComponents do
       id={"#{@id}-form"}
       phx-submit="send"
       data-has-attachments={@upload.entries != []}
+      data-unconfirmed={@unconfirmed != []}
       class={["relative flex flex-wrap items-end gap-2", @class]}
     >
       {render_slot(@above)}
-      <.pending_attachments id="attachments-pending" upload={@upload} notice={@notice} />
+      <.pending_attachments
+        id="attachments-pending"
+        upload={@upload}
+        unconfirmed={@unconfirmed}
+        notice={@notice}
+      />
       <%!-- The corrections of the last dictation, as chips that undo them.
       The Dictation hook fills it. --%>
       <div
@@ -114,6 +125,8 @@ defmodule JosephWeb.ComposerComponents do
             class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3.5 pr-1 text-sm outline-none pointer-coarse:min-h-11 pointer-coarse:py-2.5"
             {@rest}
           ></textarea>
+          <%!-- The message's key, which the Composer hook sets as it is sent. --%>
+          <input type="hidden" id={"#{@id}-key"} name={@form[:key].name} data-message-key />
         </div>
         <.attach_button id="attach-files" for={@attach_form} inline />
         <.dictation_button :if={@dictation} id={@id} session={@session} />
@@ -142,6 +155,24 @@ defmodule JosephWeb.ComposerComponents do
       </.action>
     </.form>
     """
+  end
+
+  @doc """
+  The idempotency key for a message from the box, from the form's params.
+  The `Composer` hook gives a message one key and sends it again with the
+  same one while its text is unchanged, so `Joseph.Sessions.send_input/2`
+  queues it once. The message a reply answers (`reply_to`, its number) is
+  part of the key, so the same words sent as another reply are another
+  message. A key that is not the hook's is replaced with a new one.
+  """
+  def message_key(params, reply_to \\ nil) do
+    key =
+      case params["key"] do
+        <<_::binary-size(32)>> = key -> if key =~ ~r/\A[0-9a-f]{32}\z/, do: key
+        _other -> nil
+      end
+
+    "composed:#{key || Ecto.UUID.generate()}" <> if(reply_to, do: ":reply:#{reply_to}", else: "")
   end
 
   @doc """

@@ -158,6 +158,7 @@ defmodule Joseph.Harness.OpenCode do
   @impl true
   def start(session, brief, context) do
     native_id = native_id(session)
+    context = Map.put(context, :native_session_id, native_id)
     brief = if context[:role] == :worker, do: brief(brief), else: brief
 
     with :ok <- launch(session, native_id, brief, context) do
@@ -179,10 +180,15 @@ defmodule Joseph.Harness.OpenCode do
   # next message, so a draft is cleared first. While a dialog is on the
   # screen, or the screen cannot be read, nothing is typed: Enter would
   # answer the dialog. The message is held, and the server tries again.
+  # One that a person chose to send again (`:check`) clears nothing, since
+  # what is in the composer may be the message itself.
   @impl true
-  def send(session, input) do
-    case clear_draft(session, @clear_tries) do
-      :ok -> Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+  def send(session, input, opts \\ []) do
+    state = if opts[:check], do: &Screen.state/1
+    dir = Paths.session_dir(:runtime, session.id)
+
+    case if(state, do: :ok, else: clear_draft(session, @clear_tries)) do
+      :ok -> Tmux.submit(session, input, dir, state: state, typing: opts[:typing])
       hold -> hold
     end
   end
@@ -213,18 +219,7 @@ defmodule Joseph.Harness.OpenCode do
   # screen and empty: in a dialog, Enter would answer it, and a draft may
   # be a person's.
   @impl true
-  def interject(session, input) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} ->
-        case Screen.state(screen) do
-          :prompt -> Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
-          other -> {:hold, other}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
+  def interject(session, input, opts \\ []), do: send(session, input, [check: true] ++ opts)
 
   @impl true
   def interrupt(session), do: Tmux.send_key(session, "Escape")
@@ -420,7 +415,7 @@ defmodule Joseph.Harness.OpenCode do
           else: env
       end)
 
-    Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env), context.cwd)
+    Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
   end
 
   @doc """

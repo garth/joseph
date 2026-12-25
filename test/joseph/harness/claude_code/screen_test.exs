@@ -8,6 +8,29 @@ defmodule Joseph.Harness.ClaudeCode.ScreenTest do
   @rule String.duplicate("─", 60)
   @nbsp " "
 
+  # The line as Claude Code 2.1.357 draws it, with its colours.
+  defp box(line) do
+    """
+    \e[38;5;244m#{@rule}
+    #{line}
+    \e[38;5;244m#{@rule}
+    \e[39m  \e[38;5;220m⏵⏵ auto mode on\e[38;5;248m (shift+tab to cycle)\e[39m
+    """
+  end
+
+  test "a suggested prompt is no draft, and what a person typed is one" do
+    state = &(&1 |> box() |> Screen.without_suggestion() |> Screen.state())
+    assert state.("\e[39m❯#{@nbsp}\e[7mA\e[0;2mll done.\e[0m") == :prompt
+    assert state.("\e[39m❯#{@nbsp}\e[7m \e[0m") == :prompt
+
+    # The cursor on the first letter, one word that is faint, and a
+    # suggestion that is not drawn faint, which cannot be told from a draft.
+    assert state.("\e[39m❯#{@nbsp}\e[7mA\e[0mll done.") == :draft
+    assert state.("\e[39m❯#{@nbsp}\e[7mA\e[0;2mll\e[0m done.") == :draft
+    assert state.("\e[39m❯#{@nbsp}\e[7mA\e[0;38;5;240mll done.\e[0m") == :draft
+    assert state.("\e[39m❯#{@nbsp}All done.\e[7m \e[0m") == :draft
+  end
+
   test "the empty prompt of a working agent takes a message" do
     screen = """
     ● Look at the screen

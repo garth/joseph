@@ -525,6 +525,7 @@ defmodule Joseph.Sessions.CrashBudget do
           order_by: i.seq
       )
       |> Enum.reject(&reminder?/1)
+      |> Enum.map(&Joseph.Sessions.known/1)
 
     events =
       inputs

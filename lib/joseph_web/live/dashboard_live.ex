@@ -612,6 +612,7 @@ defmodule JosephWeb.DashboardLive do
               form={@form}
               upload={@uploads.attachments}
               notice={@attachment_notice}
+              unconfirmed={@unconfirmed_files}
               class="glass p-2.5"
               data-keep="joseph:message"
               aria-label="Message to Joseph"
@@ -652,8 +653,9 @@ defmodule JosephWeb.DashboardLive do
           later in the page and its frost runs up to the top of the screen,
           so on the same level it was drawn over the requests and blurred
           them. Below the scrim of the phone's task sheet (z-30). --%>
+          <.message_status unconfirmed?={@unconfirmed != nil} waiting?={@waiting != nil} />
           <section
-            :if={@permissions != []}
+            :if={(@permissions != [] or @unconfirmed) || @waiting}
             id="permissions"
             phx-hook="Underlay"
             data-underlay="--permissions-space"
@@ -662,6 +664,20 @@ defmodule JosephWeb.DashboardLive do
           >
             <div class="pointer-events-auto -m-1 max-h-[40dvh] space-y-2 overflow-y-auto overscroll-contain p-1">
               <h2 class="glass-strip">Needs your decision</h2>
+              <.unconfirmed_message
+                :if={@unconfirmed}
+                input={elem(@unconfirmed, 0)}
+                hold={elem(@unconfirmed, 1)}
+                who="Joseph"
+                terminal?
+              />
+              <.waiting_message
+                :if={@waiting}
+                session={@coordinator}
+                waiting={@waiting}
+                who="Joseph"
+                terminal?
+              />
               <.permission
                 :for={{event, name, topics} <- @permissions}
                 event={event}
@@ -1784,7 +1800,7 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
-  def handle_event("send", %{"message" => %{"body" => body}}, socket) do
+  def handle_event("send", %{"message" => %{"body" => body} = message}, socket) do
     # A browser may send a line break as a carriage return and a line feed.
     # The line breaks inside the message are kept. White space around it is
     # dropped, and white space alone is not a message, unless files are
@@ -1795,6 +1811,8 @@ defmodule JosephWeb.DashboardLive do
       {:noreply, socket}
     else
       device = socket.assigns.current_device.id
+      reply_to = socket.assigns.reply_to && socket.assigns.reply_to.message
+      key = message_key(message, reply_to)
 
       # A message sent while a topic is in view is filed under it, if the
       # topic belongs to the conversation the message goes to.
@@ -1808,16 +1826,22 @@ defmodule JosephWeb.DashboardLive do
           device: device,
           attachments: attachments,
           topic: topic,
-          reply_to: socket.assigns.reply_to && socket.assigns.reply_to.message
+          reply_to: reply_to,
+          idempotency_key: key
         })
       end
 
       # The files are stored for the session the message goes to, which is
       # started first if it has gone.
       delivery =
-        case Coordinator.ensure_started() do
+        case Sessions.answered(fn -> Coordinator.ensure_started() end) do
           {:ok, session} ->
-            AttachmentUploads.deliver(socket, session.id, device, &send.(session, &1))
+            AttachmentUploads.deliver(socket, session.id, device, key, fn attachments ->
+              Sessions.answered(fn -> send.(session, attachments) end)
+            end)
+
+          {:error, :unanswered} ->
+            {:held, AttachmentUploads.hold(socket)}
 
           {:error, reason} ->
             {:failed, put_flash(socket, :error, "Not sent: #{inspect(reason)}")}
@@ -1988,9 +2012,11 @@ defmodule JosephWeb.DashboardLive do
 
   def handle_event("new_conversation", _params, socket) do
     socket =
-      case Coordinator.restart(%{device: socket.assigns.current_device.id}) do
+      case Sessions.answered(fn ->
+             Coordinator.restart(%{device: socket.assigns.current_device.id})
+           end) do
         {:ok, _session} -> socket
-        {:error, reason} -> put_flash(socket, :error, "Not started: #{inspect(reason)}")
+        {:error, reason} -> put_flash(socket, :error, not_started(reason))
       end
 
     {:noreply, load_coordinator(socket)}
@@ -1998,12 +2024,29 @@ defmodule JosephWeb.DashboardLive do
 
   def handle_event("start_coordinator", _params, socket) do
     socket =
-      case Coordinator.ensure_started() do
+      case Sessions.answered(fn -> Coordinator.ensure_started() end) do
         {:ok, _session} -> socket
-        {:error, reason} -> put_flash(socket, :error, "Not started: #{inspect(reason)}")
+        {:error, reason} -> put_flash(socket, :error, not_started(reason))
       end
 
     {:noreply, load_coordinator(socket)}
+  end
+
+  def handle_event(event, params, socket) when event in ["resolve_message", "drop_waiting"] do
+    device = socket.assigns.current_device
+
+    result =
+      if event == "drop_waiting",
+        do: drop_waiting(params, device),
+        else: resolve_message(params, device)
+
+    socket =
+      case result do
+        {:ok, message} -> put_flash(socket, :info, message)
+        {:error, message} -> put_flash(socket, :error, message)
+      end
+
+    {:noreply, load_held(socket)}
   end
 
   def handle_event(decision, params, socket) when decision in ["allow", "deny"] do
@@ -2039,6 +2082,9 @@ defmodule JosephWeb.DashboardLive do
       if String.starts_with?(event.type, "permission_") or event.type == "status_changed",
         do: load_permissions(socket),
         else: socket
+
+    socket =
+      if String.starts_with?(event.type, "input_"), do: load_held(socket), else: socket
 
     {:noreply, socket}
   end
@@ -2883,6 +2929,13 @@ defmodule JosephWeb.DashboardLive do
     if length(kept) > length(latest), do: kept, else: latest
   end
 
+  defp not_started(:unanswered),
+    do:
+      "Joseph's session is slow to answer, so it is not known whether the conversation started. " <>
+        "Wait a moment and reload the page before you try again."
+
+  defp not_started(reason), do: "Not started: #{inspect(reason)}"
+
   defp load_permissions(socket) do
     permissions =
       for event <- Sessions.open_permissions() do
@@ -2890,7 +2943,22 @@ defmodule JosephWeb.DashboardLive do
         {event, session_title(session), task_topics(session.id, socket.assigns.coordinator)}
       end
 
-    assign(socket, :permissions, permissions)
+    socket |> assign(:permissions, permissions) |> load_held()
+  end
+
+  # Joseph's own message that may or may not have arrived. No other agent
+  # is told of it, so the conversation asks the user itself.
+  defp load_held(socket) do
+    case load_coordinator(socket, :keep) do
+      %{assigns: %{coordinator: %Session{id: id} = joseph}} = socket ->
+        assign(socket,
+          unconfirmed: Sessions.unconfirmed_input(id),
+          waiting: Sessions.waiting_message(joseph)
+        )
+
+      socket ->
+        assign(socket, unconfirmed: nil, waiting: nil)
+    end
   end
 
   # Whether a message is shown in `view`: every message when there is no

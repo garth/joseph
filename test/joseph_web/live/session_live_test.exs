@@ -53,7 +53,7 @@ defmodule JosephWeb.SessionLiveTest do
              "#input-body[aria-describedby=input-help][placeholder*='delivered when it is ready']"
            )
 
-    assert has_element?(view, "#input-help", "never dropped")
+    assert has_element?(view, "#input-help", "dropped only if you say so")
     assert has_element?(view, "#input-help", "not recorded")
 
     view |> element("#cancel-session") |> render_click()

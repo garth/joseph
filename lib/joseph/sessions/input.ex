@@ -11,18 +11,27 @@ defmodule Joseph.Sessions.Input do
     * `sent`: given to the agent in the middle of a turn, to be read at its
       next step. Nothing says when the agent reads it, so it stays `sent`
       until the turn ends or the session shows it to the agent again
+    * `unconfirmed`: typed into the agent's terminal, or half typed, with no
+      answer from tmux, so it is not known whether it arrived. It holds
+      back every later input until the agent says it has it or a person
+      chooses to send it again or drop it
+      (`Joseph.Sessions.resolve_input/4`). An input is also written down as
+      `unconfirmed` just before it is typed, so that it is one if the
+      server stops at that moment
     * `delivered`: the agent has it. An input shown in the refusal of a
       `complete_task` counts once that answer has been sent
     * `cancelled`: cancelled, alone or with the session, before the agent
       had it
-    * `undelivered`: the session failed before the agent had it
+    * `dropped`: it was `unconfirmed`, and is not sent again. The agent may
+      have it
+    * `undelivered`: the session failed before the agent was known to have it
   """
 
   use Ecto.Schema
   import Ecto.Changeset
 
-  @states ~w(queued sent delivered cancelled undelivered)
-  @outstanding ~w(queued sent)
+  @states ~w(queued sent unconfirmed delivered cancelled dropped undelivered)
+  @outstanding ~w(queued sent unconfirmed)
 
   @primary_key false
 

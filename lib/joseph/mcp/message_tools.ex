@@ -218,6 +218,11 @@ defmodule Joseph.MCP.MessageTools do
   end
 
   @doc "The text a refusal of `Joseph.Messages` gives the caller's agent."
+  def message(:unanswered),
+    do:
+      "your peer's session took too long to answer. The message is recorded and is handed over " <>
+        "when it can take it, so do not send it again."
+
   def message(:not_a_peer),
     do:
       "that task is not one of your peers, so nothing was sent. list_peers lists the tasks " <>

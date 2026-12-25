@@ -1,6 +1,7 @@
 defmodule Joseph.HarnessTest do
   use Joseph.DataCase
 
+  import ExUnit.CaptureLog
   import Joseph.SessionHelpers
 
   alias Joseph.Harness.Fake
@@ -388,7 +389,30 @@ defmodule Joseph.HarnessTest do
   end
 
   describe "restart" do
-    test "a session whose agent went away while working becomes idle" do
+    # Kills the session's process, and waits until the one that takes its
+    # place has recovered. The first must have finished recovering too: one
+    # killed while it reads the database takes the test's connection with it.
+    defp restart(session) do
+      pid = GenServer.whereis(Server.via(session.id))
+      :sys.get_state(pid)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+      :sys.get_state(restarted(session.id, pid))
+    end
+
+    defp restarted(id, old, tries \\ 250) do
+      case GenServer.whereis(Server.via(id)) do
+        pid when is_pid(pid) and pid != old ->
+          pid
+
+        _ when tries > 0 ->
+          Process.sleep(20)
+          restarted(id, old, tries - 1)
+      end
+    end
+
+    test "a session whose agent went away while working is resumed with the input that waits" do
       session = harness_session()
       id = session.id
       {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
@@ -396,10 +420,7 @@ defmodule Joseph.HarnessTest do
       {:ok, _} = Sessions.send_input(id, %{body: "next", sender: "user"})
 
       Fake.exited(true)
-      pid = GenServer.whereis(Server.via(id))
-      ref = Process.monitor(pid)
-      Process.exit(pid, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+      restart(session)
 
       # The restarted process notices, and resumes the agent with the next input.
       assert_receive {:harness, :resume, ^id, "next"}, 1_000
@@ -407,6 +428,195 @@ defmodule Joseph.HarnessTest do
       # its status. A call is answered after that.
       :sys.get_state(GenServer.whereis(Server.via(id)))
       assert status(session) == "running"
+    end
+
+    test "a task interrupted in the middle of a turn waits, and tells its parent once" do
+      parent = running_session(%{kind: "coordinator", name: "coordinator"})
+      session = create_session(%{harness: "claude-code", parent_id: parent.id})
+      {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(session.id)
+
+      Fake.exited(true)
+      restart(session)
+
+      assert status(session) == "idle"
+      refute "harness_error" in types(session)
+      assert [%Input{body: body}] = Sessions.list_inputs(parent.id)
+
+      assert %{"type" => "task_interrupted", "payload" => %{"message" => message}} =
+               Jason.decode!(body)
+
+      assert message =~ "interrupted"
+      assert message =~ "until it gets a message"
+
+      # Another restart has nothing new to tell.
+      restart(session)
+      Joseph.Tasks.Endings.check()
+      assert status(session) == "idle"
+      assert [%Input{}] = Sessions.list_inputs(parent.id)
+
+      # Its next message resumes the agent with its context.
+      id = session.id
+      {:ok, _} = Sessions.send_input(id, %{body: "carry on", sender: "user"})
+      assert_receive {:harness, :resume, ^id, "carry on"}
+      assert status(session) == "running"
+    end
+
+    test "a progress reminder does not wake a task that was interrupted" do
+      parent = running_session(%{kind: "coordinator", name: "coordinator"})
+      session = create_session(%{harness: "claude-code", parent_id: parent.id})
+      id = session.id
+      {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(id)
+
+      {:ok, _} =
+        Sessions.send_input(id, %{
+          body: "write a note",
+          sender: "server",
+          idempotency_key: "progress_reminder:1"
+        })
+
+      Fake.exited(true)
+      restart(session)
+
+      assert status(session) == "idle"
+      refute_received {:harness, :resume, ^id, _}
+      assert [%Input{body: body}] = Sessions.list_inputs(parent.id)
+      assert body =~ "task_interrupted"
+    end
+
+    test "a task is not failed when nobody can say whether its agent is there" do
+      session = harness_session()
+      {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(session.id)
+
+      Fake.exited(:unknown)
+      restart(session)
+      assert status(session) == "running"
+    end
+
+    test "Joseph's own session waits for the next message" do
+      joseph =
+        create_session(%{kind: "coordinator", name: "coordinator", harness: "claude-code"})
+
+      {:ok, _} = Sessions.send_input(joseph.id, %{body: "hello", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(joseph.id)
+
+      Fake.exited(true)
+      restart(joseph)
+      assert status(joseph) == "idle"
+    end
+  end
+
+  describe "a terminal that does not answer in time" do
+    defp recheck(session) do
+      Kernel.send(GenServer.whereis(Server.via(session.id)), :check_agent)
+      # A call is answered after the message above has been handled.
+      Sessions.pending_permissions(session.id)
+    end
+
+    defp held(session) do
+      for %{type: "input_held", payload: payload} <- Sessions.list_events(session.id),
+          do: payload["reason"]
+    end
+
+    test "keeps a message queued, and gives it to the agent once the terminal answers" do
+      session = idle_session()
+      id = session.id
+      Fake.times_out([:send])
+
+      log =
+        capture_log(fn ->
+          assert {:ok, _} = Sessions.send_input(id, %{body: "hello", sender: "user"})
+          recheck(session)
+        end)
+
+      assert log =~ "did not answer in time"
+      refute log =~ "hello"
+      assert status(session) == "idle"
+      assert held(session) == ["terminal_timeout"]
+      assert [%Input{state: "queued"}] = Sessions.list_inputs(id)
+
+      Fake.times_out([])
+      recheck(session)
+      assert status(session) == "running"
+      assert [%Input{state: "delivered"}] = Sessions.list_inputs(id)
+    end
+
+    test "is not typed into while it cannot even say whether the agent is there" do
+      session = idle_session()
+      id = session.id
+      Fake.exited(:unknown)
+
+      capture_log(fn ->
+        assert {:ok, _} = Sessions.send_input(id, %{body: "hello", sender: "user"})
+      end)
+
+      refute_received {:harness, :send, ^id, _}
+      assert status(session) == "idle"
+
+      Fake.exited(false)
+      recheck(session)
+      assert_received {:harness, :send, ^id, "hello"}
+    end
+
+    test "keeps a message typed into a turn, and one an agent is resumed with" do
+      session = idle_session()
+      id = session.id
+      Fake.mid_turn(true)
+      {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
+
+      Fake.times_out([:interject, :resume])
+
+      capture_log(fn ->
+        {:ok, _} = Sessions.send_input(id, %{body: "one more thing", sender: "user"})
+        assert status(session) == "running"
+
+        Fake.exited(true)
+        Fake.mid_turn(false)
+        :ok = Sessions.signal(id, "turn_ended")
+        assert_received {:harness, :resume, ^id, "one more thing"}
+      end)
+
+      assert status(session) == "idle"
+
+      Fake.times_out([])
+      recheck(session)
+      assert status(session) == "running"
+      assert Enum.all?(Sessions.list_inputs(id), &(&1.state == "delivered"))
+    end
+
+    test "has the agent started again, with its brief" do
+      session = harness_session()
+      id = session.id
+      {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
+      Fake.times_out([:start])
+
+      capture_log(fn -> assert {:ok, %Session{status: "starting"}} = Sessions.start(id) end)
+      assert held(session) == ["terminal_timeout"]
+
+      Fake.times_out([])
+      recheck(session)
+      assert_received {:harness, :start, ^id, "the brief"}
+      assert_received {:harness, :start, ^id, "the brief"}
+      assert status(session) == "running"
+
+      recheck(session)
+      refute_received {:harness, :start, ^id, _}
+    end
+
+    test "is not started again for a task cancelled in the meantime" do
+      session = harness_session()
+      id = session.id
+      {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
+      Fake.times_out([:start])
+      capture_log(fn -> {:ok, _} = Sessions.start(id) end)
+      assert_received {:harness, :start, ^id, "the brief"}
+
+      Fake.times_out([])
+      {:ok, _} = Sessions.cancel(id)
+      recheck(session)
+      refute_received {:harness, :start, ^id, _}
     end
   end
 
@@ -436,6 +646,92 @@ defmodule Joseph.HarnessTest do
       assert [%Input{body: body}] = Sessions.list_inputs(parent.id)
       assert body =~ "task_failed"
       assert body =~ "agent_exited"
+    end
+
+    # What `tmux kill-server` does, or running out of memory.
+    for {name, since} <- [
+          {"with the whole terminal server", :none},
+          {"with a terminal server that has been replaced", {:ok, ~U[2100-01-01 00:00:00Z]}}
+        ] do
+      test "in the middle of a turn, #{name}, leaves the task idle and tells its parent once" do
+        parent = running_session(%{kind: "coordinator", name: "coordinator"})
+        session = create_session(%{harness: "claude-code", parent_id: parent.id})
+        {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+        {:ok, %Session{status: "running"}} = Sessions.start(session.id)
+
+        Fake.exited(true)
+        Fake.terminal_since_is(unquote(Macro.escape(since)))
+        check_agent(session)
+        check_agent(session)
+
+        assert status(session) == "idle"
+        refute "harness_error" in types(session)
+        assert [%Input{body: body}] = Sessions.list_inputs(parent.id)
+        assert body =~ "task_interrupted"
+      end
+    end
+
+    test "with the whole terminal server resumes the agent with the input that waits" do
+      session = harness_session()
+      id = session.id
+      {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
+      {:ok, _} = Sessions.start(id)
+      {:ok, _} = Sessions.send_input(id, %{body: "next", sender: "user"})
+
+      Fake.exited(true)
+      Fake.terminal_since_is(:none)
+      check_agent(session)
+
+      assert_received {:harness, :resume, ^id, "next"}
+      assert status(session) == "running"
+    end
+
+    test "is found out at the next check when the terminal server gives no answer" do
+      session = harness_session()
+      {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+      {:ok, _} = Sessions.start(session.id)
+
+      Fake.exited(true)
+      Fake.terminal_since_is({:error, :timeout})
+      check_agent(session)
+      assert status(session) == "running"
+
+      Fake.terminal_since_is(:none)
+      check_agent(session)
+      assert status(session) == "idle"
+    end
+
+    test "with the whole terminal server leaves Joseph's own session to the next message" do
+      joseph =
+        create_session(%{kind: "coordinator", name: "coordinator", harness: "claude-code"})
+
+      id = joseph.id
+      {:ok, _} = Sessions.send_input(id, %{body: "hello", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(id)
+
+      Fake.exited(true)
+      Fake.terminal_since_is(:none)
+      check_agent(joseph)
+      assert status(joseph) == "idle"
+
+      {:ok, _} = Sessions.send_input(id, %{body: "still there?", sender: "user"})
+      assert_receive {:harness, :resume, ^id, "still there?"}
+    end
+
+    test "while a message is typed in mid-turn is told apart in the same way" do
+      session = harness_session()
+      id = session.id
+      {:ok, _} = Sessions.send_input(id, %{body: "the brief", sender: "user"})
+      {:ok, _} = Sessions.start(id)
+
+      Fake.mid_turn(true)
+      Fake.fail([:interject])
+      Fake.exited(true)
+      Fake.terminal_since_is(:none)
+      {:ok, _} = Sessions.send_input(id, %{body: "one more thing", sender: "user"})
+
+      assert_receive {:harness, :resume, ^id, "one more thing"}
+      assert status(session) == "running"
     end
 
     test "while it waits for input is left for the next input to resume" do

@@ -12,6 +12,7 @@ defmodule Joseph.Sessions do
   """
 
   import Ecto.Query
+  require Logger
 
   alias Joseph.Repo
   alias Joseph.Sessions.{CrashBudget, Event, Input, Server, Session}
@@ -932,21 +933,162 @@ defmodule Joseph.Sessions do
   while it has input its agent may not have read (see `set_status/3`),
   and one that fails or is cancelled with such input reports it upstream
   (`Joseph.Tasks.report_undelivered/4`).
-  """
-  def send_input(session_id, attrs),
-    do:
-      call(
-        session_id,
-        {:send_input,
-         attrs
-         |> Joseph.Attachments.prepare()
-         |> Joseph.Topics.prepare()
-         |> Joseph.Replies.prepare()}
-      )
 
-  @doc "Cancels an input that has not been delivered yet."
+  A session that is slow, or whose process stops in the middle of the
+  call, gives no answer. The input is then looked up by its key, and is
+  returned if the session had queued it. `{:error, :unanswered}` means it
+  is not there, has no key to find it by, or could not be looked up,
+  since what slows a session can be the database. The session may still
+  take it, or have it, so send it again only with the same key.
+  """
+  def send_input(session_id, attrs) do
+    call(
+      session_id,
+      {:send_input,
+       attrs
+       |> Joseph.Attachments.prepare()
+       |> Joseph.Topics.prepare()
+       |> Joseph.Replies.prepare()}
+    )
+  catch
+    :exit, {_reason, {GenServer, :call, _}} ->
+      case input_with_key(session_id, attrs[:sender], attrs[:idempotency_key]) do
+        %Input{} = input -> {:ok, input}
+        nil -> {:error, :unanswered}
+      end
+  end
+
+  @doc """
+  Runs `fun`, and returns `{:error, :unanswered}` if a session it calls
+  gives no answer in time or stops in the middle of the call. Whether the
+  call took effect is then not known. For callers that must carry on, such
+  as a page or the scheduler.
+  """
+  def answered(fun) when is_function(fun, 0) do
+    fun.()
+  catch
+    :exit, {_reason, {GenServer, :call, _}} -> {:error, :unanswered}
+  end
+
+  defp input_with_key(_session_id, sender, key) when is_nil(sender) or is_nil(key), do: nil
+
+  defp input_with_key(session_id, sender, key) do
+    Repo.get_by(Input, session_id: session_id, sender: sender, idempotency_key: key)
+  rescue
+    error in [Exqlite.Error, DBConnection.ConnectionError] ->
+      Logger.warning("An input could not be looked up: #{Joseph.Failure.name(error)}")
+      nil
+  end
+
+  @doc """
+  Cancels an input that is not known to have been delivered. It comes back
+  `cancelled` when the agent never had it, and `dropped` when it was typed
+  in and nobody knows whether it arrived. Nothing is taken out of the
+  agent's terminal.
+  """
   def cancel_input(session_id, input_seq, meta \\ %{}) do
     call(session_id, {:cancel_input, input_seq, meta})
+  end
+
+  @doc """
+  The input that holds up the session, because it was typed into the
+  terminal and nobody knows whether it arrived: `{input, hold}`, or `nil`.
+  `hold` is the number that `resolve_input/4` takes.
+  """
+  def unconfirmed_input(session_id) do
+    with %Input{} = input <-
+           Repo.one(
+             from i in Input,
+               where: i.session_id == ^session_id and i.state == "unconfirmed",
+               order_by: i.seq,
+               limit: 1
+           ),
+         %Event{type: "input_unconfirmed", seq: hold} <- last_doubt(session_id, input.seq) do
+      {input, hold}
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Settles the input that `unconfirmed_input/1` gives: `"send_again"` queues
+  it once more, and the agent then gets it twice if it had arrived, and
+  `"drop"` leaves it. `{:error, :settled}` when `hold` is no longer what
+  holds up the session, because somebody chose already or the agent turned
+  out to have the input.
+  """
+  def resolve_input(session_id, hold, action, meta \\ %{})
+      when action in ["send_again", "drop"] do
+    call(session_id, {:resolve_input, hold, action, meta})
+  end
+
+  @doc """
+  What waits in a session whose attention is `message_waiting`: a map with
+  `:reason`, as the adapter or the server last gave it (`"draft"`, for
+  example), and `:input`, the message that `drop_waiting/3` can drop. That
+  is `nil` when it is the agent's start that waits. `nil` for any other
+  session.
+  """
+  def waiting_message(%Session{attention: "message_waiting", id: id} = session) do
+    last =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^id and e.type in ["input_held", "input_waiting"],
+          order_by: [desc: e.seq],
+          limit: 1
+      )
+
+    seq = if last && session.status != "starting", do: last.payload["input_seq"]
+
+    %{
+      reason: last && last.payload["reason"],
+      input: seq && Repo.get_by(Input, session_id: id, seq: seq, state: "queued")
+    }
+  end
+
+  def waiting_message(%Session{}), do: nil
+
+  @doc """
+  Drops a message that waits to be typed in, as the user chose on the page.
+  The session's own process does the typing, so by the time it answers here
+  the message has either gone to the agent or never will.
+  `{:error, :settled}` when it has gone, or was settled some other way.
+  Nothing is taken out of the agent's terminal.
+  """
+  def drop_waiting(session_id, input_seq, meta \\ %{}) do
+    call(session_id, {:drop_waiting, input_seq, meta})
+  end
+
+  @doc """
+  An input as it stands with the agent. One that is queued again after it
+  was typed in is not known to be new to the agent, so its state here is
+  `unconfirmed`.
+  """
+  def known(%Input{state: "queued"} = input) do
+    if last_doubt(input.session_id, input.seq),
+      do: %{input | state: "unconfirmed"},
+      else: input
+  end
+
+  def known(%Input{} = input), do: input
+
+  @doc """
+  The last event that left open whether the agent has an input
+  (`input_unconfirmed`) or that put it back in the queue after it was
+  typed in (`input_requeued`), or `nil`. Every delivery asks for it, so it
+  reads the partial index `events_input_doubt_index`. The types are written
+  out in SQL because SQLite uses that index only for the same words, and
+  Ecto makes a subquery of `in`.
+  """
+  def last_doubt(session_id, input_seq) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^session_id,
+        where: fragment("? IN ('input_unconfirmed', 'input_requeued')", e.type),
+        where: fragment("json_extract(?, '$.input_seq')", e.payload) == ^input_seq,
+        order_by: [desc: e.seq],
+        limit: 1
+    )
   end
 
   @doc "Lists a session's inputs in arrival order, optionally only those in `:state`."
@@ -1026,6 +1168,9 @@ defmodule Joseph.Sessions do
     |> then(fn {started, failed} -> {started, Enum.reverse(failed)} end)
   end
 
+  # Tests shorten it.
+  defp call_timeout, do: Application.get_env(:joseph, __MODULE__, [])[:call_timeout] || 5_000
+
   # A process that has just died can still be in the registry for a moment.
   # `:noproc` means the message was never delivered, so trying again is safe.
   # So does a `:normal` stop while the message waited in the mailbox: the
@@ -1034,7 +1179,7 @@ defmodule Joseph.Sessions do
   # never handled. It is sent again to a new process, which reads the
   # session as it is now. Any other exit, a crash or a time-out, is not
   # caught, since the call may have been handled.
-  defp call(session_id, message, timeout \\ 5_000, attempts \\ 5) do
+  defp call(session_id, message, timeout \\ call_timeout(), attempts \\ 5) do
     with {:ok, _pid} <- ensure_started(session_id) do
       try do
         GenServer.call(Server.via(session_id), message, timeout)
