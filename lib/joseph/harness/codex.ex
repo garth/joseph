@@ -485,18 +485,12 @@ defmodule Joseph.Harness.Codex do
   end
 
   defp git_dir(cwd) do
-    if File.exists?(Path.join(cwd, ".git")) do
-      case Joseph.Command.run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-             cd: cwd,
-             stderr_to_stdout: true,
-             timeout: 10_000
-           ) do
-        {dir, 0} -> String.trim(dir)
-        _ -> nil
-      end
+    with true <- File.exists?(Path.join(cwd, ".git")),
+         {:ok, dirs} <- Joseph.Workspaces.Git.Dirs.find(cwd) do
+      dirs.common_dir
+    else
+      _ -> nil
     end
-  rescue
-    _ -> nil
   end
 
   defp mcp_server(context) do

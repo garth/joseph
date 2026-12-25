@@ -9,9 +9,11 @@ defmodule Joseph.Workspaces.GitTimeoutTest do
   setup %{tmp_dir: dir} do
     {_, 0} = System.cmd("git", ["init", "--quiet", dir])
 
-    # A remote whose upload-pack hangs: git runs the command through a shell.
-    {_, 0} = System.cmd("git", ["-C", dir, "remote", "add", "origin", dir])
-    {_, 0} = System.cmd("git", ["-C", dir, "config", "remote.origin.uploadpack", "sleep 30 #"])
+    # A remote that takes the connection and never says anything.
+    {:ok, socket} = :gen_tcp.listen(0, active: false, ip: {127, 0, 0, 1})
+    {:ok, port} = :inet.port(socket)
+    url = "git://127.0.0.1:#{port}/a.git"
+    {_, 0} = System.cmd("git", ["-C", dir, "remote", "add", "origin", url])
 
     git = Application.get_env(:joseph, :git_timeout)
     local = Application.get_env(:joseph, :git_local_timeout)
@@ -44,11 +46,11 @@ defmodule Joseph.Workspaces.GitTimeoutTest do
     assert Git.repository?(dir)
   end
 
-  test "a local command that hangs gives up after git_local_timeout", %{tmp_dir: dir} do
-    Application.put_env(:joseph, :git_local_timeout, 500)
+  test "a local command gives up after git_local_timeout", %{tmp_dir: dir} do
+    Application.put_env(:joseph, :git_local_timeout, 1)
 
-    assert {:error, {:git, "git slow gave no answer in 500 ms"}} =
-             Git.output(dir, ["-c", "alias.slow=!sleep 30", "slow"])
+    assert {:error, {:git, "git status gave no answer in 1 ms"}} =
+             Git.output(dir, ["status", "--porcelain"])
   end
 
   defp restore(key, nil), do: Application.delete_env(:joseph, key)

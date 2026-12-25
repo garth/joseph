@@ -1,10 +1,11 @@
 # Tests tagged :tmux start real tmux sessions, those tagged :node run
 # the JavaScript tests in assets/test with node, and those tagged :jq run
-# Claude Code's status line command, which needs jq. Those tagged :whisper
+# Claude Code's status line command, which needs jq. Those tagged :bwrap
+# run git in bubblewrap. Those tagged :whisper
 # send recordings to a real whisper-server, and run only when
 # JOSEPH_TEST_WHISPER_URL names one (test/joseph/dictation/live_test.exs).
 exclude =
-  for {tag, program} <- [tmux: "tmux", node: "node", jq: "jq"],
+  for {tag, program} <- [tmux: "tmux", node: "node", jq: "jq", bwrap: "bwrap"],
       System.find_executable(program) == nil,
       do: tag
 

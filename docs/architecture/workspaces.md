@@ -71,6 +71,16 @@ Nothing is caught up after a completion any more; old logs may hold `checkout_ca
 `pending/0` changes nothing, `relocate/0` takes each flat branch-lane row's lock, skips it while any session that uses it is not closed (`:in_use`), when its directory is gone (`:missing`), when the target exists (`:target_exists`) or when `git worktree move` refuses (`{:git, output}`, as for a locked worktree), otherwise moves it (`Git.move_worktree/3`), updates the row and writes `workspace_moved`; a row whose directory went while `worktrees/<name>` is on git's list is put right (`recovered: true`), so it is safe to run again; and it repoints old direct rows with `idle_only: true`.
 It answers `%{moved:, skipped:, direct:}` with each `from` and `to`.
 
+### How the server runs git
+
+`Joseph.Workspaces.Git.Call.run/3` is the only place that starts git, and `test/joseph/workspaces/git/call_test.exs` reads the code and fails when anything else does.
+A task can write to the repository's configuration, hooks and worktree files, all of which can name programs for git to run, so `Call` runs git without them; its moduledoc has the list and the reasons.
+`kind/1` lists the commands it takes. A new one raises until it is added there, with a test for the programs it can start.
+`Joseph.Workspaces.Git.Dirs.find/1` finds the git folders by reading files and refuses a worktree whose `.git`, `commondir` and `gitdir` do not agree. The refusal is the command's error (`{:git, reason}`) and is logged as a warning, "Git was not run in ...". The Codex and Copilot adapters use it too, for the folders they give an agent.
+With `config :joseph, :git_jail` set (`JOSEPH_GIT_JAIL`), local commands run in bubblewrap, with the checkout and its git folder mounted and nothing else but the programs. The tests run each route with and without it, and leave the sandbox out where there is no `bwrap` (the `:bwrap` tag). `worktree move` and the commands that talk to a remote run outside it.
+`gh pr view` is given the repository with `--repo` and runs in `/`, so that it does not run git in the worktree. The name comes from the address of a remote (`Joseph.Workspaces.repo_name/1`). A host other than github.com is used only when `GH_HOST` names it or no token is in the environment.
+Agents and people who use git in the repository themselves keep its hooks and filters.
+
 ### Time limits on git, and `list_repos`
 
 The workspaces overlay shows the direct lane on the repository's own entry (`:repo` with `lane`, `branch` and its tasks), so the directory is listed and measured once; only a direct row still at an old clone is a `:clone` entry.

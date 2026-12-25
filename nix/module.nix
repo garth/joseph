@@ -1695,6 +1695,8 @@ in
             JOSEPH_RUNTIME_DIR = "/run/joseph/sessions";
             JOSEPH_MCP_SOCKET = "/run/joseph/mcp.sock";
             JOSEPH_CLI = "${cfg.package}/bin/joseph";
+            # The sandbox for the server's own git commands.
+            JOSEPH_GIT_JAIL = lib.getExe pkgs.bubblewrap;
             JOSEPH_REPOS = repos;
             JOSEPH_REPO_MODES = repoModes;
             RELEASE_TMP = "/run/joseph/release";

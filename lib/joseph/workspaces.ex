@@ -320,6 +320,11 @@ defmodule Joseph.Workspaces do
   to ask or no answer comes: no `gh`, `gh` not logged in, no pull request,
   or no reply within a few seconds.
 
+  `gh` runs away from the worktree, since it would run git there, and is
+  told the repository by name instead. The name comes from the address of
+  the remote `upstream`, `github` or the one pushed to, in the order `gh`
+  itself prefers them.
+
   `config :joseph, :gh` names the command, and `false` turns the lookup
   off.
   """
@@ -331,8 +336,9 @@ defmodule Joseph.Workspaces do
          gh when is_binary(gh) <- System.find_executable(command),
          true <- File.dir?(path),
          # A branch that was never pushed has no pull request to find.
-         true <- Git.pushed?(path, branch) do
-      case gh_pr_url(gh, path, branch) do
+         true <- Git.pushed?(path, branch),
+         repo when is_binary(repo) <- github_repo(path) do
+      case gh_pr_url(gh, repo, branch) do
         {output, 0} -> web_address(String.trim(output))
         _ -> nil
       end
@@ -343,9 +349,52 @@ defmodule Joseph.Workspaces do
 
   def pull_request(_workspace), do: nil
 
-  defp gh_pr_url(gh, path, branch) do
-    Joseph.Command.run(gh, ["pr", "view", branch, "--json", "url", "--jq", ".url"],
-      cd: path,
+  defp github_repo(path) do
+    ["upstream", "github", Git.remote(path)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.find_value(fn remote ->
+      with url when is_binary(url) <- Git.remote_url(path, remote), do: repo_name(url)
+    end)
+  end
+
+  @doc """
+  The repository a remote's address names, as `gh --repo` takes it:
+  `owner/name`, with the host before it when that is not `github.com`.
+  `nil` for an address that names none, and for another host while the
+  server has a GitHub token in its environment, which `gh` would send
+  there. `GH_HOST` names a host it may be sent to.
+  """
+  def repo_name(url) when is_binary(url) do
+    part = "[A-Za-z0-9_][A-Za-z0-9._-]*"
+
+    with [_, host, owner, name] <-
+           Regex.run(
+             ~r{\A(?:(?:https?|ssh|git)://(?:[^/@\s]+@)?|[^/@:\s]+@)([A-Za-z0-9.-]+)(?::\d+/|[:/])/?(#{part})/(#{part}?)(?:\.git)?/?\z},
+             url
+           ) do
+      host = String.downcase(host)
+
+      cond do
+        host in ["github.com", "ssh.github.com"] -> "#{owner}/#{name}"
+        gh_host?(host) -> "#{host}/#{owner}/#{name}"
+        true -> nil
+      end
+    end
+  end
+
+  defp gh_host?(host) do
+    System.get_env("GH_HOST") == host or
+      Enum.all?(
+        ~w(GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN),
+        &(System.get_env(&1) in [nil, ""])
+      )
+  end
+
+  defp gh_pr_url(gh, repo, branch) do
+    Joseph.Command.run(
+      gh,
+      ["pr", "view", branch, "--repo", repo, "--json", "url", "--jq", ".url"],
+      cd: "/",
       stderr_to_stdout: true,
       env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
       timeout: Application.get_env(:joseph, :gh_timeout, 10_000)

@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 24 December 2026: the server's own git, and copies from the terminal
+
+- The git commands the server runs no longer use anything a repository's own configuration names: hooks, filters, credential helpers, an SSH command. Those on local files run in a sandbox (bubblewrap, which the NixOS module brings). Git run by you or by an agent works as before. If the server reaches a remote with a setting that is only in the repository, move it to the global configuration of the user the server runs as. In a repository with Git LFS or git-crypt, run `git lfs pull` or `git-crypt unlock` in a new worktree. [How the server uses git](setup.md#how-the-server-uses-git) has the rest. Without the NixOS module, set `JOSEPH_GIT_JAIL` to the path of `bwrap`.
+- The server no longer runs git's automatic maintenance when it fetches. Git still does it when you or an agent commit, fetch or merge.
+- Text that a program in a task's terminal copies reaches your clipboard only just after you have selected something there with the mouse, and only in that window. Copies made with the keyboard (Claude Code's `/copy`) or with an OSC 52 sequence no longer arrive. Shift and drag, and the copy button, work as before.
+
 ## 24 December 2026: what happens to messages on a slow machine
 
 - A task that a reboot, `tmux kill-server` or a tmux killed for memory interrupts in the middle of a turn is left idle with its conversation, and Joseph now tells you once that it was interrupted and waits for a message. Until now nobody was told after a restart of the server, and with the server up the task failed. Ask Joseph to have it carry on. A task with a message waiting is resumed with that message, and Joseph's own session by your next one. A task whose agent alone ends while others go on still fails; when no other agent was running, tmux ends with it and the task counts as interrupted.

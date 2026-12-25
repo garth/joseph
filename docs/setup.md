@@ -22,6 +22,7 @@ The words these guides use:
 On NixOS the flake brings everything the server and its agents run, and the module puts it on their `PATH`:
 
 - tmux and git, and jq for the usage panel's Claude figures.
+- bubblewrap, in which the server runs its own git commands (see [How the server uses git](#how-the-server-uses-git)). It needs user namespaces, which NixOS allows by default.
 - GNU coreutils: `timeout` puts a time limit on git commands and, with `kill`, on the small `sh` helpers that open the files the server reads from the vault and the files areas (on Linux the server never opens such a file itself, so a FIFO put in its place cannot hold it up), `df` tells the clean-up of archived tasks when a disk runs short, and Copilot's catalogue and usage figures need a `dd` that takes `iflag=count_bytes`.
 - Claude Code, at the version the flake pins ([Harness versions](#harness-versions)). Workers run as the user the server runs as, with that user's tools, files and logins, so Claude Code is logged in as that user.
 - OpenAI's Codex CLI, pinned the same way and offered as the harness `codex` whether or not anyone has logged in to it. Log in with `codex login` before you choose it, or a task in it waits at Codex's sign-in screen; `codex.enable = false` stops offering it. See [Codex](harnesses.md#codex).
@@ -35,7 +36,7 @@ You bring:
 - A browser. Notifications, dictation and installing the app need the app to be reached over HTTPS, or from `localhost`. From any other device that means a host name, a certificate and a proxy in front: see [Behind a reverse proxy](#behind-a-reverse-proxy).
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 
-Without the NixOS module (a release or a checkout you run yourself), put tmux, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
+Without the NixOS module (a release or a checkout you run yourself), put tmux, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself, and set `JOSEPH_GIT_JAIL` to the path of `bwrap`. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
 
 ### What a task can reach
 
@@ -343,6 +344,16 @@ Every log line from a session's process, or from the process that drives its ter
 | `joseph signal <event>` | Agents' hooks | Tells the server a turn has begun or ended. |
 | `joseph permission` | Agents' hooks | Passes a permission prompt to the server and waits for the decision. `joseph permission copilot` is Copilot's notification hook: a prompt on Copilot's screen becomes a permission request, which the server answers on the screen. OpenCode's plugin runs it for each question when `opencode.permissions` is `ask`. |
 | anything else | You | Goes to the release's own script (`start`, `remote`, `eval`). |
+
+## How the server uses git
+
+The server runs git itself, to make and remove worktrees, to see what a task has left uncommitted and to talk to the remote. Tasks can write to those repositories, so the server's git takes no program from a repository's own configuration: no hooks, no filters, no credential helper, no `core.sshCommand`. Git run by you or by an agent is not affected.
+
+- Settings that the server needs to reach a remote, such as an SSH command or a credential helper, go in the configuration of the user the server runs as (`git config --global`).
+- Git LFS and git-crypt work through filters. A worktree the server makes for a repository that uses them has the pointers, or the encrypted text, until someone runs `git lfs pull` or `git-crypt unlock` in it.
+- Remotes may use `file`, `git`, `http`, `https` and `ssh`. For another, set `GIT_ALLOW_PROTOCOL` in `services.joseph.environment` to the whole list, separated by colons.
+- Commands on local files run in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox. If it cannot start, those commands fail, and so do tasks in a repository. On a host without user namespaces, turn it off with `services.joseph.environment.JOSEPH_GIT_JAIL = ""`.
+- When the files that join a worktree to its repository do not agree, the server does not run git there. The task's error says which file is wrong, and the journal has a line that begins "Git was not run in".
 
 ## Where things are kept
 

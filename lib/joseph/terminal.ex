@@ -14,16 +14,21 @@ defmodule Joseph.Terminal do
   way the program wrote them.
 
   Copying. A program that takes the mouse, as Claude Code does, makes its
-  own selection and copies it on the host: into a tmux paste buffer
-  (`tmux load-buffer`) or with an OSC 52 sequence. With `set-clipboard on`
-  tmux turns the sequence into a paste buffer too, and tells its
-  control-mode clients about every new buffer. The process reads the
-  buffer and sends the text to its clients, whose pages put it on the
-  browser's clipboard. Paste buffers belong to the tmux server, not to a
-  session, so a copy made in one session reaches the open terminal of
-  every session. Nothing goes the other way: a program can read tmux's
-  buffers, as any process on the host can, but never the browser's
-  clipboard.
+  own selection and copies it on the host, into a tmux paste buffer
+  (`tmux load-buffer`). tmux tells its control-mode clients about every
+  new buffer. Any program on the host can make one, at any time and in
+  any session, so a buffer alone does not mean that the user has copied
+  something. The process passes a buffer on only when a client has just
+  selected something with the mouse in this terminal, by a drag or a
+  double click: to that client, and once for each selection. The page
+  puts the text on the browser's clipboard. A buffer that comes without
+  a selection is left where it is.
+
+  An OSC 52 sequence, which asks a terminal to set its clipboard, does
+  nothing here. `set-clipboard external` has tmux ignore it, and the
+  page's terminal does not act on it either. Nothing goes the other way:
+  a program can read tmux's buffers, as any process on the host can, but
+  never the browser's clipboard.
 
   Pasting. `paste/3` types text a client pasted, between the bracketed
   paste marks when the program in the pane has asked for them.
@@ -43,8 +48,9 @@ defmodule Joseph.Terminal do
     * `{:terminal_control, session_id, client_id | nil}`
     * `{:terminal_clients, session_id, count}` when the number of clients
       attached changes (the client that has just attached is not sent it)
-    * `{:terminal_clipboard, session_id, text}` when a program has copied text
-    * `{:terminal_clipboard_refused, session_id, :too_large}` when it copied
+    * `{:terminal_clipboard, session_id, text}` when a program has copied
+      what this client selected
+    * `{:terminal_clipboard_refused, session_id, :too_large}` when that was
       more than a client is sent
     * `{:terminal_closed, session_id}` when the tmux session has ended
   """
@@ -72,9 +78,12 @@ defmodule Joseph.Terminal do
   # paste.
   @clipboard_limit 1_000_000
 
-  # Claude Code copies the same text twice, once by each route. A second
-  # copy of the same text within this many milliseconds is not passed on.
-  @same_copy 2_000
+  # How long after a selection with the mouse a copy counts as made by it,
+  # in milliseconds.
+  @selection_window 2_000
+
+  # Two clicks in one place within this many milliseconds are a double click.
+  @double_click 500
 
   @formats ~w(pane_id pane_width pane_height alternate_on cursor_x cursor_y cursor_flag
               mouse_standard_flag mouse_button_flag mouse_any_flag mouse_all_flag mouse_sgr_flag
@@ -196,8 +205,14 @@ defmodule Joseph.Terminal do
         pane: nil,
         size: nil,
         linger: nil,
-        # The last text passed on as a copy, as {text, time}.
-        copied: nil
+        # The mouse, for telling a selection from a click: where the button
+        # went down, as {client_id, cell}, and the last click, as
+        # {client_id, cell, time}.
+        pressed: nil,
+        clicked: nil,
+        # The client that has just selected something, as {client_id, time},
+        # until a copy has been passed on for it.
+        selected: nil
       }
 
       # Server options, set here so that they do not depend on the tmux
@@ -207,7 +222,7 @@ defmodule Joseph.Terminal do
       state =
         state
         |> command(Enum.join(Tmux.no_message_log(), " "), :message_log)
-        |> command("set-option -s set-clipboard on", :ignore)
+        |> command(Enum.join(Tmux.no_program_clipboard(), " "), :clipboard)
 
       {:ok, state}
     else
@@ -248,7 +263,7 @@ defmodule Joseph.Terminal do
 
   def handle_call({:input, client_id, data}, _from, state) do
     if may_drive?(state, client_id) and state.pane,
-      do: {:reply, :ok, type(state, data)},
+      do: {:reply, :ok, state |> watch_mouse(client_id, data) |> type(data)},
       else: {:reply, {:error, :locked}, state}
   end
 
@@ -394,6 +409,14 @@ defmodule Joseph.Terminal do
     state
   end
 
+  defp answered(state, :clipboard, result) do
+    if match?({:error, _}, result) do
+      Logger.warning("tmux did not set set-clipboard, so programs may be able to set its buffers")
+    end
+
+    state
+  end
+
   # The description is kept for the capture that follows it.
   defp answered(state, {:describe, _from, _client_id, _pid}, {:ok, [description | _]}) do
     case String.split(description, " ") do
@@ -465,32 +488,56 @@ defmodule Joseph.Terminal do
 
   ## Copies
 
+  # The page sends the mouse to the program as SGR reports. A selection is
+  # the left button let go somewhere else than it went down, or let go
+  # twice in one place.
+  defp watch_mouse(state, client_id, data) do
+    ~r/\e\[<(\d{1,3});(\d{1,4});(\d{1,4})([Mm])/
+    |> Regex.scan(data, capture: :all_but_first)
+    |> Enum.reduce(state, fn [code, x, y, kind], state ->
+      # Shift, Alt and Ctrl add 4, 8 and 16; motion and the wheel add more.
+      if Bitwise.band(String.to_integer(code), Bitwise.bnot(28)) == 0,
+        do: left_button(state, client_id, {x, y}, kind),
+        else: state
+    end)
+  end
+
+  defp left_button(state, client_id, cell, "M"), do: %{state | pressed: {client_id, cell}}
+
+  defp left_button(%{pressed: {client_id, from}} = state, client_id, cell, "m") do
+    now = System.monotonic_time(:millisecond)
+
+    double? =
+      match?({^client_id, ^cell, at} when now - at <= @double_click, state.clicked)
+
+    state = %{state | pressed: nil, clicked: {client_id, cell, now}}
+    if from != cell or double?, do: %{state | selected: {client_id, now}}, else: state
+  end
+
+  defp left_button(state, _client_id, _cell, "m"), do: %{state | pressed: nil}
+
   # A paste buffer is new or has changed. The buffers Joseph makes itself
   # to type a message into a session (`Joseph.Harness.Tmux.submit/4`) are
   # not copies.
   defp copied(state, "joseph-" <> _), do: state
+  defp copied(%{selected: nil} = state, _name), do: state
 
-  defp copied(%{clients: clients} = state, _name) when clients == %{}, do: state
-
-  defp copied(state, name) do
-    now = System.monotonic_time(:millisecond)
-
-    with true <- name =~ ~r/\A[\w.-]+\z/,
+  defp copied(%{selected: {client_id, at}} = state, name) do
+    with true <- System.monotonic_time(:millisecond) - at <= @selection_window,
+         true <- name =~ ~r/\A[\w.-]+\z/,
          {:ok, text} when text != "" <- Tmux.buffer(name),
-         true <- String.valid?(text),
-         false <- same_copy?(state.copied, text, now) do
-      if byte_size(text) > @clipboard_limit,
-        do: notify(state, {:terminal_clipboard_refused, state.session_id, :too_large}),
-        else: notify(state, {:terminal_clipboard, state.session_id, text})
+         true <- String.valid?(text) do
+      message =
+        if byte_size(text) > @clipboard_limit,
+          do: {:terminal_clipboard_refused, state.session_id, :too_large},
+          else: {:terminal_clipboard, state.session_id, text}
 
-      %{state | copied: {text, now}}
+      for {pid, {^client_id, _monitor}} <- state.clients, do: send(pid, message)
+      %{state | selected: nil}
     else
       _ -> state
     end
   end
-
-  defp same_copy?({text, at}, text, now), do: now - at < @same_copy
-  defp same_copy?(_copied, _text, _now), do: false
 
   ## Snapshots
 

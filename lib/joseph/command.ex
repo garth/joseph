@@ -74,8 +74,8 @@ defmodule Joseph.Command do
     {timeout, opts} = Keyword.pop!(opts, :timeout)
     {kill_after, opts} = Keyword.pop(opts, :kill_after, @kill_after_ms)
     {guard?, opts} = Keyword.pop(opts, :guard, true)
-    # Not the server's secrets or settings: a repository's git hooks run
-    # under these commands.
+    # Not the server's secrets or settings: these commands have no use for
+    # them, and some work on files that a task can write to.
     opts = Keyword.update(opts, :env, Joseph.ServerEnv.child(), &Joseph.ServerEnv.child/1)
 
     case if(guard?, do: timeout_program()) do

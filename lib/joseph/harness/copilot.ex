@@ -833,34 +833,17 @@ defmodule Joseph.Harness.Copilot do
   # folder. So the folder is added only when it is a folder of its own
   # below the shared one's `worktrees` and its `gitdir` file, git's link
   # back to the worktree it belongs to, names this directory's `.git`
-  # (see git-worktree(1), "Details").
+  # (see git-worktree(1), "Details"), which Joseph.Workspaces.Git.Dirs
+  # checks.
   defp git_dir(cwd) do
-    args = ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]
-    dot_git = Path.join(cwd, ".git")
+    alias Joseph.Workspaces.Git.Dirs
 
-    with true <- File.regular?(dot_git),
-         {out, 0} <-
-           Joseph.Command.run("git", args, cd: cwd, stderr_to_stdout: true, timeout: 10_000),
-         [dir, common] <- String.split(out, "\n", trim: true),
-         true <- Path.dirname(Path.expand(dir)) == Path.join(Path.expand(common), "worktrees"),
-         {:ok, back} <- File.read(Path.join(dir, "gitdir")),
-         true <- same_file?(String.trim_trailing(back, "\n"), dot_git) do
-      dir
+    with true <- File.regular?(Path.join(cwd, ".git")),
+         {:ok, dirs} <- Dirs.find(cwd),
+         true <- Dirs.linked?(dirs) do
+      dirs.git_dir
     else
       _ -> nil
-    end
-  rescue
-    _ -> nil
-  end
-
-  # Whether two paths name the same file, links followed.
-  defp same_file?(a, b) do
-    with {:ok, %File.Stat{} = one} <- File.stat(a),
-         {:ok, %File.Stat{} = two} <- File.stat(b) do
-      one.inode == two.inode and one.major_device == two.major_device and
-        one.minor_device == two.minor_device
-    else
-      _ -> false
     end
   end
 

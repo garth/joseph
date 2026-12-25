@@ -19,6 +19,8 @@ Closing it ends nothing in the pane: the agent and whatever was started there ke
 It also takes the wheel from ghostty-web: `assets/js/wheel.js` (`wheelLines`, tested in `assets/test/wheel_test.mjs`) adds up the movement in pixels and gives one line for each line's height, at most a page at once and five pages a second, which go to the program as wheel reports, as arrow keys on the alternate screen, or to the page's scrollback.
 The adapter starts Claude Code with `wheelScrollAccelerationEnabled: false` in its settings, so one report scrolls one line; an agent started before that keeps the old acceleration until it is started again.
 Claude Code's fullscreen renderer works through this path.
-Copies made by a program in the pane (a tmux paste buffer, or OSC 52 with `set-clipboard on`) reach the control client as `%paste-buffer-changed`; the process reads the buffer and the page writes it to the browser's clipboard.
+A new tmux paste buffer reaches the control client as `%paste-buffer-changed`, whichever program made it and in whichever session.
+The process passes it on only within two seconds of a selection with the mouse in its own terminal, to the client that made the selection, and once for each. It tells a selection from the mouse reports the page sends as input (`watch_mouse/3`): the left button let go somewhere else than it went down, or twice in one place within half a second.
+`set-clipboard external` (`Joseph.Harness.Tmux.no_program_clipboard/0`, set at each start of a session and when a terminal opens) stops tmux making buffers from OSC 52. The sequence still reaches ghostty-web in the output, which ignores it; `assets/test/terminal_clipboard_dom.test.mjs` checks that in a browser, so run it after updating ghostty-web.
 A paste goes to `Joseph.Terminal.paste/3`, which brackets it when the pane has asked.
 Nothing lets a program read the browser's clipboard.

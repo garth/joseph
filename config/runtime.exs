@@ -77,6 +77,17 @@ if config_env() != :test do
   end
 end
 
+# JOSEPH_GIT_JAIL is the path of bubblewrap (`bwrap`), in which the server
+# runs the git commands that work on local files
+# (Joseph.Workspaces.Git.Call). The NixOS module sets it. Without it they
+# run outside a sandbox.
+if config_env() != :test do
+  case System.get_env("JOSEPH_GIT_JAIL") do
+    jail when jail in [nil, ""] -> :ok
+    jail -> config :joseph, :git_jail, jail
+  end
+end
+
 # The Claude Code command, when it is not `claude` on the PATH: the NixOS
 # module names the package's (services.joseph.claude.package).
 if config_env() != :test do

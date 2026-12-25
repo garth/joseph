@@ -41,14 +41,46 @@ defmodule Joseph.TerminalTest do
     pid =
       spawn(fn ->
         send(test, {:attached, Terminal.attach(id, client_id)})
-
-        receive do
-          :stop -> :ok
-        end
+        pass_on_copies(test, client_id)
       end)
 
     assert_receive {:attached, {:ok, _}}, 2_000
     pid
+  end
+
+  defp pass_on_copies(test, client_id) do
+    receive do
+      :stop ->
+        :ok
+
+      {:terminal_clipboard, _id, _text} = copy ->
+        send(test, {:elsewhere, client_id, copy})
+        pass_on_copies(test, client_id)
+    end
+  end
+
+  # The mouse as the page reports it to a program that has asked for it.
+  defp drag(id, client_id \\ "a"),
+    do: :ok = Terminal.input(id, client_id, "\e[<0;3;4M\e[<32;9;4M\e[<0;9;4m")
+
+  defp click(id) do
+    :ok = Terminal.input(id, "a", "\e[<0;3;4M")
+    :ok = Terminal.input(id, "a", "\e[<0;3;4m")
+  end
+
+  # Has the shell wait for Enter before it runs `command`, so that the
+  # mouse can be used in between.
+  defp on_enter(id, command) do
+    :ok = Terminal.input(id, "a", "echo wait-$((1 + 1)); read -r _; #{command}\r")
+    output_with(id, "wait-2")
+  end
+
+  # A paste buffer made by a program somewhere on the host.
+  defp load_buffer(text) do
+    path = Path.join(System.tmp_dir!(), "joseph-buffer-#{System.unique_integer([:positive])}")
+    File.write!(path, text)
+    {_, 0} = System.cmd(Tmux.executable(), ["-L", Tmux.socket(), "load-buffer", path])
+    File.rm!(path)
   end
 
   test "a client gets the screen as it is, then the output", %{id: id} do
@@ -191,53 +223,113 @@ defmodule Joseph.TerminalTest do
   end
 
   describe "copying" do
-    test "the tmux server takes copies from programs", %{id: id} do
+    test "the tmux server takes no copies from OSC 52, from the start of a session", %{
+      session: session,
+      id: id
+    } do
+      show = fn ->
+        {out, 0} =
+          System.cmd(Tmux.executable(), [
+            "-L",
+            Tmux.socket(),
+            "show-options",
+            "-s",
+            "set-clipboard"
+          ])
+
+        out
+      end
+
+      assert show.() == "set-clipboard external\n"
+
+      # A tmux server that an older release told otherwise.
+      {_, 0} =
+        System.cmd(Tmux.executable(), [
+          "-L",
+          Tmux.socket(),
+          "set-option",
+          "-s",
+          "set-clipboard",
+          "on"
+        ])
+
       {:ok, _} = Terminal.attach(id, "a")
-      :ok = Terminal.input(id, "a", "tmux show-options -s set-clipboard\r")
-      assert output_with(id, "set-clipboard on") =~ "set-clipboard on"
+      assert show.() == "set-clipboard external\n"
+      assert Tmux.alive?(session)
     end
 
-    test "text a program puts in a tmux buffer reaches the clients", %{id: id} do
+    test "what a program copies after a drag reaches the client that dragged", %{id: id} do
       {:ok, _} = Terminal.attach(id, "a")
       other = attach_elsewhere(id, "b")
+      on_enter(id, "printf 'copied %s\\nby buffer é' #{id} | tmux load-buffer -w -")
 
-      :ok =
-        Terminal.input(
-          id,
-          "a",
-          "printf 'copied %s\\nby buffer é' #{id} | tmux load-buffer -w -\r"
-        )
+      drag(id)
+      :ok = Terminal.input(id, "a", "\r")
 
       text = "copied #{id}\nby buffer é"
       assert_receive {:terminal_clipboard, ^id, ^text}, 2_000
+      refute_receive {:elsewhere, "b", {:terminal_clipboard, _, _}}, 300
       send(other, :stop)
     end
 
-    test "text a program copies with OSC 52 reaches the clients", %{id: id} do
+    test "a double click counts as a selection, and one click does not", %{id: id} do
       {:ok, _} = Terminal.attach(id, "a")
-      encoded = Base.encode64("by osc 52 #{id}")
 
-      :ok = Terminal.input(id, "a", "printf '\\033]52;c;#{encoded}\\007'\r")
+      click(id)
+      load_buffer("after one click")
+      refute_receive {:terminal_clipboard, ^id, _text}, 700
 
-      text = "by osc 52 #{id}"
-      assert_receive {:terminal_clipboard, ^id, ^text}, 2_000
+      click(id)
+      click(id)
+      load_buffer("after two")
+      assert_receive {:terminal_clipboard, ^id, "after two"}, 2_000
     end
 
-    test "the same text copied twice at once is passed on once", %{id: id} do
+    test "a buffer that comes without a selection reaches nobody", %{id: id} do
       {:ok, _} = Terminal.attach(id, "a")
-      encoded = Base.encode64("twice #{id}")
 
       :ok =
-        Terminal.input(
-          id,
-          "a",
-          "printf 'twice #{id}' | tmux load-buffer -; printf '\\033]52;c;#{encoded}\\007'; echo done-$((1 + 1))\r"
-        )
+        Terminal.input(id, "a", "printf planted | tmux load-buffer -w -; echo done-$((1 + 1))\r")
 
-      text = "twice #{id}"
-      assert_receive {:terminal_clipboard, ^id, ^text}, 2_000
       output_with(id, "done-2")
-      refute_receive {:terminal_clipboard, ^id, ^text}, 300
+      refute_receive {:terminal_clipboard, ^id, _text}, 300
+    end
+
+    test "a selection lets one copy through", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      drag(id)
+      load_buffer("selected")
+      assert_receive {:terminal_clipboard, ^id, "selected"}, 2_000
+
+      load_buffer("planted")
+      refute_receive {:terminal_clipboard, ^id, _text}, 300
+    end
+
+    test "a selection in one terminal lets nothing through in another", %{id: id} do
+      other = create_session()
+      :ok = Tmux.start(other, ["env", "PS1=$ ", "sh"], System.tmp_dir!())
+      on_exit(fn -> Tmux.kill(other) end)
+      other = other.id
+      {:ok, _} = Terminal.attach(id, "a")
+      {:ok, _} = Terminal.attach(other, "a")
+
+      drag(id)
+      load_buffer("from anywhere")
+      assert_receive {:terminal_clipboard, ^id, "from anywhere"}, 2_000
+      refute_receive {:terminal_clipboard, ^other, _text}, 300
+    end
+
+    test "an OSC 52 sequence copies nothing, even after a selection", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      encoded = Base.encode64("by osc 52 #{id}")
+      on_enter(id, "printf '\\033]52;c;#{encoded}\\007'; echo done-$((1 + 1))")
+      drag(id)
+      :ok = Terminal.input(id, "a", "\r")
+
+      output_with(id, "done-2")
+      refute_receive {:terminal_clipboard, ^id, _text}, 300
+      {buffers, _} = System.cmd(Tmux.executable(), ["-L", Tmux.socket(), "list-buffers"])
+      refute buffers =~ "by osc 52"
     end
 
     test "a message Joseph types into the session is not a copy", %{id: id, session: session} do
@@ -257,9 +349,8 @@ defmodule Joseph.TerminalTest do
 
     test "a copy that is too large is refused, and said to be", %{id: id} do
       {:ok, _} = Terminal.attach(id, "a")
-
-      :ok =
-        Terminal.input(id, "a", "head -c 1000001 /dev/zero | tr '\\0' a | tmux load-buffer -\r")
+      drag(id)
+      load_buffer(String.duplicate("a", 1_000_001))
 
       assert_receive {:terminal_clipboard_refused, ^id, :too_large}, 5_000
       refute_received {:terminal_clipboard, ^id, _text}
