@@ -222,6 +222,44 @@ defmodule Joseph.Workspaces.Git.CallTest do
         assert Git.default_branch(clone, "origin") == "main"
       end
 
+      # Every extension git 2.56.1 knows that a repository can carry and
+      # still be read by git, with a value git takes.
+      for {name, value} <- [
+            {"noop", "true"},
+            {"noop-v1", "true"},
+            {"worktreeconfig", "true"},
+            {"relativeworktrees", "true"},
+            {"submodulepathconfig", "true"},
+            {"preciousobjects", "true"},
+            {"partialclone", "origin"},
+            {"refstorage", "files"},
+            {"objectformat", "sha1"}
+          ] do
+        test "a repository with extensions.#{name} is fetched into", context do
+          git!(context.main, ["config", "core.repositoryformatversion", "1"])
+          git!(context.main, ["config", "extensions.#{unquote(name)}", unquote(value)])
+          advance(context)
+
+          assert Git.fetch(context.main, "origin") == :ok
+          assert Git.ref_exists?(context.main, "refs/remotes/origin/main")
+
+          assert Git.output(context.main, ~w(rev-parse refs/remotes/origin/main)) ==
+                   Git.output(Path.join(context.tmp, "remote.git"), ~w(rev-parse main))
+        end
+      end
+
+      test "a fetch for a repository with an extension git does not know is refused",
+           context do
+        git!(context.main, ["config", "core.repositoryformatversion", "1"])
+        git!(context.main, ["config", "extensions.madeup", "true"])
+
+        assert Git.fetch_or_refused(context.main, "origin") ==
+                 {:refused,
+                  "git does not read the repository: unknown repository extension found: madeup"}
+
+        assert {:error, {:git, _reason}} = Git.fetch(context.main, "origin")
+      end
+
       test "a missing object is not fetched for a command that reads", context do
         git!(context.main, ["config", "remote.origin.promisor", "true"])
         git!(context.main, ["config", "extensions.partialClone", "origin"])

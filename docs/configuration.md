@@ -283,7 +283,7 @@ So the mode chooses the lane, and `repo_finish` chooses how strict the ending is
 
 A task works on a repository in one of two ways, called lanes:
 
-- On the branch lane the task gets a git worktree of the listed checkout, on a branch of its own. A new branch is cut from the remote's default branch as it is after a fetch, so a stale checkout does not give a task old files. If the fetch fails, the branch is cut from what the machine last saw of the remote, and in a repository with no remote from the checkout's current commit. The task ends by pushing its branch and opening a pull request.
+- On the branch lane the task gets a git worktree of the listed checkout, on a branch of its own. A new branch is cut from the remote's default branch as it is after a fetch, so a stale checkout does not give a task old files. If the fetch fails, the branch is cut from what the machine last saw of the remote, and in a repository with no remote from the checkout's current commit. When the server would not fetch at all, for a host that is not in `gitHosts` for example, the branch is cut the same way, and `start_task`'s result (`fetch_refused`) and the task's brief say why. The task ends by pushing its branch and opening a pull request.
 - On the direct lane the task works on the repository's default branch itself and ends by pushing to it, with no pull request. One task works there at a time.
 
 Each repository has a git mode that says which lanes are open:

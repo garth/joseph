@@ -190,11 +190,48 @@ defmodule Joseph.Workspaces.Git.Call do
              env: @variables ++ location(dirs),
              timeout: timeout
            ) do
-        {output, 0} -> {:cont, {:ok, found ++ settings(output)}}
-        {_output, _status} -> {:halt, {:refused, "the git configuration could not be read"}}
-        :timeout -> {:halt, :timeout}
+        {output, 0} ->
+          settings = settings(output)
+
+          case readable(settings, dirs, timeout) do
+            :ok -> {:cont, {:ok, found ++ settings}}
+            refused_or_timeout -> {:halt, refused_or_timeout}
+          end
+
+        {_output, _status} ->
+          {:halt, {:refused, "the git configuration could not be read"}}
+
+        :timeout ->
+          {:halt, :timeout}
       end
     end)
+  end
+
+  # Git leaves out the settings of a repository it will not read, such as
+  # one with an extension it does not know, and says so only as a warning.
+  # With none of the repository's own settings found, git is asked why, so
+  # that the refusal says so and not that a remote is missing.
+  defp readable(settings, dirs, timeout) do
+    if Enum.any?(settings, &match?({"local", _key, _value}, &1)) do
+      :ok
+    else
+      case Command.run("git", ["rev-parse", "--git-dir"],
+             cd: "/",
+             env: @variables ++ location(dirs),
+             timeout: timeout,
+             stderr_to_stdout: true
+           ) do
+        {_output, 0} ->
+          :ok
+
+        {output, _status} ->
+          why = output |> String.replace(~r/\A(fatal|error): /, "") |> String.split()
+          {:refused, "git does not read the repository: " <> Enum.join(Enum.take(why, 40), " ")}
+
+        :timeout ->
+          :timeout
+      end
+    end
   end
 
   defp settings(output) do
@@ -436,14 +473,11 @@ defmodule Joseph.Workspaces.Git.Call do
   defp private_config(own, config, remote, url) do
     version = last(own, "core.repositoryformatversion") || "0"
 
-    found =
-      if version == "1",
-        do: for({_scope, "extensions." <> name, value} <- own, do: {name, value}),
-        else: []
+    found = for {_scope, "extensions." <> name, value} <- own, do: {name, value}
 
     with true <-
            version in ["0", "1"] || {:refused, "the repository's format is not one git reads"},
-         {:ok, extensions} <- extensions(found) do
+         {:ok, extensions} <- extensions(found, version) do
       promisor? = List.keyfind(extensions, "partialclone", 0) == {"partialclone", remote}
       filter = last(config, "remote.#{remote}.partialclonefilter")
 
@@ -475,34 +509,73 @@ defmodule Joseph.Workspaces.Git.Call do
     end
   end
 
-  # The extensions git needs to read the repository. A repository with one
-  # the server does not know is refused, as git would refuse it.
-  defp extensions(found) do
-    Enum.reduce_while(Enum.uniq_by(Enum.reverse(found), &elem(&1, 0)), {:ok, []}, fn
-      {name, value}, {:ok, kept} ->
-        known =
-          case name do
-            name when name in ~w(objectformat compatobjectformat) -> value in ~w(sha1 sha256)
-            "refstorage" -> value in ~w(files reftable)
-            "partialclone" -> value =~ ~r/\A[A-Za-z0-9_][A-Za-z0-9_.\/-]*\z/
-            "preciousobjects" -> value in ~w(true false yes no on off 1 0)
-            name when name in ~w(worktreeconfig noop) -> :skip
-            _ -> false
-          end
+  # The extensions of the repository that the server's git folder keeps.
+  # Each one git 2.56.1 knows is decided here:
+  #
+  #   * kept, since a fetch needs them to read and write the objects and
+  #     refs: `objectformat`, `compatobjectformat` and `refstorage`, and
+  #     `partialclone` and `preciousobjects`, which version 0 knows too;
+  #   * left out, since they mean nothing to a fetch in that folder:
+  #     `noop` and `noop-v1`, `worktreeconfig` (a worktree's own
+  #     configuration, which the folder does not have), `relativeworktrees`
+  #     (how worktrees are linked, and the fetch writes to none) and
+  #     `submodulepathconfig` (where submodules are kept, and the fetch
+  #     goes into none).
+  #
+  # Any other is refused in a repository of version 1, as git refuses it.
+  # Version 0 has git ignore a name it does not know and refuse one that
+  # only version 1 has, and so does the server.
+  @v0_extensions ~w(noop preciousobjects partialclone worktreeconfig)
+  @skipped_extensions ~w(noop noop-v1 worktreeconfig relativeworktrees submodulepathconfig)
+  @v1_extensions @v0_extensions ++
+                   ~w(noop-v1 objectformat compatobjectformat refstorage relativeworktrees submodulepathconfig)
 
-        case known do
-          true ->
-            {:cont, {:ok, [{name, value} | kept]}}
-
-          :skip ->
-            {:cont, {:ok, kept}}
-
-          false ->
-            {:halt,
-             {:refused, "the repository uses extensions.#{name}, which the server does not know"}}
-        end
+  defp extensions(found, version) do
+    found
+    |> Enum.reverse()
+    |> Enum.uniq_by(&elem(&1, 0))
+    |> Enum.reduce_while({:ok, []}, fn {name, value}, {:ok, kept} ->
+      case extension(name, value, version) do
+        :keep -> {:cont, {:ok, [{name, value} | kept]}}
+        :skip -> {:cont, {:ok, kept}}
+        {:refused, _reason} = refused -> {:halt, refused}
+      end
     end)
   end
+
+  defp extension(name, value, version) do
+    cond do
+      version == "0" and name in @v1_extensions and name not in @v0_extensions ->
+        {:refused,
+         "the repository is of version 0 and uses extensions.#{name}, which git refuses there"}
+
+      version == "0" and name not in @v0_extensions ->
+        :skip
+
+      name not in @v1_extensions ->
+        {:refused, "the repository uses extensions.#{name}, which the server does not know"}
+
+      name in @skipped_extensions ->
+        :skip
+
+      valid_extension?(name, value) ->
+        :keep
+
+      true ->
+        {:refused, "the repository's extensions.#{name} has a value the server does not know"}
+    end
+  end
+
+  defp valid_extension?(name, value) when name in ~w(objectformat compatobjectformat),
+    do: value in ~w(sha1 sha256)
+
+  defp valid_extension?("refstorage", value), do: value in ~w(files reftable)
+
+  defp valid_extension?("partialclone", value),
+    do: value =~ ~r/\A[A-Za-z0-9_][A-Za-z0-9_.\/-]*\z/
+
+  defp valid_extension?("preciousobjects", value),
+    do: value in ~w(true false yes no on off 1 0)
 
   defp quote_value(value),
     do:

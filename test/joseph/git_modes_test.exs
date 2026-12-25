@@ -303,6 +303,39 @@ defmodule Joseph.GitModesTest do
       assert %Workspace{lane: nil, branch: "two"} = Workspaces.get(task.workspace_id)
     end
 
+    test "a fetch the server refuses is told to the task and to Joseph",
+         %{coordinator: coordinator, source: source} = context do
+      push_from_elsewhere(context, "new.txt")
+      git!(source, ["remote", "set-url", "origin", "https://host.invalid/app.git"])
+      refused = "the remote's host host.invalid is not one the server fetches from"
+
+      assert {:ok, %{task: task, fetch_refused: ^refused}} = start(coordinator)
+
+      assert [brief] = Enum.map(Sessions.list_inputs(task.id), & &1.body)
+      assert brief =~ "the brief"
+      assert brief =~ "because #{refused}. The branch starts from what was last fetched"
+
+      # The branch is cut from what was last fetched, as before.
+      workspace = Workspaces.get(task.workspace_id)
+      refute File.exists?(Path.join(workspace.path, "new.txt"))
+      assert File.exists?(Path.join(workspace.path, "log.txt"))
+
+      assert {:ok, %{fetch_refused: ^refused}} =
+               Tools.call(coordinator, "start_task", %{
+                 "brief" => "a",
+                 "workspace" => %{"type" => "repo", "repo" => "app", "branch" => "two"}
+               })
+    end
+
+    test "a fetch that fails, as offline, is no refusal", %{coordinator: coordinator} = context do
+      git!(context.source, ["remote", "set-url", "origin", Path.join(context.base, "gone.git")])
+
+      assert {:ok, %{task: task} = result} = start(coordinator)
+      refute Map.has_key?(result, :fetch_refused)
+      assert [brief] = Enum.map(Sessions.list_inputs(task.id), & &1.body)
+      refute brief =~ "did not fetch"
+    end
+
     test "a request for the direct lane is refused, and nothing starts",
          %{coordinator: coordinator} do
       assert {:error, {:lane_closed, "app", "direct", "branch"}} =

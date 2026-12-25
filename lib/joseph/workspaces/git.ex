@@ -14,11 +14,20 @@ defmodule Joseph.Workspaces.Git do
 
   @doc "Runs git in `dir`. Returns `{:ok, output}` or `{:error, {:git, output}}`."
   def output(dir, args) do
+    case output_or_refused(dir, args) do
+      {:refused, reason} -> {:error, {:git, reason}}
+      result -> result
+    end
+  end
+
+  # As `output/2`, with a command the server would not run given as
+  # `{:refused, reason}`, in the server's own words.
+  defp output_or_refused(dir, args) do
     limit = timeout(args)
 
     case Call.run(dir, args, timeout: limit) do
       {:refused, reason} ->
-        {:error, {:git, reason}}
+        {:refused, reason}
 
       {output, 0} ->
         {:ok, output}
@@ -152,6 +161,15 @@ defmodule Joseph.Workspaces.Git do
   after `config :joseph, :git_timeout` milliseconds (a minute by default).
   """
   def fetch(dir, remote), do: run(dir, ["fetch", "--quiet", "--", remote])
+
+  @doc """
+  Fetches from `remote` as `fetch/2` does, but gives a fetch that the
+  server would not run as `{:refused, reason}`, apart from one that
+  failed, which may only mean that the machine is offline.
+  """
+  def fetch_or_refused(dir, remote) do
+    with {:ok, _output} <- output_or_refused(dir, ["fetch", "--quiet", "--", remote]), do: :ok
+  end
 
   @doc "The address of `remote`, or `nil` when there is no such remote."
   def remote_url(dir, remote) do

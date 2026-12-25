@@ -792,18 +792,20 @@ defmodule Joseph.Workspaces do
     name = String.replace(branch, "/", "-") <> "-" <> String.slice(id, 0, 8)
     path = Path.join(worktrees_dir(repo), name)
 
-    {base, default} = base(source)
+    {base, default, refused} = base(source)
 
     with :ok <- not_default(repo, branch, default),
          :ok <- make_dir(Path.dirname(path)),
-         :ok <- Git.add_worktree(source, path, branch, base) do
-      insert_worktree(source, %Workspace{
-        id: id,
-        type: "repo",
-        path: path,
-        repo: repo,
-        branch: branch
-      })
+         :ok <- Git.add_worktree(source, path, branch, base),
+         {:ok, workspace} <-
+           insert_worktree(source, %Workspace{
+             id: id,
+             type: "repo",
+             path: path,
+             repo: repo,
+             branch: branch
+           }) do
+      {:ok, %{workspace | fetch_refused: refused}}
     end
   end
 
@@ -904,12 +906,15 @@ defmodule Joseph.Workspaces do
 
   def worktree_branch(_workspace, _branch), do: :ok
 
-  # What a new task branch is cut from, and the remote's default branch:
-  # `{ref, default}`. The ref is the remote's default branch as a fetch has
-  # just left it. The listed checkout's own copy of the branch can be far
+  # What a new task branch is cut from, the remote's default branch, and
+  # why the server would not fetch, if it would not: `{ref, default,
+  # refused}`. The ref is the remote's default branch as a fetch has just
+  # left it. The listed checkout's own copy of the branch can be far
   # behind, and a task that starts from it works on old files. A fetch that
   # fails is not an error, since the machine may be offline: the branch is
-  # then cut from what was last seen of the remote. The ref is `nil` for a
+  # then cut from what was last seen of the remote. A fetch the server
+  # refused is not an error either, but its reason goes to `start_task`'s
+  # result and the task's brief, since it will not pass by itself. The ref is `nil` for a
   # repository with no remote, one whose default branch cannot be found,
   # and one whose fetch does not bring that branch (a clone of a single
   # other branch), where the checkout's current commit has to do. The
@@ -917,13 +922,25 @@ defmodule Joseph.Workspaces do
   # that no task branch can be it; `nil` only with no remote, or none that
   # says.
   defp base(source) do
-    with remote when is_binary(remote) <- Git.remote(source),
-         _ = Git.fetch(source, remote),
-         branch when is_binary(branch) <- Git.default_branch(source, remote) do
-      ref = "refs/remotes/#{remote}/#{branch}"
-      if Git.ref_exists?(source, ref), do: {ref, branch}, else: {nil, branch}
-    else
-      _ -> {nil, nil}
+    case Git.remote(source) do
+      remote when is_binary(remote) ->
+        refused =
+          case Git.fetch_or_refused(source, remote) do
+            {:refused, reason} -> reason
+            _fetched_or_failed -> nil
+          end
+
+        case Git.default_branch(source, remote) do
+          branch when is_binary(branch) ->
+            ref = "refs/remotes/#{remote}/#{branch}"
+            {if(Git.ref_exists?(source, ref), do: ref), branch, refused}
+
+          nil ->
+            {nil, nil, refused}
+        end
+
+      nil ->
+        {nil, nil, nil}
     end
   end
 
