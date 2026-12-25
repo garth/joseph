@@ -116,7 +116,7 @@ const PAGE = `<!doctype html>
 </script>
 </body></html>`
 
-async function open(t) {
+async function open(t, {agent} = {}) {
   const {chromium} = await import(pathToFileURL(driver).href)
   const browser = await chromium.launch({
     executablePath: chrome,
@@ -127,7 +127,7 @@ async function open(t) {
     ],
   })
   t.after(() => browser.close())
-  const context = await browser.newContext()
+  const context = await browser.newContext(agent ? {userAgent: agent} : {})
   const page = await context.newPage()
   page.setDefaultTimeout(5_000)
   await page.route(`${ORIGIN}/**`, route => {
@@ -208,3 +208,22 @@ test("a token that never comes fails the dictation that is listening", {skip}, a
   assert.equal(channels.length, 0)
   assert.equal(await page.evaluate(() => hook.stream), null)
 })
+
+// Android stays in call mode while the WebView has a microphone open, and
+// the volume keys then change the call volume.
+for (const [where, agent, after] of [
+  ["a browser keeps it, switched off", undefined, {readyState: "live", enabled: false}],
+  ["the Android app lets it go", "Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/0.6.0", {readyState: "ended", enabled: true}],
+])
+  test(`the microphone after a dictation: ${where}`, {skip}, async t => {
+    const page = await open(t, {agent})
+    await page.evaluate(() => hook.start())
+    await page.waitForFunction(() => hook.frames && hook.frames.length >= 3)
+    const track = await page.evaluate(async () => {
+      const [track] = hook.stream.getAudioTracks()
+      hook.stop("test")
+      for (let i = 0; i < 100 && hook.stream; i++) await new Promise(done => setTimeout(done, 20))
+      return {readyState: track.readyState, enabled: track.enabled}
+    })
+    assert.deepEqual(track, after)
+  })
