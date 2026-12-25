@@ -15,6 +15,7 @@ defmodule Joseph.Application do
     # The configuration has read the server's secrets by now. Nothing the
     # server starts from here on is to inherit them (`Joseph.ServerEnv`).
     Joseph.ServerEnv.forget_secrets()
+    warn_without_git_jail()
 
     children = [
       # A tmux server left by an earlier run is not to go on keeping the
@@ -147,6 +148,19 @@ defmodule Joseph.Application do
 
         Process.sleep(wait)
         scrub_tmux(later)
+    end
+  end
+
+  # Without bubblewrap the server's git commands on local files run
+  # outside a sandbox (`Joseph.Workspaces.Git.Call`), which is the default
+  # outside the NixOS module.
+  defp warn_without_git_jail do
+    if Application.get_env(:joseph, :git_jail) in [nil, "", false] and
+         Application.get_env(:joseph, :warn_without_git_jail, true) do
+      Logger.warning(
+        "JOSEPH_GIT_JAIL is not set, so the server's git commands on local files run " <>
+          "without a sandbox"
+      )
     end
   end
 

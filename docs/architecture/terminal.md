@@ -21,6 +21,7 @@ The adapter starts Claude Code with `wheelScrollAccelerationEnabled: false` in i
 Claude Code's fullscreen renderer works through this path.
 A new tmux paste buffer reaches the control client as `%paste-buffer-changed`, whichever program made it and in whichever session.
 The process passes it on only within two seconds of a selection with the mouse in its own terminal, to the client that made the selection, and once for each. It tells a selection from the mouse reports the page sends as input (`watch_mouse/3`): the left button let go somewhere else than it went down, or twice in one place within half a second.
+tmux does not say which session made a buffer, so `copied/2` also checks that each line of it, white space aside, is in what the pane shows (`Joseph.Harness.Tmux.screen/1`, `capture-pane -p -J`). A buffer that fails the check is left alone and does not use up the selection, so the copy the selection makes still comes through. A program in another session can still copy text that is on this pane's screen in that moment.
 `set-clipboard external` (`Joseph.Harness.Tmux.no_program_clipboard/0`, set at each start of a session and when a terminal opens) stops tmux making buffers from OSC 52. The sequence still reaches ghostty-web in the output, which ignores it; `assets/test/terminal_clipboard_dom.test.mjs` checks that in a browser, so run it after updating ghostty-web.
 A paste goes to `Joseph.Terminal.paste/3`, which brackets it when the pane has asked.
 Nothing lets a program read the browser's clipboard.
