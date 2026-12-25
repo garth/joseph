@@ -61,27 +61,47 @@ defmodule Joseph.Workspaces.Git.Hosts do
     end
   end
 
+  # Git matches a scheme exactly: `SSH://` goes to a remote helper named
+  # `SSH`, so only the lower-case names are read here.
   defp with_scheme(url) do
     [scheme, rest] = String.split(url, "://", parts: 2)
     authority = rest |> String.split("/", parts: 2) |> hd()
 
-    case String.downcase(scheme) do
+    case scheme do
       "file" -> :local
-      scheme when scheme in ~w(ssh git+ssh ssh+git git http https) -> authority(authority)
+      scheme when scheme in ~w(ssh git+ssh ssh+git) -> authority(authority, :ssh)
+      "git" -> authority(authority, :git)
+      scheme when scheme in ~w(http https) -> authority(authority, :http)
       _ -> :unknown
     end
   end
 
   # `[user[:password]@]host[:port]`, with brackets round an IPv6 address.
-  defp authority(authority) do
-    case Regex.run(
-           ~r/\A(?:[^@\/?#\\]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)(?::\d*)?\z/,
-           authority
-         ) do
-      [_, host] -> {:host, unbracket(host)}
-      nil -> :unknown
+  #
+  # The host has to be the one git connects to. Git decodes `%` escapes
+  # in an `ssh://` or `git://` address before it finds the host, and curl
+  # decodes them only in the user, so `%` is refused anywhere else. Git
+  # looks for a port after the first colon and passes a `git://`
+  # authority on whole, so a colon in an SSH user, a user in a `git://`
+  # address and a port git would not take are refused too.
+  defp authority(authority, kind) do
+    user = if kind == :http, do: "[^@/?#\\\\]*", else: "[^@/?#\\\\:%]*"
+
+    pattern =
+      ~r/\A(?<user>(?:#{user}@)?)(?<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)(?::(?<port>\d*))?\z/
+
+    with false <- kind != :http and String.contains?(authority, "%"),
+         %{"user" => user, "host" => host} = parts <- Regex.named_captures(pattern, authority),
+         true <- kind != :git or user == "",
+         true <- port?(Map.get(parts, "port", "")) do
+      {:host, unbracket(host)}
+    else
+      _ -> :unknown
     end
   end
+
+  defp port?(""), do: true
+  defp port?(port), do: String.to_integer(port) < 65_536
 
   # Git's rule: an address with a colon before any slash is `host:path`
   # over SSH.
