@@ -13,13 +13,18 @@ defmodule Joseph.QuickAnswers.Words do
     * is no longer than `max_words/0`.
     * names nobody: not the speaker ("my", "I", "we"), not Joseph
       ("you"), and no "he", "she" or "they", who are people only an
-      earlier message could have named. The "you" or "I" of a question
+      earlier message could have named. A first name on its own is
+      somebody the user knows ("who did Helen marry"), and so is a
+      surname or a birthday asked for. The "you" or "I" of a question
       about how anyone does a thing ("how do you boil an egg", "how long
       should I rest a steak") is nobody, and is let past.
     * names nothing Joseph manages (tasks, mail, the calendar, files and
       so on) and nothing the server has a name for: a repository, a
       topic, an open task, a glossary term.
     * asks for no change ("send", "start", "delete", "remind").
+    * asks one thing. A question joined to another ("how old is the
+      universe and how old is Lucy") may have a private half that the
+      general half hides from the model.
     * does not lean on earlier talk ("again", "the last one", "what
       about").
     * needs nothing newer than a model knows ("today", "latest",
@@ -39,7 +44,43 @@ defmodule Joseph.QuickAnswers.Words do
              you your yours yourself you're you've youre he she him her his hers they them their theirs
              these those)
 
+  # "What language do they speak in Brazil": a country's people.
+  @a_people ~r/^what (?:language|languages|currency|money) do they (?=(?:speak|use) in )/u
+
   @anyone ~r/^how (?:long |often |much |many \p{L}+ )?(?:do|does|would|should|can|could) (?:you|i|we|one)(?= )/u
+
+  @relations ~w(surname birthday husband wife girlfriend boyfriend mum mummy dad daddy nan grandma granny
+                grandad grandpa auntie boss landlord landlady neighbour neighbours colleague colleagues)
+
+  # Common first names, without the ones that are also a word, a place or
+  # a famous person's whole name ("Mark", "Florence", "Rose").
+  @first_names ~w(aaron abigail adam adrian aisha alan alex alexander alfie alice alison amanda amelia amy
+                  andrea andrew andy angela anna anne annie anthony archie arthur ashley barbara becky ben
+                  benjamin beth bethany bob brenda brian callum cameron carl carol caroline catherine cathy
+                  charlie chloe chris christine christopher claire clare colin connor craig daniel dave david
+                  debbie deborah denise derek diane donna dorothy doug duncan dylan edward eileen elaine
+                  eleanor elizabeth ellen ellie emily emma eric erin ethan eva evan evelyn fatima fiona fred
+                  freddie freya gareth gary gavin gemma geoff george gillian gordon graham greg hannah harriet
+                  harry hassan hazel helen henry hugh ian imogen irene isaac isabel isabella isla jacob jake
+                  james jamie jane janet janice jason jean jeff jen jenny jeremy jess jessica jill jim jo joan
+                  joanna joanne joe joel john johnny jon jonathan josh joshua joyce judith judy julia julian
+                  julie justin karen kate katherine kathleen katie katy keith kelly ken kenneth kerry kevin
+                  kieran kirsty kyle laura lauren leah leanne lee leo leon lewis liam linda liz louis
+                  louise lucy luke lynn maggie malcolm marcus margaret maria marie marion martin mary matt
+                  matthew maureen megan mel melanie melissa mia michael michelle mick mike millie mohammed
+                  molly morgan nadia naomi natalie natasha nathan neil niall nick nicola nicole nigel nina noah
+                  oliver olivia omar oscar owen pam pamela patricia patrick paul paula pauline pete peter phil
+                  philip phoebe poppy priya rachel raj ravi rebecca rhys richard rob robert roger ron ross
+                  ruth ryan sally sam samantha samuel sandra sara sarah scott sean sharon sheila shirley simon
+                  sofia sonia sophia sophie stacey stella stephanie stephen steve steven stuart susan suzanne
+                  tara ted teresa terry theo theresa thomas tim timothy tina toby tom tony tracey tracy trevor
+                  valerie vanessa vera vicky vincent wendy william yasmin yusuf yvonne zara zoe)
+
+  # What comes before or after a first name that is not somebody's the
+  # user knows: "King Henry the Eighth", "Helen of Troy".
+  @titles ~w(king queen prince princess saint st pope emperor empress sir lady lord)
+
+  @joined ~r/\b(?:and|or|also|then|plus)(?: also| then)? (?:what|what's|who|who's|whose|when|when's|where|where's|why|how|how's|which|is|are|was|were|does|do|did|has|have|can|could|will|would|should)\b/u
 
   @managed ~w(task tasks worker workers workspace workspaces repository repositories repo repos mail mails
               email emails inbox message messages calendar schedule schedules meeting meetings appointment
@@ -83,21 +124,23 @@ defmodule Joseph.QuickAnswers.Words do
 
   @doc """
   Why `plain` is not a quick request, or `nil` when the list has nothing
-  against it: `:empty`, `:long`, `:not_a_question`, `:person`, `:managed`,
-  `:change`, `:earlier`, `:fresh` or `:name`. `names` is a list of names
+  against it: `:empty`, `:long`, `:not_a_question`, `:joined`, `:person`,
+  `:managed`, `:change`, `:earlier`, `:fresh` or `:name`. `names` is a list of names
   in lower case, each one or more words.
   """
   def refusal(plain, names \\ []) when is_binary(plain) do
     words = String.split(plain)
     bare = Enum.map(words, &String.replace_suffix(&1, "'s", ""))
     # "How do you spell it" and "how do I boil an egg" are about nobody.
-    spoken = plain |> String.replace(@anyone, "how") |> String.split()
+    spoken =
+      plain |> String.replace(@anyone, "how") |> String.replace(@a_people, "") |> String.split()
 
     cond do
       words == [] -> :empty
       length(words) > @max_words -> :long
       hd(words) not in @questions -> :not_a_question
-      any?(spoken, @people) -> :person
+      plain =~ @joined -> :joined
+      any?(spoken, @people) or any?(bare, @relations) or first_name?(bare) -> :person
       any?(bare, @managed) -> :managed
       any?(words, @changes) -> :change
       any?(words, @earlier) or phrase?(plain, @earlier_phrases) or pointing?(words) -> :earlier
@@ -129,12 +172,21 @@ defmodule Joseph.QuickAnswers.Words do
   """
   def listed?(words, names) when is_list(words) do
     bare = Enum.map(words, &String.replace_suffix(&1, "'s", ""))
-    refused = @people ++ @managed ++ @changes ++ @earlier ++ @fresh ++ @pointing
+    refused = @people ++ @relations ++ @managed ++ @changes ++ @earlier ++ @fresh ++ @pointing
 
     any?(words, refused) or any?(bare, refused) or names?(Enum.join(words, " "), names)
   end
 
   defp any?(words, list), do: Enum.any?(words, &(&1 in list))
+
+  defp first_name?(words) do
+    [nil | words]
+    |> Enum.zip(words ++ [nil])
+    |> Enum.zip(Enum.drop(words, 1) ++ [nil, nil])
+    |> Enum.any?(fn {{before, word}, next} ->
+      word in @first_names and before not in @titles and next not in ["of", "the"]
+    end)
+  end
 
   # Whether any of the phrases is in the text as whole words.
   defp phrase?(plain, phrases) do

@@ -26,6 +26,16 @@ defmodule Joseph.QuickAnswers do
        sure the request is general knowledge.
     6. `Joseph.QuickAnswers.Model`: the answer (`:answer`).
 
+  A question's first word is the one most often misheard or lost, because
+  the user starts to speak as the microphone opens: "What's the capital of
+  France?" comes as "Was the capital of France?" or "The capital of
+  France?". So a request that begins "was the", "that's the" or "the", and
+  that the word list takes for no question or the local model is not sure
+  of, is read once more as "What's the ...?". The second reading goes
+  through every step but the limiter, and the answer is to it. A request
+  refused for any other reason, such as a person or a name in it, gets no
+  second reading.
+
   ## What the lane cannot reach
 
   This is the security boundary, and it is kept by what the code calls,
@@ -58,7 +68,7 @@ defmodule Joseph.QuickAnswers do
       API key;
     * `:place`, `:latitude`, `:longitude`: the place whose weather is
       given when the phone does not say where it is. They may be left out;
-    * `:threshold` (0.99), `:classifier_timeout`, `:answer_timeout`,
+    * `:threshold` (0.975), `:classifier_timeout`, `:answer_timeout`,
       `:location_timeout`, `:weather_timeout`, `:limit` and `:window_ms`;
     * `:wait` (9000): the milliseconds the dictation channel gives the
       whole of an answer before it tells the page to ask for the unlock;
@@ -81,6 +91,11 @@ defmodule Joseph.QuickAnswers do
   alias Joseph.QuickAnswers.Words
   alias Joseph.Schedules.Zone
 
+  # What Whisper writes for a "What's the" it half heard, and the refusals
+  # that such a mishearing explains.
+  @half_heard ~r/\A\s*(?:was the|that['’]s the|the)\s+(.*?)[\s.?!]*\z/isu
+  @explained [:not_a_question, :unsure]
+
   # Longest request a model is shown, in characters.
   @longest 400
 
@@ -94,7 +109,7 @@ defmodule Joseph.QuickAnswers do
       place: nil,
       latitude: nil,
       longitude: nil,
-      threshold: 0.99,
+      threshold: 0.975,
       classifier_timeout: 2500,
       answer_timeout: 8000,
       location_timeout: 3000,
@@ -156,7 +171,41 @@ defmodule Joseph.QuickAnswers do
 
     case Compute.answer(plain, opts[:now], zone) do
       {:ok, kind, sentence} -> {:quick, kind, sentence}
-      :none -> if Limiter.allow?(), do: asked(text, plain, opts), else: {:unlock, :rate}
+      :none -> if Limiter.allow?(), do: read(text, plain, opts), else: {:unlock, :rate}
+    end
+  end
+
+  # The words as they were heard, and then as they may have been said.
+  defp read(text, plain, opts) do
+    heard = asked(text, plain, opts)
+    second = second_reading(text)
+
+    if second && match?({:unlock, reason} when reason in @explained, heard) do
+      plain = Phrase.plain(second)
+      {zone, _source} = Zone.of_user()
+
+      case Compute.answer(plain, opts[:now], zone) do
+        {:ok, kind, sentence} -> {:quick, kind, sentence}
+        :none -> asked(second, plain, opts)
+      end
+    else
+      heard
+    end
+  end
+
+  @doc """
+  `text` with a misheard or lost "What's the" put back at its start, or
+  `nil` when it does not begin as one of those does.
+
+      iex> Joseph.QuickAnswers.second_reading("Was the capital of France?")
+      "What's the capital of France?"
+      iex> Joseph.QuickAnswers.second_reading("Was Napoleon short?")
+      nil
+  """
+  def second_reading(text) when is_binary(text) do
+    case Regex.run(@half_heard, text) do
+      [_text, rest] when rest != "" -> "What's the " <> rest <> "?"
+      _other -> nil
     end
   end
 

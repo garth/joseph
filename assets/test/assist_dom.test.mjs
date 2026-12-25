@@ -118,6 +118,7 @@ const PAGE = `<!doctype html>
   // Each frame's level is the test's.
   window.level = 0.01
   hook.captured = function (frame) {
+    if (window.silent) return
     return Dictation.captured.call(this, {...frame, level: window.level})
   }
   window.hook = hook
@@ -212,6 +213,22 @@ test("the app is told the words as they are heard, and none but the gesture's", 
   await page.evaluate(() => channels.at(-1).says("final", {text: "Remind me to buy milk", correcting: false}))
   assert.deepEqual(await last(page), {type: "assist-state", state: "draft"})
   assert.ok(!JSON.stringify(await page.evaluate(() => said)).includes("secret"))
+})
+
+test("the app is told that Joseph listens once sound comes in, and only then", {skip}, async t => {
+  const page = await open(t)
+  await page.evaluate(() => {
+    window.silent = true
+    fromApp({type: "assist"})
+  })
+  await page.waitForFunction(() => channels.length === 1 && hook.state === "listening")
+  await page.evaluate(() => channels.at(-1).joinOk({max_seconds: 120}))
+  await page.waitForTimeout(300)
+  assert.deepEqual(await page.evaluate(() => states()), [])
+  await page.evaluate(() => (window.silent = false))
+  await page.waitForFunction(() => hook.samples > 0)
+  await page.waitForTimeout(200)
+  assert.deepEqual(await page.evaluate(() => states()), [{type: "assist-state", state: "listening"}])
 })
 
 test("a dictation by the microphone button tells the app no words", {skip}, async t => {

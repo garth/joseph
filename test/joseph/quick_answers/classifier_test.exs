@@ -16,15 +16,15 @@ defmodule Joseph.QuickAnswers.ClassifierTest do
     enable_quick()
   end
 
-  test "is quick at 0.99 and above" do
-    local_model(0.99)
+  test "is quick at 0.975 and above" do
+    local_model(0.9751)
     assert Classifier.classify("What is the capital of France?") == :quick
     local_model(0.9999)
     assert Classifier.classify("What is the capital of France?") == :quick
   end
 
   test "is an unlock below the threshold, however near" do
-    for probability <- [0.9899, 0.95, 0.9, 0.5, 0.01, 0.0] do
+    for probability <- [0.9749, 0.9702, 0.95, 0.9, 0.5, 0.01, 0.0] do
       local_model(probability)
 
       assert Classifier.classify("What is the capital of France?") == {:unlock, :unsure},

@@ -175,10 +175,26 @@ defmodule JosephWeb.DictationQuickTest do
       quick()
       engines("What's 12 times 12?", 0.999)
       {channel, _text, _reply} = dictate(socket, device)
-      Auth.revoke_device(device.id)
+      # Only the row changes: the news of the logout has not come yet.
+      device |> Ecto.Changeset.change(revoked_at: DateTime.utc_now()) |> Joseph.Repo.update!()
 
       ref = push(channel, "quick", %{})
       assert_reply ref, :ok, %{lane: "unlock"}
+    end
+
+    test "is not answered once the device's logout has closed the dictation", %{
+      socket: socket,
+      device: device
+    } do
+      quick()
+      engines("What's 12 times 12?", 0.999)
+      {channel, _text, _reply} = dictate(socket, device)
+      Process.unlink(channel.channel_pid)
+      Auth.revoke_device(device.id)
+      assert_push "error", %{reason: "unauthorised"}
+
+      ref = push(channel, "quick", %{})
+      refute_reply ref, :ok, %{lane: "quick"}
     end
 
     test "is told to unlock when the answer takes too long, and the work stops", %{

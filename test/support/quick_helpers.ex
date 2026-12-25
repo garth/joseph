@@ -40,7 +40,8 @@ defmodule Joseph.QuickHelpers do
   probability of "yes", or `:fail` (a 500), `:garbage` (no
   probabilities), `:other` (a word that is neither), `{:raw, candidates}`
   or `{:hold, vote}`, which sends the test `{:held, pid}` and waits for
-  `:go` from it. `answer` is what
+  `:go` from it. A function is given the request as the model is shown it
+  and returns one of these. `answer` is what
   the model says when it is asked to answer, or `:fail`. The test is sent
   `{:classifier, body}` and `{:local_answer, body}` with each request's
   decoded JSON.
@@ -76,8 +77,9 @@ defmodule Joseph.QuickHelpers do
 
     if body["logprobs"] do
       send(test, {:classifier, body})
+      shown = List.last(body["messages"])["content"]
 
-      case vote do
+      case if(is_function(vote), do: vote.(shown), else: vote) do
         {:hold, vote} ->
           send(test, {:held, self()})
 

@@ -465,7 +465,8 @@ export const Dictation = {
     if (state === "idle" || state === "error") this.holder = null
     // Reading aloud (read_aloud.js) stops while the microphone is open.
     window.dispatchEvent(new CustomEvent("joseph:dictation", {detail: {state}}))
-    if (this.assisting && (state === "listening" || state === "transcribing")) report(this, state)
+    // The app is told "listening" when the first sound comes (captured).
+    if (this.assisting && state === "transcribing") report(this, state)
     this.button.dataset.state = state
     const label =
       state === "listening" || state === "starting"
@@ -752,6 +753,10 @@ export const Dictation = {
     this.button.style.setProperty("--level", value.toFixed(3))
     if (this.panel) this.panel.style.setProperty("--level", value.toFixed(3))
     if (samples.length > 0 && !this.stopSent) {
+      // The app buzzes when it hears "listening", and the user speaks at
+      // the buzz. The graph is built a moment before any sound comes
+      // through it, and a word said in that moment would be lost.
+      if (this.assisting && this.samples === 0 && this.state === "listening") report(this, "listening")
       const f = frame(this.frames.length, samples)
       this.frames.push(f)
       this.samples += samples.length
