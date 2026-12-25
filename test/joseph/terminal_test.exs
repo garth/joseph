@@ -75,6 +75,13 @@ defmodule Joseph.TerminalTest do
     output_with(id, "wait-2")
   end
 
+  # Has the shell print `text`, so that it is on the screen, as text a
+  # user selects is.
+  defp show(id, text) do
+    :ok = Terminal.input(id, "a", "printf '%s\\n' '#{text}'; echo shown-$((1 + 1))\r")
+    output_with(id, "shown-2")
+  end
+
   # A paste buffer made by a program somewhere on the host.
   defp load_buffer(text) do
     path = Path.join(System.tmp_dir!(), "joseph-buffer-#{System.unique_integer([:positive])}")
@@ -261,6 +268,8 @@ defmodule Joseph.TerminalTest do
     test "what a program copies after a drag reaches the client that dragged", %{id: id} do
       {:ok, _} = Terminal.attach(id, "a")
       other = attach_elsewhere(id, "b")
+      show(id, "copied #{id}")
+      show(id, "by buffer é")
       on_enter(id, "printf 'copied %s\\nby buffer é' #{id} | tmux load-buffer -w -")
 
       drag(id)
@@ -279,6 +288,7 @@ defmodule Joseph.TerminalTest do
       load_buffer("after one click")
       refute_receive {:terminal_clipboard, ^id, _text}, 700
 
+      show(id, "after two")
       click(id)
       click(id)
       load_buffer("after two")
@@ -297,6 +307,8 @@ defmodule Joseph.TerminalTest do
 
     test "a selection lets one copy through", %{id: id} do
       {:ok, _} = Terminal.attach(id, "a")
+      show(id, "selected")
+      show(id, "planted")
       drag(id)
       load_buffer("selected")
       assert_receive {:terminal_clipboard, ^id, "selected"}, 2_000
@@ -313,10 +325,25 @@ defmodule Joseph.TerminalTest do
       {:ok, _} = Terminal.attach(id, "a")
       {:ok, _} = Terminal.attach(other, "a")
 
+      show(id, "from anywhere")
       drag(id)
       load_buffer("from anywhere")
       assert_receive {:terminal_clipboard, ^id, "from anywhere"}, 2_000
       refute_receive {:terminal_clipboard, ^other, _text}, 300
+    end
+
+    test "a selection lets through only text that its terminal shows", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      show(id, "one line")
+      show(id, "and another")
+
+      # As a program in another session could, in the moment after.
+      drag(id)
+      load_buffer("made-up-token-123")
+      refute_receive {:terminal_clipboard, ^id, _text}, 500
+
+      load_buffer("one  line\nand another")
+      assert_receive {:terminal_clipboard, ^id, "one  line\nand another"}, 2_000
     end
 
     test "an OSC 52 sequence copies nothing, even after a selection", %{id: id} do

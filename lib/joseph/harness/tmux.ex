@@ -979,6 +979,12 @@ defmodule Joseph.Harness.Tmux do
     )
   end
 
+  @doc """
+  The text the pane `pane` (a tmux pane ID, such as `%3`) shows now, with
+  the lines the pane wrapped joined.
+  """
+  def screen("%" <> _ = pane), do: tmux(["capture-pane", "-p", "-J", "-t", pane])
+
   @doc "The text of the paste buffer `name`, exactly as it was copied."
   def buffer(name) when is_binary(name) do
     tmux(["show-buffer", "-b", name])

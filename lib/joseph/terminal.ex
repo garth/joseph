@@ -20,9 +20,13 @@ defmodule Joseph.Terminal do
   any session, so a buffer alone does not mean that the user has copied
   something. The process passes a buffer on only when a client has just
   selected something with the mouse in this terminal, by a drag or a
-  double click: to that client, and once for each selection. The page
+  double click: to that client, and once for each selection. tmux does
+  not say which pane made a buffer, so one made in another session in
+  that moment would pass too, and the process also checks that each line
+  of the text, white space aside, is on this pane's screen. The page
   puts the text on the browser's clipboard. A buffer that comes without
-  a selection is left where it is.
+  a selection, or with text the screen does not show, is left where it
+  is.
 
   An OSC 52 sequence, which asks a terminal to set its clipboard, does
   nothing here. `set-clipboard external` has tmux ignore it, and the
@@ -528,16 +532,51 @@ defmodule Joseph.Terminal do
          {:ok, text} when text != "" <- Tmux.buffer(name),
          true <- String.valid?(text) do
       message =
-        if byte_size(text) > @clipboard_limit,
-          do: {:terminal_clipboard_refused, state.session_id, :too_large},
-          else: {:terminal_clipboard, state.session_id, text}
+        cond do
+          byte_size(text) > @clipboard_limit ->
+            {:terminal_clipboard_refused, state.session_id, :too_large}
 
-      for {pid, {^client_id, _monitor}} <- state.clients, do: send(pid, message)
-      %{state | selected: nil}
+          on_screen?(state.pane, text) ->
+            {:terminal_clipboard, state.session_id, text}
+
+          true ->
+            nil
+        end
+
+      # Text from elsewhere does not use up the selection, so the copy
+      # that the selection makes still comes through after it.
+      if message do
+        for {pid, {^client_id, _monitor}} <- state.clients, do: send(pid, message)
+        %{state | selected: nil}
+      else
+        state
+      end
     else
       _ -> state
     end
   end
+
+  # Whether each line of `text` is on the pane's screen, white space aside,
+  # as a selection made there is. tmux's buffers belong to its whole
+  # server, and a program in another session can make one at any time.
+  # A program cannot draw on this pane from another session, so text
+  # that is not on the screen did not come from what the user selected.
+  defp on_screen?(pane, text) when is_binary(pane) do
+    case Tmux.screen(pane) do
+      {:ok, screen} ->
+        screen = String.replace(screen, ~r/\s+/u, "")
+
+        text
+        |> String.split("\n")
+        |> Enum.map(&String.replace(&1, ~r/\s+/u, ""))
+        |> Enum.all?(&String.contains?(screen, &1))
+
+      _ ->
+        false
+    end
+  end
+
+  defp on_screen?(_pane, _text), do: false
 
   ## Snapshots
 
