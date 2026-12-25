@@ -22,11 +22,17 @@ defmodule Joseph.Topics.AutoBackfill do
   def handle_info(:run, every) do
     try do
       case Joseph.Topics.Backfill.run() do
-        {:error, reason} -> Logger.warning("Sorting into topics failed: #{inspect(reason)}")
-        _ -> :ok
+        {:error, reason} ->
+          Logger.warning("Sorting into topics failed: #{Joseph.Failure.name(reason)}")
+
+        _ ->
+          :ok
       end
     rescue
-      error -> Logger.error("Sorting into topics failed: #{Exception.message(error)}")
+      error ->
+        Logger.error(
+          "Sorting into topics failed: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+        )
     end
 
     Process.send_after(self(), :run, every)

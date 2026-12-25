@@ -80,7 +80,10 @@ defmodule Joseph.Coordinator do
             end_conversation(session, reason, tries - 1)
 
           true ->
-            Logger.warning("Could not end conversation #{session.id}: #{inspect(error)}")
+            Logger.warning(
+              "Could not end conversation #{session.id}: #{Joseph.Failure.name(error)}"
+            )
+
             false
         end
     end
@@ -138,9 +141,15 @@ defmodule Joseph.Coordinator do
   defp report_open_questions(session) do
     Tasks.report_open_questions(session)
   rescue
-    error -> Logger.warning("Open questions not reported: #{Exception.message(error)}")
+    error ->
+      Logger.warning(
+        "Open questions not reported: #{Joseph.Failure.describe(:error, error, __STACKTRACE__)}"
+      )
   catch
-    :exit, reason -> Logger.warning("Open questions not reported: #{inspect(reason)}")
+    :exit, reason ->
+      Logger.warning(
+        "Open questions not reported: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
+      )
   end
 
   @doc """

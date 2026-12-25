@@ -84,9 +84,12 @@ defmodule JosephWeb.ActivityTest do
       used(view)
       assert Presence.active?()
 
-      ref = Process.monitor(view.pid)
+      # The test client is linked to this process and stops as its page
+      # does, which would end the test too.
+      Process.flag(:trap_exit, true)
+      {_, _, client} = view.proxy
       Process.exit(view.pid, :kill)
-      assert_receive {:DOWN, ^ref, _, _, _}
+      assert_receive {:EXIT, ^client, :killed}
 
       assert wait_until(fn -> not Presence.active?() end)
     end
@@ -194,11 +197,13 @@ defmodule JosephWeb.ActivityTest do
       }
     end
 
-    # Waits until the notifier has dealt with the event.
     defp event(event) do
       send(:notifier_under_test, {:session_event, event})
-      :sys.get_state(:notifier_under_test)
+      handled()
     end
+
+    # Waits until the notifier has dealt with the events sent to it so far.
+    defp handled, do: :sys.get_state(:notifier_under_test)
 
     test "sends a message while nobody uses a page", %{conn: conn} do
       event(message("Nobody here."))
@@ -296,6 +301,9 @@ defmodule JosephWeb.ActivityTest do
           payload: %{"request" => answered.seq, "decision" => "allow"}
         })
 
+      # The page goes only once the notifier has held both requests back.
+      # One it came to later would be sent as it arrived.
+      handled()
       hidden(view)
 
       # Shown on the dashboard all along, and still sent, since it waits.

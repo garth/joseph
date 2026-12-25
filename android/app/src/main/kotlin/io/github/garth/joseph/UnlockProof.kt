@@ -86,11 +86,10 @@ object UnlockProof {
     /**
      * What the page is told of an unlock it asked for, once the lock
      * screen has gone. Only a phone that asked the user for a PIN, a
-     * pattern, a password or a fingerprint was `locked`, and its words
-     * are sent at once. A lock screen that a swipe dismisses, or that a
-     * trusted place or watch holds open, was `open`: nothing showed that
-     * the user is the one holding the phone, so the page counts down
-     * first, as it does on an open phone.
+     * pattern, a password or a fingerprint was `locked`. A lock screen
+     * that a swipe dismisses, or that a trusted place or watch holds
+     * open, was `open`: nothing showed that the user is the one holding
+     * the phone. The page counts down before it sends, whichever it was.
      */
     fun was(deviceLocked: Boolean): String = if (deviceLocked) "locked" else "open"
 

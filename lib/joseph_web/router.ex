@@ -54,14 +54,22 @@ defmodule JosephWeb.Router do
     get "/socket", AppSocketController, :connect
   end
 
+  # The page of a login link has the token in its address. The endpoint
+  # sets the headers that keep it from being stored or sent on
+  # (JosephWeb.Endpoint), which `put_secure_browser_headers` leaves alone.
+  scope "/login/link", JosephWeb do
+    pipe_through [:browser, :redirect_if_logged_in]
+
+    get "/:token", LoginController, :link
+    post "/", LoginController, :redeem
+  end
+
   # Logging in.
   scope "/", JosephWeb do
     pipe_through [:browser, :redirect_if_logged_in]
 
     get "/login", LoginController, :new
     post "/login", LoginController, :create
-    get "/login/link/:token", LoginController, :link
-    post "/login/link", LoginController, :redeem
     post "/login/code", LoginController, :code
   end
 

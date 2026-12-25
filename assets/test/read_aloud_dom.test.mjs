@@ -60,6 +60,7 @@ const PAGE = `<!doctype html>
   <textarea id="message-body"></textarea>
   <span id="message-dictation" data-assist="message-assist"></span>
   <div id="message-assist" hidden>
+    <p data-assist-words></p>
     <span data-assist-text></span>
     <button type="button" id="message-assist-cancel" data-assist-cancel>Don't send</button>
     <button type="button" id="message-assist-send" data-assist-send>Send now</button>
@@ -169,6 +170,7 @@ const PAGE = `<!doctype html>
     calls: calls.slice(),
     stopShown: !document.getElementById("read-aloud").hidden,
     countdown: document.getElementById("message-assist").hidden ? null : document.querySelector("[data-assist-text]").textContent,
+    words: document.getElementById("message-assist").hidden ? null : document.querySelector("[data-assist-words]").textContent,
     box: box.value,
     submits,
     stored: localStorage.getItem("joseph:read-aloud"),
@@ -442,12 +444,29 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     assert.equal((await state()).submits, 2)
   })
 
-  await t.test("over the lock screen the words go as soon as the phone is unlocked", async () => {
+  await t.test("after an unlock over the lock screen the same countdown runs, with the words", async () => {
     await page.evaluate(() => window.finished("Over the lock screen", true))
     await fromApp({type: "unlocked", was: "locked"})
+    let now = await state()
+    assert.equal(now.submits, 2)
+    assert.equal(now.countdown, "Sending in 3…")
+    assert.equal(now.words, "Over the lock screen")
+    // Left alone, the words go, once.
+    await page.waitForFunction(() => window.state().submits === 3, null, {timeout: 4_500})
+    now = await state()
+    assert.equal(now.countdown, null)
+  })
+
+  await t.test("Don't send after an unlock sends nothing", async () => {
+    await clear()
+    await page.evaluate(() => window.finished("Not after all", true))
+    await fromApp({type: "unlocked", was: "locked"})
+    await page.click("#message-assist-cancel")
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 3_300)))
     const now = await state()
     assert.equal(now.submits, 3)
-    assert.equal(now.countdown, null)
+    assert.equal(now.box, "Not after all")
+    assert.ok(now.said.some(m => m.type === "assist-state" && m.state === "kept"))
   })
 
   await t.test("if the user does not unlock, the words are kept until they do", async () => {
@@ -459,6 +478,8 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     assert.ok(now.calls.includes("hint:Unlock the phone to send this"))
     assert.equal(now.submits, 3)
     await fromApp({type: "unlocked", was: "locked"})
+    assert.equal((await state()).countdown, "Sending in 3…")
+    await page.click("#message-assist-send")
     assert.equal((await state()).submits, 4)
   })
 
@@ -600,6 +621,7 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
     assert.deepEqual((await state()).said, [{type: "assist-state", state: "draft"}])
     await page.evaluate(() => window.attached(false))
     await fromApp({type: "unlocked", was: "locked"})
+    await run(4_000)
     assert.equal((await state()).submits, 0)
   })
 
@@ -629,6 +651,7 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
     }
     // The cover's "Unlock and send".
     await fromApp({type: "unlocked", was: "locked"})
+    await run(4_000)
     assert.equal((await state()).submits, 1)
 
     await page.evaluate(() => window.finished("I have a question.", true))
@@ -636,6 +659,30 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
     const now = await state()
     assert.equal(now.box, "")
     assert.equal(now.submits, 1)
+  })
+
+  await t.test("a correction during the countdown shows in its words", async () => {
+    await clear()
+    await countdown("Call Zara")
+    await page.evaluate(() => window.hook.write(document.getElementById("message-body"), "Call Sara"))
+    const now = await state()
+    assert.equal(now.countdown, "Sending in 3…")
+    assert.equal(now.words, "Call Sara")
+    await page.click("#message-assist-cancel")
+  })
+
+  await t.test("the screen going off while the unlock is asked for keeps the words", async () => {
+    await clear()
+    await page.evaluate(() => window.finished("Put away unsent", true))
+    await fromApp({type: "screen-off"})
+    // Android says so of the prompt too, a moment later.
+    await fromApp({type: "unlock-failed"})
+    await run(4_000)
+    const now = await state()
+    assert.equal(now.said.filter(m => m.type === "assist-state" && m.state === "kept").length, 1)
+    assert.equal(now.countdown, null)
+    assert.equal(now.submits, 0)
+    assert.equal(now.box, "Put away unsent")
   })
 
   await t.test("the screen going off stops it", async () => {

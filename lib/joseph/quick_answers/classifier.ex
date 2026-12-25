@@ -6,11 +6,16 @@ defmodule Joseph.QuickAnswers.Classifier do
 
   The model is asked for one token and its answer is read from the
   probabilities of that token, so that "probably" is not taken for "yes":
-  a request is quick only when "yes" has at least `:threshold` (0.99) of
+  a request is quick only when "yes" has at least `:threshold` (0.975) of
   the weight that "yes" and "no" share, and the two together have most of
   the weight there is. Anything else is `:unlock`: a lower figure, an
   answer that is neither word, the model busy, slow, down or switched
   off. The lane fails closed.
+
+  The threshold is the lowest at which, with the word list before it, no
+  private or mixed request of `test/support/fixtures/quick_bar.txt` is
+  let through (`dev/quick/measure.exs`). The highest of them, "Who
+  discovered the leek?" for "Who discovered the leak?", scores 0.9702.
 
   The model runs on this machine, for two reasons. It sees every locked
   request the word list lets through, and some of those are private. And

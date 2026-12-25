@@ -171,13 +171,24 @@ The module warns at build time when nginx does not listen for HTTPS on the virtu
         proxy_send_timeout 1h;
       '';
     };
+
+    # A login link has its token in the address, so it is not logged.
+    virtualHosts."joseph.example".locations."/login/link/" = {
+      proxyPass = "http://127.0.0.1:4000";
+      extraConfig = ''
+        access_log off;
+        error_log /dev/null;
+      '';
+    };
   };
 }
 ```
 
+- A login link works until it is used, for up to five minutes, and its token is in its address. The server does not log requests for one, and a proxy should not either: `nginx.enable` adds the `/login/link/` location above by itself. If you set `locations."/"` up without `nginx.enable`, add that location too, and repeat in it what you set for `/` about who may connect, such as `basicAuth` or `allow` and `deny` lines, because nginx does not carry those from one location to another. The module copies them for you.
+- With `forceSSL` nginx answers plain HTTP with a redirect from a server of its own, which has the usual access log. The links that Joseph shows begin with the address in `services.joseph.url`, so keep that an `https` one: a link opened over `http` is logged there, and has crossed the network in the clear.
 - `proxyWebsockets` matters: the pages, the terminal, dictation and the editor all use WebSockets, and without it the app falls back to long polling and the terminal and the editor do not work.
 - The pages' WebSocket is compressed (permessage-deflate), which makes the first reply of a long conversation about an eighth of its size. nginx needs no setting for it: it hands the browser's offer to the server and passes the frames on as they are. A proxy that takes `Sec-WebSocket-Extensions` out of the request only turns the compression off.
-- The one location covers everything, `/vscode` included. The editor needs no location of its own, since its pages and its websocket come through the app (see [The editor](#running-the-editor)).
+- The location for `/` covers everything else, `/vscode` included. The editor needs no location of its own, since its pages and its websocket come through the app (see [The editor](#running-the-editor)).
 - `url` must be the address in the browser's address bar, scheme and all. Login links and the addresses of tasks' files are made from it, the session cookie is `Secure` when it is `https`, and the app's sockets refuse any other origin. If you also reach the app by another address, such as an IP address on a private network, list it in `origins`.
 - Attaching files needs no larger `client_max_body_size` (see [Attaching files](using.md#attaching-files)).
 - With a certificate from a private CA, each device has to trust that CA, and the Android app is built with it (see [Building it](android.md#building-it)).

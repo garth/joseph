@@ -38,7 +38,9 @@ defmodule Joseph.Sessions.Cleanup do
       then, or the disk that holds the files is short of space at that
       moment (a fresh `df`, read under the locks);
     * for a workspace, no other session holds it (`release/1`, read
-      under the same lock).
+      under the same lock);
+    * the artefacts the task named have been copied
+      (`Joseph.Tasks.Endings`).
 
   Anything else keeps the files: a lock that is not free after a few
   tries, a `df` that gives no answer, an archive that has changed, a
@@ -472,13 +474,15 @@ defmodule Joseph.Sessions.Cleanup do
   end
 
   # The session as it is now, if it is still archived in the archive
-  # `archived_at` and its files are not marked gone. Read under the
-  # session's lock, which every change to those takes.
+  # `archived_at`, its files are not marked gone and no artefact is still
+  # to be copied from them. Read under the session's lock, which every
+  # change to the first two takes.
   defp current(session_id, archived_at) do
     Repo.one(
       from s in Session,
         where: s.id == ^session_id and s.status == "archived" and s.archived_at == ^archived_at,
-        where: is_nil(s.files_removed_at)
+        where: is_nil(s.files_removed_at),
+        where: s.id not in subquery(Joseph.Tasks.Endings.awaiting_artefacts())
     )
   end
 

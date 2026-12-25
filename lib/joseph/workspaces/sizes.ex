@@ -88,7 +88,10 @@ defmodule Joseph.Workspaces.Sizes do
     GenServer.call(name, {:refresh, Enum.uniq(paths), Keyword.get(opts, :force, false)})
   catch
     :exit, reason ->
-      Logger.warning("Workspace sizes are not available: #{inspect(reason)}")
+      Logger.warning(
+        "Workspace sizes are not available: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
+      )
+
       MapSet.new()
   end
 
@@ -126,7 +129,10 @@ defmodule Joseph.Workspaces.Sizes do
     end
   rescue
     error in ErlangError ->
-      Logger.warning("du could not be run: #{Exception.message(error)}")
+      Logger.warning(
+        "du could not be run: " <> Joseph.Failure.describe(:error, error, __STACKTRACE__)
+      )
+
       {:error, :no_du}
   end
 

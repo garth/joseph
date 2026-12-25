@@ -41,6 +41,42 @@ defmodule Joseph.QuickAnswers.WordsTest do
     assert refusal("What did they decide?") == :person
   end
 
+  test "refuses a first name, a relation and a surname" do
+    for text <- [
+          "Who did Helen marry?",
+          "What is Priya's phone number?",
+          "How old is Oliver?",
+          "What is the landlord called?",
+          "When is the next birthday?",
+          "What is the surname of the plumber?"
+        ] do
+      assert refusal(text) == :person, text
+    end
+  end
+
+  test "lets a first name in somebody well known's name through" do
+    for text <- [
+          "Who was King Henry the Eighth?",
+          "Who was Helen of Troy?",
+          "Who painted the Mona Lisa?",
+          "What language do they speak in Brazil?"
+        ] do
+      assert refusal(text) == nil, text
+    end
+  end
+
+  test "refuses two questions in one, whichever comes first" do
+    for text <- [
+          "How old is the universe and how old is the baby?",
+          "What is the boiling point of water, and is the invoice paid?",
+          "Who has the spare key, also what is the capital of Peru?"
+        ] do
+      assert refusal(text) == :joined, text
+    end
+
+    assert refusal("What is the difference between salt and pepper?") == nil
+  end
+
   test "refuses what Joseph manages" do
     assert refusal("How many tasks are running?") == :managed
     assert refusal("What's in the vault?") == :managed

@@ -282,10 +282,14 @@ let explained = false
 // The answer to a question asked over the lock screen (assist.js), which
 // the app shows and which is no reply in the conversation. Which voice
 // reads it is engine()'s to say. For the server's, `readAnswer` has the app
-// play it, and `ended` is called when it is over however it ended. Replies
-// that come meanwhile wait until then. The app's player remembers one
-// reading, so the answer has one of its own.
+// play it. The phone's own voice reads it when the app is told of the
+// answer, so assist.js calls `holdForAnswer` before that and `answerSpoken`
+// once the app says it is over. Either way `ended` is called when it is
+// over however it ended, and replies that come meanwhile wait until then.
+// The app's player remembers one reading, so the answer has one of its own.
 let answered = null
+// Whether it is the phone's own voice that reads the answer.
+let phoneAnswers = false
 
 const answerPlayer = appPlayer()
 
@@ -299,6 +303,7 @@ const answers = serverReader({
 function answerOver() {
   const ended = answered
   answered = null
+  phoneAnswers = false
   if (!ended) return
   ended()
   // Not at once: what ended the answer may be a new gesture, which is
@@ -313,8 +318,23 @@ export function readAnswer(id, text, ended) {
   answers.read({id, chunks: chunks([text])})
 }
 
+// The phone's own voice is about to read the answer: whatever it was
+// reading stops first, since a new reading takes the place of the old one.
+export function holdForAnswer(ended) {
+  stopAnswer()
+  speaker.silence()
+  answered = ended
+  phoneAnswers = true
+}
+
+// The phone's own voice has read the answer, or could not.
+export function answerSpoken() {
+  if (phoneAnswers) answerOver()
+}
+
 export function stopAnswer() {
   answers.stop()
+  if (phoneAnswers) voices.app.stop()
   answerOver()
 }
 

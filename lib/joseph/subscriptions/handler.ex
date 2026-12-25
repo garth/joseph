@@ -27,7 +27,10 @@ defmodule Joseph.Subscriptions.Handler do
 
   @impl true
   def subscription({:error, reason}, filter, state) do
-    Logger.warning("The MQTT broker refused the subscription to #{filter}: #{inspect(reason)}")
+    Logger.warning(
+      "The MQTT broker refused the subscription to #{filter}: #{Joseph.Failure.name(reason)}"
+    )
+
     {:ok, state}
   end
 

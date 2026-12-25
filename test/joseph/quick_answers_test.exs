@@ -172,6 +172,88 @@ defmodule Joseph.QuickAnswersTest do
     end
   end
 
+  describe "a question whose first word was misheard or lost" do
+    setup do
+      enable_quick()
+    end
+
+    # Sure of the question as it was said, and of no other.
+    defp sure_of(question) do
+      local_model(
+        fn shown -> if shown =~ ~s("#{question}"), do: 0.999, else: 0.3 end,
+        "Paris is the capital of France."
+      )
+    end
+
+    test "is read again as \"What's the\", and that is what the model answers" do
+      for text <- [
+            "Was the capital of France?",
+            "The capital of France.",
+            "That's the capital of France"
+          ] do
+        sure_of("What's the capital of France?")
+
+        assert QuickAnswers.answer(text) ==
+                 {:quick, :answer, "Paris is the capital of France."},
+               text
+
+        assert_receive {:local_answer, body}
+        assert List.last(body["messages"])["content"] == "What's the capital of France?"
+      end
+    end
+
+    test "is answered in code when the second reading can be" do
+      local_model(0.0)
+      assert {:quick, :date, _} = QuickAnswers.answer("Was the date?", now: @now)
+      assert {:quick, :time, _} = QuickAnswers.answer("The time?", now: @now)
+    end
+
+    test "is answered as it was heard when the model is sure of that" do
+      sure_of("Was the Titanic built in Belfast?")
+      assert {:quick, :answer, _} = QuickAnswers.answer("Was the Titanic built in Belfast?")
+      assert_receive {:local_answer, body}
+      assert List.last(body["messages"])["content"] == "Was the Titanic built in Belfast?"
+    end
+
+    test "waits for the unlock when the second reading is private or doubtful" do
+      local_model(1.0, "An answer that must not be given.")
+
+      for {text, reason} <- [
+            {"The code for my gate?", :person},
+            {"The next task?", :managed},
+            {"The weather at home?", :private_place},
+            {"The capital of France and what is on the calendar?", :joined}
+          ] do
+        assert QuickAnswers.answer(text) == {:unlock, reason}, text
+      end
+
+      local_model(0.97, "An answer that must not be given.")
+      assert QuickAnswers.answer("The code for the back gate?") == {:unlock, :unsure}
+      refute_received {:local_answer, _body}
+    end
+
+    test "gets no second reading after any other refusal, or with another first word" do
+      local_model(fn shown -> if shown =~ "What's the", do: 1.0, else: 0.3 end)
+
+      for text <- ["Was the task done by Joseph?", "Was Napoleon short?", "Send the capital."] do
+        assert {:unlock, _reason} = QuickAnswers.answer(text), text
+      end
+
+      local_model(:fail)
+      assert QuickAnswers.answer("Was the capital of France?") == {:unlock, :engine_failed}
+      assert_receive {:classifier, _body}
+      assert QuickAnswers.second_reading("The") == nil
+    end
+
+    test "counts once against the limit" do
+      enable_quick(limit: 2)
+      sure_of("What's the capital of France?")
+      assert {:quick, :answer, _} = QuickAnswers.answer("Was the capital of France?")
+      assert {:quick, :answer, _} = QuickAnswers.answer("Was the capital of France?")
+      assert QuickAnswers.answer("Was the capital of France?") == {:unlock, :rate}
+    end
+  end
+
   describe "failing closed" do
     setup do
       enable_quick()
@@ -179,7 +261,7 @@ defmodule Joseph.QuickAnswersTest do
 
     test "a classifier that is unsure, wrong, slow or down is an unlock, and nothing is answered" do
       for {vote, reason} <- [
-            {0.98, :unsure},
+            {0.97, :unsure},
             {0.5, :unsure},
             {0.0, :unsure},
             {:fail, :engine_failed},

@@ -113,6 +113,61 @@ defmodule Joseph.Dictation.TurnTest do
     end
   end
 
+  describe "veto?/1 on a sentence that stops short" do
+    @phrases Path.expand("../../support/fixtures/turn_phrases_unseen.txt", __DIR__)
+    @external_resource @phrases
+
+    test "is true where the last word wants another after it" do
+      for text <- [
+            "Remind me to buy",
+            "Remind me to buy.",
+            "Can you add",
+            "Tell Joseph to",
+            "Ask Joseph",
+            "Send it to",
+            "I need to pick up",
+            "What's the weather in",
+            "How do I get to",
+            "Thanks. Now remind me to order"
+          ] do
+        assert Turn.veto?(text), text
+      end
+    end
+
+    test "is false for a whole sentence that ends on the same words" do
+      for text <- [
+            "What did I ask you to buy?",
+            "Who should I send it to?",
+            "Which room is it in?",
+            "What does it cost?",
+            "Can you help?",
+            "Turn the light on",
+            "Log me in",
+            "The one I was looking for",
+            "Remind me what the time is"
+          ] do
+        refute Turn.veto?(text), text
+      end
+    end
+
+    # Measured on 24 December 2026, when these phrases were new to the rule:
+    # 83 of the 120 unfinished sentences held, and 4 of the 120 whole ones.
+    # Before the rule, 28 of the unfinished ones were.
+    test "holds most sentences that stop short, and few whole ones" do
+      {unfinished, finished} =
+        @phrases
+        |> File.read!()
+        |> String.split("\n", trim: true)
+        |> Enum.reject(&String.starts_with?(&1, "#"))
+        |> Enum.split_with(&String.contains?(&1, "|"))
+
+      assert {length(unfinished), length(finished)} == {120, 120}
+      said = Enum.map(unfinished, &(&1 |> String.split("|") |> hd()))
+      assert Enum.count(said, &Turn.veto?/1) >= 80
+      assert Enum.count(finished, &Turn.veto?/1) <= 6
+    end
+  end
+
   describe "probability/1" do
     setup do
       enable_dictation(turn_url: "http://voice.test/")

@@ -14,7 +14,15 @@ package io.github.garth.joseph
  *
  * Over the lock screen the conversation is never shown. The app covers it
  * with a screen of its own, which says how the dictation stands from the
- * page's `assist-state` messages ([cover]) and offers what can be done.
+ * page's `assist-state` messages ([cover]) and offers what can be done. It
+ * shows the user's own words of this request too, while they are spoken
+ * and afterwards, and never what else the message box holds.
+ *
+ * While Android's prompt to unlock is up it covers that screen and takes
+ * every touch, so the screen has no buttons then ([buttons]). They come
+ * back if the user backs out ([backedOut]). The unlock is not the user's
+ * word that the request may go: the page counts down once the phone is
+ * open, with a way to stop it.
  *
  * The page is told with `assist` whether the gesture came over a lock
  * screen that asks the user to authenticate ([UnlockProof.locked]). If it did, and the server answers quick questions, the page asks
@@ -50,9 +58,12 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
     /** When the gesture came, until the page says how its dictation stands. */
     private var unansweredSince: Long? = null
 
-    /** The words of the dictation that is waiting to be sent, for the cover. */
+    /** The words of the gesture's dictation, as heard so far or as they are to be sent, for the cover. */
     var words: String? = null
         private set
+
+    /** Why the quick answer on the cover is not heard, for as long as the cover shows that answer. */
+    private var silence: String? = null
 
     /** Whether the gesture's buzz is still to come. */
     private var buzzOwed = false
@@ -68,6 +79,7 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         since = clock()
         unansweredSince = since
         words = null
+        silence = null
         buzzOwed = true
         answerOwed = true
         playOwed = false
@@ -136,16 +148,34 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         if (state in WITH_WORDS && !text.isNullOrBlank()) words = text
         val cover = coverOf(state)
         if (!cover.words) words = null
+        silence = null
         return cover
+    }
+
+    /** The answer on the cover will not be heard, and the cover is to say [why]. */
+    fun silenced(why: String) {
+        silence = why
+    }
+
+    /**
+     * The page's text as the cover shows it: under an answer that is not
+     * heard, the reason. The cover is drawn again when an unlock is asked
+     * for and when the user backs out of it, and the reason stays.
+     */
+    fun detail(cover: Cover, text: String?): String? {
+        val why = silence
+        return if (cover == Cover.ANSWER && text != null && why != null) "$text\n\n$why" else text
     }
 
     /** What the cover over the lock screen shows: a title, whether to show the words, and its buttons. */
     enum class Cover(val words: Boolean, val buttons: List<Button>) {
         /** The gesture came and the page has not started listening yet. */
         STARTING(false, listOf(Button.DONE)),
-        LISTENING(false, listOf(Button.STOP)),
-        WRITING(false, emptyList()),
-        UNLOCK_TO_SEND(true, listOf(Button.DISCARD, Button.UNLOCK)),
+        LISTENING(true, listOf(Button.STOP)),
+        WRITING(true, emptyList()),
+
+        /** Android's prompt is up over it, so it has no buttons and its words keep to the top. */
+        UNLOCK_TO_SEND(true, emptyList()),
         NOT_SENT(true, listOf(Button.DISCARD, Button.UNLOCK)),
         DRAFT(false, listOf(Button.DONE, Button.UNLOCK)),
         NOTHING(false, listOf(Button.DONE)),
@@ -181,7 +211,7 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         /** Stop listening, and write down what was said. */
         STOP,
 
-        /** Ask Android to unlock: then the words are sent. */
+        /** Ask Android to unlock: then the page counts down and sends the words. */
         UNLOCK,
 
         /** Throw the words away and go back to the lock screen. */
@@ -195,8 +225,36 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         /** How long a request waits for the page, in milliseconds. */
         const val WAIT_MS = 15_000L
 
-        /** The states whose text is the words that wait to be sent. */
-        private val WITH_WORDS = setOf("sending", "unsure", "asking")
+        /** The page's states whose text is the user's words. An error's is not. */
+        private val WITH_WORDS = setOf("listening", "transcribing", "sending", "kept", "unsure", "asking")
+
+        /** The most of the words the cover shows in large letters, about six lines on a phone. */
+        const val LARGE_CHARS = 150
+
+        /** The most it shows at all, about what is said in the longest dictation. */
+        const val MOST_CHARS = 500
+
+        /** The buttons the cover has: none while Android's prompt is over it ([asking]). */
+        fun buttons(cover: Cover, asking: Boolean): List<Button> = if (asking) emptyList() else cover.buttons
+
+        /** What the cover shows once Android is asked to unlock from it. */
+        fun asked(cover: Cover): Cover = if (cover.words) Cover.UNLOCK_TO_SEND else cover
+
+        /** What it shows when the user backs out of that, without waiting for the page to say so. */
+        fun backedOut(cover: Cover): Cover = if (cover == Cover.UNLOCK_TO_SEND) Cover.NOT_SENT else cover
+
+        /**
+         * The most of [words] the cover has room for: the end, cut at a
+         * word, since the newest words are the ones to check. While the
+         * prompt is up or the user is speaking they are large ([LARGE_CHARS]).
+         */
+        fun fitted(words: String, cover: Cover): String {
+            val most = if (cover.words && Button.UNLOCK in cover.buttons) MOST_CHARS else LARGE_CHARS
+            if (words.length <= most) return words
+            val end = words.takeLast(most)
+            val space = end.indexOf(' ')
+            return "\u2026" + if (space in 0 until end.length - 1) end.substring(space + 1) else end
+        }
 
         /** The id a quick answer is read aloud under. It is none of the page's, so the page ignores what it hears of it. */
         const val ANSWER_ID = "quick-answer"

@@ -1254,7 +1254,7 @@ defmodule Joseph.Messages do
         error
 
       {:error, reason} ->
-        Logger.warning("Message #{message.id} was not queued: #{inspect(reason)}")
+        Logger.warning("Message #{message.id} was not queued: #{Joseph.Failure.name(reason)}")
         {:error, reason}
     end
   end
@@ -1981,7 +1981,7 @@ defmodule Joseph.Messages do
     kind, reason ->
       Logger.error(
         "The #{name} check of the links between tasks failed: " <>
-          Exception.format_banner(kind, reason, __STACKTRACE__)
+          Joseph.Failure.describe(kind, reason, __STACKTRACE__)
       )
   end
 
@@ -2306,7 +2306,10 @@ defmodule Joseph.Messages do
         :ok
 
       {:error, reason} ->
-        Logger.info("The #{type} report of #{session.id} was not queued: #{inspect(reason)}")
+        Logger.info(
+          "The #{type} report of #{session.id} was not queued: #{Joseph.Failure.name(reason)}"
+        )
+
         {:error, reason}
     end
   end
@@ -2320,7 +2323,7 @@ defmodule Joseph.Messages do
         :ok
 
       {:error, reason} ->
-        Logger.info("A notice to #{session_id} was not queued: #{inspect(reason)}")
+        Logger.info("A notice to #{session_id} was not queued: #{Joseph.Failure.name(reason)}")
         {:error, reason}
     end
   end

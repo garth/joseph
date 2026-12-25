@@ -29,6 +29,7 @@ defmodule Joseph.Vault do
   """
 
   alias Joseph.Paths
+  alias Joseph.VerifiedFile
 
   require Logger
 
@@ -37,6 +38,10 @@ defmodule Joseph.Vault do
   # A file `write/3` or `commit/2` leaves beside its target while it works:
   # `.<target>.<random>.tmp` or `.old`.
   @leftover ~r/\A\.(.+)\.[A-Za-z0-9_-]{8}\.(tmp|old)\z/
+
+  # How long, in milliseconds, the open of a file to copy may take. It is
+  # long, since a copy given up on a busy machine has to be made again.
+  @copy_open_timeout 10_000
 
   # A test makes `commit/2` stop at any of its steps, as a crash would,
   # with a function under this key in the process dictionary: it is
@@ -90,12 +95,17 @@ defmodule Joseph.Vault do
   end
 
   @doc """
-  Copies the file at `source` to `relative` in a vault folder, atomically.
-  Returns as `write/3` does.
+  Copies the file at `segments` below `base` to `relative` in a vault
+  folder, atomically. Returns as `write/3` does.
+
+  The file is opened by `Joseph.VerifiedFile` once it is this writer's
+  turn, and copied from the open handle, so a link put in its place or in
+  a folder's while the copy waited is not followed. A file with a second
+  name (a hard link) is copied, since build tools make them.
   """
-  def copy(folder, relative, source) do
+  def copy(folder, relative, base, segments) do
     with {:ok, path} <- resolve(folder, relative) do
-      locked(folder, fn -> put(path, &copy_file(source, &1)) end)
+      locked(folder, fn -> put(path, &copy_file(base, segments, &1)) end)
     end
   end
 
@@ -288,7 +298,7 @@ defmodule Joseph.Vault do
 
         {:error, reason} ->
           Logger.warning(
-            "The old copy of #{inspect(path)} could not be removed: #{inspect(reason)}"
+            "The old copy of #{inspect(path)} could not be removed: #{Joseph.Failure.name(reason)}"
           )
       end
     end
@@ -439,7 +449,7 @@ defmodule Joseph.Vault do
   end
 
   defp sweep_failed(path, reason),
-    do: Logger.warning("Could not put right #{inspect(path)}: #{inspect(reason)}")
+    do: Logger.warning("Could not put right #{inspect(path)}: #{Joseph.Failure.name(reason)}")
 
   @doc """
   Runs `fun` as the only writer to a vault folder, and returns what it
@@ -542,8 +552,27 @@ defmodule Joseph.Vault do
     end
   end
 
-  defp copy_file(source, target) do
-    with {:ok, _bytes} <- File.copy(source, target), do: :ok
+  defp copy_file(base, segments, target) do
+    case VerifiedFile.open(base, segments, hard_links: true, open_timeout: @copy_open_timeout) do
+      {:ok, file} ->
+        try do
+          with {:ok, _bytes} <- :file.copy(file.fd, target), do: :ok
+        after
+          VerifiedFile.close(file)
+        end
+
+      :error ->
+        {:error, not_opened(Path.join([base | segments]))}
+    end
+  end
+
+  # `Joseph.VerifiedFile` does not say why it opened nothing.
+  defp not_opened(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular, access: access}} when access in [:none, :write] -> :eacces
+      {:ok, _stat} -> :not_opened
+      {:error, reason} -> reason
+    end
   end
 
   defp random, do: 6 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)

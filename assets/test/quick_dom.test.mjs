@@ -101,6 +101,7 @@ const PAGE = `<!doctype html>
   <span data-dictation-time></span>
 </div>
 <div id="message-assist" hidden>
+  <p data-assist-words></p>
   <span data-assist-text></span>
   <button type="button" data-assist-cancel>Don't send</button>
   <button type="button" data-assist-send>Send now</button>
@@ -146,6 +147,7 @@ const PAGE = `<!doctype html>
   window.states = () => said.filter(m => m.type === "assist-state" && !["listening", "transcribing"].includes(m.state))
   window.told = type => said.filter(m => m.type === type)
   window.pushed = name => channels.at(-1).pushed.filter(p => p.event === name)
+  window.counting = () => !document.getElementById("message-assist").hidden
   window.box = () => document.getElementById("message-body").value
   window.ready = true
 </script>
@@ -187,7 +189,7 @@ async function open(t, {version = "0.5.0"} = {}) {
 // The gesture comes, the dictation's channel joins with what the server
 // offers, the app's screen is tapped to stop it, and the server sends the
 // words it wrote down.
-async function dictate(page, text, {locked = true, quick = true, correcting = false} = {}) {
+async function dictate(page, text, {locked = true, quick = true, correcting = false, screenOff = false} = {}) {
   await page.evaluate(() => (said.length = 0))
   const before = await page.evaluate(() => channels.length)
   await page.evaluate(locked => fromApp(locked === null ? {type: "assist"} : {type: "assist", locked}), locked)
@@ -197,7 +199,7 @@ async function dictate(page, text, {locked = true, quick = true, correcting = fa
   await page.waitForTimeout(400)
   await page.evaluate(() => (window.level = 0.5))
   await page.waitForTimeout(700)
-  await page.evaluate(() => fromApp({type: "assist-stop"}))
+  await page.evaluate(off => fromApp({type: off ? "screen-off" : "assist-stop"}), screenOff)
   await page.evaluate(() => (window.level = 0.01))
   await page.waitForFunction(() => hook.state === "transcribing")
   await page.evaluate(([text, correcting]) => channels.at(-1).says("final", {text, correcting}), [text, correcting])
@@ -206,6 +208,15 @@ async function dictate(page, text, {locked = true, quick = true, correcting = fa
 const states = page => page.evaluate(() => states())
 const fromApp = (page, message) => page.evaluate(m => fromApp(m), message)
 const answers = (page, status, payload) => page.evaluate(([s, p]) => channels.at(-1).answers("quick", s, p), [status, payload])
+// The unlock starts the countdown, and nothing goes before it is over.
+async function unlockAndSend(page) {
+  const before = await page.evaluate(() => submits)
+  await fromApp(page, {type: "unlocked", was: "locked"})
+  await tick(page)
+  assert.equal(await page.evaluate(() => submits), before, "sent before the countdown was over")
+  assert.equal(await page.evaluate(() => counting()), true)
+  await page.click("[data-assist-send]")
+}
 const tick = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 20)))
 
 test("over the lock screen the server is asked, and its answer goes to the app's screen", {skip}, async t => {
@@ -252,6 +263,68 @@ test("the answer is read in the phone's voice when reading aloud is on and that 
     text: "About 384,400 kilometres.",
     speak: true,
   })
+})
+
+// The phone's own voice reads one thing at a time: a new "speak" takes the
+// place of the last, so a reply has to wait for the answer to be over.
+async function phoneAnswers(t) {
+  const page = await open(t)
+  await page.evaluate(async () => {
+    localStorage.setItem("joseph:read-aloud", "on")
+    localStorage.setItem("joseph:read-aloud-device-voice", "on")
+    window.speaker = (await import("/js/read_aloud.js")).speaker
+  })
+  await dictate(page, "How far is the moon?")
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "About 384,400 kilometres."})
+  await tick(page)
+  await page.evaluate(() => speaker.add(["A reply from Joseph."]))
+  await tick(page)
+  assert.deepEqual(await page.evaluate(() => told("speak")), [], "the reply cut the answer off")
+  return page
+}
+
+const spoken = page => page.evaluate(() => told("speak").map(m => m.chunks))
+
+test("a reply that comes while the phone's voice reads the answer waits for it", {skip}, async t => {
+  for (const state of ["done", "error", "stopped"]) {
+    await t.test(`until the app says ${state}`, async t => {
+      const page = await phoneAnswers(t)
+      await fromApp(page, {type: "speech", id: "quick-answer", state: "start"})
+      await tick(page)
+      assert.deepEqual(await spoken(page), [])
+      await fromApp(page, {type: "speech", id: "quick-answer", state})
+      await page.waitForFunction(() => told("speak").length === 1)
+      assert.deepEqual(await spoken(page), [["A reply from Joseph."]])
+      assert.deepEqual(await page.evaluate(() => told("speak-stop")), [])
+    })
+  }
+
+  await t.test("until the user is done with it", async t => {
+    const page = await phoneAnswers(t)
+    await fromApp(page, {type: "assist-discard"})
+    await page.waitForFunction(() => told("speak").length === 1)
+    // The answer is stopped before the reply is read, never after.
+    const order = await page.evaluate(() => said.map(m => m.type).filter(type => type.startsWith("speak")))
+    assert.deepEqual(order, ["speak-stop", "speak"])
+  })
+})
+
+test("a reply the phone's voice is reading stops before the app is told of the answer", {skip}, async t => {
+  const page = await open(t)
+  await page.evaluate(async () => {
+    localStorage.setItem("joseph:read-aloud", "on")
+    localStorage.setItem("joseph:read-aloud-device-voice", "on")
+    window.speaker = (await import("/js/read_aloud.js")).speaker
+  })
+  await dictate(page, "How far is the moon?")
+  await page.evaluate(() => speaker.add(["A reply from Joseph."]))
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "About 384,400 kilometres."})
+  await tick(page)
+  const order = await page.evaluate(() =>
+    said.map(m => m.state ?? m.type).filter(what => what === "answer" || what.startsWith("speak")),
+  )
+  assert.deepEqual(order, ["speak", "speak-stop", "answer"])
+  assert.equal(await page.evaluate(() => speaker.speaking()), false)
 })
 
 // The server has a voice, and answers each piece of text with these bytes.
@@ -403,7 +476,7 @@ test("Ask Joseph unlocks and sends the question to Joseph", {skip}, async t => {
   await dictate(page, "What's the capital of France?")
   await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
   await tick(page)
-  await fromApp(page, {type: "unlocked", was: "locked"})
+  await unlockAndSend(page)
   assert.equal(await page.evaluate(() => submits), 1)
   assert.equal((await states(page)).at(-1).state, "sent")
 })
@@ -419,7 +492,7 @@ test("what the server will not answer goes on to the unlock, as before", {skip},
     text: "Did Zebedee reply to my email?",
   })
   assert.equal((await page.evaluate(() => told("unlock"))).length, 1)
-  await fromApp(page, {type: "unlocked", was: "locked"})
+  await unlockAndSend(page)
   assert.equal(await page.evaluate(() => submits), 1)
 })
 
@@ -444,7 +517,7 @@ test("an answer that does not come, a refusal and an empty answer all go on to t
 test("unlocking while the server decides sends the words, and a late answer is dropped", {skip}, async t => {
   const page = await open(t)
   await dictate(page, "What's the capital of France?")
-  await fromApp(page, {type: "unlocked", was: "locked"})
+  await unlockAndSend(page)
   assert.equal(await page.evaluate(() => submits), 1)
   await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
   await tick(page)
@@ -484,8 +557,41 @@ test("the screen going off while the server decides keeps the words, and a late 
   assert.equal(await page.evaluate(() => box()), "What's the capital of France?")
   assert.equal(await page.evaluate(() => submits), 0)
   // The app's screen still offers the unlock, which sends them.
-  await fromApp(page, {type: "unlocked", was: "locked"})
+  await unlockAndSend(page)
   assert.equal(await page.evaluate(() => submits), 1)
+})
+
+test("the screen going off while the user speaks asks nothing of the server and sends nothing", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?", {screenOff: true})
+  await tick(page)
+  assert.deepEqual(await page.evaluate(() => pushed("quick")), [])
+  assert.equal((await states(page)).at(-1).state, "kept")
+  assert.deepEqual(await page.evaluate(() => told("unlock")), [])
+  assert.equal(await page.evaluate(() => submits), 0)
+})
+
+// "Unlock and send" can be pressed while the server still decides.
+test("backing out of the unlock while the server decides asks for no second one", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "Did Zebedee reply to my email?")
+  await fromApp(page, {type: "unlock-failed"})
+  await answers(page, "ok", {lane: "unlock"})
+  await tick(page)
+  assert.deepEqual(await page.evaluate(() => told("unlock")), [])
+  assert.equal((await states(page)).at(-1).state, "kept")
+  assert.equal(await page.evaluate(() => box()), "Did Zebedee reply to my email?")
+  assert.equal(await page.evaluate(() => submits), 0)
+})
+
+test("backing out while the server decides leaves an answer that comes", {skip}, async t => {
+  const page = await open(t)
+  await dictate(page, "What's the capital of France?")
+  await fromApp(page, {type: "unlock-failed"})
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await tick(page)
+  assert.equal((await states(page)).at(-1).state, "answer")
+  assert.equal(await page.evaluate(() => submits), 0)
 })
 
 test("an answer that comes to a phone locked again is not a reason to send", {skip}, async t => {
@@ -522,7 +628,7 @@ test("Ask Joseph still sends the question after a PIN cancelled once", {skip}, a
   await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
   await tick(page)
   await fromApp(page, {type: "unlock-failed"})
-  await fromApp(page, {type: "unlocked", was: "locked"})
+  await unlockAndSend(page)
   assert.equal(await page.evaluate(() => submits), 1)
   assert.equal(await page.evaluate(() => box()), "What's the capital of France?")
 })
@@ -667,6 +773,8 @@ test("the screen is left alone again however a quick answer ends", {skip}, async
   await t.test("an unlock", async () => {
     await ask()
     await fromApp(page, {type: "unlocked", was: "locked"})
+    assert.deepEqual(await standing(page), {screen: 0, busy: true}, "counting down")
+    await page.click("[data-assist-send]")
     assert.deepEqual(await standing(page), {screen: 0, busy: false})
   })
 })

@@ -2,13 +2,32 @@ defmodule Joseph.MCP.Protocol do
   @moduledoc """
   The MCP protocol layer: JSON-RPC 2.0 messages, one JSON object per line.
 
-  `handle_line/2` takes one line from a client and the session it is acting
-  as (`nil` if it has not presented a valid token) and returns the line to
-  send back, or `nil` when the message needs no answer.
+  `serve/3` takes one line from a client, the caller and a function that
+  sends the answer. The caller is the session the client acts as, `nil` for
+  one that presented no token, `:refused` for one whose token is not valid,
+  or, for one whose token has stopped working (`Joseph.MCP.authenticate/1`),
+  `{:ended, session_id}` while its session is not archived and `:ended`
+  once it is. It is `:unchecked` while the token cannot be checked, which
+  is answered so that the client knows nothing was done. A session's token
+  is checked again on each request, since the session can end while its
+  bridge stays connected.
+
+  A `complete_task` refused for messages the agent may not have read is
+  answered with the messages. They count as read once that answer has been
+  sent (`Joseph.Sessions.refusal_sent/3`), so if it could not be, a repeat
+  of the call gets them again.
+
+  A request that raises or waits too long is answered with an error, and
+  what is logged of it is the kind of failure and the place
+  (`Joseph.Failure`), without the request.
 
   Only tools are served. Resources and subscriptions are not implemented.
   """
 
+  require Logger
+
+  alias Joseph.Failure
+  alias Joseph.MCP
   alias Joseph.MCP.Tools
   alias Joseph.Sessions.Session
 
@@ -19,31 +38,130 @@ defmodule Joseph.MCP.Protocol do
   @invalid_request -32_600
   @method_not_found -32_601
   @invalid_params -32_602
+  @internal_error -32_603
   @unauthorised -32_001
   @no_decision -32_002
+  # -32_003 is the bridge's own, for a server it cannot reach.
+  @not_checked -32_004
 
-  @spec handle_line(String.t(), Session.t() | nil) :: iodata() | nil
-  def handle_line(line, caller) do
+  @doc """
+  The code of the error that says a session's token could not be checked,
+  so that nothing was done and the same request can be made again.
+  """
+  def not_checked, do: @not_checked
+
+  @type caller :: Session.t() | nil | :refused | :unchecked | :ended | {:ended, String.t()}
+
+  @doc """
+  Handles one line and gives the answer, if the message needs one, to
+  `send`, which returns `:ok` or `{:error, reason}`.
+  """
+  @spec serve(String.t(), caller(), (iodata() -> :ok | {:error, term()})) :: :ok
+  def serve(line, caller, send) do
+    {reply, shown} = handle(line, caller)
+    if reply != nil and send.(reply) == :ok and shown != nil, do: shown(caller, shown)
+    :ok
+  end
+
+  @doc "The answer to one line, or `nil` when the message needs none."
+  @spec handle_line(String.t(), caller()) :: iodata() | nil
+  def handle_line(line, caller), do: line |> handle(caller) |> elem(0)
+
+  # The answer that showed the agent the messages has gone. If this cannot
+  # be written down, the next `complete_task` shows them again.
+  defp shown(%Session{} = session, seqs) do
+    Joseph.Sessions.refusal_sent(session.id, seqs, %{sender: "session/" <> session.id})
+  catch
+    kind, reason ->
+      Logger.warning(
+        "Messages shown to #{session.id} could not be marked as read: " <>
+          Failure.describe(kind, reason, __STACKTRACE__)
+      )
+  end
+
+  # The answer, and the numbers of the messages in it that the agent has
+  # not been shown before, if any.
+  defp handle(line, caller) do
     case Jason.decode(line) do
       {:ok, %{"jsonrpc" => "2.0", "method" => method, "id" => id} = message}
       when is_binary(method) and (is_binary(id) or is_integer(id)) ->
         params = Map.get(message, "params", %{})
-        method |> request(params, caller) |> encode(id)
+        answer(method, params, caller, id)
 
       # Notifications and responses from the client need no answer.
       {:ok, %{"jsonrpc" => "2.0", "method" => method}} when is_binary(method) ->
-        nil
+        {nil, nil}
 
       {:ok, %{"jsonrpc" => "2.0", "id" => _} = message}
       when is_map_key(message, "result") or is_map_key(message, "error") ->
-        nil
+        {nil, nil}
 
       {:ok, _other} ->
-        encode({:error, @invalid_request, "Invalid request"}, nil)
+        {encode({:error, @invalid_request, "Invalid request"}, nil), nil}
 
       {:error, _} ->
-        encode({:error, @parse_error, "Parse error"}, nil)
+        {encode({:error, @parse_error, "Parse error"}, nil), nil}
     end
+  end
+
+  # The token is checked before anything is done, so when the check itself
+  # fails the answer can say that nothing was.
+  defp answer(method, params, caller, id) do
+    {result, shown} =
+      case current(caller) do
+        {:ok, caller} -> attempt(method, params, caller)
+        :unchecked -> {unchecked(method), nil}
+      end
+
+    {encode(result, id), shown}
+  end
+
+  defp attempt(method, params, caller) do
+    case request(method, params, caller) do
+      {:shows, result, seqs} -> {result, seqs}
+      result -> {result, nil}
+    end
+  catch
+    kind, reason ->
+      Logger.error("An MCP request failed: " <> Failure.describe(kind, reason, __STACKTRACE__))
+      {failed(method, Failure.timeout?(kind, reason)), nil}
+  end
+
+  defp current(%Session{} = session) do
+    case MCP.check(session) do
+      :ok -> {:ok, session}
+      {:error, ended} -> {:ok, ended}
+    end
+  catch
+    kind, reason ->
+      Logger.error(
+        "An MCP request was refused, as its token could not be checked: " <>
+          Failure.describe(kind, reason, __STACKTRACE__)
+      )
+
+      :unchecked
+  end
+
+  defp current(:unchecked), do: :unchecked
+  defp current(caller), do: {:ok, caller}
+
+  @unchecked "The server could not check this session's token just now, so this call was " <>
+               "not made and nothing has changed. Make the same call again."
+
+  defp unchecked("tools/call"), do: {:ok, tool_result(%{error: @unchecked}, true)}
+  defp unchecked(_method), do: {:error, @not_checked, @unchecked}
+
+  defp failed("tools/call", slow?) do
+    text = failure(slow?) <> " A repeated complete_task or fail_task does no harm."
+    {:ok, tool_result(%{error: text}, true)}
+  end
+
+  defp failed(_method, slow?), do: {:error, @internal_error, failure(slow?)}
+
+  defp failure(slow?) do
+    what = if slow?, do: "The server took too long to answer", else: "The server failed"
+
+    what <> ", so it is not known whether this took effect. Check before you repeat it."
   end
 
   defp request("ping", _params, _caller), do: {:ok, %{}}
@@ -80,7 +198,30 @@ defmodule Joseph.MCP.Protocol do
     end
   end
 
-  defp request(_method, _params, nil) do
+  # The last turn of a task can go on long after `complete_task`, and its
+  # end is what stops the agent, whenever it comes. Nothing the hook says
+  # beside that is passed on.
+  defp request("joseph/signal", %{"event" => event}, {:ended, id})
+       when event in ["turn_ended", "turn_failed"] do
+    Joseph.Sessions.last_turn_ended(id)
+    {:ok, %{}}
+  end
+
+  defp request(method, params, {:ended, _id}), do: request(method, params, :ended)
+
+  # The harness of an agent left open goes on running its hooks after the
+  # session is over. They are answered as if the session had declined, and
+  # nothing is recorded, so that they show no error in its terminal.
+  defp request("joseph/signal", _params, :ended), do: {:ok, %{}}
+
+  defp request("joseph/permission", _params, :ended),
+    do: {:error, @no_decision, "No decision: this session has ended"}
+
+  defp request(_method, _params, :ended) do
+    {:error, @unauthorised, "This session has ended, so its token no longer works."}
+  end
+
+  defp request(_method, _params, caller) when caller in [nil, :refused] do
     {:error, @unauthorised,
      "Not authorised. The bridge must be started with a valid JOSEPH_MCP_TOKEN."}
   end
@@ -127,6 +268,9 @@ defmodule Joseph.MCP.Protocol do
 
       {:error, message} ->
         {:ok, tool_result(%{error: message}, true)}
+
+      {:unread_input, message, seqs} ->
+        {:shows, {:ok, tool_result(%{error: message}, true)}, seqs}
 
       :unknown_tool ->
         {:error, @invalid_params, "Unknown tool: #{name}"}

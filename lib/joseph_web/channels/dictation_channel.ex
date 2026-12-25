@@ -8,7 +8,8 @@ defmodule JosephWeb.DictationChannel do
   its LiveView for just before (the `dictation_token` event, answered by
   `JosephWeb.DictationHook`). The token names the device and lasts five
   minutes, and the device must still be logged in, so a revoked device
-  cannot start a dictation. A device has one dictation at a time.
+  cannot start a dictation. Logging the device out ends one that is open,
+  with the error `unauthorised`. A device has one dictation at a time.
 
   Messages:
 
@@ -72,7 +73,9 @@ defmodule JosephWeb.DictationChannel do
   sends `quiet` when it has heard a short quiet after speech, with a
   number of its own that counts up. The last eight seconds of the audio
   before that quiet go to the turn model, and the live text may veto an end
-  (`Joseph.Dictation.Turn`). When the server acts on verdicts it pushes
+  (`Joseph.Dictation.Turn`). Live text is up to a second behind the speech,
+  so a `quiet` also starts a live pass, and the verdict waits up to 800 ms
+  for the text to have the last words. When the server acts on verdicts it pushes
   `turn` with the page's number, the verdict (`"finished"`, `"unsure"`
   or `"unfinished"`) and the quiet to wait in all, in milliseconds, or
   `nil` for the page's own. In shadow mode it pushes nothing. Either way
@@ -118,6 +121,9 @@ defmodule JosephWeb.DictationChannel do
   @frames_per_second 20
   # How long the channel waits for the page to leave after the final text.
   @linger 30_000
+  # How often the device is looked up again, in case the broadcast of its
+  # logout never came.
+  @recheck 30_000
   # The page's account of a stop (log_stop/2): at most this many events,
   # each a short name and a time.
   @trace_max 32
@@ -128,6 +134,9 @@ defmodule JosephWeb.DictationChannel do
   @turns_per_second 2
   # Milliseconds of the quiet left on the audio the turn model hears.
   @quiet_kept 60
+  # The longest a verdict waits for live text that has the last words. The
+  # page asks at 300 ms of quiet and ends by itself at 1.5 s.
+  @text_wait 800
 
   require Logger
 
@@ -139,9 +148,12 @@ defmodule JosephWeb.DictationChannel do
       when byte_size(id) in 1..64 and is_binary(token) do
     with {:ok, device} <-
            Phoenix.Token.verify(JosephWeb.Endpoint, @salt, token, max_age: @max_age),
+         # Subscribed first, so that a logout after the check is seen.
+         :ok <- JosephWeb.Endpoint.subscribe(Auth.live_socket_id(device)),
          true <- Auth.active_device?(device),
          {:ok, _owner} <- register(device, id) do
       Process.send_after(self(), :too_long, :timer.seconds(Dictation.max_seconds() + 30))
+      check_later()
       wake()
 
       socket =
@@ -167,6 +179,7 @@ defmodule JosephWeb.DictationChannel do
           turn?: Turn.enabled?(),
           turn_task: nil,
           turn: nil,
+          unjudged: nil,
           turns: 0,
           final: nil,
           quick: nil,
@@ -330,11 +343,13 @@ defmodule JosephWeb.DictationChannel do
 
       asked = %{
         seq: seq,
+        heard: heard,
         at: System.monotonic_time(:millisecond),
         at_ms: div(assigns.bytes * 1000, Dictation.bytes_per_second())
       }
 
-      {:noreply, assign(socket, turn_task: {task, asked}, turns: assigns.turns + 1)}
+      socket = assign(socket, turn_task: {task, asked}, turns: assigns.turns + 1)
+      {:noreply, if(up_to_date?(socket, heard), do: socket, else: interim(socket, :now))}
     else
       {:noreply, socket}
     end
@@ -390,11 +405,12 @@ defmodule JosephWeb.DictationChannel do
 
     case result do
       {:ok, words} when socket.assigns.state == :recording ->
-        {:noreply, show_interim(socket, Interim.update(socket.assigns.interim, words, seconds))}
+        socket = show_interim(socket, Interim.update(socket.assigns.interim, words, seconds))
+        {:noreply, text_came(socket)}
 
       # Busy, failed or too late: this one is skipped.
       _ ->
-        {:noreply, socket}
+        {:noreply, judge(socket)}
     end
   end
 
@@ -402,7 +418,7 @@ defmodule JosephWeb.DictationChannel do
         {:DOWN, ref, :process, _pid, _reason},
         %{assigns: %{interim_task: {%Task{ref: ref}, _seconds}}} = socket
       ),
-      do: {:noreply, assign(socket, interim_task: nil)}
+      do: {:noreply, socket |> assign(interim_task: nil) |> judge()}
 
   def handle_info(
         {ref, result},
@@ -504,6 +520,9 @@ defmodule JosephWeb.DictationChannel do
       ),
       do: {:noreply, quick_unlock(socket)}
 
+  def handle_info({:text_late, seq}, %{assigns: %{unjudged: {%{seq: seq}, _, _}}} = socket),
+    do: {:noreply, judge(socket)}
+
   def handle_info(:quick_late, socket), do: {:noreply, quick_unlock(socket)}
 
   def handle_info(:too_long, %{assigns: %{state: :recording}} = socket), do: at_limit(socket)
@@ -512,6 +531,21 @@ defmodule JosephWeb.DictationChannel do
 
   # A newer dictation of the same device has started.
   def handle_info(:replaced, socket), do: fail(socket, "replaced")
+
+  # The device has been logged out. What it said is dropped, and work on it
+  # stops with this process (`terminate/2`).
+  def handle_info(%Phoenix.Socket.Broadcast{event: "disconnect"}, socket),
+    do: fail(socket, "unauthorised")
+
+  def handle_info(:check_device, socket) do
+    if Auth.active_device?(socket.assigns.device) do
+      check_later()
+      {:noreply, socket}
+    else
+      fail(socket, "unauthorised")
+    end
+  end
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   # The gesture's words are sent to Joseph only with proof that the phone
@@ -525,6 +559,11 @@ defmodule JosephWeb.DictationChannel do
   end
 
   defp final(_socket, text, correcting), do: %{text: text, correcting: correcting}
+
+  defp check_later do
+    every = Application.get_env(:joseph, __MODULE__, [])[:recheck] || @recheck
+    Process.send_after(self(), :check_device, every)
+  end
 
   defp corrections(%{text: text, changes: changes} = result) do
     %{
@@ -560,8 +599,12 @@ defmodule JosephWeb.DictationChannel do
   defp quick_unlock(socket), do: socket
 
   # The model's answer to a quiet. The live text can only make the wait
-  # longer: its last word may veto an end, and nothing in it brings one
+  # longer: its last words may veto an end, and nothing in it brings one
   # nearer. With no answer the verdict is "unsure", the page's own wait.
+  #
+  # The text has to have the last words for that, so an answer that comes
+  # before them is kept until the pass that hears them is done. Older text
+  # is no help: "Remind me to" is what "Remind me to buy milk" was.
   defp turn(socket, asked, result) do
     probability =
       case result do
@@ -569,10 +612,44 @@ defmodule JosephWeb.DictationChannel do
         _error -> nil
       end
 
-    %{stable: stable, tentative: tentative} = socket.assigns.interim_text
-    veto = Turn.veto?(stable <> " " <> tentative)
+    took = System.monotonic_time(:millisecond) - asked.at
+    socket = assign(socket, unjudged: {asked, probability, took})
+
+    if up_to_date?(socket, asked.heard) do
+      judge(socket)
+    else
+      Process.send_after(self(), {:text_late, asked.seq}, max(@text_wait - took, 0))
+      socket
+    end
+  end
+
+  # Whether the live text has heard the audio up to `heard`, or there is no
+  # pass to wait for.
+  defp up_to_date?(%{assigns: assigns}, heard) do
+    not assigns.interim? or (assigns.interim_task == nil and assigns.interim_from >= heard)
+  end
+
+  # New live text: the verdict that waits for it is given, or the next pass
+  # is started, if this one began before the last words were said.
+  defp text_came(socket) do
+    case {socket.assigns.unjudged, socket.assigns.turn_task} do
+      {{asked, _probability, _took}, _task} -> text_came(socket, asked)
+      {nil, {_task, asked}} -> text_came(socket, asked)
+      {nil, nil} -> socket
+    end
+  end
+
+  defp text_came(socket, asked) do
+    if up_to_date?(socket, asked.heard), do: judge(socket), else: interim(socket, :now)
+  end
+
+  defp veto?(%{assigns: %{interim_text: %{stable: stable, tentative: tentative}}}),
+    do: Turn.veto?(stable <> " " <> tentative)
+
+  # Gives the verdict that waits, if there is one.
+  defp judge(%{assigns: %{unjudged: {asked, probability, took}}} = socket) do
+    veto = veto?(socket)
     verdict = Turn.verdict(probability, veto)
-    now = System.monotonic_time(:millisecond)
 
     if Turn.acting?() do
       push(socket, "turn", %{
@@ -583,16 +660,19 @@ defmodule JosephWeb.DictationChannel do
     end
 
     assign(socket,
+      unjudged: nil,
       turn: %{
-        at: now,
+        at: System.monotonic_time(:millisecond),
         at_ms: asked.at_ms,
         probability: probability,
         veto: veto,
         verdict: verdict,
-        took_ms: now - asked.at
+        took_ms: took
       }
     )
   end
+
+  defp judge(socket), do: socket
 
   # What followed a quiet is known: the verdict is logged with it, and a
   # question the model has not answered yet is dropped.
@@ -603,7 +683,7 @@ defmodule JosephWeb.DictationChannel do
     end
 
     if pending = socket.assigns[:turn], do: Turn.log(pending, outcome)
-    assign(socket, turn_task: nil, turn: nil)
+    assign(socket, turn_task: nil, turn: nil, unjudged: nil)
   end
 
   # The bytes of quiet at the end of the audio, from the page's count of
@@ -623,9 +703,12 @@ defmodule JosephWeb.DictationChannel do
 
   # A live pass, when one is due: live text is on, the user has not
   # stopped, none is running, and enough new audio has come since the last.
-  defp interim(%{assigns: assigns} = socket) do
+  # `:now` asks for one however little audio is new.
+  defp interim(%{assigns: assigns} = socket, due \\ :when_due) do
+    least = if due == :now, do: 1, else: assigns.interim_every
+
     if assigns.interim? and not assigns.stopping and assigns.interim_task == nil and
-         assigns.bytes - assigns.interim_from >= assigns.interim_every do
+         assigns.bytes - assigns.interim_from >= least do
       prompt = assigns.prompt || Vocabulary.prompt(assigns.context)
 
       from =
