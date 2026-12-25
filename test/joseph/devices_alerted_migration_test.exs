@@ -105,7 +105,8 @@ defmodule Joseph.DevicesAlertedMigrationTest do
              20_270_113_090_000,
              @place,
              @numbered,
-             20_270_117_090_000
+             20_270_117_090_000,
+             20_270_118_090_000
            ]
 
     assert rows() == [{"a", 1, 2, 1}, {"b", 2, nil, 1}, {"c", 3, nil, 1}, {"d", 4, nil, 0}]
