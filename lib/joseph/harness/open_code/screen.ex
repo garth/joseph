@@ -49,8 +49,12 @@ defmodule Joseph.Harness.OpenCode.Screen do
   What a dialog on the screen asks, as `%{kind: kind, message: text}`, or
   `nil` when there is none. A permission question is the kind
   `"approval_prompt"`, with its title and what it is about.
+
+  The server passes no options. A test gives `:timeout`, the milliseconds
+  the masking may take (`Joseph.Secrets.mask/2`), so that a busy machine
+  does not have the question withheld.
   """
-  def waiting(screen) when is_binary(screen) do
+  def waiting(screen, opts \\ []) when is_binary(screen) do
     lines = lines(screen)
 
     with nil <- composer(lines),
@@ -61,7 +65,7 @@ defmodule Joseph.Harness.OpenCode.Screen do
         lines
         |> Enum.slice((title + 1)..(buttons - 1)//1)
         |> Enum.map_join("\n", &dialog_text/1)
-        |> Joseph.Secrets.masked(rows: true)
+        |> Joseph.Secrets.masked([rows: true] ++ Keyword.take(opts, [:timeout]))
         |> String.split("\n")
         |> Enum.reject(&(&1 == ""))
         |> Enum.join(" ")

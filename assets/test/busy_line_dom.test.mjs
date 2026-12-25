@@ -7,6 +7,11 @@
 // stands in for LiveView by changing the line's `data-shown` and, as the
 // server does beside it, the list's `data-float-shown`.
 //
+// Nothing here goes by the clock, since a busy machine may draw a frame
+// only every few hundred milliseconds: the slides are held still and put
+// at each moment of their time by hand (`play`), with a frame drawn at
+// each, and are ended by hand (`finish`).
+//
 // It needs playwright-core in dev/screenshots/node_modules (run.sh there
 // installs it, or `npm install --prefix dev/screenshots`) and a Chromium:
 // CHROMIUM_PATH, or the newest in ~/.cache/ms-playwright. Without either
@@ -103,19 +108,56 @@ const PAGE = `<!doctype html>
       .getAnimations()
       .filter(run => run.playState === "running" || run.pending)
       .map(run => [run.transitionProperty || run.id, run.effect.target.id])
+  // Every transition that has begun since the page was made.
+  window.begun = []
+  document.addEventListener("transitionrun", event => window.begun.push([event.propertyName, event.target.id]))
+  window.frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+  // Changes the line and lets the hooks, which answer in microtasks, write
+  // the room. No frame is drawn before this is done.
+  window.change = async shown => {
+    window.show(shown)
+    for (let i = 0; i < 10; i++) await null
+  }
+  // Holds what is moving where it is. At a rate of 0 it still counts as
+  // running, which it must for the list to follow it, and a pause would not.
+  window.hold = () => {
+    const runs = document.getAnimations()
+    for (const run of runs) run.playbackRate = 0
+    return runs
+  }
+  // Changes the line, puts what then moves at \`steps\` moments from its
+  // start to just before its end, and says what the page showed at each.
+  // The time is moved between two frames and the page read inside the next
+  // one, after the list's own step and before the layout: a list that does
+  // not follow its end is then still short of it, though its size observer
+  // would put it right before the frame is painted.
+  window.play = async (shown, steps) => {
+    await window.change(shown)
+    const running = window.moving()
+    const runs = window.hold()
+    const end = Math.max(...runs.map(run => run.effect.getComputedTiming().endTime))
+    const seen = []
+    for (let i = 0; i < steps; i++) {
+      await new Promise(resolve => setTimeout(resolve))
+      for (const run of runs) run.currentTime = (end * i) / steps
+      await window.frame()
+      const {opacity, visibility} = getComputedStyle(line)
+      seen.push({top: list.scrollTop, gap: window.gap(), padding: window.padding(), opacity: Number(opacity), visibility})
+    }
+    await window.finish()
+    return {running, seen}
+  }
+  // Ends what is moving, and gives the list the frames of its last step.
+  window.finish = async () => {
+    for (const run of document.getAnimations()) {
+      run.playbackRate = 1
+      run.finish()
+    }
+    await window.frame()
+    await window.frame()
+  }
   window.gap = () => list.scrollHeight - list.scrollTop - list.clientHeight
   window.padding = () => parseFloat(getComputedStyle(list).paddingBottom)
-  window.frames = ms =>
-    new Promise(resolve => {
-      const seen = []
-      const start = performance.now()
-      const frame = () => {
-        seen.push({top: list.scrollTop, gap: window.gap(), padding: window.padding(), opacity: Number(getComputedStyle(line).opacity)})
-        if (performance.now() - start < ms) requestAnimationFrame(frame)
-        else resolve(seen)
-      }
-      requestAnimationFrame(frame)
-    })
   window.ready = true
 </script>
 </body></html>`
@@ -152,21 +194,26 @@ test("the Working line in a browser", {skip}, async t => {
     await page.goto(`${ORIGIN}/`)
     await page.waitForFunction(() => window.ready === true)
     await page.evaluate(([count, shown]) => window.load(count, shown), [count, shown])
-    // The first measure's two frames of stillness, and then some.
-    await page.waitForTimeout(100)
+    // The first measure's two frames of stillness, and one more.
+    await page.waitForFunction(() => !document.querySelector("[data-underlay-settling]"))
+    await page.evaluate(() => window.frame())
   }
-  const show = shown => page.evaluate(shown => window.show(shown), shown)
+  const show = shown => page.evaluate(shown => window.change(shown), shown)
+  const play = shown => page.evaluate(shown => window.play(shown, 12), shown)
+  const finish = () => page.evaluate(() => window.finish())
   const moving = () => page.evaluate(() => window.moving())
   const gap = () => page.evaluate(() => window.gap())
   const padding = () => page.evaluate(() => window.padding())
   const top = () => page.evaluate(() => document.getElementById("messages").scrollTop)
-  const watch = ms => page.evaluate(ms => window.frames(ms), ms)
-  const settle = () => page.waitForTimeout(400)
 
   await t.test("a page that opens while Joseph works slides nothing and starts at the end", async () => {
     await fresh({shown: false})
     const idle = await padding()
     await fresh({shown: true})
+    // Not even one that is over by now. The line's own fade is left out:
+    // `load` shows it on a page already drawn, which no server does.
+    const slid = await page.evaluate(() => window.begun.filter(([, id]) => id === "messages"))
+    assert.deepEqual(slid, [])
     assert.deepEqual(await moving(), [])
     assert.equal(await gap(), 0)
     assert.equal(await padding(), idle + ROOM)
@@ -176,13 +223,12 @@ test("the Working line in a browser", {skip}, async t => {
     await fresh()
     const before = await top()
     const idle = await padding()
-    await show(true)
-    const running = (await moving()).map(([what, id]) => `${id}:${what}`).sort()
+    const {running: found, seen: frames} = await play(true)
+    const running = found.map(([what, id]) => `${id}:${what}`).sort()
     assert.ok(running.includes("messages:--under-float-room"), `the room did not slide: ${running}`)
     assert.ok(running.includes("coordinator-busy:opacity"), `the line did not fade in: ${running}`)
-    const frames = await watch(450)
     const tops = frames.map(frame => frame.top)
-    assert.ok(tops[0] - before < 16, `the list jumped from ${before} to ${tops[0]}`)
+    assert.equal(tops[0], before, "the list jumped")
     assert.ok(steady(tops, 1), `the list did not slide up steadily: ${tops}`)
     assert.ok(new Set(tops).size >= 4, `the list moved in too few steps: ${JSON.stringify(frames)}`)
     assert.ok(frames.every(frame => frame.gap <= 1), `the list left its end: ${JSON.stringify(frames)}`)
@@ -196,15 +242,15 @@ test("the Working line in a browser", {skip}, async t => {
     await fresh({shown: true})
     const before = await top()
     const busy = await padding()
-    await show(false)
-    const frames = await watch(450)
+    const {seen: frames} = await play(false)
     const tops = frames.map(frame => frame.top)
-    assert.ok(before - tops[0] < 16, `the list jumped from ${before} to ${tops[0]}`)
+    assert.equal(tops[0], before, "the list jumped")
     assert.ok(steady(tops, -1), `the list did not slide down steadily: ${tops}`)
     assert.ok(new Set(tops).size >= 4, `the list moved in too few steps: ${JSON.stringify(frames)}`)
     assert.ok(frames.every(frame => frame.gap <= 1), `the list left its end: ${JSON.stringify(frames)}`)
     // Visible while it fades, and hidden once it has gone.
-    assert.ok(frames[1].opacity > 0, "the line vanished at once")
+    assert.ok(frames.every(frame => frame.opacity > 0 && frame.visibility === "visible"), `the line vanished: ${JSON.stringify(frames)}`)
+    assert.ok(steady(frames.map(frame => frame.opacity), -1), "the line did not fade out steadily")
     assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById("coordinator-busy")).visibility), "hidden")
     assert.equal(await gap(), 0)
     assert.equal(await padding(), busy - ROOM)
@@ -217,20 +263,23 @@ test("the Working line in a browser", {skip}, async t => {
         const style = getComputedStyle(document.getElementById("messages"))
         return [style.transitionProperty, style.transitionDuration, style.transitionTimingFunction]
       })
+    // The change and the look at what it set going are one step, so that
+    // it cannot be over before it is looked at.
+    const slides = shown =>
+      page.evaluate(async shown => {
+        await window.change(shown)
+        return document
+          .getAnimations()
+          .filter(run => run.transitionProperty === "--under-float-room")
+          .map(run => run.effect.getTiming().duration)
+      }, shown)
     await fresh({shown: true})
     assert.deepEqual(await timing(), ["--under-float-room", "0.24s", "cubic-bezier(0.2, 0, 0, 1)"])
-    await show(false)
+    const running = await slides(false)
     assert.deepEqual(await timing(), ["--under-float-room", "0.22s", "cubic-bezier(0.4, 0, 0.2, 1)"])
-    const running = await page.evaluate(() =>
-      document.getAnimations().filter(run => run.transitionProperty === "--under-float-room").map(run => run.effect.getTiming().duration),
-    )
     assert.deepEqual(running, [220])
-    await settle()
-    await show(true)
-    const back = await page.evaluate(() =>
-      document.getAnimations().filter(run => run.transitionProperty === "--under-float-room").map(run => run.effect.getTiming().duration),
-    )
-    assert.deepEqual(back, [240])
+    await finish()
+    assert.deepEqual(await slides(true), [240])
   })
 
   await t.test("the sizes are written on the list and the stack, and nothing on the page above them", async () => {
@@ -287,10 +336,10 @@ test("the Working line in a browser", {skip}, async t => {
     await page.evaluate(() => (document.getElementById("messages").scrollTop = 100))
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
     await show(true)
-    await settle()
+    await finish()
     assert.equal(await top(), 100)
     await show(false)
-    await settle()
+    await finish()
     assert.equal(await top(), 100)
   })
 
@@ -300,8 +349,10 @@ test("the Working line in a browser", {skip}, async t => {
     const counts = await page.evaluate(async () => {
       const seen = []
       for (const shown of [true, false, true, false, true]) {
-        window.show(shown)
-        await new Promise(r => setTimeout(r, 30))
+        await window.change(shown)
+        // Each is turned back when it is 30 ms on its way.
+        for (const run of window.hold()) run.currentTime = 30
+        await window.frame()
         seen.push(window.moving().length)
       }
       return seen
@@ -309,8 +360,8 @@ test("the Working line in a browser", {skip}, async t => {
     // At most the room's slide and the line's four properties (opacity,
     // translate, scale and, on the way out, visibility) at once: a
     // transition turned back replaces the one before.
-    assert.ok(counts.every(count => count <= 5), `animations stacked: ${counts}`)
-    await settle()
+    assert.ok(counts.every(count => count > 0 && count <= 5), `animations stacked: ${counts}`)
+    await finish()
     assert.deepEqual(await moving(), [])
     assert.equal(await gap(), 0)
     assert.equal(await padding(), idle + ROOM)
