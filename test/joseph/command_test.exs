@@ -50,6 +50,24 @@ defmodule Joseph.CommandTest do
     assert gone?(child)
   end
 
+  @tag :capture_log
+  test "keeps no more output than the limit, and stops a program that writes more",
+       %{tmp_dir: dir} do
+    pids = Path.join(dir, "pids")
+    # Ignores the pipe closing, as a program that means to fill the
+    # server's memory would.
+    script =
+      "trap '' PIPE TERM; echo $$ > #{pids}; while :; do echo xxxxxxxxxxxxxxx 2>/dev/null; done"
+
+    assert {kept, 1} = Command.run("sh", ["-c", script], timeout: 30_000, max_output: 10_000)
+    assert byte_size(kept) == 10_000
+    [shell] = pids |> File.read!() |> String.split() |> Enum.map(&String.to_integer/1)
+    assert gone?(shell)
+
+    assert {"hello\n", 0} = Command.run("echo", ["hello"], timeout: 5_000, max_output: 6)
+    assert {"hello", 1} = Command.run("echo", ["hello"], timeout: 5_000, max_output: 5)
+  end
+
   test "stops a program that ignores TERM", %{tmp_dir: dir} do
     pids = Path.join(dir, "pids")
     script = "trap '' TERM; echo $$ > #{pids}; while :; do sleep 0.1; done"

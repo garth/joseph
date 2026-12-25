@@ -35,6 +35,11 @@ defmodule Joseph.Command do
   server's children running across a restart. The final `KILL` of the
   group is the server's, and is not sent then.
 
+  The output kept is bounded as well, at 16 MB or `:max_output` bytes. A
+  program that writes more is stopped as at a timeout, and the server's
+  memory is not spent on what it wrote: a filter or a hook that a task
+  planted can write without end.
+
   Where there is no GNU `timeout` (it is in coreutils, which the NixOS
   module puts on the service's path; busybox's does not take
   `--kill-after`), the wait still ends at the limit but the program is
@@ -44,6 +49,7 @@ defmodule Joseph.Command do
   require Logger
 
   @kill_after_ms 5_000
+  @max_output 16_000_000
   @output_grace_ms 1_000
 
   @typedoc "What `run/3` gives back."
@@ -62,9 +68,12 @@ defmodule Joseph.Command do
   Options are `:timeout` (milliseconds, required), `:kill_after` (how many
   milliseconds after the `TERM` the `KILL` comes, 5,000 by default; less
   for a program that has nothing to tidy up and a caller that cannot
-  wait), `:guard` (`false` skips `timeout` and takes the fallback, which
-  the tests of that path use) and any option `System.cmd/3` takes, such
-  as `:cd`, `:env` and `:stderr_to_stdout`.
+  wait), `:max_output` (the most bytes of output kept, 16,000,000 by
+  default: past it the program is stopped and the result is
+  `{output, 1}`, with the output cut at the limit), `:guard` (`false`
+  skips `timeout` and takes the fallback, which the tests of that path
+  use) and any option `System.cmd/3` takes but `:into`, such as `:cd`,
+  `:env` and `:stderr_to_stdout`.
 
   The program runs without the server's own environment variables
   (`Joseph.ServerEnv`), except any that `:env` names.
@@ -74,6 +83,8 @@ defmodule Joseph.Command do
     {timeout, opts} = Keyword.pop!(opts, :timeout)
     {kill_after, opts} = Keyword.pop(opts, :kill_after, @kill_after_ms)
     {guard?, opts} = Keyword.pop(opts, :guard, true)
+    {max_output, opts} = Keyword.pop(opts, :max_output, @max_output)
+    opts = Keyword.put(opts, :into, Joseph.Command.Output.new(max_output))
     # Not the server's secrets or settings: these commands have no use for
     # them, and some work on files that a task can write to.
     opts = Keyword.update(opts, :env, Joseph.ServerEnv.child(), &Joseph.ServerEnv.child/1)
@@ -124,12 +135,24 @@ defmodule Joseph.Command do
           kill_group(pid_file)
           :timeout
 
+        {:too_large, kept} ->
+          kill_group(pid_file)
+          too_large(program, kept)
+
         result ->
           result
       end
     after
       File.rm(pid_file)
     end
+  end
+
+  defp too_large(program, kept) do
+    Logger.warning(
+      "#{Path.basename(program)} wrote more than #{byte_size(kept)} bytes, so it was stopped"
+    )
+
+    {kept, 1}
   end
 
   # `System.cmd/3` in a task, given up after `wait` milliseconds. Killing
@@ -143,11 +166,14 @@ defmodule Joseph.Command do
           {:done, System.cmd(program, args, opts)}
         rescue
           error in ErlangError -> {:raised, error}
+        catch
+          {Joseph.Command.Output, kept} -> {:too_large, kept}
         end
       end)
 
     case Task.yield(task, wait) || Task.shutdown(task, :brutal_kill) do
       {:ok, {:done, result}} -> result
+      {:ok, {:too_large, kept}} -> {:too_large, kept}
       {:ok, {:raised, error}} -> raise error
       {:exit, reason} -> exit(reason)
       nil -> :timeout
@@ -173,8 +199,12 @@ defmodule Joseph.Command do
   # No `timeout`: the wait ends at the limit, the program may not. The
   # program is started inside the task, so a missing one is raised where
   # the caller can rescue it, not in the task that is linked to the caller.
-  defp run_unguarded(program, args, timeout, opts),
-    do: cmd_within(program, args, opts, timeout)
+  defp run_unguarded(program, args, timeout, opts) do
+    case cmd_within(program, args, opts, timeout) do
+      {:too_large, kept} -> too_large(program, kept)
+      result -> result
+    end
+  end
 
   # Seconds, as `timeout` reads them: it takes fractions.
   defp seconds(ms) when is_integer(ms) and ms > 0,
