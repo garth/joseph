@@ -1,0 +1,247 @@
+# Requests as they might be spoken to a phone, one to a line, all made up.
+# A | marks where the speaker stops to think, and what comes before it is an
+# unfinished sentence. A line with no | is a finished one.
+# They were written by somebody who had not seen the word rule of
+# Joseph.Dictation.Turn, after the rule was settled, and it was not changed
+# afterwards, so they show how well it does on phrases it has not met. Do not
+# tune the rule on them: write a new set instead.
+Can you add a task to | ring the plumber on Friday
+I want you to move the design review to | next Tuesday afternoon
+Send a message to Tom saying | I'll be about ten minutes late
+Remind me when I get home to | put the bins out
+What's the status of the | payment bug ticket
+Could you make a note that the | spare key is under the blue pot
+Open a ticket for the | login page timing out on mobiles
+I need to know whether | the build passed last night
+Set a timer for | twenty five minutes
+Can you find the email from Priya about | the quarterly budget
+Add eggs, flour and | a bag of sugar to the shopping list
+Move all my overdue tasks to | the start of next week
+Tell the team that | stand-up is cancelled tomorrow
+How long does it take to | roast a chicken of about two kilos
+Create a new project called | garden overhaul
+Let Sam know that the | staging server is back up
+I was wondering if you could | summarise the meeting notes from Monday
+Change the priority of the search ticket to | high
+Remind me to ask Hannah about | the holiday rota
+What did I say I'd do for | the school fair
+Can you put a meeting in with | Oliver and Jess at half three
+Read me the last | three comments on the upload ticket
+Make a reminder for the | dentist appointment on the ninth
+I'd like to draft a reply saying | we can't make that date
+Show me everything that's assigned to | me this sprint
+Could you check if there's | anything due today
+Write down that the boiler | needs servicing before February
+When is the | next bank holiday
+Add a subtask under the migration to | back up the old database
+Can you tell me how to | get candle wax out of a tablecloth
+Reassign the accessibility work to | whoever has the least on
+Ping Leo and ask him whether | he's finished the mock-ups
+I've got an idea for the app, which is | letting people share their lists
+Put down two hours against the | reporting dashboard
+Remind me every other Thursday to | water the fig tree
+What's the difference between a | stew and a casserole
+Close the ticket about the | broken link on the help page
+Start a note titled | things to pack for the cottage
+Could you push the deadline for the | newsletter back by a week
+Has anyone replied to the | question about the invoice
+I want to send Mum a message about | what time we're arriving
+Find me the ticket where we talked about | caching the images
+Schedule an hour on Wednesday morning for | writing the release notes
+Can you remind me in an hour to | check on the dough
+Mark the onboarding checklist as | done
+Tell me which of my projects | hasn't been touched this month
+Add a comment saying that I've | reproduced it on my own laptop
+If it rains on Saturday, remind me to | bring the cushions in
+Draft a message to the landlord explaining that | the shower is leaking again
+The printer in the back office is | jamming again, so log it
+Please cancel my | three o'clock on Monday
+After the call, remind me to | send round the action points
+I need a list of all the | tickets we closed last sprint
+Would you mind | reading that back to me
+How do you spell | accommodation
+Put the car insurance renewal in for | the end of March
+Ask Nadia if she can cover | the support inbox on Friday
+What time did I | log off yesterday
+Make a ticket to upgrade the | test runner and give it to Ben
+Can you set the alarm for | quarter to seven
+Note that the client wants | a darker header and bigger buttons
+I'm trying to remember the name of | that soup we had with the dumplings
+Could you look through my messages for | anything about the venue
+Remind me the day before | Ellie's birthday to wrap the present
+Add to the retro board that | deployments took far too long
+Is there a way to | stop bread going stale so quickly
+Create a sprint starting on | the fourth of January
+Let everyone on the project know the | demo has moved to the big room
+Would you delete the | duplicate reminder about the library books
+I'd like you to split that ticket into | a front end part and a back end part
+Where did I put the | notes from the planning session
+Text Kieran and say thanks for | sorting out the van
+Before I forget, the gate code | has changed to four eight two one
+Give me a rundown of | what's happening this afternoon
+Set up a weekly reminder for | filling in my timesheet
+Please link this bug to the | one about the slow dashboard
+Tell Amara I'll | pick up the cake on the way
+What's a good substitute for | buttermilk in pancakes
+Rename the project to | spring fundraiser
+I need you to chase | the supplier about the missing parts
+Put a note on the calendar that | the cleaners are coming early
+Will you translate good morning into | Portuguese
+Add a task for me to | renew the parking permit
+How many days are there until | the end of the financial year
+Forward that message to | the rest of the design team
+Remind me to take the | washing out before it starts to smell
+I think we should raise a ticket for | the flaky checkout test
+Could you find out who | last edited the style guide
+Make a list of | films we keep meaning to watch
+Update the description so it says | the fault only happens after midnight
+Do I have anything with | the accountant this week
+Send Ravi the | link to the roadmap
+Any chance you could block out Friday afternoon so that | nobody books over it
+Note down for the next one to one that | I want to talk about training
+Please add Grace as a | watcher on the security ticket
+What would be the best way to | structure a project like this
+Remind me at lunch to | book the train tickets
+Shift the release to the | week after next
+I want to record that the | meter reading is three thousand and six
+Tell the builder we'd prefer | the oak rather than the pine
+Which tickets are still waiting for | review
+I need you to start a timer while I | work on the data export
+Pull up the | checklist for moving house
+Ask the group whether anyone's got a | ladder we could borrow
+Add to my notes that the recipe needs | less salt next time
+Could you nudge Maya about the | pull request that's been sitting there
+I'll need a reminder about | the vet on Saturday morning
+What did the last message from | Dad actually say
+Log a bug saying the export button | does nothing in dark mode
+Would you be able to help me word an apology to | a customer who was charged twice
+Put the three of us down for | a catch-up on Thursday at ten
+Turn that last note into | a proper task with a due date
+How much notice do I have to give to | take a week's leave
+Give me a nudge if I haven't heard back by | Wednesday to phone them
+Set the status on the reporting work to | blocked
+Are you able to give me some ideas for | a team lunch that isn't sandwiches
+Archive the projects that | finished before the summer
+Let Josh know the meeting's been | brought forward to nine
+Jot this down, the measurements for the shelf are | ninety by thirty
+I'd love it if you could tell me whether it's going to | freeze tonight
+What have I got on
+Who's that ticket assigned to
+Turn the reminder off
+No, leave it as it is
+Yes, go ahead and send it
+That's the one I was looking for
+Don't let me forget to ring Gran back
+Go and read that out
+What are we waiting on
+Add it to the list I just made
+Don't bother, I'll do it myself
+Which project is this part of
+Tell him I'm on my way
+I'm not sure that's what I meant
+Put it in for tomorrow
+Never mind
+Cancel that
+Perhaps you could say that again
+What's left to do
+Move it up
+Mark it as done
+Who did you send it to
+That'll do for now
+Give me the short version
+I've already sorted it
+Is there anything else I need to sign off
+Let's leave it there
+Help me out and take the last one out
+Where was I up to
+Save that for later
+What time is my first meeting tomorrow
+Show me the ones I haven't started
+Ask her if she wants to come along
+Stop the timer
+Add a note that the parcel arrived
+How's the sprint looking
+Did the backup run
+I think that's everything
+Send it now please
+What did Sam want to talk about
+It's the one we were just looking at
+Find out when the shop closes
+Has the rent gone out
+Bin the second draft and keep the first
+Hang on, I didn't say that
+Put the kettle reminder back on
+Thanks, that's really helpful
+Which of these can wait
+Do we know what caused it
+Write back and say yes we'd love to
+I can't remember what it was for
+Jog my memory on what the plan was for Sunday
+When you get a second, check that Leo got it
+Read me the one from this morning
+Try again with the other Tom
+Just the titles will do
+What should I be getting on with
+Change it back to how it was
+Okay, create the ticket
+I'd rather not
+Tell the team I'm working from home today
+Is the meeting still on
+Nothing else, thanks
+When did we last talk about this
+Make that two tickets instead of one
+Pop it on my calendar
+Who else needs to know about
+How much have I logged this week
+Do me a favour and sort these by due date
+I'll let you know once I've looked
+What was the last thing I asked you to
+Set it going
+That's not the list I was after
+Please book the small room for two o'clock
+Is there a ticket for that already
+Keep me posted
+How do I get the grass stains out
+I've finished the report, you can close the task
+What's the weather doing later
+Put me down for the early shift
+Has she said whether she's coming
+Add bread and oat milk to the shopping
+Call it the winter clear out
+If you would, find the photo I was on about
+Not yet, give it another day
+Which one did we settle on
+Nudge me about it when I get in
+I don't know what else to put
+Where's that note about the wifi password
+Draft something polite but firm to the garage
+Scrap the whole thing and start over
+What was it he asked me to look into
+Make it high priority
+Sorry, I meant next Friday rather than this one
+The invoice has been paid so you can tick it off
+Are there any new comments since yesterday
+I need to get going
+Is it possible to hold on to that thought
+Summarise the thread about the office move in a couple of lines
+Who have I not replied to
+That reminder can go
+When's it meant to be finished by
+Give Hannah a heads up that I might be late
+Right, what's next
+Quickly, put the timer back to where it was
+Do you know what I'm on about
+Let me think about it
+Order the tasks so the quick ones come first
+I'm done for the day
+Which room are we in
+Nobody told me we'd moved on
+Just the one I flagged
+Fine by me
+Leave a note for whoever picks it up
+I haven't a clue where it's got to
+Six o'clock would suit me better
+Have we heard anything back from the printers
+Go back a step
+Is that the lot
+Any chance of a quieter alarm tone

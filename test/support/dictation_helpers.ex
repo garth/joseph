@@ -44,38 +44,47 @@ defmodule Joseph.DictationHelpers do
   number, from 1: a text, which comes back as words a quarter of a second
   apart, or `{:hold, text}` to wait for `:go` from the test first. The
   test is sent `{:live_pass, n, fields, pid}` as each pass begins and
-  `{:whisper, path, fields}` for each final pass.
+  `{:whisper, path, fields}` for each final pass. The turn model
+  (`voice.test`) says `finished`, a probability.
   """
-  def whisper_stub(final, live) do
+  def whisper_stub(final, live, finished \\ 0.5) do
     test = self()
     passes = :counters.new(1, [])
 
     Req.Test.stub(Joseph.Dictation.Engines, fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn, length: 20_000_000)
-      fields = fields(conn, body)
+      fields = if conn.host != "voice.test", do: fields(conn, body)
 
-      if conn.host == "whisper-live.test" do
-        :counters.add(passes, 1, 1)
-        n = :counters.get(passes, 1)
-        send(test, {:live_pass, n, fields, self()})
-
-        text =
-          case live.(n) do
-            {:hold, text} ->
-              receive do
-                :go -> text
-              end
-
-            text ->
-              text
-          end
-
-        Req.Test.json(conn, verbose(text))
+      if conn.host == "voice.test" do
+        Req.Test.json(conn, %{"probability" => finished})
       else
-        send(test, {:whisper, conn.request_path, fields})
-        Req.Test.json(conn, %{"text" => final})
+        engine(conn, fields, test, passes, final, live)
       end
     end)
+  end
+
+  defp engine(conn, fields, test, passes, final, live) do
+    if conn.host == "whisper-live.test" do
+      :counters.add(passes, 1, 1)
+      n = :counters.get(passes, 1)
+      send(test, {:live_pass, n, fields, self()})
+
+      text =
+        case live.(n) do
+          {:hold, text} ->
+            receive do
+              :go -> text
+            end
+
+          text ->
+            text
+        end
+
+      Req.Test.json(conn, verbose(text))
+    else
+      send(test, {:whisper, conn.request_path, fields})
+      Req.Test.json(conn, %{"text" => final})
+    end
   end
 
   # whisper-server's verbose_json, with its words as tokens.

@@ -259,6 +259,135 @@ defmodule JosephWeb.DictationTurnTest do
     end
   end
 
+  describe "with live text" do
+    setup do
+      enable_dictation(
+        max_seconds: 20,
+        turn_url: "http://voice.test",
+        turn: "on",
+        interim_url: "http://whisper-live.test",
+        interim_every: 1000
+      )
+    end
+
+    # A second of speech brings the first live pass, and half a second more
+    # is too little for another. The turn model is sure the user has
+    # finished, as it is of "remind me to buy".
+    defp speak(socket, device, live) do
+      whisper_stub("The final text.", live, 0.99)
+      {:ok, _reply, channel} = start(socket, device)
+      [first, rest] = [tone(1), tone(0.5)]
+      for frame <- frames(first), do: push(channel, "audio", {:binary, frame})
+      assert_receive {:live_pass, 1, _fields, pid}, 1000
+      for frame <- frames(rest, 10), do: push(channel, "audio", {:binary, frame})
+      {channel, pid}
+    end
+
+    test "a sentence that stops short is held, with its last words heard by a pass of their own",
+         %{socket: socket, device: device} do
+      {channel, _pid} =
+        speak(socket, device, fn
+          1 -> "Right then"
+          _ -> "Right then remind me to buy"
+        end)
+
+      assert_push "interim", %{tentative: "Right then"}, 1000
+      push(channel, "quiet", %{"seq" => 1, "ms" => 300})
+      assert_push "turn", %{seq: 1, verdict: "unfinished", wait: 3000}, 1000
+    end
+
+    test "a pass that began before the last words were said is followed by another",
+         %{socket: socket, device: device} do
+      {channel, pid} =
+        speak(socket, device, fn
+          1 -> {:hold, "Right then"}
+          _ -> "Right then remind me to buy"
+        end)
+
+      push(channel, "quiet", %{"seq" => 1, "ms" => 300})
+      settled(channel)
+      refute_push "turn", _, 50
+      send(pid, :go)
+      assert_push "turn", %{seq: 1, verdict: "unfinished", wait: 3000}, 1000
+    end
+
+    test "a whole sentence is given the model's verdict", %{socket: socket, device: device} do
+      {channel, _pid} =
+        speak(socket, device, fn
+          1 -> "Remind me to"
+          _ -> "Remind me to buy milk"
+        end)
+
+      assert_push "interim", %{tentative: "Remind me to"}, 1000
+      push(channel, "quiet", %{"seq" => 1, "ms" => 300})
+      assert_push "turn", %{seq: 1, verdict: "finished", wait: 600}, 1000
+    end
+
+    test "text that is slow is waited for no longer than 800 ms",
+         %{socket: socket, device: device} do
+      {channel, _pid} =
+        speak(socket, device, fn
+          1 -> "Right then"
+          _ -> {:hold, "Right then remind me to buy"}
+        end)
+
+      assert_push "interim", %{tentative: "Right then"}, 1000
+      push(channel, "quiet", %{"seq" => 1, "ms" => 300})
+      assert_receive {:live_pass, 2, _fields, pid}, 1000
+      refute_push "turn", _, 500
+      assert_push "turn", %{seq: 1, verdict: "finished"}, 1000
+      # A pass left waiting would keep the queue from the tests after this one.
+      send(pid, :go)
+    end
+
+    test "a graphics card that is busy is not waited for", %{socket: socket, device: device} do
+      {channel, _pid} = speak(socket, device, fn _ -> "Right then" end)
+      assert_push "interim", %{tentative: "Right then"}, 1000
+
+      test = self()
+
+      busy =
+        Task.async(fn ->
+          Joseph.Dictation.GPU.run(
+            :final,
+            fn ->
+              send(test, :busy)
+
+              receive do
+                :go -> :ok
+              after
+                5000 -> :ok
+              end
+            end,
+            10_000
+          )
+        end)
+
+      assert_receive :busy, 1000
+      push(channel, "quiet", %{"seq" => 1, "ms" => 300})
+      assert_push "turn", %{seq: 1, verdict: "finished"}, 500
+      Task.shutdown(busy, :brutal_kill)
+      Joseph.Dictation.GPU.status()
+    end
+
+    test "speech that begins again while the text is waited for drops the verdict",
+         %{socket: socket, device: device} do
+      {channel, _pid} =
+        speak(socket, device, fn
+          1 -> "Right then"
+          _ -> {:hold, "Right then remind me to buy"}
+        end)
+
+      assert_push "interim", %{tentative: "Right then"}, 1000
+      push(channel, "quiet", %{"seq" => 1, "ms" => 300})
+      assert_receive {:live_pass, 2, _fields, pid}, 1000
+      push(channel, "speech", %{})
+      settled(channel)
+      send(pid, :go)
+      refute_push "turn", _, 1000
+    end
+  end
+
   describe "in shadow mode" do
     setup do
       enable_dictation(max_seconds: 20, turn_url: "http://voice.test")
