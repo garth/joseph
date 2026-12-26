@@ -40,7 +40,7 @@ The page sends why it stopped and a trace of event names and times with `stoppin
 On a touch screen the button is 44 pixels and `<id>-dictation-panel` (`dictation_panel/1`, text from `assets/js/dictation_panel.js`) shows while it records: "Tap to stop" or "Release to stop", the time and the level, and is a stop button after a tap.
 The hook replaces the raw words and draws chips in `<id>-corrections`; `assets/js/segment.js` follows the dictated words through the user's edits, and `dictation_learn` (`misheard` or `undone`) goes to `JosephWeb.DictationHook`.
 A NaN answer makes the checker write `JOSEPH_LLM_RESTART_FILE`, which `joseph-llm-restart.path` watches (`Joseph.Dictation.request_restart/1`, at most once in two minutes for each engine).
-Whisper's text is checked too (`Joseph.Dictation.Whisper.garbled/2`): what looks like a broken GPU's output is refused as `garbled` and `JOSEPH_WHISPER_RESTART_FILE` written, and a loop is refused without a restart.
+Whisper's text is checked too (`Joseph.Dictation.Whisper.garbled/2`): when it looks like a broken GPU's output, `transcribe/2` sends the same audio once more, inside the same turn in the GPU queue. If the second text is broken too, it is refused as `garbled` and `JOSEPH_WHISPER_RESTART_FILE` is written. A loop is refused at once, without a restart.
 `mix dictation.bench` runs the pass over benchmark cases.
 
 ### Push-to-talk from a key or an app button (#114)

@@ -25,14 +25,19 @@ defmodule Joseph.DictationHelpers do
 
   @doc """
   Makes the stub answer every request to `/inference` with `text`, and
-  sends the test each request's form fields as `{:whisper, fields}`.
+  sends the test each request's form fields as `{:whisper, fields}`. A
+  list of texts is given one to a request, the last one from then on.
   """
-  def whisper_says(text) do
+  def whisper_says(texts) do
     test = self()
+    texts = List.wrap(texts)
+    passes = :counters.new(1, [])
 
     Req.Test.stub(Joseph.Dictation.Engines, fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn, length: 20_000_000)
       send(test, {:whisper, conn.request_path, fields(conn, body)})
+      :counters.add(passes, 1, 1)
+      text = Enum.at(texts, :counters.get(passes, 1) - 1, List.last(texts))
       Req.Test.json(conn, %{"text" => text})
     end)
   end

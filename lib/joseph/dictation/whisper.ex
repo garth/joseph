@@ -6,10 +6,11 @@ defmodule Joseph.Dictation.Whisper do
 
   What comes back is checked before it reaches the message box
   (`garbled/2`). Text that looks like a broken GPU's output, such as
-  "GGGGGGGG" or a line of "!", is refused, and `joseph-whisper` is asked
-  to restart. Text that loops, or has more words than the audio could
-  hold, is refused without a restart, because Whisper does that by
-  itself on noise.
+  "GGGGGGGG" or a line of "!", is not used: the same audio goes to Whisper
+  once more, since the fault comes and goes, and if that is no better the
+  text is refused and `joseph-whisper` is asked to restart. Text that
+  loops, or has more words than the audio could hold, is refused at once
+  and without a restart, because Whisper does that by itself on noise.
   """
 
   require Logger
@@ -24,7 +25,9 @@ defmodule Joseph.Dictation.Whisper do
   with an error, and `{:error, :garbled}` when the text is refused (see
   `garbled/2`).
   """
-  def transcribe(pcm, prompt) when is_binary(pcm) do
+  def transcribe(pcm, prompt) when is_binary(pcm), do: transcribe(pcm, prompt, :first)
+
+  defp transcribe(pcm, prompt, pass) do
     config = Dictation.config()
 
     case post(config[:whisper_url], pcm, prompt, [response_format: "json"], timeout(pcm)) do
@@ -35,9 +38,12 @@ defmodule Joseph.Dictation.Whisper do
           :ok ->
             {:ok, text}
 
+          :broken when pass == :first ->
+            log_refused(:broken, text, pcm, "; trying the same audio once more")
+            transcribe(pcm, prompt, :second)
+
           kind ->
-            # The kind only: never the words.
-            Logger.warning("Dictation: Whisper's text was refused as #{kind}")
+            log_refused(kind, text, pcm, "")
             if kind == :broken, do: Dictation.request_restart(:whisper)
             {:error, :garbled}
         end
@@ -48,6 +54,16 @@ defmodule Joseph.Dictation.Whisper do
       error ->
         error
     end
+  end
+
+  # The kind and the lengths only: never the words.
+  defp log_refused(kind, text, pcm, then) do
+    seconds = Float.round(byte_size(pcm) / Dictation.bytes_per_second(), 1)
+
+    Logger.warning(
+      "Dictation: Whisper's text was refused as #{kind} " <>
+        "(#{String.length(text)} characters for #{seconds} s of audio)#{then}"
+    )
   end
 
   @live_timeout 10_000

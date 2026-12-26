@@ -177,8 +177,35 @@ defmodule JosephWeb.DictationChannelTest do
       assert File.exists?(file)
     end
 
+    test "a broken text is not the end: the same audio goes to Whisper once more",
+         %{socket: socket, device: device} do
+      file = Path.join(System.tmp_dir!(), "whisper-restart-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm(file) end)
+      :persistent_term.erase({Joseph.Dictation, :restarted, :whisper})
+      enable_dictation(max_seconds: 3, correction: "off", whisper_restart_file: file)
+
+      whisper_says(["!!!!!!!!!!!!!!!!", " Why does it rain?\n"])
+      {:ok, _reply, channel} = start(socket, device)
+      frames = frames(tone(0.5))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          send_frames(channel, frames)
+          push(channel, "stop", %{"last" => length(frames) - 1})
+          assert_push "final", %{text: "Why does it rain?"}, 2000
+        end)
+
+      assert log =~ "refused as broken (16 characters for 0.5 s of audio); trying the same audio"
+      refute log =~ "!!!!"
+      refute_push "error", _, 100
+      assert_received {:whisper, "/inference", first}
+      assert_received {:whisper, "/inference", ^first}
+      refute_received {:whisper, _path, _fields}
+      refute File.exists?(file)
+    end
+
     @tag :capture_log
-    test "refuses Whisper's text when it looks like a broken GPU's, and asks for a restart",
+    test "refuses Whisper's text when it looks like a broken GPU's twice, and asks for a restart",
          %{socket: socket, device: device} do
       file = Path.join(System.tmp_dir!(), "whisper-restart-#{System.unique_integer([:positive])}")
       on_exit(fn -> File.rm(file) end)
@@ -193,8 +220,10 @@ defmodule JosephWeb.DictationChannelTest do
       assert_push "error", %{reason: "garbled"}, 2000
       refute_push "final", _, 100
       assert File.exists?(file)
+      for _pass <- 1..2, do: assert_received({:whisper, "/inference", _fields})
+      refute_received {:whisper, _path, _fields}
 
-      # A loop is refused as well, with no restart.
+      # A loop is refused as well, with no second pass and no restart.
       File.rm!(file)
       :persistent_term.erase({Joseph.Dictation, :restarted, :whisper})
       whisper_says(String.duplicate("thank you ", 8))
@@ -202,6 +231,8 @@ defmodule JosephWeb.DictationChannelTest do
       send_frames(channel, frames)
       push(channel, "stop", %{"last" => length(frames) - 1})
       assert_push "error", %{reason: "garbled"}, 2000
+      assert_received {:whisper, "/inference", _fields}
+      refute_received {:whisper, _path, _fields}
       refute File.exists?(file)
     end
 
