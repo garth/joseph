@@ -81,14 +81,20 @@ A repeated `complete_task` for a task that has completed answers as the first wo
 
 A conversation of Joseph's that ends, by a reset, a failure or its crash budget, can have reports in its queue that its agent never read.
 `Endings.record!/2` writes them under `handover` in the transaction that ends the conversation, and the next conversation is given each of them once, in the order they had.
+Until it has been given all of them (`Handover.owed?/0`), its agent gets only what the user writes: every report that arrives meanwhile is queued and waits.
+That one rule keeps the order, and keeps a report that is owed from arriving a second time.
 A report is any input but the user's own messages and the topic backfill's request (`Handover.split/1`): the end of a task with its widget requests, a question, a progress or stall report, a schedule's report.
 The conversation in use takes them in its own process (`Joseph.Sessions.take_over_reports/1`): one transaction for each ended conversation queues its reports and crosses them off.
 A failure leaves all of them owed, is logged, and does not stop Joseph's process.
-It does so when `Joseph.Coordinator` has started it, before every input it is sent, so that older reports go in first, and at `Endings.settle/2` and `Endings.check/1`, which covers a server that stopped in between.
-A report keeps its sender and idempotency key, so one that a sender repeats is recognised.
+While it goes on failing, reports to Joseph wait and the user's messages do not.
+It is tried when `Joseph.Coordinator` starts the conversation, before every input it is sent, and at `Endings.settle/2` and `Endings.check/1`, which covers a server that stopped in between.
+The inputs it queues are marked `carried_over`, and the agent gets them before any other that waits.
+A conversation's agent always starts with the server's opening, never with a queued input.
+A report keeps its sender and idempotency key, so one that a sender repeats is recognised, also while it is still owed (`Handover.owed_input/2`).
 Its body is masked again and gets `carried_over`: `reported_at`, when it was first sent, and `may_have_been_read`, true for one that was `sent` or `unconfirmed`, which nobody can say was read.
+A body that cannot be checked for secrets is withheld: what is left is the report's type, its sender and its task.
 A `delivered` report is not given again, whether or not Joseph acted on it: it is in the history.
-A question that has been settled is left out, and one still open is told once, since `Joseph.Tasks.report_open_questions/1` uses the same key.
+A question that has been settled is left out, which is checked in the transaction that queues it, and one still open is told once, since `Joseph.Tasks.report_open_questions/1` uses the same key.
 The user's unread messages end with the conversation they were sent to, as before, and stay in its log.
 The tests are `test/joseph/tasks/handover_test.exs`.
 `test/joseph/tasks/endings_test.exs` breaks each step in turn with a trigger in the database.

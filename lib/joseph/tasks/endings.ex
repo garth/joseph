@@ -48,7 +48,7 @@ defmodule Joseph.Tasks.Endings do
   alias Joseph.Failure
   alias Joseph.Repo
   alias Joseph.Sessions
-  alias Joseph.Sessions.{Input, Session}
+  alias Joseph.Sessions.Session
   alias Joseph.Tasks
   alias Joseph.Tasks.{Ending, Handover}
 
@@ -356,14 +356,7 @@ defmodule Joseph.Tasks.Endings do
 
   defp report_inputs(session, %{"lost" => lost, "reason" => reason} = owed) do
     was = Map.new(lost, &{&1["seq"], &1["was"]})
-    seqs = Map.keys(was)
-
-    inputs =
-      Repo.all(
-        from i in Input,
-          where: i.session_id == ^session.id and i.seq in ^seqs,
-          order_by: i.seq
-      )
+    inputs = Sessions.inputs_at(session.id, Map.keys(was))
 
     session
     |> Tasks.report_undelivered(

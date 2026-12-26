@@ -6,11 +6,11 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 ## 26 December 2026: reports survive the end of a conversation
 
-- A report that Joseph had not read when its conversation ended, by a reset or a failure, now goes to the next conversation: each once, in order. This covers finished and failed tasks with their widget requests, open questions, progress reports and what schedules report. The new Joseph sees when each was first sent, and whether the old conversation may have read it. Reports lost before this update are not sent again. Their outcomes are still on the tasks' pages, and Joseph can look them up if you ask it what has finished.
+- A report that Joseph had not read when its conversation ended, by a reset or a failure, now goes to the next conversation: each once, in order. This covers finished and failed tasks with their widget requests, open questions, progress reports and what schedules report. The new Joseph sees when each was first sent, and whether the old conversation may have read it. Until it has all of them, newer reports wait; your messages do not. Reports lost before this update are not sent again. Their outcomes are still on the tasks' pages, and Joseph can look them up if you ask it what has finished.
 - Your own messages work as before: one that Joseph had not read when the conversation ended stays in that conversation and is not sent again.
-- Logging a device out closes its open pages first, whatever else fails. A file you had uploaded to a message now stops too if it is still being sent to that device.
+- Logging a device out closes its open pages first, whatever else fails. A file you had uploaded to a message now stops too if it is still being sent to that device, also behind nginx. Behind another proxy, turn off its buffering of responses for that to hold.
 - The text of a message that could not be typed into a task's terminal no longer stays in tmux.
-- The update needs no step.
+- The update adds a column to `inputs`, which the server does when it starts. It needs no step.
 
 ## 25 December 2026: the server's own git
 

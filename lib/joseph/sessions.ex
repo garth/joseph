@@ -1121,6 +1121,19 @@ defmodule Joseph.Sessions do
   end
 
   @doc """
+  The inputs of a session numbered `seqs`, in arrival order. The numbers go
+  to the database as one value, so there can be any number of them.
+  """
+  def inputs_at(session_id, seqs) do
+    Repo.all(
+      from i in Input,
+        where: i.session_id == ^session_id,
+        where: fragment("? IN (SELECT value FROM json_each(?))", i.seq, ^Jason.encode!(seqs)),
+        order_by: i.seq
+    )
+  end
+
+  @doc """
   The newest `limit` of a session's inputs, in arrival order, without
   their bodies: maps of `:seq`, `:state`, `:sender` and
   `:idempotency_key`, for a status read that has no use for the text and

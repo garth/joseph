@@ -25,6 +25,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
   alias Joseph.Tasks.Endings
+  alias Joseph.Tasks.Handover
   alias Joseph.Widgets.Requests
 
   require Logger
@@ -818,12 +819,11 @@ defmodule Joseph.Tasks do
 
   # A stored payload read back for a new context, masked as data, so
   # that a member's name says what its value is (`{"password": ...}`);
-  # one that cannot be checked that way has each string masked alone,
-  # which withholds a string it cannot check.
+  # one that cannot be checked that way is withheld whole.
   defp masked_payload(payload) do
     case Secrets.mask_data(payload) do
       {:ok, masked} -> masked
-      _ -> Secrets.masked_strings(payload)
+      _ -> %{"withheld" => Handover.withheld()}
     end
   end
 

@@ -9,7 +9,7 @@ defmodule Joseph.Tasks.HandoverTest do
   alias Joseph.Coordinator
   alias Joseph.Harness.Fake
   alias Joseph.Sessions
-  alias Joseph.Sessions.{Input, Server}
+  alias Joseph.Sessions.{Event, Input, Server}
   alias Joseph.Tasks
   alias Joseph.Tasks.{Ending, Endings}
 
@@ -292,5 +292,219 @@ defmodule Joseph.Tasks.HandoverTest do
       assert of_type(next, "input_requested") == []
       assert owed() == []
     end
+  end
+
+  # A conversation whose agent waits for its next message, and which could
+  # not take over what the last one left.
+  defp blocked_conversation do
+    break("DELETE ON task_endings", "json_extract(OLD.owed, '$.handover') IS NOT NULL")
+    capture_log(fn -> assert {:ok, _} = Coordinator.ensure_started() end)
+    next = Sessions.coordinator()
+    :ok = Sessions.signal(next.id, "ready")
+    assert owed() == ["handover"]
+    next
+  end
+
+  # What the agent has been given, in the order it was.
+  defp given(session, given \\ []) do
+    id = session.id
+
+    receive do
+      {:harness, operation, ^id, body} when operation in [:send, :send_checked, :interject] ->
+        given(session, [body | given])
+
+      {:harness, _operation, _id, _argument} ->
+        given(session, given)
+    after
+      0 -> Enum.reverse(given)
+    end
+  end
+
+  defp given_outcomes(session) do
+    for body <- given(session), {:ok, %{} = report} <- [Jason.decode(body)] do
+      report["payload"]["outcome"]
+    end
+  end
+
+  describe "while a hand-over cannot be done" do
+    setup %{old: old} do
+      later = task(old, "later")
+      report(old, "earlier")
+      %{later: later}
+    end
+
+    test "a report that arrives waits behind it", %{old: old, later: later} do
+      end_conversation(old)
+      Fake.mid_turn(true)
+      next = blocked_conversation()
+      complete(later, "later")
+      assert outcomes(next) == ["later"]
+      assert given_outcomes(next) == []
+
+      mend()
+      assert Endings.check() == %{}
+      assert given_outcomes(next) == ~w(earlier later)
+    end
+
+    test "what the user writes goes in", %{old: old, later: later} do
+      end_conversation(old)
+      Fake.mid_turn(true)
+      next = blocked_conversation()
+      complete(later, "later")
+      send_input(next, %{body: "Hello", sender: "user"})
+      assert given(next) == ["Hello"]
+      mend()
+    end
+
+    test "the order is kept by the conversation after the next too", %{old: old, later: later} do
+      end_conversation(old)
+      next = blocked_conversation()
+      # The agent is in a turn, so that nothing more reaches it.
+      send_input(next, %{body: "Hello", sender: "user"})
+      complete(later, "later")
+      mend()
+      Endings.check()
+      assert owed() == []
+      assert outcomes(next) == ~w(later earlier)
+      end_conversation(next)
+
+      third = next_conversation()
+      Endings.check()
+      assert outcomes(third) == ~w(earlier later)
+    end
+
+    test "an open question is not told a second way", %{old: old} do
+      asking = task(old, "asking")
+      {:ok, _} = Tasks.request_input(asking, "Which branch?")
+      Fake.mid_turn(true)
+      :ok = Sessions.signal(old.id, "turn_ended")
+      {:ok, _} = Tasks.request_input(asking, "Which branch, and may I push?")
+      end_conversation(old)
+
+      next = blocked_conversation()
+      assert of_type(next, "input_requested") == []
+
+      mend()
+      Endings.check()
+
+      assert [%{"payload" => %{"question" => "Which branch, and may I push?"}} = report] =
+               of_type(next, "input_requested")
+
+      assert %{"reported_at" => _, "may_have_been_read" => _} = report["carried_over"]
+    end
+  end
+
+  # Every turn to scan a large text, so that masking one waits.
+  defp hold_scans do
+    turns = max(div(System.schedulers_online(), Joseph.Secrets.Scanner.parallel()), 1)
+    locks = for turn <- 1..turns, do: {{Joseph.Secrets, turn}, self()}
+    for lock <- locks, do: true = :global.set_lock(lock, [node()])
+    fn -> for lock <- locks, do: :global.del_lock(lock, [node()]) end
+  end
+
+  test "a question answered while the reports are being masked is not told", %{old: old} do
+    asking = task(old, "asking")
+    {:ok, _} = Tasks.request_input(asking, "Which branch?")
+
+    send_input(old, %{
+      body:
+        Jason.encode!(%{type: "note", payload: %{text: String.duplicate("a word: ", 20_000)}}),
+      sender: "schedule/long"
+    })
+
+    end_conversation(old)
+    next = next_conversation()
+
+    release = hold_scans()
+    checking = Elixir.Task.async(fn -> Endings.check() end)
+    Process.sleep(500)
+    assert owed() == ["handover"]
+    {:ok, _} = Tasks.send_to_task(next, asking.id, "master")
+    release.()
+
+    assert Elixir.Task.await(checking) == %{}
+    assert [_] = of_type(next, "note")
+    assert of_type(next, "input_requested") == []
+  end
+
+  test "an agent starts with the server's opening, whatever is queued first", %{old: old} do
+    first = task(old, "first")
+    report(old, "earlier")
+    end_conversation(old)
+
+    {:ok, next} =
+      Sessions.create_session(%{kind: "coordinator", name: "coordinator", harness: "claude-code"})
+
+    complete(first, "first")
+    assert outcomes(next) == ~w(earlier first)
+
+    {:ok, _} = Sessions.start(next.id)
+    id = next.id
+    opening = Coordinator.opening()
+    assert_receive {:harness, :start, ^id, ^opening}
+
+    :ok = Sessions.signal(next.id, "ready")
+    assert ["earlier" | _] = given_outcomes(next)
+  end
+
+  describe "a report that cannot be checked for secrets" do
+    # Each string is short enough to be scanned, and the whole is not.
+    defp unscannable(payload) do
+      filler = for n <- 1..3, into: %{}, do: {"filler#{n}", String.duplicate("a word ", 60_000)}
+      Map.merge(filler, payload)
+    end
+
+    test "is told without what it said", %{old: old} do
+      from = task(old, "a")
+      payload = unscannable(%{"password" => "kq8zR2m1xx"})
+
+      send_input(old, %{
+        body: Jason.encode!(%{type: "note", payload: payload}),
+        sender: "session/#{from.id}"
+      })
+
+      end_conversation(old)
+      next = next_conversation()
+      Endings.check()
+
+      assert [%{"withheld" => _, "task" => %{"id" => id}} = report] = of_type(next, "note")
+      assert id == from.id
+      assert %{"may_have_been_read" => false} = report["carried_over"]
+      refute Map.has_key?(report, "payload")
+      refute Enum.any?(inputs(next), &(&1.body =~ "kq8zR2m1xx"))
+    end
+
+    test "is told without what it said when it is an open question too", %{old: old} do
+      from = task(old, "a")
+      {:ok, _} = Tasks.request_input(from, "Which branch?")
+      # The old conversation had read it, so the next one is told from the
+      # task's own log.
+      Repo.update_all(Input, set: [state: "delivered"])
+      event = Sessions.open_question(Sessions.get_session(from.id))
+      payload = Map.merge(event.payload, unscannable(%{"password" => "kq8zR2m1xx"}))
+
+      Repo.update_all(where(Event, session_id: ^event.session_id, seq: ^event.seq),
+        set: [payload: payload]
+      )
+
+      end_conversation(old)
+      next = next_conversation()
+      Tasks.report_open_questions(next)
+
+      assert [%{"payload" => %{"withheld" => _}}] = of_type(next, "input_requested")
+      refute Enum.any?(inputs(next), &(&1.body =~ "kq8zR2m1xx"))
+    end
+  end
+
+  # More than SQLite takes parameters in one statement. Only the first of
+  # them is there, since the time it takes to undo that many rows would
+  # come off the next test's.
+  test "any number of reports can be handed over", %{old: old} do
+    send_input(old, %{body: "the first", sender: "schedule/many"})
+    [%{seq: first}] = inputs(old)
+    owed = %{"handover" => for(n <- 0..33_000, do: %{"seq" => first + n, "was" => "queued"})}
+
+    assert [%{body: "the first"}] =
+             Joseph.Tasks.Handover.inputs(%Ending{session_id: old.id, owed: owed})
   end
 end
