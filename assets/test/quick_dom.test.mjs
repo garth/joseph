@@ -309,7 +309,7 @@ test("a reply that comes while the phone's voice reads the answer waits for it",
   })
 })
 
-test("a reply the phone's voice is reading stops before the app is told of the answer", {skip}, async t => {
+test("a reply that comes while the server decides waits for the answer in the phone's voice too", {skip}, async t => {
   const page = await open(t)
   await page.evaluate(async () => {
     localStorage.setItem("joseph:read-aloud", "on")
@@ -323,8 +323,66 @@ test("a reply the phone's voice is reading stops before the app is told of the a
   const order = await page.evaluate(() =>
     said.map(m => m.state ?? m.type).filter(what => what === "answer" || what.startsWith("speak")),
   )
-  assert.deepEqual(order, ["speak", "speak-stop", "answer"])
-  assert.equal(await page.evaluate(() => speaker.speaking()), false)
+  assert.deepEqual(order, ["answer"])
+  await fromApp(page, {type: "speech", id: "quick-answer", state: "done"})
+  await page.waitForFunction(() => told("speak").length === 1)
+})
+
+// A reply read while the server decides would be cut off by the answer.
+async function replyMeanwhile(t, after) {
+  const page = await open(t, {version: "0.6.0"})
+  await withVoice(page)
+  await page.evaluate(async () => {
+    const {ReadAloud, speaker} = await import("/js/read_aloud.js")
+    const el = document.createElement("div")
+    el.innerHTML = "<p data-read-aloud-notice></p><button data-read-aloud-stop></button>"
+    document.body.append(el)
+    const reader = Object.create(ReadAloud)
+    reader.el = el
+    reader.mounted()
+    window.speaker = speaker
+    // It comes while the words are being written down.
+    window.addEventListener("joseph:dictation", e => e.detail.state === "transcribing" && speaker.add(["A reply from Joseph."]))
+  })
+  await dictate(page, "What's the capital of France?", after)
+  await tick(page)
+  return page
+}
+
+test("a reply that comes before the answer is read after it, whole", {skip}, async t => {
+  const page = await replyMeanwhile(t)
+  assert.deepEqual(await page.evaluate(() => told("play-start")), [])
+  await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
+  await page.waitForFunction(() => told("play-end").length === 1)
+  await tick(page)
+  assert.deepEqual(await page.evaluate(() => told("play-start").map(m => m.id)), ["quick-answer"])
+  await fromApp(page, {type: "speech", id: "quick-answer", state: "done"})
+  await page.waitForFunction(() => told("play-start").length === 2)
+  assert.deepEqual(await page.evaluate(() => told("speak-stop")), [])
+})
+
+test("a reply that waited for an answer is read when none comes", {skip}, async t => {
+  const endings = {
+    "the server leaves the words to Joseph": page => answers(page, "ok", {lane: "unlock"}),
+    "the server does not answer": page => answers(page, "timeout"),
+    "the user is done": page => fromApp(page, {type: "assist-discard"}),
+    "the user unlocks": page => fromApp(page, {type: "unlocked", was: "locked"}),
+    "the screen goes off": page => fromApp(page, {type: "screen-off"}),
+    "the answer is empty": page => answers(page, "ok", {lane: "quick", kind: "sum", answer: ""}),
+  }
+  for (const [what, end] of Object.entries(endings)) {
+    await t.test(`since ${what}`, async t => {
+      const page = await replyMeanwhile(t)
+      assert.deepEqual(await page.evaluate(() => told("play-start")), [])
+      await end(page)
+      await page.waitForFunction(() => told("play-start").length === 1)
+      assert.notEqual(await page.evaluate(() => told("play-start")[0].id), "quick-answer")
+    })
+  }
+  await t.test("since no quick answers are on offer", async t => {
+    const page = await replyMeanwhile(t, {quick: false})
+    await page.waitForFunction(() => told("play-start").length === 1)
+  })
 })
 
 // The server has a voice, and answers each piece of text with these bytes.

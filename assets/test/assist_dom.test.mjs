@@ -97,6 +97,16 @@ const PAGE = `<!doctype html>
 <script type="module">
   window.channels = []
   window.said = []
+  // Every track of the microphone that the page was ever given.
+  window.tracks = []
+  const media = navigator.mediaDevices
+  const ask = media.getUserMedia.bind(media)
+  media.getUserMedia = async wanted => {
+    const stream = await ask(wanted)
+    tracks.push(...stream.getTracks())
+    return stream
+  }
+  window.open_ = () => tracks.filter(track => track.readyState === "live").length
   window.sent = []
   window.JosephAndroid = {postMessage: text => said.push(JSON.parse(text))}
   const box = document.getElementById("message-body")
@@ -231,6 +241,70 @@ test("the app is told that Joseph listens once sound comes in, and only then", {
   assert.deepEqual(await page.evaluate(() => states()), [{type: "assist-state", state: "listening"}])
 })
 
+test("the microphone is let go of as soon as the listening ends", {skip}, async t => {
+  await t.test("at a tap on the app's screen, and it stays so when the unlock is refused", async t => {
+    const page = await open(t)
+    await gesture(page)
+    assert.equal(await page.evaluate(() => open_()), 1)
+    await finish(page, "Call the garage")
+    assert.equal(await page.evaluate(() => open_()), 0)
+    await fromApp(page, {type: "unlock-failed"})
+    assert.equal((await last(page)).state, "kept")
+    assert.equal(await page.evaluate(() => open_()), 0)
+  })
+
+  await t.test("when the user pauses", async t => {
+    const page = await open(t)
+    await gesture(page)
+    await page.evaluate(() => (window.level = 0.01))
+    await page.waitForFunction(() => hook.state === "transcribing")
+    await page.evaluate(() => channels.at(-1).says("final", {text: "Call the garage", correcting: false}))
+    assert.equal(await page.evaluate(() => open_()), 0)
+  })
+
+  await t.test("when the screen goes off while the user speaks", async t => {
+    const page = await open(t)
+    await gesture(page)
+    await fromApp(page, {type: "screen-off"})
+    await page.waitForFunction(() => open_() === 0, null, {timeout: 1_000})
+    assert.equal(await page.evaluate(() => hook.state), "transcribing")
+  })
+
+  await t.test("when the screen goes off before the microphone has opened", async t => {
+    const page = await open(t)
+    await page.evaluate(() => {
+      fromApp({type: "assist"})
+      fromApp({type: "screen-off"})
+    })
+    await page.waitForFunction(() => tracks.length === 1)
+    await page.waitForFunction(() => open_() === 0, null, {timeout: 1_000})
+  })
+})
+
+test("a second gesture while Joseph listens has the app told so again", {skip}, async t => {
+  const page = await open(t)
+  await gesture(page)
+  await page.evaluate(() => channels.at(-1).says("interim", {seq: 1, stable: "Remind me", tentative: ""}))
+  await page.evaluate(() => (said.length = 0))
+  await fromApp(page, {type: "assist", locked: true})
+  assert.deepEqual(await page.evaluate(() => said), [
+    {type: "assist-taken"},
+    {type: "assist-state", state: "listening", text: "Remind me"},
+  ])
+  assert.equal(await page.evaluate(() => channels.length), 1)
+  assert.equal(await page.evaluate(() => hook.assisting.locked), true)
+})
+
+test("a gesture while the user dictates by the button leaves the app without their words", {skip}, async t => {
+  const page = await open(t)
+  await page.click("[data-dictation-button]")
+  await page.waitForFunction(() => channels.length === 1 && hook.samples > 0)
+  await page.evaluate(() => channels[0].joinOk({max_seconds: 120}))
+  await page.evaluate(() => channels[0].says("interim", {seq: 1, stable: "Private", tentative: ""}))
+  await fromApp(page, {type: "assist", locked: true})
+  assert.deepEqual(await page.evaluate(() => states()), [])
+})
+
 test("a dictation by the microphone button tells the app no words", {skip}, async t => {
   const page = await open(t)
   await page.click("[data-dictation-button]")
@@ -343,6 +417,14 @@ test("text the user has a hand in is never cleared by a gesture", {skip}, async 
     await dictate(page, "Send the photo")
     await fromApp(page, {type: "unlock-failed"})
     await page.evaluate(() => document.getElementById("message-form").toggleAttribute("data-has-attachments", true))
+    await kept(page, "Send the photo")
+  })
+
+  await t.test("left words with files whose message was never confirmed", async t => {
+    const page = await open(t)
+    await dictate(page, "Send the photo")
+    await fromApp(page, {type: "unlock-failed"})
+    await page.evaluate(() => document.getElementById("message-form").toggleAttribute("data-unconfirmed", true))
     await kept(page, "Send the photo")
   })
 })

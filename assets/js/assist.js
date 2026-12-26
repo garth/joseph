@@ -148,7 +148,8 @@
 //                                       server's address it was made for;
 //                                       or {..., id, failed: true} when
 //                                       the app could not sign
-//   app -> page   {type: "screen-off"}  the phone's screen went off
+//   app -> page   {type: "screen-off"}  the phone's screen went off, which
+//                                       also stops the listening
 //
 // And for the settings (AssistantSetting):
 //
@@ -167,7 +168,7 @@
 
 import {appSince, hasApp, onApp, tellApp} from "./android.js"
 import {PAUSE} from "./pause.js"
-import {answerSpoken, engine, holdForAnswer, readAloudOn, readAnswer, stopAnswer, whyNot} from "./read_aloud.js"
+import {answerSpoken, awaitAnswer, engine, holdForAnswer, readAloudOn, readAnswer, stopAnswer, whyNot} from "./read_aloud.js"
 import {screenReason, QUICK_ANSWER} from "./wake_lock.js"
 
 // The first version of the Android app that can be the assistant.
@@ -270,9 +271,12 @@ export function madeUp(text) {
 }
 
 // Whether files are waiting to be sent with the box's message: the form
-// says so (JosephWeb's composer sets data-has-attachments).
+// says so (JosephWeb's composer sets data-has-attachments, and
+// data-unconfirmed for those of a message the server was too slow to
+// confirm).
 function attached(box) {
-  return Boolean(box && box.form && box.form.hasAttribute("data-has-attachments"))
+  const form = box && box.form
+  return Boolean(form && (form.hasAttribute("data-has-attachments") || form.hasAttribute("data-unconfirmed")))
 }
 
 // The Dictation hooks of message boxes for Joseph's conversation.
@@ -305,6 +309,8 @@ function install() {
       // Its words are not ready yet. The phone may be unlocked for some
       // other reason by the time they are.
       if (hook.assisting) hook.screenWentOff = true
+      // Nobody can see that Joseph listens.
+      if (hook.assisting) hook.stopListening("screen-off")
       if (hook.countdown) keep(hook)
       // A question still with the server waits for an unlock. Its answer
       // is dropped, since nobody was watching for it.
@@ -395,6 +401,7 @@ function settle(hook) {
   hook.waiting = null
   hook.quick = null
   hook.answered = false
+  awaitAnswer(false)
   answerOver()
   stopProving(hook)
 }
@@ -427,6 +434,7 @@ export function assistMounted(hook) {
 export function assistDestroyed(hook) {
   hooks.delete(hook)
   stopCountdown(hook)
+  awaitAnswer(false)
   answerOver()
 }
 
@@ -492,7 +500,12 @@ export function leftFromGesture(hook) {
 
 // Tells the app how the dictation stands, for its screen over the lock
 // screen. Nothing happens in a browser.
-export function report(_hook, state, text, more = {}) {
+export function report(hook, state, text, more = {}) {
+  // From a gesture over the lock screen until the server has decided, its
+  // words may get a quick answer, which replies in the conversation wait
+  // for. An answer is let go of once it is being read (askQuick).
+  const heard = state === "listening" || state === "transcribing"
+  if (state !== "answer") awaitAnswer(state === "asking" || (heard && Boolean(hook?.assisting?.locked)))
   tellApp(text === undefined ? {type: "assist-state", state} : {type: "assist-state", state, text, ...more})
 }
 
@@ -579,6 +592,7 @@ function askQuick(hook, text, quick) {
     if (voice === "app") holdForAnswer(letScreenGo)
     report(hook, "answer", answer, how)
     if (voice === "server") readAnswer(ANSWER_ID, answer, letScreenGo)
+    awaitAnswer(false)
   })
 }
 

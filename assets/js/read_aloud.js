@@ -290,6 +290,8 @@ let explained = false
 let answered = null
 // Whether it is the phone's own voice that reads the answer.
 let phoneAnswers = false
+// Whether one may be about to come (awaitAnswer).
+let awaited = false
 
 const answerPlayer = appPlayer()
 
@@ -325,6 +327,16 @@ export function holdForAnswer(ended) {
   speaker.silence()
   answered = ended
   phoneAnswers = true
+}
+
+// The gesture's words may still get an answer (assist.js): replies wait,
+// or one that has just begun would be cut off by it. What waits goes on
+// once `on` is false, unless there is an answer to read first.
+export function awaitAnswer(on) {
+  if (awaited === on) return
+  awaited = on
+  // Not at once, as in answerOver.
+  if (!on) setTimeout(() => speaker.next())
 }
 
 // The phone's own voice has read the answer, or could not.
@@ -368,7 +380,7 @@ export const speaker = {
   },
 
   next() {
-    if (this.current || this.held || answered || this.queue.length === 0) return
+    if (this.current || this.held || awaited || answered || this.queue.length === 0) return
     const voice = voiceFor()
     if (!voice) {
       this.queue = []

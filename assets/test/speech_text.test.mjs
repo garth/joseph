@@ -86,11 +86,58 @@ test("a bare domain with a path or a query is left out, in text or in inline cod
   ])
 })
 
-test("a long run of letters and digits, such as a key or a hash, is left out", () => {
-  assert.deepEqual(sentences(el("p", "The key is ", el("code", "sk3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5"), ".")), ["The key is."])
+// Made up here, and put together so that no scanner takes them for real.
+const TOKENS = {
+  "a GitHub token": "gh" + "p_" + "a1B2".repeat(9),
+  "a GitHub fine-grained token": "github" + "_pat_" + "11ABCDEFG0" + "abcdEFGH".repeat(5),
+  "a GitLab token": "gl" + "pat-" + "AbCdEfGhIjKlMnOpQrSt",
+  "a Stripe key": "sk" + "_live_" + "abcdefghijklmnopqrstuvwX",
+  "an Anthropic key": "sk" + "-ant-" + "api03-" + "aB-cD_eF".repeat(8),
+  "an OpenAI key": "sk" + "-proj-" + "AbCdEfGh".repeat(5),
+  "an AWS key id": "AK" + "IA" + "ABCDEFGHIJKLMNOP",
+  "a Google key": "AI" + "za" + "SyAbCdEf-GhIjKlMnOpQrStUvWxYz_aBcDe",
+  "a Slack token": "xo" + "xb-" + "123456789012-abcdefGHIJKL",
+  "an npm token": "np" + "m_" + "AbCdEfGhIj".repeat(3),
+  "a JSON Web Token": "ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiJhYmMifQ" + ".abc-DEF_ghiJKL",
+  "an encrypted one": "ey" + "JhbGciOiJkaXIifQ" + "..abcdefgh.ijklmnop.qrstuvwx",
+  "a run of hexadecimal": "3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c",
+  "a long hash": "3f9a8b7c6d5e4f3a".repeat(4),
+  "Base64": "wJ4lrXUt/nFEMI/K7MDENG+bPx3RfiCYzEXAMP",
+  "Base64 for addresses": "hT9k_xQ2m-Lw8Vz_b4Nc-Rj7Yd_e1Fs-Gp",
+}
+
+test("a key or a token is never read out, and the voice says that one is there", () => {
+  for (const [what, token] of Object.entries(TOKENS)) {
+    assert.equal(tidy(`Use ${token} for it`), "Use a key, not read out for it.", what)
+    assert.equal(tidy(`TOKEN=${token}.`), "TOKEN=a key, not read out.", what)
+    assert.deepEqual(sentences(el("p", "The key is ", el("code", token), ".")), ["The key is a key, not read out."], what)
+  }
+  const pem = ["-----BEGIN OPENSSH PRIVATE " + "KEY-----", "b3BlbnNz", "aC1rZXkt", "-----END OPENSSH PRIVATE " + "KEY-----"]
+  assert.equal(tidy(`It is ${pem.join("\n")} here`), "It is a key, not read out here.")
+  // One that is cut short is still a key.
+  assert.equal(tidy(`It is ${pem.slice(0, 2).join(" ")}`), "It is a key, not read out.")
+  // A password in an address goes with the address.
+  assert.equal(tidy("It uses postgres://joseph:hunter2@db.example.com/joseph now"), "It uses now.")
+})
+
+test("a commit's whole hash is left out", () => {
   assert.deepEqual(sentences(el("p", "Commit 6a13ef8c2d4b5a6978f0e1d2c3b4a5968778695a is on master")), ["Commit is on master."])
-  // Names with a few digits are read.
-  assert.deepEqual(sentences(el("p", "On ", el("code", "52-Joseph-as-default-assistant-with-read-aloud"))), [
+})
+
+test("numbers, names, dates and file names are read", () => {
+  for (const words of [
+    "Your code is 482913.",
+    "Call 07700 900123 or +447700900123.",
+    "Card 4929123412341234 has 16 digits.",
+    "The build took 1234567890123456789 nanoseconds.",
+    "It is 1,204,331.50 pounds, up 12.5% on 2026-12-26.",
+    "Commit 6a13ef8 is on master.",
     "On 52-Joseph-as-default-assistant-with-read-aloud.",
+    "See lib/joseph/history/masks.ex and test/joseph_web/live/read_aloud_test.exs.",
+    "Set npm_config_registry_address and sk-learn-something-else.",
+    "The file is Screenshot_2026-12-26-at-14-05-Pixel-8-Pro.png.",
+    "Counterrevolutionaries and internationalisation.",
+    "Version 0.6.0, GPT-4 and Pixel-8-Pro.",
   ])
+    assert.equal(tidy(words), words)
 })

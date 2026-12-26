@@ -10,8 +10,10 @@
 //     path or a query (example.com/reset?token=…, localhost:4000/dev). A
 //     domain alone, a file name and a file with a line number
 //     (assist.js:93) are words, and are read.
-//   * A long run of letters and digits with several digits among them,
-//     such as a key, a token or a commit's hash, is left out.
+//   * A key, a password's token or anything else shaped like one is never
+//     read out: the voice says "a key, not read out" in its place, so that
+//     the sentence still makes sense. Everyone in the room can hear it.
+//     The whole of a commit's hash is left out without a word.
 //   * Pictures and the boxes of a task list are left out.
 //   * Each paragraph, heading, list item and table row is a sentence of its
 //     own, so the voice pauses between them, and a table's cells are read
@@ -33,15 +35,50 @@ const SKIPPED = new Set(["PRE", "IMG", "INPUT", "SCRIPT", "STYLE", "BUTTON", "SV
 const CELLS = new Set(["TD", "TH"])
 
 // An address written out.
-const ADDRESS = /\b(?:https?:\/\/|mailto:|www\.)[^\s<>()]*[^\s<>().,;:!?'"]/gi
-const isAddress = text => /^\s*(?:https?:\/\/|mailto:|www\.)\S+\s*$/i.test(text)
+const ADDRESS = /\b(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.)[^\s<>()]*[^\s<>().,;:!?'"]/gi
+const isAddress = text => /^\s*(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.)\S+\s*$/i.test(text)
 // A bare address: a domain, localhost or an IP address, perhaps with a
 // port, then a path or a query.
 const BARE =
   /\b(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?[/?][^\s<>()]*[^\s<>().,;:!?'"]?/gi
-// A key, a token or a hash: sixteen or more letters and digits, at least
-// four of them digits and one a letter.
-const KEY = /\b(?=(?:[a-z]*\d){4})(?=\d*[a-z])[a-z0-9]{16,}\b/gi
+
+// What the voice says in place of a key.
+export const UNREAD = "a key, not read out"
+
+// The whole of a commit's hash.
+const COMMIT = /\b(?=[0-9]*[a-f])[0-9a-f]{40}\b/g
+
+// Shapes that are keys whatever they hold: a private key in PEM, a JSON Web
+// Token (signed or encrypted) and the keys that well-known services mark
+// with a prefix. What follows a prefix has a digit or a capital in it, or it
+// is a name (npm_config_cache, sk-learn).
+const MARKED = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[^]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
+  /\beyJ[\w-]{8,}(?:\.[\w-]*){1,4}/g,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  /\bAIza[\w-]{30,}/g,
+  /\bya29\.[\w-]{16,}/g,
+  /\bSG\.[\w-]{16,}\.[\w-]{16,}/g,
+  /\b(?:gh[oprsu]_|github_pat_|gl[a-z]{2,8}-|npm_|pypi-|hf_|sk-|[prs]k_(?:live|test)_|whsec_|xox[a-z]-|xapp-|shp[a-z]{2}_|do[opr]_v1_|tskey-)(?=[\w-]*[A-Z0-9])[\w-]{16,}/g,
+  /\bAGE-SECRET-KEY-1[A-Z0-9]{16,}/g,
+]
+
+// Anything else long and jumbled.
+const LONG = /[a-z0-9](?:[a-z0-9+/_-]{14,}[a-z0-9])={0,2}/gi
+
+function jumbled(run) {
+  // Sixteen or more letters and digits with nothing between them, at least
+  // four of them digits and one a letter.
+  if (/(?<![a-z0-9])(?=(?:[a-z]*\d){4})(?=\d*[a-z])[a-z0-9]{16,}/i.test(run)) return true
+  // With signs between them, as in Base64: capitals, small letters and, more
+  // than once, a digit in the middle of letters, as no name or path has.
+  return run.length >= 24 && /[a-z]/.test(run) && /[A-Z]/.test(run) && (run.match(/[a-z]\d(?=[a-z])/gi) || []).length > 1
+}
+
+function withoutKeys(text) {
+  const marked = MARKED.reduce((rest, shape) => rest.replace(shape, UNREAD), text.replace(COMMIT, ""))
+  return marked.replace(LONG, run => (jumbled(run) ? UNREAD : run))
+}
 
 const ELEMENT = 1
 const TEXT = 3
@@ -96,11 +133,11 @@ function textOf(node) {
   return Array.from(node.childNodes || [], textOf).join("")
 }
 
-// A piece with its addresses gone, its white space made single, and a
+// A piece with its addresses and keys gone, its white space made single, and a
 // full stop at its end if it has nothing like one, so the voice stops
 // there.
 export function tidy(text) {
-  const plain = text.replace(ADDRESS, "").replace(BARE, "").replace(KEY, "").replace(/\s+/g, " ").replace(/\s+([,.;:!?])/g, "$1").trim()
+  const plain = withoutKeys(text.replace(ADDRESS, "").replace(BARE, "")).replace(/\s+/g, " ").replace(/\s+([,.;:!?])/g, "$1").trim()
   // A piece left with nothing to say, such as the comma of an empty cell.
   if (!/[\p{L}\p{N}]/u.test(plain)) return ""
   const clean = plain.replace(/^[,;:\s]+|[,;\s]+$/g, "")

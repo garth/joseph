@@ -414,9 +414,17 @@ export const Dictation = {
   },
 
   // The phone's assistant gesture (assist.js): a dictation that a pause
-  // ends. One already going on is left as it is.
+  // ends. One already going on is left as it is. If a gesture started it,
+  // the app is told again how it stands: its screen shows a new gesture as
+  // one that has yet to begin.
   assist({locked = false} = {}) {
-    if (this.state !== "idle" && this.state !== "error") return
+    if (this.state !== "idle" && this.state !== "error") {
+      if (!this.assisting) return
+      this.assisting.locked = locked === true
+      const heard = this.state === "transcribing" || (this.state === "listening" && this.samples > 0)
+      if (heard) report(this, this.state, this.assisting.words)
+      return
+    }
     const box = this.box()
     // What the last gesture left in the box, unsent and untouched, is not
     // a draft: this one's words take its place.
@@ -435,6 +443,13 @@ export const Dictation = {
     this.mode = "assist"
     this.start()
     this.note("assist")
+  },
+
+  // Stops listening, or as soon as the microphone has opened if it has not
+  // yet, and keeps what was said.
+  stopListening(why) {
+    if (this.state === "starting") this.stopWhenListening = true
+    else this.stop(why)
   },
 
   // The assistant's dictation is over without words to send.
@@ -816,7 +831,10 @@ export const Dictation = {
     // Over the lock screen the app's own screen shows the words.
     if (this.assisting) {
       const text = [payload.stable, payload.tentative].map(part => (part || "").trim()).filter(Boolean).join(" ")
-      if (text) report(this, this.state, text)
+      if (text) {
+        this.assisting.words = text
+        report(this, this.state, text)
+      }
     }
   },
 

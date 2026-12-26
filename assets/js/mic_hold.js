@@ -75,7 +75,8 @@ export function createHold({ms = HOLD_MS, setTimer = setTimeout, clearTimer = cl
     },
 
     // Switches the stream off and keeps it, or stops it when it cannot be
-    // used again or is not to be held. A stream held already is stopped in favour of this one.
+    // used again or is not to be held. A stream held already is stopped in
+    // favour of this one.
     keep(stream) {
       if (!stream) return
       drop()
