@@ -298,13 +298,13 @@ Set the mode with the repository, in the NixOS configuration:
 
 ```nix
 services.joseph.repos = {
-  albaticket = "/home/garth/src/albaticket";   # no mode of its own
+  shop = "/home/garth/src/shop";   # no mode of its own
   joseph = {
     path = "/home/garth/src/joseph";
     mode = "branch";
   };
-  fitness = {
-    path = "/home/garth/src/fitness";
+  notes = {
+    path = "/home/garth/src/notes";
     mode = "direct";
   };
 };
