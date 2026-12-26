@@ -437,6 +437,9 @@ defmodule Joseph.TasksTest do
       )
       |> Joseph.Repo.update!()
 
+      # The conversation has read the question, so the next one is told it from
+      # the task's log.
+      :ok = Sessions.signal(coordinator.id, "turn_ended")
       {:ok, _} = Sessions.cancel(coordinator.id)
       {:ok, fresh} = Joseph.Coordinator.ensure_started()
 

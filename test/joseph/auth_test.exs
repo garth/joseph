@@ -348,6 +348,27 @@ defmodule Joseph.AuthTest do
       assert Auth.list_devices() == []
       assert_receive %Phoenix.Socket.Broadcast{event: "disconnect"}
     end
+
+    test "a revoked device's pages are closed when what waits for its app cannot be deleted" do
+      {:ok, device, device_token} =
+        Auth.create_login_link() |> token() |> Auth.redeem_login_link("Phone")
+
+      Joseph.Repo.insert!(%Joseph.Phone.Notice{device_id: device.id, kind: "notify", tag: "a"})
+
+      Joseph.Repo.query!("""
+      CREATE TRIGGER broken BEFORE DELETE ON app_notices
+      BEGIN SELECT RAISE(ABORT, 'broken by the test'); END
+      """)
+
+      JosephWeb.Endpoint.subscribe(Auth.live_socket_id(device.id))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn -> assert :ok = Auth.revoke_device(device.id) end)
+
+      assert log =~ "were not deleted"
+      assert Auth.get_device_by_token(device_token) == nil
+      assert_receive %Phoenix.Socket.Broadcast{event: "disconnect"}
+    end
   end
 
   describe "a new device" do

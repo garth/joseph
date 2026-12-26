@@ -58,7 +58,7 @@ The tests of both are `test/joseph/slow_terminal_test.exs`, `test/joseph/unconfi
 ### How a task ends: `Joseph.Tasks.Endings`
 
 A task that ends needs its status, its `task_completed` or `task_failed` event, its artefacts and its report upstream, and those cannot all be one transaction: the files are copied into the vault and the report goes into another session's queue.
-So `Joseph.Sessions.finish/4` closes the task in its own process with one transaction that holds the status, the event, the cancelled input and a row in `task_endings`, which says what is still owed: `artefacts`, `report` and `inputs` (the senders of input the agent never read).
+So `Joseph.Sessions.finish/4` closes the task in its own process with one transaction that holds the status, the event, the cancelled input and a row in `task_endings`, which says what is still owed: `artefacts`, `report`, `inputs` (the senders of input the agent never read) and, for a conversation of Joseph's, `handover` ([below](#reports-a-conversation-had-not-read-josephtaskshandover)).
 A task is therefore never `completed`, `failed` or `cancelled` with nothing to show that the rest is missing.
 `Joseph.Tasks.Endings.settle/2` does what the row says, crosses each thing off as it is done and deletes the row with the last.
 It runs at once, in the process that closed the task.
@@ -76,6 +76,27 @@ Artefacts that were copied but cannot be recorded do not hold back the report.
 Archive clean-up and the clean-up of scratch areas leave the files of a session alone while its artefacts are owed (`Endings.awaiting_artefacts/0`).
 Failures the server reports for a task (a harness that has gone, a workspace that cannot be made, a crash loop) and cancelled tasks go through the same row.
 A repeated `complete_task` for a task that has completed answers as the first would have, and one for a task that ended some other way is refused.
+
+### Reports a conversation had not read: `Joseph.Tasks.Handover`
+
+A conversation of Joseph's that ends, by a reset, a failure or its crash budget, can have reports in its queue that its agent never read.
+`Endings.record!/2` writes them under `handover` in the transaction that ends the conversation, and the next conversation is given each of them once, in the order they had.
+Until it has been given all of them (`Handover.owed?/0`), its agent gets only what the user writes: every report that arrives meanwhile is queued and waits.
+That one rule keeps the order, and keeps a report that is owed from arriving a second time.
+A report is any input but the user's own messages and the topic backfill's request (`Handover.split/1`): the end of a task with its widget requests, a question, a progress or stall report, a schedule's report.
+The conversation in use takes them in its own process (`Joseph.Sessions.take_over_reports/1`): one transaction for each ended conversation queues its reports and crosses them off.
+A failure leaves all of them owed, is logged, and does not stop Joseph's process.
+While it goes on failing, reports to Joseph wait and the user's messages do not.
+It is tried when `Joseph.Coordinator` starts the conversation, before every input it is sent, and at `Endings.settle/2` and `Endings.check/1`, which covers a server that stopped in between.
+The inputs it queues are marked `carried_over`, and the agent gets them before any other that waits.
+A conversation's agent always starts with the server's opening, never with a queued input.
+A report keeps its sender and idempotency key, so one that a sender repeats is recognised, also while it is still owed (`Handover.owed_input/2`).
+Its body is masked again and gets `carried_over`: `reported_at`, when it was first sent, and `may_have_been_read`, true for one that was `sent` or `unconfirmed`, which nobody can say was read.
+A body that cannot be checked for secrets is withheld: what is left is the report's type, its sender and its task.
+A `delivered` report is not given again, whether or not Joseph acted on it: it is in the history.
+A question that has been settled is left out, which is checked in the transaction that queues it, and one still open is told once, since `Joseph.Tasks.report_open_questions/1` uses the same key.
+The user's unread messages end with the conversation they were sent to, as before, and stay in its log.
+The tests are `test/joseph/tasks/handover_test.exs`.
 `test/joseph/tasks/endings_test.exs` breaks each step in turn with a trigger in the database.
 
 ### Stops without a report, stalls and blocked agents

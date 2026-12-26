@@ -3,7 +3,9 @@ defmodule Joseph.Sessions.Input do
   A message waiting in a session's input queue, or one that has left it.
 
   `seq` numbers the inputs of one session in arrival order and is separate
-  from the event log's `seq`.
+  from the event log's `seq`. `carried_over` is set for a report that an
+  ended conversation of Joseph's had not read: it goes to the agent ahead
+  of the others, which are newer (`Joseph.Tasks.Handover`).
 
   Its `state` is one of:
 
@@ -43,6 +45,7 @@ defmodule Joseph.Sessions.Input do
     field :idempotency_key, :string
     field :body, :string
     field :state, :string, default: "queued"
+    field :carried_over, :boolean, default: false
 
     timestamps(type: :utc_datetime_usec)
   end

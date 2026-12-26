@@ -27,7 +27,9 @@ defmodule Joseph.Tasks.Endings do
   does not lead to a second one. Only one process at a time settles a
   session.
 
-  A task's report waits here while there is nobody to send it to.
+  A task's report waits here while there is nobody to send it to. So do the
+  reports that a conversation of Joseph's had not read when it ended, for
+  the conversation that follows it (`Joseph.Tasks.Handover`).
 
   An artefact that could not be copied is tried again at every check, up
   to #{@copy_tries} times in all, and its task's files stay meanwhile. A
@@ -46,23 +48,27 @@ defmodule Joseph.Tasks.Endings do
   alias Joseph.Failure
   alias Joseph.Repo
   alias Joseph.Sessions
-  alias Joseph.Sessions.{Input, Session}
+  alias Joseph.Sessions.Session
   alias Joseph.Tasks
-  alias Joseph.Tasks.Ending
+  alias Joseph.Tasks.{Ending, Handover}
 
   @doc """
   Writes down what is owed about `session`, inside the transaction that
   closes it. `owed` takes `:report`, `{type, payload}`; `:artefacts`, the
   list the task gave; `:lost`, the inputs its agent never read, as they
   were before; and `:except`, the sender who need not be told of those.
-  Nothing is written when there is nothing to do.
+  The reports among the lost inputs of a conversation of Joseph's are owed
+  to the next one. Nothing is written when there is nothing to do.
   """
   def record!(%Session{} = session, owed) do
+    {reports, lost} = split(session, owed[:lost] || [])
+
     owed =
       %{}
       |> put("artefacts", owed[:artefacts] && Enum.map(owed[:artefacts], &named_by_task/1))
       |> put("report", report(owed[:report]))
-      |> put("inputs", inputs(session, owed[:lost], owed[:except]))
+      |> put("handover", Enum.map(reports, &lost/1))
+      |> put("inputs", inputs(session, lost, owed[:except]))
 
     if owed != %{}, do: Repo.insert!(%Ending{session_id: session.id, owed: owed})
     :ok
@@ -81,11 +87,16 @@ defmodule Joseph.Tasks.Endings do
   defp report(nil), do: nil
   defp report({type, payload}), do: %{"type" => type, "payload" => payload}
 
-  defp inputs(_session, none, _except) when none in [nil, []], do: nil
+  defp split(%Session{kind: "coordinator"}, lost), do: Handover.split(lost)
+  defp split(_session, lost), do: {[], lost}
+
+  defp lost(input), do: %{"seq" => input.seq, "was" => input.state}
+
+  defp inputs(_session, [], _except), do: nil
 
   defp inputs(session, lost, except) do
     %{
-      "lost" => Enum.map(lost, &%{"seq" => &1.seq, "was" => &1.state}),
+      "lost" => Enum.map(lost, &lost/1),
       "reason" => session.status,
       "except" => except
     }
@@ -172,7 +183,12 @@ defmodule Joseph.Tasks.Endings do
         do: :ok,
         else: step(session, "report", &send_report(&1, &2, uncopied))
 
-    results = [stored, reported, step(session, "inputs", &report_inputs/2)]
+    results = [
+      stored,
+      reported,
+      step(session, "handover", &hand_over/2),
+      step(session, "inputs", &report_inputs/2)
+    ]
 
     case Enum.uniq(for {:error, problem} <- results, do: problem) do
       [] -> :ok
@@ -329,16 +345,18 @@ defmodule Joseph.Tasks.Endings do
     session |> Tasks.report_end(type, payload) |> sent(session)
   end
 
+  # The conversation in use takes them all, those of other conversations
+  # that have ended included, and crosses them off itself.
+  defp hand_over(_session, _reports) do
+    case Sessions.coordinator() do
+      nil -> {:error, :nobody_upstream}
+      %Session{id: id} -> Sessions.take_over_reports(id)
+    end
+  end
+
   defp report_inputs(session, %{"lost" => lost, "reason" => reason} = owed) do
     was = Map.new(lost, &{&1["seq"], &1["was"]})
-    seqs = Map.keys(was)
-
-    inputs =
-      Repo.all(
-        from i in Input,
-          where: i.session_id == ^session.id and i.seq in ^seqs,
-          order_by: i.seq
-      )
+    inputs = Sessions.inputs_at(session.id, Map.keys(was))
 
     session
     |> Tasks.report_undelivered(
@@ -352,7 +370,7 @@ defmodule Joseph.Tasks.Endings do
   defp sent(:ok, _session), do: :ok
 
   # An ended conversation of Joseph's has nobody upstream of it, and the
-  # one that follows is not told of it.
+  # one that follows is not told of its end.
   defp sent({:error, :nobody_upstream}, %Session{kind: "coordinator"}), do: :ok
   defp sent({:error, :nobody_upstream}, _session), do: {:error, :nobody_upstream}
 

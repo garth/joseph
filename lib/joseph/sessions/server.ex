@@ -83,7 +83,7 @@ defmodule Joseph.Sessions.Server do
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Session}
-  alias Joseph.Tasks.Endings
+  alias Joseph.Tasks.{Endings, Handover}
   alias Joseph.Workspaces
 
   # Statuses in which the agent is waiting and the next input can be delivered.
@@ -536,7 +536,15 @@ defmodule Joseph.Sessions.Server do
     reply(marked?, state)
   end
 
+  # A report that an ended conversation left goes in ahead of whatever is
+  # sent now. If it cannot, this input is taken all the same, a report
+  # waits behind those that are owed (`next_queued/1`), and
+  # `Joseph.Tasks.Endings.Watch` tries again. An input that is itself among
+  # those owed is not queued a second time: its sender is given the one the
+  # hand-over brings, which says when it was first sent and whether it may
+  # have been read.
   def handle_call({:send_input, attrs}, _from, state) do
+    {_taken, state} = take_over_reports(state)
     session = state.session
     changeset = Input.changeset(session.id, state.next_input_seq, attrs)
     key = Ecto.Changeset.get_field(changeset, :idempotency_key)
@@ -546,7 +554,8 @@ defmodule Joseph.Sessions.Server do
     # key is not this one (review of #227).
     existing =
       key && sender &&
-        Repo.get_by(Input, session_id: session.id, sender: sender, idempotency_key: key)
+        (Repo.get_by(Input, session_id: session.id, sender: sender, idempotency_key: key) ||
+           (session.kind == "coordinator" && Handover.owed_input(sender, key)))
 
     cond do
       existing ->
@@ -566,6 +575,11 @@ defmodule Joseph.Sessions.Server do
         state = maybe_deliver(state)
         reply({:ok, Repo.get_by!(Input, session_id: input.session_id, seq: input.seq)}, state)
     end
+  end
+
+  def handle_call(:take_over_reports, _from, state) do
+    {taken, state} = take_over_reports(state)
+    reply(taken, maybe_deliver(state))
   end
 
   def handle_call({:cancel_input, input_seq, meta}, _from, state) do
@@ -1117,7 +1131,17 @@ defmodule Joseph.Sessions.Server do
   # taken for the answer: inputs from anyone else go first, and the
   # message waits until the question has been answered. Nothing goes past
   # an input that is not known to have arrived.
+  #
+  # While an ended conversation's reports are still to be handed over,
+  # Joseph is given what the user wrote and nothing else: every report
+  # waits in the queue behind those that are owed.
   defp next_queued(state), do: if(unconfirmed(state), do: nil, else: next_in_line(state))
+
+  defp next_in_line(%{session: %Session{kind: "coordinator"}} = state) do
+    query = queued_inputs(state.session.id)
+    query = if Handover.owed?(), do: where(query, sender: "user"), else: query
+    Repo.one(limit(query, 1))
+  end
 
   defp next_in_line(%{session: %Session{status: "waiting_input"} = session} = state) do
     query = queued_inputs(state.session.id)
@@ -1150,6 +1174,61 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp hold_peer_message(state), do: state
+
+  defp take_over_reports(%{session: %Session{kind: "coordinator"}} = state) do
+    if Session.closed?(state.session) or not in_use?(state.session) do
+      {{:error, :nobody_upstream}, state}
+    else
+      Enum.reduce_while(Handover.waiting(), {:ok, state}, fn ending, {:ok, state} ->
+        case take_over(state, ending) do
+          {:ok, state} -> {:cont, {:ok, state}}
+          error -> {:halt, {error, state}}
+        end
+      end)
+    end
+  catch
+    kind, reason -> {{:error, Joseph.Failure.describe(kind, reason, __STACKTRACE__)}, state}
+  end
+
+  defp take_over_reports(state), do: {{:error, :nobody_upstream}, state}
+
+  # Queues the reports of one ended conversation and crosses them off, all
+  # or none. Masking them can take long, so it is done first. Whether a
+  # question is still open is looked up in the transaction, so that no
+  # answer can come between. A failure must not take Joseph's process down
+  # with it.
+  defp take_over(state, ending) do
+    inputs = Handover.inputs(ending)
+
+    transact(state, fn state ->
+      if Handover.current?(ending) do
+        state = inputs |> Enum.reject(&Handover.settled?/1) |> Enum.reduce(state, &take_report!/2)
+        Endings.cross_off!(ending.session_id, "handover")
+        {:ok, state}
+      else
+        {:ok, state}
+      end
+    end)
+  catch
+    kind, reason -> {:error, Joseph.Failure.describe(kind, reason, __STACKTRACE__)}
+  end
+
+  # One this conversation was sent already is not sent again.
+  defp take_report!(%{sender: sender, idempotency_key: key} = attrs, state) do
+    id = state.session.id
+
+    if key && Repo.get_by(Input, session_id: id, sender: sender, idempotency_key: key) do
+      state
+    else
+      changeset =
+        id
+        |> Input.changeset(state.next_input_seq, attrs)
+        |> Ecto.Changeset.put_change(:carried_over, true)
+
+      {_input, state} = queue_input!(state, changeset, attrs)
+      state
+    end
+  end
 
   defp queue_input(state, changeset, attrs) do
     transact(state, &queue_input!(&1, changeset, attrs))
@@ -2518,10 +2597,11 @@ defmodule Joseph.Sessions.Server do
 
   # Starts the agent. The oldest queued input, if there is one, goes with
   # it as the brief; otherwise the session stays `starting` until the
-  # harness signals that it is ready.
+  # harness signals that it is ready. Joseph's agent is always started with
+  # the server's opening message, and what is queued follows.
   defp launch(state) do
     {:ok, adapter} = Harness.fetch(state.session.harness)
-    brief = Repo.one(state.session.id |> queued_inputs() |> limit(1))
+    brief = brief(state)
 
     # With no brief, a session may have something to be told first.
     prompt = (brief && brief.body) || Harness.opening(state.session)
@@ -2541,6 +2621,9 @@ defmodule Joseph.Sessions.Server do
         harness_failed(state, reason)
     end
   end
+
+  defp brief(%{session: %Session{kind: "coordinator"}}), do: nil
+  defp brief(state), do: Repo.one(state.session.id |> queued_inputs() |> limit(1))
 
   defp launched(state, native_id, brief) do
     {_result, state} =
@@ -2593,7 +2676,7 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp adopted(state) do
-    brief = next_queued(state)
+    brief = if state.session.kind != "coordinator", do: next_queued(state)
     if brief, do: set_input!(brief, "unconfirmed")
     to = if(brief || unconfirmed(state), do: "running", else: "idle")
 
@@ -3221,7 +3304,7 @@ defmodule Joseph.Sessions.Server do
   defp queued_inputs(session_id) do
     from i in Input,
       where: i.session_id == ^session_id and i.state == "queued",
-      order_by: i.seq
+      order_by: [desc: i.carried_over, asc: i.seq]
   end
 
   defp max_seq(schema, session_id) do
