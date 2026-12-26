@@ -374,6 +374,9 @@ defmodule Joseph.Auth do
   owed, where the other order would leave a revoked device's terminals
   running with nothing left to say so.
 
+  Once the device is revoked its pages are closed before anything else is
+  done, so that nothing which fails after that can leave one open.
+
   `by` is the device it is done from, which is kept with it
   (`logged_out_elsewhere?/1`).
   """
@@ -388,19 +391,31 @@ defmodule Joseph.Auth do
         )
 
       if count == 1 do
-        # What waited for the device's Android app is the words of
-        # notifications, which are not kept for a device that cannot
-        # come for them.
-        Joseph.Phone.Outbox.clear(id)
         JosephWeb.Endpoint.broadcast(live_socket_id(id), "disconnect", %{})
         # The editor that is running now is the one to end. That is the
         # one already held, unless it restarted while the revoke waited
         # for the database, and the device was let into the new one.
         Joseph.Editor.Guard.restart()
+        clear_outbox(id)
       end
     end
 
     :ok
+  end
+
+  # What waited for the device's Android app is the words of
+  # notifications, which are not kept for a device that cannot come for
+  # them. The device is logged out whether or not they can be deleted now:
+  # `Joseph.Phone.Outbox.prune/1` deletes them later if not.
+  defp clear_outbox(id) do
+    Joseph.Phone.Outbox.clear(id)
+  catch
+    kind, reason ->
+      Logger.warning(
+        "The notifications kept for a device that was logged out were not deleted, and are " <>
+          "deleted at the next clean-up: " <>
+          Joseph.Failure.describe(kind, reason, __STACKTRACE__)
+      )
   end
 
   @doc """
