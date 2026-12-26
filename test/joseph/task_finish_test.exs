@@ -53,7 +53,7 @@ defmodule Joseph.TaskFinishTest do
 
   # Gives the repository a remote called origin that has its main branch.
   defp add_remote(%{source: source, remote: remote}) do
-    git!(source, ["init", "--quiet", "--bare", remote])
+    git!(source, ["init", "--quiet", "--bare", "--initial-branch", "main", remote])
     git!(source, ["remote", "add", "origin", remote])
     git!(source, ["push", "--quiet", "origin", "main"])
     # For `gh`, which is told the repository's name. Nothing talks to it.
