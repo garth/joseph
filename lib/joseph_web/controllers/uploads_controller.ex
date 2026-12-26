@@ -11,36 +11,58 @@ defmodule JosephWeb.UploadsController do
   document of this site. An SVG keeps its type, so that an `img` element
   can show it, which runs nothing in it. Each response is sandboxed as
   well, in case a browser shows one all the same.
+
+  A file that is on its way when its device is logged out stops there
+  (`JosephWeb.SendFile`).
   """
 
   use JosephWeb, :controller
 
   alias Joseph.Attachments
+  alias JosephWeb.SendFile
 
   def show(conn, %{"id" => id, "name" => name} = params) do
-    case Attachments.resolve(id, name) do
-      {:ok, attachment, path} ->
-        etag = ~s("#{attachment.id}")
-        inline? = Attachments.inline?(attachment.content_type) and params["download"] == nil
+    with {:ok, attachment, path} <- Attachments.resolve(id, name),
+         {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
+      try do
+        serve(conn, attachment, file, params)
+      after
+        :file.close(file)
+      end
+    else
+      _none -> conn |> put_status(:not_found) |> text("There is no such file.")
+    end
+  end
 
-        conn =
-          conn
-          |> put_resp_content_type(served_type(attachment.content_type), nil)
-          |> put_resp_header("content-disposition", disposition(inline?, attachment))
-          |> put_resp_header("x-content-type-options", "nosniff")
-          |> put_resp_header("content-security-policy", "default-src 'none'; sandbox")
-          |> put_resp_header("cross-origin-resource-policy", "same-origin")
-          # A file never changes under its id, so the browser may keep it,
-          # but it asks each time, which is when the login is checked.
-          |> put_resp_header("cache-control", "private, no-cache")
-          |> put_resp_header("etag", etag)
+  defp serve(conn, attachment, file, params) do
+    etag = ~s("#{attachment.id}")
+    inline? = Attachments.inline?(attachment.content_type) and params["download"] == nil
 
-        if etag in get_req_header(conn, "if-none-match"),
-          do: send_resp(conn, 304, ""),
-          else: send_file(conn, 200, path)
+    conn =
+      conn
+      |> put_resp_content_type(served_type(attachment.content_type), nil)
+      |> put_resp_header("content-disposition", disposition(inline?, attachment))
+      |> put_resp_header("x-content-type-options", "nosniff")
+      |> put_resp_header("content-security-policy", "default-src 'none'; sandbox")
+      |> put_resp_header("cross-origin-resource-policy", "same-origin")
+      # A file never changes under its id, so the browser may keep it,
+      # but it asks each time, which is when the login is checked.
+      |> put_resp_header("cache-control", "private, no-cache")
+      |> put_resp_header("etag", etag)
 
-      :error ->
-        conn |> put_status(:not_found) |> text("There is no such file.")
+    if etag in get_req_header(conn, "if-none-match") do
+      send_resp(conn, 304, "")
+    else
+      {:ok, size} = :file.position(file, :eof)
+
+      SendFile.send_part(
+        conn,
+        200,
+        attachment.stored_name,
+        0,
+        size,
+        &:file.pread(file, &1, &2)
+      )
     end
   end
 

@@ -134,6 +134,48 @@ defmodule JosephWeb.UploadsControllerTest do
     assert conn |> get(address(attachment)) |> response(404)
   end
 
+  test "a large file and an empty one go out whole", %{conn: conn, session: session} do
+    for content <- [:crypto.strong_rand_bytes(700_000), ""] do
+      attachment = attach(session.id, "data.bin", content)
+      assert conn |> get(address(attachment)) |> response(200) == content
+    end
+  end
+
+  # The test's connection, which logs the device out once the first piece
+  # of the file has gone.
+  defmodule LogsOut do
+    defdelegate send_chunked(state, status, headers), to: Plug.Adapters.Test.Conn
+    defdelegate send_file(state, status, headers, path, at, length), to: Plug.Adapters.Test.Conn
+
+    def chunk(state, body) do
+      send(self(), {:sent, IO.iodata_length(body)})
+      :ok = Joseph.Auth.revoke_device(Process.get(:logs_out))
+      Plug.Adapters.Test.Conn.chunk(state, body)
+    end
+  end
+
+  test "a device logged out while a file is on its way gets no more of it", %{
+    conn: conn,
+    session: session,
+    device: device
+  } do
+    attachment = attach(session.id, "big.bin", :binary.copy("x", 1024 * 1024))
+    Process.put(:logs_out, device.id)
+    {_adapter, state} = conn.adapter
+
+    assert_raise RuntimeError, ~r/logged out while big.bin/, fn ->
+      %{conn | adapter: {LogsOut, state}}
+      |> assign(:current_device, device)
+      |> JosephWeb.UploadsController.show(%{
+        "id" => attachment.id,
+        "name" => attachment.stored_name
+      })
+    end
+
+    assert_received {:sent, 262_144}
+    refute_received {:sent, _}
+  end
+
   @tag :logged_out
   test "needs a logged-in browser", %{conn: conn, session: session} do
     attachment = attach(session.id, "shot.png", png())
