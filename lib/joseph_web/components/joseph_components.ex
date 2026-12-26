@@ -383,10 +383,11 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
-  The small bar of the message box, which fills from the left: how far a
+  The thin bar of the message box, which fills from the left: how far a
   file has been uploaded, and how much of the time before the assistant
   gesture's words are sent has gone. Both are drawn here, so that they stay
-  alike.
+  alike. It is as wide as the room it stands in: the line of a flex row that
+  is left over, or the whole width of a block.
 
   With a `label` it is a progress bar to a screen reader. Without one it is
   hidden from it, for a place that says the same in words.
@@ -404,7 +405,7 @@ defmodule JosephWeb.JosephComponents do
       aria-valuemax={@label && "100"}
       aria-valuenow={@label && @value}
       aria-hidden={!@label && "true"}
-      class="block h-1 w-14 overflow-hidden rounded-full bg-(--glass-line)"
+      class="block h-1 min-w-14 flex-1 overflow-hidden rounded-full bg-(--glass-line)"
       {@rest}
     >
       <span

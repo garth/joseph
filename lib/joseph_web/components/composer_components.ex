@@ -341,12 +341,9 @@ defmodule JosephWeb.ComposerComponents do
       >
       </p>
       <div class="flex items-center gap-2">
-        <div class="flex min-w-0 flex-1 flex-col gap-1.5">
-          <p id={"#{@id}-assist-title"} class="text-sm font-semibold text-ink">
-            Sending to Joseph
-          </p>
-          <.progress_bar data-assist-bar />
-        </div>
+        <p id={"#{@id}-assist-title"} class="min-w-0 flex-1 text-sm font-semibold text-ink">
+          Sending to Joseph
+        </p>
         <.action
           id={"#{@id}-assist-cancel"}
           type="button"
@@ -364,6 +361,9 @@ defmodule JosephWeb.ComposerComponents do
         >
           Send now
         </.action>
+      </div>
+      <div class="pt-2 pr-2 pb-1">
+        <.progress_bar data-assist-bar />
       </div>
     </div>
     """
