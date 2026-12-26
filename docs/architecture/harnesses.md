@@ -44,6 +44,7 @@ Claude Code's suggested prompt counts as empty there (`Screen.without_suggestion
 The caller's `:typing` runs just before the paste, once everything that can be tried again is done.
 A paste or an Enter that got no answer gives `:unsure`. The text may be in the box, may get there when tmux catches up, or may have been sent, and the screen cannot tell these apart. So the server never repeats an Enter, clears a box or compares the screen with its own text.
 `:ok` means that tmux took the paste and the Enter. A failure before the paste is an error, and the input is tried again.
+Each paste has a tmux buffer of its own, which tmux deletes as it pastes it. When the paste fails or gets no answer, `Tmux.submit/4` has the buffer deleted in a process of its own, so that the text does not stay in the server that all agents share.
 
 What the session's process then does is in [sessions.md](sessions.md#a-message-nobody-knows-the-fate-of).
 With `check: true`, reading the screen and typing are separate tmux commands. A dialog that opens after the screen was read gets the paste and the Enter, and a word that someone types in that moment goes with the message.

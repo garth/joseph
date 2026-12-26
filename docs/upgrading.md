@@ -4,6 +4,14 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 26 December 2026: reports survive the end of a conversation
+
+- A report that Joseph had not read when its conversation ended, by a reset or a failure, now goes to the next conversation: each once, in order. This covers finished and failed tasks with their widget requests, open questions, progress reports and what schedules report. The new Joseph sees when each was first sent, and whether the old conversation may have read it. Reports lost before this update are not sent again. Their outcomes are still on the tasks' pages, and Joseph can look them up if you ask it what has finished.
+- Your own messages work as before: one that Joseph had not read when the conversation ended stays in that conversation and is not sent again.
+- Logging a device out closes its open pages first, whatever else fails. A file you had uploaded to a message now stops too if it is still being sent to that device.
+- The text of a message that could not be typed into a task's terminal no longer stays in tmux.
+- The update needs no step.
+
 ## 24 December 2026: what happens to messages on a slow machine
 
 - A task that a reboot, `tmux kill-server` or a tmux killed for memory interrupts in the middle of a turn is left idle with its conversation, and Joseph now tells you once that it was interrupted and waits for a message. Until now nobody was told after a restart of the server, and with the server up the task failed. Ask Joseph to have it carry on. A task with a message waiting is resumed with that message, and Joseph's own session by your next one. A task whose agent alone ends while others go on still fails; when no other agent was running, tmux ends with it and the task counts as interrupted.
