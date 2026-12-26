@@ -176,6 +176,47 @@ defmodule JosephWeb.UploadsControllerTest do
     refute_received {:sent, _}
   end
 
+  test "a proxy is asked to pass a file on as it comes", %{conn: conn, session: session} do
+    for content <- ["some data", ""] do
+      conn = get(conn, address(attach(session.id, "data.bin", content)))
+      assert get_resp_header(conn, "x-accel-buffering") == ["no"]
+    end
+  end
+
+  # The test's connection, which has no way to send a body in pieces.
+  defmodule SendsNothing do
+    def send_resp(state, status, headers, body) do
+      send(self(), {:whole, IO.iodata_to_binary(body)})
+      Plug.Adapters.Test.Conn.send_resp(state, status, headers, body)
+    end
+
+    def send_chunked(_state, _status, _headers), do: raise("the file was read")
+  end
+
+  test "a HEAD request gets the length and reads nothing", %{
+    conn: conn,
+    session: session,
+    device: device
+  } do
+    attachment = attach(session.id, "data.bin", "some data")
+    conn = head(conn, address(attachment))
+    assert conn.status == 200
+    assert get_resp_header(conn, "content-length") == ["9"]
+
+    test = build_conn()
+    {_adapter, state} = test.adapter
+
+    conn =
+      %{test | adapter: {SendsNothing, state}}
+      |> assign(:current_device, device)
+      |> put_private(:joseph_head, true)
+      |> JosephWeb.SendFile.send_part(200, "data.bin", 0, 9, fn _, _ -> raise "read" end)
+
+    assert_received {:whole, ""}
+    assert get_resp_header(conn, "content-length") == ["9"]
+    assert get_resp_header(conn, "x-accel-buffering") == ["no"]
+  end
+
   @tag :logged_out
   test "needs a logged-in browser", %{conn: conn, session: session} do
     attachment = attach(session.id, "shot.png", png())

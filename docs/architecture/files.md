@@ -17,6 +17,9 @@ It is kept at archive, because the conversation may still show what is in it.
 Range requests are honoured, for video.
 A file goes out in pieces of 256 KB, and the request's process listens for the device being logged out (`Joseph.Auth.live_socket_id/1`) and looks before each piece; a logout ends the connection there, since the `content-length` has gone out and nothing else can say that the rest is not coming.
 `JosephWeb.SendFile` does this for uploads (`JosephWeb.UploadsController`) too.
+It also sends `x-accel-buffering: no`, so that nginx passes the file on as it comes: with its buffering on, nginx takes the whole file from the server at once and goes on sending it after the logout.
+Tried by hand on 26 December 2026 behind nginx 1.30.8 with its default settings: whole files, ranges and HEAD requests came through as they do without nginx, and a logout stopped a file on its way.
+A HEAD request gets the headers of the GET, and the file is not read.
 Workers' instructions give the folder and address outright.
 
 ### Files in the conversation, and the image viewer

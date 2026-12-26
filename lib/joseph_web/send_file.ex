@@ -7,6 +7,10 @@ defmodule JosephWeb.SendFile do
   long to send. `Plug.Conn.send_file/3` leaves the whole of it to the
   kernel, which nothing can stop, so the request's process reads the file
   itself, listens for the logout and looks before each piece.
+
+  A proxy in front that took the whole file at once would go on sending it
+  after that, so each response asks for it to be passed on as it comes
+  (`x-accel-buffering`, which nginx follows for that response alone).
   """
 
   import Plug.Conn
@@ -23,10 +27,20 @@ defmodule JosephWeb.SendFile do
   `count` is taken from the size the file had when it was opened: a file
   that grows is cut there, and one that shrinks ends the connection, since
   the length has gone out already. So does a logout, with an error raised.
+  A HEAD request gets the same headers, and nothing is read for it.
   """
-  def send_part(conn, status, _name, _first, 0, _read), do: send_resp(conn, status, "")
-
   def send_part(conn, status, name, first, count, read) do
+    conn =
+      conn
+      |> put_resp_header("x-accel-buffering", "no")
+      |> put_resp_header("content-length", Integer.to_string(count))
+
+    if count == 0 or conn.private[:joseph_head],
+      do: send_resp(conn, status, ""),
+      else: send_pieces(conn, status, name, first, count, read)
+  end
+
+  defp send_pieces(conn, status, name, first, count, read) do
     device = conn.assigns.current_device.id
     topic = Auth.live_socket_id(device)
     # Subscribed first and checked after, so that a logout since the
@@ -37,7 +51,6 @@ defmodule JosephWeb.SendFile do
       unless Auth.active_device?(device), do: logged_out!(name)
 
       conn
-      |> put_resp_header("content-length", Integer.to_string(count))
       |> send_chunked(status)
       |> stream(name, first, count, read)
     after

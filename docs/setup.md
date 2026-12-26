@@ -154,7 +154,7 @@ The server speaks plain HTTP on `listenAddress` and `port`. To reach it over HTT
 
 The module warns at build time when nginx does not listen for HTTPS on the virtual host (`enableACME` needs `forceSSL` or `addSSL` beside it, and `services.nginx.defaultListen` lines that all say `ssl = false` give it none), when `url` is not an `https://` address, and when the server listens on an address other than loopback with no `https://` address in front. Opening the firewall (443, and 80 for Let's Encrypt) is the host's to do, as is a certificate's renewal and any VPN that the address is reached through.
 
-`nginx.enable` comes to the same as writing this yourself, which you can do instead, for nginx or for another proxy. The timeouts are the location's alone, so other locations on the virtual host keep nginx's own. With both, what your location sets wins, and an `extraConfig` of yours takes the place of the module's whole, so keep the timeouts in it (the module warns when `proxy_read_timeout` is missing):
+`nginx.enable` comes to the same as writing this yourself, which you can do instead, for nginx or for another proxy. The timeouts are the location's alone, so other locations on the virtual host keep nginx's own. With both, what your location sets wins, and an `extraConfig` of yours takes the place of the module's whole, so keep the timeouts in it (the module warns when `proxy_read_timeout` is missing). Logging a device out stops a file on its way to it only when the proxy does not buffer responses. The server turns that off in nginx for each file it sends (`x-accel-buffering`); in another proxy, turn it off yourself:
 
 ```nix
 {
