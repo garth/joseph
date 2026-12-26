@@ -12,6 +12,19 @@ The notes are kept as they were written, so an older one can name a page that ha
 - The text of a message that could not be typed into a task's terminal no longer stays in tmux.
 - The update needs no step.
 
+## 25 December 2026: the server's own git
+
+- The git commands the server runs no longer use anything a repository's own configuration names: hooks, filters, credential helpers, an SSH command. Those on local files run in a sandbox (bubblewrap, which the NixOS module brings). Git run by you or by an agent works as before. Without the NixOS module, set `JOSEPH_GIT_JAIL` to the path of `bwrap`; the server logs a warning at start when it is not set. [How the server uses git](setup.md#how-the-server-uses-git) has the rest.
+- The server fetches only from github.com, gitlab.com, codeberg.org, bitbucket.org and local paths. Before you update, add every other host that a listed repository's remotes use (`git -C <checkout> remote -v` shows them) to `services.joseph.gitHosts`. Otherwise the server does not fetch for those repositories: a new task branch starts from what was last fetched, and `start_task` and the task's brief say why.
+- A fetch by the server reads, of the global configuration, only the credential helpers and `core.sshCommand`. If it needs another setting from there, such as `http.proxy` or `http.sslCAInfo`, set it in `services.joseph.environment` as `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`. A setting that was only in a repository's own configuration goes there too.
+- A fetch by the server now updates `refs/remotes/<remote>/*` and nothing else, whatever fetch refspec the repository has.
+- In a repository with Git LFS, run `git lfs pull` in a new worktree. A repository with git-crypt needs the direct lane, as [How the server uses git](setup.md#how-the-server-uses-git) explains.
+- The server no longer runs git's automatic maintenance when it fetches. Git still does it when you or an agent commit, fetch or merge.
+- An `ssh`, `git` or `user@host:path` remote must be in a plain form, which [How the server uses git](setup.md#how-the-server-uses-git) describes. Others, an IPv6 address for one, are refused: use the host's name or an alias from `~/.ssh/config`.
+- A branch-lane task is refused when the server cannot tell the remote's default branch. Run `git remote set-head <remote> --auto` in such a checkout.
+- With the sandbox on, run `git lfs pull` in a direct-lane checkout that uses Git LFS after each sync: the server's fast-forward writes the pointers there.
+- Without the NixOS module, the `sh` on the server's path must have `set -o pipefail` (bash, or dash 0.5.12 or later), or no git command of the server works.
+
 ## 24 December 2026: what happens to messages on a slow machine
 
 - A task that a reboot, `tmux kill-server` or a tmux killed for memory interrupts in the middle of a turn is left idle with its conversation, and Joseph now tells you once that it was interrupted and waits for a message. Until now nobody was told after a restart of the server, and with the server up the task failed. Ask Joseph to have it carry on. A task with a message waiting is resumed with that message, and Joseph's own session by your next one. A task whose agent alone ends while others go on still fails; when no other agent was running, tmux ends with it and the task counts as interrupted.
