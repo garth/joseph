@@ -12,6 +12,10 @@ The notes are kept as they were written, so an older one can name a page that ha
 - A fetch by the server now updates `refs/remotes/<remote>/*` and nothing else, whatever fetch refspec the repository has.
 - In a repository with Git LFS, run `git lfs pull` in a new worktree. A repository with git-crypt needs the direct lane, as [How the server uses git](setup.md#how-the-server-uses-git) explains.
 - The server no longer runs git's automatic maintenance when it fetches. Git still does it when you or an agent commit, fetch or merge.
+- An `ssh`, `git` or `user@host:path` remote must be in a plain form, which [How the server uses git](setup.md#how-the-server-uses-git) describes. Others, an IPv6 address for one, are refused: use the host's name or an alias from `~/.ssh/config`.
+- A branch-lane task is refused when the server cannot tell the remote's default branch. Run `git remote set-head <remote> --auto` in such a checkout.
+- With the sandbox on, run `git lfs pull` in a direct-lane checkout that uses Git LFS after each sync: the server's fast-forward writes the pointers there.
+- Without the NixOS module, the `sh` on the server's path must have `set -o pipefail` (bash, or dash 0.5.12 or later), or no git command of the server works.
 
 ## 24 December 2026: what happens to messages on a slow machine
 
