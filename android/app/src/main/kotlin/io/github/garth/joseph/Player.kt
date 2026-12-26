@@ -30,10 +30,11 @@ import java.util.concurrent.TimeUnit
  * It holds the audio focus as Speech does, so music goes quieter while it
  * reads. It stops when something else takes the focus for itself, such as a
  * phone call or music the user starts, and does not begin during a call.
- * Android keeps the phone awake while sound plays, and a wake lock does so
- * between two pieces, when the page has the next one to fetch. What the server could not make comes with `play-end` as text, if
- * the user lets the phone's own voice read it, and goes to `speakRest`
- * once the pieces have been heard.
+ * MainActivity stops it when headphones are taken out. Android keeps the
+ * phone awake while sound plays, and a wake lock does so between two
+ * pieces, when the page has the next one to fetch. What the server could
+ * not make comes with `play-end` as text, if the user lets the phone's own
+ * voice read it, and goes to `speakRest` once the pieces have been heard.
  *
  * Whether a reading may start with the phone locked is MainActivity's to
  * decide, with LockedReading and Assist.
@@ -77,7 +78,7 @@ class Player(
         } catch (_: IllegalArgumentException) {
             null
         }
-        if (sound == null) finished(reading, "error") else reading.queue.put(Piece(index, sound))
+        if (sound == null) finished(reading, "error") else reading.queue.put(Piece(index, sound, base64.length))
     }
 
     /** No more pieces come. Answers whether that reading is the one going on. */
@@ -171,6 +172,8 @@ class Player(
                         return
                     }
                     is Piece -> {
+                        // It no longer waits, and the page may send as much again.
+                        main.post { pieces.played(item.length) }
                         val sound = item.sound
                         if (track == null) {
                             rate = sound.rate
@@ -245,27 +248,32 @@ class Player(
     }
 
     private sealed interface Item
-    private class Piece(val index: Int, val sound: Sound) : Item
+    private class Piece(val index: Int, val sound: Sound, val length: Int) : Item
     private class End(val rest: List<String>) : Item
     private data object TooMuch : Item
 
     /** What becomes of a piece: taken, passed over because it or a later one came before, or beyond the bounds. */
     enum class Taken { YES, REPEATED, TOO_MUCH }
 
-    /** Which pieces of a reading are taken: in order, and within bounds on their number and size. */
+    /** Which pieces of a reading are taken: in order, and within bounds on their number and on the size of those that wait. */
     class Pieces {
         private var last = -1
         private var count = 0
-        private var size = 0L
+        private var waiting = 0L
 
         /** Whether to take the piece at `index`, of so many Base64 characters. An index may be skipped, never repeated. */
         fun takes(index: Int, length: Int): Taken {
             if (index <= last) return Taken.REPEATED
-            if (length > LONGEST_PIECE || count >= MOST_PIECES || size + length > MOST_WAITING) return Taken.TOO_MUCH
+            if (length > LONGEST_PIECE || count >= MOST_PIECES || waiting + length > MOST_WAITING) return Taken.TOO_MUCH
             last = index
             count += 1
-            size += length
+            waiting += length
             return Taken.YES
+        }
+
+        /** A piece of so many Base64 characters is being played, and waits no longer. */
+        fun played(length: Int) {
+            waiting -= length
         }
     }
 
@@ -337,7 +345,7 @@ class Player(
         /** The most pieces of one reading, as Speech has. */
         const val MOST_PIECES = Speech.MOST_CHUNKS
 
-        /** The most of one reading, in Base64 characters: over a quarter of an hour. */
+        /** The most that may wait to be played, in Base64 characters: over a quarter of an hour. The page sends far less ahead. */
         const val MOST_WAITING = 64_000_000L
 
         fun heard(id: String, index: Int): JSONObject =

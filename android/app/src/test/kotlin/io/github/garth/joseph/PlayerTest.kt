@@ -86,6 +86,15 @@ class PlayerTest {
     }
 
     @Test
+    fun whatHasBeenPlayedNoLongerCountsAgainstALongReply() {
+        val long = Player.Pieces()
+        repeat(120) {
+            assertEquals(Taken.YES, long.takes(it, Player.LONGEST_PIECE))
+            if (it >= 2) long.played(Player.LONGEST_PIECE)
+        }
+    }
+
+    @Test
     fun theLongestThatTheServerPassesOnIsTaken() {
         // Joseph.Speech.most_bytes/0, in Base64.
         assertEquals(Taken.YES, Player.Pieces().takes(0, (6_000_000 + 2) / 3 * 4))

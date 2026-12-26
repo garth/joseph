@@ -1,5 +1,8 @@
 package io.github.garth.joseph
 
+import android.content.Context
+import android.content.Intent
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,5 +49,13 @@ class UnlocksTest {
         assertFalse(unlocks.waitsFor(old))
         assertTrue(unlocks.waitsFor(new))
         assertTrue(unlocks.succeeded(new))
+    }
+
+    @Test
+    fun anUnlockIsHeardOfFromSystemUiAndFromNoOtherBroadcast() {
+        assertEquals(Context.RECEIVER_EXPORTED, Unlocks.PRESENT_FROM)
+        assertTrue(Unlocks.unlocked(Intent.ACTION_USER_PRESENT))
+        assertFalse(Unlocks.unlocked(null))
+        assertFalse(Unlocks.unlocked(Intent.ACTION_SCREEN_ON))
     }
 }

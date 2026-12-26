@@ -13,4 +13,14 @@ class ReadingSoundTest {
         assertEquals(AudioAttributes.USAGE_MEDIA, ReadingSound.USAGE)
         assertEquals(AudioManager.STREAM_MUSIC, ReadingSound.STREAM)
     }
+
+    @Test
+    fun noOtherAppMayRecordWhatIsRead() {
+        assertEquals(AudioAttributes.ALLOW_CAPTURE_BY_NONE, ReadingSound.CAPTURE)
+    }
+
+    @Test
+    fun aReadingEndsWhenHeadphonesAreTakenOut() {
+        assertEquals(AudioManager.ACTION_AUDIO_BECOMING_NOISY, ReadingSound.ENDS)
+    }
 }

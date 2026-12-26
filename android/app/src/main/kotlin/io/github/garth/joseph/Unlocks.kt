@@ -1,5 +1,8 @@
 package io.github.garth.joseph
 
+import android.content.Context
+import android.content.Intent
+
 /**
  * The unlocks the app asks Android for, so that the words of the assistant
  * gesture go only after an unlock that was asked for them.
@@ -12,7 +15,7 @@ package io.github.garth.joseph
  * stops counting when it is given up ([over]). MainActivity tells the page
  * `unlocked` only when [succeeded] says so.
  *
- * Nothing here needs Android, so it is tested on its own.
+ * Nothing here needs Android running, so it is tested on its own.
  */
 class Unlocks {
     private var last = 0
@@ -49,5 +52,20 @@ class Unlocks {
         if (!waitsFor(request)) return false
         open = null
         return true
+    }
+
+    companion object {
+        /** What Android broadcasts once the user has unlocked the phone, however they did it. */
+        const val PRESENT = Intent.ACTION_USER_PRESENT
+
+        /**
+         * Who that is taken from. SystemUI sends it, which is an app like any
+         * other to a receiver that is not exported, so that one never hears
+         * it (seen on Android 17). Android lets only the system send it.
+         */
+        const val PRESENT_FROM = Context.RECEIVER_EXPORTED
+
+        /** Whether a broadcast says so. One with no action gets past the receiver's filter, and any app may send that. */
+        fun unlocked(action: String?): Boolean = action == PRESENT
     }
 }

@@ -26,6 +26,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.CookieManager
@@ -107,7 +108,7 @@ class MainActivity : ComponentActivity() {
     private val server = Server(BuildConfig.SERVER_URL)
 
     private lateinit var web: PageView
-    private lateinit var unreachable: View
+    private lateinit var unreachable: ViewGroup
     private lateinit var unreachableDetail: TextView
 
     /** Set while a page is loading and has failed, so that it is not shown as loaded. */
@@ -215,6 +216,9 @@ class MainActivity : ComponentActivity() {
     /** Whether the app was opened over the lock screen by the gesture, and covers the page. */
     private var overLock = false
 
+    /** Whether the page had the focus when the cover came, and is given it back. */
+    private var pageFocused = false
+
     private lateinit var cover: View
     private lateinit var coverTitle: TextView
     private lateinit var coverWords: TextView
@@ -229,7 +233,9 @@ class MainActivity : ComponentActivity() {
 
     /** Removes the cover once the user unlocks the phone, however they do it. */
     private val present = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = leaveLock()
+        override fun onReceive(context: Context, intent: Intent) {
+            if (Unlocks.unlocked(intent.action)) leaveLock()
+        }
     }
     private var presentWatched = false
 
@@ -252,6 +258,11 @@ class MainActivity : ComponentActivity() {
             unlockGivenUp()
             tellPage(JSONObject().put("type", "screen-off"))
         }
+    }
+
+    /** Stops what is read when headphones are taken out or lose their connection. */
+    private val headphonesOut = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = stopReading()
     }
 
     /** Gives up on a page that has said nothing of the gesture's dictation, so the cover is never left without a way out. */
@@ -330,6 +341,7 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, back)
         clearOldPhotos()
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+        registerReceiver(headphonesOut, IntentFilter(ReadingSound.ENDS), RECEIVER_NOT_EXPORTED)
 
         // Android started the activity again (the theme changed, say) and
         // may keep it over the lock screen as the one before was. This one
@@ -424,6 +436,7 @@ class MainActivity : ComponentActivity() {
         Connection.unlisten(connectionChanged)
         if (presentWatched) unregisterReceiver(present)
         unregisterReceiver(screenOff)
+        unregisterReceiver(headphonesOut)
         web.removeCallbacks(unanswered)
         player.stop()
         speechStarted?.shutdown()
@@ -440,6 +453,9 @@ class MainActivity : ComponentActivity() {
             allowFileAccess = false
             allowContentAccess = false
             setSupportMultipleWindows(false)
+            // The page keeps the focus where it was when the app comes back
+            // to it (from the cover, say), and not on its first control.
+            setNeedInitialFocus(false)
             userAgentString = Server.userAgent(userAgentString, BuildConfig.VERSION_NAME)
             // A dictation that push-to-talk starts from a button the app
             // hears (PushToTalk) begins with no touch on the page, and the
@@ -796,6 +812,9 @@ class MainActivity : ComponentActivity() {
         // dictation ends on a pause or a tap instead. Seen with
         // `adb logcat -s JosephAssist`.
         if (assist.waiting() || overLock) Log.i(ASSIST_LOG, "key ${KeyEvent.keyCodeToString(event.keyCode)} action ${event.action}")
+        // Over the lock screen no key is a push-to-talk key either, so the
+        // volume keys change the volume there.
+        if (overLock) return !CoverKeys.passes(event.keyCode, event.metaState) || super.dispatchKeyEvent(event)
         val down = event.action == KeyEvent.ACTION_DOWN
         if (!down && event.action != KeyEvent.ACTION_UP) return super.dispatchKeyEvent(event)
         return when (pushToTalk.key(event.keyCode, down, event.repeatCount)) {
@@ -811,6 +830,8 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun dispatchKeyShortcutEvent(event: KeyEvent): Boolean = overLock || super.dispatchKeyShortcutEvent(event)
 
     // A push-to-talk button went down or up. A Flic button will say the
     // same, with "flic" as its source.
@@ -1075,7 +1096,7 @@ class MainActivity : ComponentActivity() {
         File(cacheDir, CAPTURES).listFiles()?.filter { it.lastModified() < limit }?.forEach { it.delete() }
     }
 
-    private fun unreachableView(): View {
+    private fun unreachableView(): ViewGroup {
         val padding = (24 * resources.displayMetrics.density).toInt()
         unreachableDetail = TextView(this).apply {
             gravity = Gravity.CENTER
@@ -1137,12 +1158,15 @@ class MainActivity : ComponentActivity() {
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (keyguard.isKeyguardLocked) {
             overLock = true
+            coverPage(true)
+            // A push-to-talk key held now is not heard being let go.
+            pushToTalk.releaseAll().forEach { tellPushToTalk(it, false) }
             ConnectionService.leave.given()
             deviceLocked = keyguard.isDeviceLocked
             setShowWhenLocked(true)
             setTurnScreenOn(true)
             if (!presentWatched) {
-                registerReceiver(present, IntentFilter(Intent.ACTION_USER_PRESENT), RECEIVER_NOT_EXPORTED)
+                registerReceiver(present, IntentFilter(Unlocks.PRESENT), Unlocks.PRESENT_FROM)
                 presentWatched = true
             }
             updateBack()
@@ -1350,6 +1374,7 @@ class MainActivity : ComponentActivity() {
         setShowWhenLocked(false)
         setTurnScreenOn(false)
         cover.visibility = View.GONE
+        coverPage(false)
         covering = null
         coverDetail = null
         barIcons(dark = null)
@@ -1359,6 +1384,19 @@ class MainActivity : ComponentActivity() {
             presentWatched = false
         }
         updateBack()
+    }
+
+    // Puts what lies under the cover out of reach of keyboards and screen
+    // readers, and gives it back.
+    private fun coverPage(covered: Boolean) {
+        if (covered && !web.covered) pageFocused = web.hasFocus()
+        web.covered = covered
+        unreachable.importantForAccessibility =
+            if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        unreachable.descendantFocusability =
+            if (covered) ViewGroup.FOCUS_BLOCK_DESCENDANTS else ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        if (!covered && pageFocused) web.requestFocus()
+        if (!covered) pageFocused = false
     }
 
     // How the dictation stands, on the screen over the lock screen. The
