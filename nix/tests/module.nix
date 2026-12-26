@@ -169,6 +169,14 @@ let
       ok = !(environment { } ? JOSEPH_CLAUDE_COMMAND);
     }
     {
+      name = "the server's git has its sandbox";
+      ok = (environment { }).JOSEPH_GIT_JAIL == "${pkgs.bubblewrap}/bin/bwrap";
+    }
+    {
+      name = "environment can turn the sandbox off";
+      ok = (environment { services.joseph.environment.JOSEPH_GIT_JAIL = ""; }).JOSEPH_GIT_JAIL == "";
+    }
+    {
       name = "claude.package names the command";
       ok = (environment withClaude).JOSEPH_CLAUDE_COMMAND == "${claude}/bin/claude";
     }

@@ -70,8 +70,7 @@ defmodule Joseph.ServerEnv do
       the environment a running one keeps.
     * Every other program the server runs is started with `child/1` or
       `port/1` too, which `test/joseph/server_env_test.exs` checks in the
-      code: git and gh through `Joseph.Command.run/3`, so that a
-      repository's git hooks do not get them either, the harnesses' own
+      code: git and gh through `Joseph.Command.run/3`, the harnesses' own
       servers that the server asks for models and plan usage, and the
       small ones such as `kill` and `cp`.
 
