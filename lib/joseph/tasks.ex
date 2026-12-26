@@ -1452,6 +1452,8 @@ defmodule Joseph.Tasks do
   `task_completed` or `task_failed`. When the session upstream is not
   Joseph, the widget requests and feeder writes in the report go to Joseph
   as well, in a report of their own, since nobody else can decide them.
+  With no conversation of Joseph's to take that one, it stays owed, also
+  when the session upstream has had its report.
 
   A report that any session was sent already is not sent again. Returns
   `:ok`, `{:error, :nobody_upstream}`, or `{:error, reason}` when a report
@@ -1466,7 +1468,15 @@ defmodule Joseph.Tasks do
     sent = deliver_once(upstream, session, key, &notify(&1, session, type, payload, key))
     widgets = Map.take(payload, ~w(widget_requests widgets_applied widgets_applied_more))
 
-    if widgets != %{} and joseph != nil and (upstream == nil or upstream.id != joseph.id) do
+    # Nothing more is due when the report itself brought them to Joseph, in
+    # whichever conversation, or is still to. The session that had it is not
+    # always the one upstream now, which can have closed since.
+    to_joseph? = upstream != nil and joseph != nil and upstream.id == joseph.id
+
+    with_report? =
+      (to_joseph? and sent != :ok) or Sessions.sent?(sender(session), key, kind: "coordinator")
+
+    if widgets != %{} and not with_report? do
       key = "widget_requests:#{session.id}"
 
       told =

@@ -520,6 +520,25 @@ defmodule Joseph.MCP.WidgetRequestsTest do
       assert values != %{}
     end
 
+    test "they wait for Joseph when only the task upstream was there to be told",
+         %{worker: w, coordinator: old} do
+      child = running_session(%{parent_id: w.id, name: "figures"})
+      {:ok, _} = Sessions.cancel(old.id, %{reason: "new conversation"})
+
+      args = %{"outcome" => "Figures gathered", "widget_requests" => [on_calories()]}
+      assert {:ok, _} = call(child, "complete_task", args)
+      assert [%{"type" => "task_completed"}] = reports(w)
+
+      next = running_session(%{kind: "coordinator", name: "coordinator"})
+      for _ <- 1..2, do: Joseph.Tasks.Endings.check()
+
+      assert [%{"type" => "widget_requests", "payload" => payload}] = reports(next)
+      assert [%{"request" => id}] = payload["widget_requests"]
+      decision = %{"request" => id, "decision" => "apply"}
+      assert {:ok, _} = call(next, "apply_widget_request", decision)
+      assert [%{"type" => "task_completed"}] = reports(w)
+    end
+
     defp on_calories, do: Map.put(@append, "widget", "calories")
 
     test "they go to Joseph with the report, never the data", %{worker: w, coordinator: c} do

@@ -547,15 +547,27 @@ defmodule Joseph.Sessions do
   Has Joseph's conversation in use take over the reports that ended
   conversations never read (`Joseph.Tasks.Handover`): each is queued once,
   in order. Returns `:ok`; `{:error, :nobody_upstream}` when `session_id`
-  cannot take them, since it has ended, is not the one in use or has yet
-  to start; or `{:error, problem}`, in words for the log, when they could
+  cannot take them, since it has ended or is not the one in use; or
+  `{:error, problem}`, in words for the log, when they could
   not be queued. Whatever was not taken is still owed.
   """
   def take_over_reports(session_id), do: call(session_id, :take_over_reports, 15_000)
 
-  @doc "Whether `sender` has ever queued an input under `key`, in any session."
-  def sent?(sender, key),
-    do: Repo.exists?(from i in Input, where: i.sender == ^sender and i.idempotency_key == ^key)
+  @doc """
+  Whether `sender` has ever queued an input under `key`, in any session, or
+  in any of the kind given as `:kind`.
+  """
+  def sent?(sender, key, opts \\ []) do
+    query = from i in Input, where: i.sender == ^sender and i.idempotency_key == ^key
+
+    query =
+      if kind = opts[:kind],
+        do:
+          from(i in query, join: s in Session, on: s.id == i.session_id, where: s.kind == ^kind),
+        else: query
+
+    Repo.exists?(query)
+  end
 
   @doc """
   Records `url` as the session's pull request, with a `pr_recorded` event.
