@@ -122,7 +122,7 @@ run =
   task.(
     "Log this morning's run",
     "completed",
-    repo_ws.("fitness", "main", "direct"),
+    repo_ws.("training", "main", "direct"),
     11,
     7.5,
     %{}
@@ -308,7 +308,7 @@ ev.(
 j.(
   7,
   "Logged: **5.2 km in 27:40** (5:19 per km) for Friday. That's 18.4 km this week, 3 km more than last week.",
-  %{projects: ["fitness"], tasks: [run], topics: ["Fitness log"], answers: [m]}
+  %{projects: ["training"], tasks: [run], topics: ["Fitness log"], answers: [m]}
 )
 
 # The events above were written straight to the log, so the topics they
@@ -626,7 +626,7 @@ end
         ]
       }
     },
-    notes: "Fed by the schedule fitness-refresh every 30 minutes, from the fitness repository.",
+    notes: "Fed by the schedule fitness-refresh every 30 minutes, from the training repository.",
     by: "joseph"
   )
 

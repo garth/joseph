@@ -837,13 +837,13 @@ in
       default = { };
       example = lib.literalExpression ''
         {
-          albaticket = "/home/garth/src/albaticket";
+          shop = "/home/garth/src/shop";
           joseph = {
             path = "/home/garth/src/joseph";
             mode = "branch";
           };
-          fitness = {
-            path = "/home/garth/src/fitness";
+          notes = {
+            path = "/home/garth/src/notes";
             mode = "direct";
           };
         }

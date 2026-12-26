@@ -765,15 +765,15 @@ defmodule JosephWeb.AppSocketTest do
       client = join(port, pair)
       {%{"type" => "ready"}, client} = message(client)
 
-      client = tell(client, %{type: "adb", address: "100.64.0.5", port: 38_605, kind: "tls"})
+      client = tell(client, %{type: "adb", address: "100.99.0.5", port: 38_605, kind: "tls"})
       wait_until(fn -> match?(%{adb: %{port: 38_605}}, Phone.status(device.id)) end)
 
       # Dropped without a word to the app, and with one in the log that
       # names the device and not the address. The connection goes on.
       log =
         capture_log(fn ->
-          client = tell(client, %{type: "adb", address: "192.168.0.42", port: 5555, kind: "tcp"})
-          client = tell(client, %{type: "adb", address: "100.64.0.3", port: 5555, kind: "tcp"})
+          client = tell(client, %{type: "adb", address: "192.0.2.42", port: 5555, kind: "tcp"})
+          client = tell(client, %{type: "adb", address: "100.99.0.3", port: 5555, kind: "tcp"})
           client = tell(client, %{type: "adb"})
           client = say(client, {:ping, "x"})
           assert {{:pong, "x"}, _client} = frame(client)
@@ -781,9 +781,9 @@ defmodule JosephWeb.AppSocketTest do
 
       assert log =~ "was not taken from device #{device.id}"
       assert log =~ "the address is not the phone's"
-      refute log =~ "192.168.0.42"
-      refute log =~ "100.64.0.3"
-      assert %{adb: %{address: "100.64.0.5", port: 38_605}} = Phone.status(device.id)
+      refute log =~ "192.0.2.42"
+      refute log =~ "100.99.0.3"
+      assert %{adb: %{address: "100.99.0.5", port: 38_605}} = Phone.status(device.id)
 
       tell(client, %{type: "adb", port: nil})
       wait_until(fn -> match?(%{adb: %{port: nil}}, Phone.status(device.id)) end)
@@ -798,12 +798,12 @@ defmodule JosephWeb.AppSocketTest do
       client = join(port, pair)
       {%{"type" => "ready"}, client} = message(client)
 
-      client = tell(client, %{type: "adb", address: "100.64.0.5", port: 38_605, kind: "tls"})
+      client = tell(client, %{type: "adb", address: "100.99.0.5", port: 38_605, kind: "tls"})
       wait_until(fn -> match?(%{adb: %{port: 38_605}}, Phone.status(device.id)) end)
 
       client =
         Enum.reduce(1..50, client, fn n, client ->
-          tell(client, %{type: "adb", address: "100.64.0.5", port: 40_000 + n, kind: "tls"})
+          tell(client, %{type: "adb", address: "100.99.0.5", port: 40_000 + n, kind: "tls"})
         end)
 
       client = say(client, {:ping, "x"})
@@ -818,7 +818,7 @@ defmodule JosephWeb.AppSocketTest do
     } do
       client = join(port, pair)
       {%{"type" => "ready"}, client} = message(client)
-      :ok = Adb.report(device.id, %{"address" => "100.64.0.5", "port" => 38_605, "kind" => "tls"})
+      :ok = Adb.report(device.id, %{"address" => "100.99.0.5", "port" => 38_605, "kind" => "tls"})
 
       # Old enough to be asked for again.
       import Ecto.Query
@@ -829,7 +829,7 @@ defmodule JosephWeb.AppSocketTest do
 
       asking = Task.async(fn -> Adb.current() end)
       assert {%{"type" => "ask", "what" => "adb"}, client} = message(client)
-      tell(client, %{type: "adb", address: "100.64.0.5", port: 41_233, kind: "tls"})
+      tell(client, %{type: "adb", address: "100.99.0.5", port: 41_233, kind: "tls"})
 
       assert {:ok, %{port: 41_233, fresh: true, connected: true}} = Task.await(asking)
     end

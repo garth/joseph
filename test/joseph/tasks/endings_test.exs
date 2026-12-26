@@ -247,6 +247,8 @@ defmodule Joseph.Tasks.EndingsTest do
       capture_log(fn -> assert {:ok, _} = complete(task) end)
       mend()
 
+      # The conversation reads it, so it is not handed on.
+      :ok = Sessions.signal(coordinator.id, "turn_ended")
       {:ok, _} = Sessions.cancel(coordinator.id, %{reason: "new conversation"})
       next = running_session(%{kind: "coordinator", name: "coordinator"})
 

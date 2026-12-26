@@ -10,7 +10,7 @@ defmodule Joseph.CLIPhoneTest do
 
   alias Joseph.CLI
 
-  @target "100.64.0.5:38605"
+  @target "100.99.0.5:38605"
   @fresh %{"fresh" => true, "connected" => true, "at" => "2026-12-15T03:51:42.000000Z"}
 
   setup do

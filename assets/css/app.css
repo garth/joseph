@@ -339,7 +339,7 @@ body::before {
   }
 }
 
-/* The document viewer's fonts, the ones Chapel Screen's presentation themes use:
+/* The document viewer's fonts:
    Merriweather for the text and Playfair Display for headings, both SIL Open
    Font License 1.1 (the licence files are beside them in priv/static/fonts).
    Variable fonts with real italics, Latin and Latin Extended only, so the
