@@ -16,7 +16,10 @@ The session page lists it and can delete it.
 It is kept at archive, because the conversation may still show what is in it.
 Range requests are honoured, for video.
 A file goes out in pieces of 256 KB, and the request's process listens for the device being logged out (`Joseph.Auth.live_socket_id/1`) and looks before each piece; a logout ends the connection there, since the `content-length` has gone out and nothing else can say that the rest is not coming.
-Uploads (`JosephWeb.UploadsController`) go out with `send_file`, which the kernel finishes by itself, so one that is on its way when its device is logged out still arrives.
+`JosephWeb.SendFile` does this for uploads (`JosephWeb.UploadsController`) too.
+It also sends `x-accel-buffering: no`, so that nginx passes the file on as it comes: with its buffering on, nginx takes the whole file from the server at once and goes on sending it after the logout.
+Tried by hand on 26 December 2026 behind nginx 1.30.8 with its default settings: whole files, ranges and HEAD requests came through as they do without nginx, and a logout stopped a file on its way.
+A HEAD request gets the headers of the GET, and the file is not read.
 Workers' instructions give the folder and address outright.
 
 ### Files in the conversation, and the image viewer
@@ -36,7 +39,7 @@ The hook fetches `/documents/<session id>/<path>` (in the router's `:browser_jso
 Every render runs in a process of its own (`within/3`, which is where the budget lives) with a heap limit and a time limit (`render_timeout`, five seconds, for a document; two for a message), because EarmarkParser's time grows with the square of the links in one paragraph (two thousand take it seconds).
 That renderer is the conversation's without kept line breaks, with heading ids `md-<GitHub slug>`, `#` links as `a.doc-anchor`, relative links and pictures taken from the document's folder and dropped when they leave the task's files (every files address, in a message or a document, is resolved as a browser would resolve it, with `%2e%2e` and `.%2E` as `..`, needs a session ID as the server writes it, and goes out written afresh with each name encoded; two dots inside a name are a name), and `tabindex="0"` on `pre` and `table`.
 Task lists (`[ ]`, `[x]`, each box named by its item's words through `aria-labelledby`, with ids `mdTask-<hash of the text>-<n>` that no heading anchor can take) and table alignment (`align-center`, `align-right` classes) are rendered in messages too.
-The viewer sets its text in Merriweather and its headings in Playfair Display (the pair most of Chapel Screen's themes use; SIL OFL 1.1, Latin and Latin Extended woff2 files with their `OFL.txt` in `priv/static/fonts/`, `@font-face` in `app.css`), and code stays monospace.
+The viewer sets its text in Merriweather and its headings in Playfair Display (SIL OFL 1.1, Latin and Latin Extended woff2 files with their `OFL.txt` in `priv/static/fonts/`, `@font-face` in `app.css`), and code stays monospace.
 The viewer is in the theme's flat `bg-base-100` and follows a change of theme live; it leaves the browser history alone, as the image viewer does, and its Escape gives way to the image viewer when that is open over it.
 
 ## The vault: `Joseph.Vault`

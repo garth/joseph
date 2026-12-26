@@ -111,13 +111,13 @@ class ProtocolTest {
 
     @Test
     fun theAppSaysWhereAdbIsOrThatItFoundNone() {
-        val found = JSONObject(Protocol.adb("100.64.0.5", 38605, "tls"))
+        val found = JSONObject(Protocol.adb("100.99.0.5", 38605, "tls"))
         assertEquals("adb", found.getString("type"))
-        assertEquals("100.64.0.5", found.getString("address"))
+        assertEquals("100.99.0.5", found.getString("address"))
         assertEquals(38605, found.getInt("port"))
         assertEquals("tls", found.getString("kind"))
 
-        for (none in listOf(Protocol.adb("100.64.0.5", null, null), Protocol.adb(null, 38605, "tls"))) {
+        for (none in listOf(Protocol.adb("100.99.0.5", null, null), Protocol.adb(null, 38605, "tls"))) {
             val message = JSONObject(none)
             assertEquals("adb", message.getString("type"))
             assertTrue(message.isNull("port"))

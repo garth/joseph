@@ -212,7 +212,7 @@ end
 # workspaces. Point a sync or backup tool at it.
 #
 # JOSEPH_REPOS lists the repositories tasks may work on, as name=path pairs
-# separated by colons: albaticket=/srv/git/albaticket:joseph=/srv/git/joseph
+# separated by colons: shop=/srv/git/shop:joseph=/srv/git/joseph
 #
 # JOSEPH_REPO_MODES gives the git mode of any of them that should not have
 # the default, as name=mode pairs separated by colons: joseph=branch:log=direct

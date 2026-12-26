@@ -46,7 +46,7 @@ defmodule JosephWeb.AppSocket do
   when it connects, when that changes, and when the server asks:
 
       server -> app   {"type": "ask", "what": "adb"}
-      app -> server   {"type": "adb", "address": "100.64.0.5", "port": 38605,
+      app -> server   {"type": "adb", "address": "100.99.0.5", "port": 38605,
                        "kind": "tls" | "tcp"}
                       or {"type": "adb", "port": null} when it finds none
 

@@ -116,7 +116,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_USAGE_ACTIVE_WITHIN`, `JOSEPH_USAGE_CLAUDE_EVERY`, `JOSEPH_USAGE_CLAUDE_FLOOR`, `JOSEPH_USAGE_CODEX_EVERY`, `JOSEPH_USAGE_CODEX_FLOOR`, `JOSEPH_USAGE_CODEX_IDLE`, `JOSEPH_USAGE_COPILOT_EVERY`, `JOSEPH_USAGE_COPILOT_FLOOR` | How often plan usage is read, in minutes. See [Plan usage](using.md#plan-usage). |
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. A whole number above 0; anything else stops the server at boot with an error that names the variable. `120` by default. |
 | `JOSEPH_TAILNET` | The ranges the tailnet gives addresses from, separated by commas, when they are not Tailscale's own (`100.64.0.0/10,fd7a:115c:a1e0::/48`). An address the Android app reports for adb is taken only inside them. |
-| `JOSEPH_PHONE_ADDRESSES` | The phone's own addresses on the tailnet, separated by commas, such as `100.64.0.5`. With it, an address the Android app reports for adb is taken only when it is one of these, and the tailnet is not asked. |
+| `JOSEPH_PHONE_ADDRESSES` | The phone's own addresses on the tailnet, separated by commas, such as `100.99.0.5`. With it, an address the Android app reports for adb is taken only when it is one of these, and the tailnet is not asked. |
 | `JOSEPH_TAILSCALE` | The `tailscale` program the server asks which node is the phone, when it is not the `tailscale` on the `PATH`. |
 | `JOSEPH_ADB` | The `adb` program `joseph phone adb-connect` runs, when it is not the `adb` on the `PATH`. Set it for the server, which hands it to the command with the address, since a task's shell is not given the server's variables. The same variable set in the shell the command runs in comes first. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
@@ -313,13 +313,13 @@ Set the mode with the repository, in the NixOS configuration:
 
 ```nix
 services.joseph.repos = {
-  albaticket = "/home/garth/src/albaticket";   # no mode of its own
+  shop = "/home/garth/src/shop";   # no mode of its own
   joseph = {
     path = "/home/garth/src/joseph";
     mode = "branch";
   };
-  fitness = {
-    path = "/home/garth/src/fitness";
+  notes = {
+    path = "/home/garth/src/notes";
     mode = "direct";
   };
 };

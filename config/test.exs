@@ -64,10 +64,10 @@ config :joseph, :push_notifier, false
 # The tailnet as the tests have it, in place of asking `tailscale`
 # (Joseph.Phone.Tailnet): a phone, and nodes that are not one.
 config :joseph, :tailnet_nodes, [
-  %{name: "pixel", os: "android", addresses: ["100.64.0.5", "fd7a:115c:a1e0::5"]},
-  %{name: "tablet", os: "android", addresses: ["100.64.0.6"]},
-  %{name: "laptop", os: "macOS", addresses: ["100.64.0.3", "fd7a:115c:a1e0::3"]},
-  %{name: "iphone", os: "iOS", addresses: ["100.64.0.2"]}
+  %{name: "pixel", os: "android", addresses: ["100.99.0.5", "fd7a:115c:a1e0::99:5"]},
+  %{name: "tablet", os: "android", addresses: ["100.99.0.6"]},
+  %{name: "laptop", os: "macOS", addresses: ["100.99.0.3", "fd7a:115c:a1e0::99:3"]},
+  %{name: "iphone", os: "iOS", addresses: ["100.99.0.2"]}
 ]
 
 config :joseph, :push_req_options, plug: {Req.Test, Joseph.Push}

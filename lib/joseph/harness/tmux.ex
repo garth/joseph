@@ -32,6 +32,8 @@ defmodule Joseph.Harness.Tmux do
   @timeout_ms 2_000
   @start_timeout_ms 10_000
   @kill_after_ms 250
+  @delete_buffer_timeout_ms 30_000
+  @delete_buffer_retry_ms 10_000
 
   @launcher "launch.sh"
 
@@ -805,22 +807,57 @@ defmodule Joseph.Harness.Tmux do
     with {:ok, screen} <- capture(session, escapes: true), do: state.(screen)
   end
 
+  # tmux deletes the buffer as it pastes it (`-d`), and only then. The
+  # agents of every task share the tmux server, so a text that was not
+  # pasted is taken out of it here. The buffer's name is this paste's
+  # own, also across restarts of the server, so that taking it out late
+  # cannot touch the next message.
   defp paste(session, text, runtime_dir, typing) do
-    buffer = name(session)
+    buffer = "#{name(session)}-#{Ecto.UUID.generate()}"
     file = Path.join(runtime_dir, "input")
     File.write!(file, text)
 
-    with {:ok, _} <- tmux(["load-buffer", "-b", buffer, file]) do
-      typing.()
+    try do
+      with {:ok, _} <- tmux(["load-buffer", "-b", buffer, file]) do
+        typing.()
 
-      case tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]) do
-        {:ok, _} -> :ok
-        {:error, :timeout} -> :unsure
-        error -> error
+        case tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]) do
+          {:ok, _} -> :ok
+          {:error, :timeout} -> :unsure
+          error -> error
+        end
       end
+    catch
+      kind, reason ->
+        delete_buffer(buffer)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    else
+      :ok ->
+        :ok
+
+      not_pasted ->
+        delete_buffer(buffer)
+        not_pasted
     end
   after
     File.rm(Path.join(runtime_dir, "input"))
+  end
+
+  # In a process of its own: a tmux that did not answer may not answer
+  # this either, and the caller has waited long enough. tmux takes its
+  # commands in turn, so a paste it is still to do comes first. One that
+  # fails is tried once more after a pause. A buffer that has gone gives an
+  # error too, and the second try does no harm.
+  defp delete_buffer(buffer) do
+    timeout = Keyword.get(config(), :delete_buffer_timeout, @delete_buffer_timeout_ms)
+    delete = fn -> tmux(["delete-buffer", "-b", buffer], timeout) end
+
+    Task.start(fn ->
+      with {:error, _reason} <- delete.() do
+        Process.sleep(Keyword.get(config(), :delete_buffer_retry, @delete_buffer_retry_ms))
+        delete.()
+      end
+    end)
   end
 
   def send_key(%Session{} = session, key) do
