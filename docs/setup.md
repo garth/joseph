@@ -154,7 +154,7 @@ The server speaks plain HTTP on `listenAddress` and `port`. To reach it over HTT
 
 The module warns at build time when nginx does not listen for HTTPS on the virtual host (`enableACME` needs `forceSSL` or `addSSL` beside it, and `services.nginx.defaultListen` lines that all say `ssl = false` give it none), when `url` is not an `https://` address, and when the server listens on an address other than loopback with no `https://` address in front. Opening the firewall (443, and 80 for Let's Encrypt) is the host's to do, as is a certificate's renewal and any VPN that the address is reached through.
 
-`nginx.enable` comes to the same as writing this yourself, which you can do instead, for nginx or for another proxy. The timeouts are the location's alone, so other locations on the virtual host keep nginx's own. With both, what your location sets wins, and an `extraConfig` of yours takes the place of the module's whole, so keep the timeouts in it (the module warns when `proxy_read_timeout` is missing). Logging a device out stops a file on its way to it only when the proxy does not buffer responses. The server turns that off in nginx for each file it sends (`x-accel-buffering`); in another proxy, turn it off yourself:
+`nginx.enable` comes to the same as writing this yourself, which you can do instead, for nginx or for another proxy. The timeouts are the location's alone, so other locations on the virtual host keep nginx's own. With both, what your location sets wins, and an `extraConfig` of yours takes the place of the module's whole, so keep the timeouts in it (the module warns when `proxy_read_timeout` is missing):
 
 ```nix
 {
@@ -191,6 +191,7 @@ The module warns at build time when nginx does not listen for HTTPS on the virtu
 - The pages' WebSocket is compressed (permessage-deflate), which makes the first reply of a long conversation about an eighth of its size. nginx needs no setting for it: it hands the browser's offer to the server and passes the frames on as they are. A proxy that takes `Sec-WebSocket-Extensions` out of the request only turns the compression off.
 - The location for `/` covers everything else, `/vscode` included. The editor needs no location of its own, since its pages and its websocket come through the app (see [The editor](#running-the-editor)).
 - `url` must be the address in the browser's address bar, scheme and all. Login links and the addresses of tasks' files are made from it, the session cookie is `Secure` when it is `https`, and the app's sockets refuse any other origin. If you also reach the app by another address, such as an IP address on a private network, list it in `origins`.
+- When a device is logged out, a file on its way to it stops only if the proxy does not buffer responses. The server turns that off in nginx for each file it sends (`x-accel-buffering`). In another proxy, turn it off yourself.
 - Attaching files needs no larger `client_max_body_size` (see [Attaching files](using.md#attaching-files)).
 - With a certificate from a private CA, each device has to trust that CA, and the Android app is built with it (see [Building it](android.md#building-it)).
 
