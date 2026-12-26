@@ -94,7 +94,7 @@ export function userSocket() {
 `
 
 const PAGE = `<!doctype html>
-<html><head></head><body>
+<html><head><style>[data-shown="false"] { visibility: hidden }</style></head><body>
 <form id="message-form">
   <textarea id="message-body" name="message[body]"></textarea>
   <input type="hidden" id="message-assist-mark" name="message[assist]" value="" data-assist-mark>
@@ -104,11 +104,11 @@ const PAGE = `<!doctype html>
   <span data-dictation-status></span>
   <span data-dictation-time></span>
 </div>
-<div id="message-assist" hidden>
+<div id="message-assist" data-shown="false" inert>
   <p data-assist-words></p>
-  <span data-assist-text></span>
   <button type="button" data-assist-cancel>Don't send</button>
   <button type="button" data-assist-send>Send now</button>
+  <div data-assist-bar></div>
 </div>
 <p id="message-note" hidden></p>
 <script type="module">
@@ -364,12 +364,29 @@ test("typing while the app signs keeps the words", {skip}, async t => {
   assert.equal(await page.evaluate(() => box()), "Send the report to nobody")
 })
 
-test("the screen going off while the app signs keeps the words", {skip}, async t => {
+test("the screen going off while the app signs gives the words up", {skip}, async t => {
   const page = await open(t)
   await unlockAfter(page, "Send the report")
   const [asked] = await told(page, "unlock-proof")
 
   await fromApp(page, {type: "screen-off"})
+  assert.equal((await lastState(page)).state, "idle")
+  await fromApp(page, {type: "unlock-proof", id: asked.id, origin: "https://joseph.example", signature: "c2ln"})
+  await tick(page)
+
+  assert.deepEqual(await sent(page), [])
+  assert.equal(await page.evaluate(() => box()), "Send the report")
+})
+
+test("Don't send still stops the words while the app signs", {skip}, async t => {
+  const page = await open(t)
+  await unlockAfter(page, "Send the report")
+  const [asked] = await told(page, "unlock-proof")
+
+  // The box stays until the form has gone, and "Send now" asks no more.
+  await page.click("[data-assist-send]")
+  assert.equal((await told(page, "unlock-proof")).length, 1)
+  await page.click("[data-assist-cancel]")
   assert.equal((await lastState(page)).state, "kept")
   await fromApp(page, {type: "unlock-proof", id: asked.id, origin: "https://joseph.example", signature: "c2ln"})
   await tick(page)

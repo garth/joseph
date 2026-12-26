@@ -93,18 +93,18 @@ export function userSocket() {
 `
 
 const PAGE = `<!doctype html>
-<html><head></head><body>
+<html><head><style>[data-shown="false"] { visibility: hidden }</style></head><body>
 <form id="message-form"><textarea id="message-body"></textarea></form>
 <div id="message-dictation" data-box="message-body" data-message="message-note" data-assist="message-assist">
   <button type="button" data-dictation-button>Dictate</button>
   <span data-dictation-status></span>
   <span data-dictation-time></span>
 </div>
-<div id="message-assist" hidden>
+<div id="message-assist" data-shown="false" inert>
   <p data-assist-words></p>
-  <span data-assist-text></span>
   <button type="button" data-assist-cancel>Don't send</button>
   <button type="button" data-assist-send>Send now</button>
+  <div data-assist-bar></div>
 </div>
 <p id="message-note" hidden></p>
 <script type="module">
@@ -147,7 +147,7 @@ const PAGE = `<!doctype html>
   window.states = () => said.filter(m => m.type === "assist-state" && !["listening", "transcribing"].includes(m.state))
   window.told = type => said.filter(m => m.type === type)
   window.pushed = name => channels.at(-1).pushed.filter(p => p.event === name)
-  window.counting = () => !document.getElementById("message-assist").hidden
+  window.counting = () => document.getElementById("message-assist").dataset.shown === "true"
   window.box = () => document.getElementById("message-body").value
   window.ready = true
 </script>
@@ -604,19 +604,20 @@ test("the screen going off after an answer clears the question from the box", {s
   assert.equal(await page.evaluate(() => submits), 0)
 })
 
-test("the screen going off while the server decides keeps the words, and a late answer is dropped", {skip}, async t => {
+test("the screen going off while the server decides gives the words up, and a late answer is dropped", {skip}, async t => {
   const page = await open(t)
   await dictate(page, "What's the capital of France?")
   await fromApp(page, {type: "screen-off"})
-  assert.equal((await states(page)).at(-1).state, "kept")
+  assert.equal((await states(page)).at(-1).state, "idle")
   await answers(page, "ok", {lane: "quick", kind: "answer", answer: "Paris."})
   await tick(page)
-  assert.equal((await states(page)).at(-1).state, "kept")
+  assert.equal((await states(page)).at(-1).state, "idle")
   assert.equal(await page.evaluate(() => box()), "What's the capital of France?")
   assert.equal(await page.evaluate(() => submits), 0)
-  // The app's screen still offers the unlock, which sends them.
-  await unlockAndSend(page)
-  assert.equal(await page.evaluate(() => submits), 1)
+  // An unlock that comes later is not for them.
+  await fromApp(page, {type: "unlocked", was: "locked"})
+  assert.equal(await page.evaluate(() => counting()), false)
+  assert.equal(await page.evaluate(() => submits), 0)
 })
 
 test("the screen going off while the user speaks asks nothing of the server and sends nothing", {skip}, async t => {
@@ -624,7 +625,7 @@ test("the screen going off while the user speaks asks nothing of the server and 
   await dictate(page, "What's the capital of France?", {screenOff: true})
   await tick(page)
   assert.deepEqual(await page.evaluate(() => pushed("quick")), [])
-  assert.equal((await states(page)).at(-1).state, "kept")
+  assert.equal((await states(page)).at(-1).state, "idle")
   assert.deepEqual(await page.evaluate(() => told("unlock")), [])
   assert.equal(await page.evaluate(() => submits), 0)
 })

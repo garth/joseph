@@ -59,9 +59,9 @@ const PAGE = `<!doctype html>
   </div>
   <textarea id="message-body"></textarea>
   <span id="message-dictation" data-assist="message-assist"></span>
-  <div id="message-assist" hidden>
+  <div id="message-assist" data-shown="false" inert>
     <p data-assist-words></p>
-    <span data-assist-text></span>
+    <div data-assist-bar></div>
     <button type="button" id="message-assist-cancel" data-assist-cancel>Don't send</button>
     <button type="button" id="message-assist-send" data-assist-send>Send now</button>
   </div>
@@ -169,8 +169,9 @@ const PAGE = `<!doctype html>
     said: said.slice(),
     calls: calls.slice(),
     stopShown: !document.getElementById("read-aloud").hidden,
-    countdown: document.getElementById("message-assist").hidden ? null : document.querySelector("[data-assist-text]").textContent,
-    words: document.getElementById("message-assist").hidden ? null : document.querySelector("[data-assist-words]").textContent,
+    // Whether there is a countdown to stop.
+    counting: !document.getElementById("message-assist").inert,
+    words: document.getElementById("message-assist").inert ? null : document.querySelector("[data-assist-words]").textContent,
     box: box.value,
     submits,
     stored: localStorage.getItem("joseph:read-aloud"),
@@ -413,10 +414,10 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     assert.deepEqual(now.said, [{type: "assist-state", state: "sending", text: "Book a table"}, {type: "unlock"}])
     await fromApp({type: "unlocked", was: "open"})
     now = await state()
-    assert.equal(now.countdown, "Sending in 3…")
+    assert.equal(now.counting, true)
     await page.waitForFunction(() => window.state().submits === 1, null, {timeout: 4_500})
     now = await state()
-    assert.equal(now.countdown, null)
+    assert.equal(now.counting, false)
     assert.ok(now.said.some(m => m.type === "assist-state" && m.state === "sent"))
   })
 
@@ -428,7 +429,7 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 3_300)))
     const now = await state()
     assert.equal(now.submits, 1)
-    assert.equal(now.countdown, null)
+    assert.equal(now.counting, false)
     assert.equal(now.box, "Call Sam")
     assert.ok(now.said.some(m => m.type === "assist-state" && m.state === "kept"))
   })
@@ -437,7 +438,7 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     await page.evaluate(() => window.finished("Remind me", true))
     await fromApp({type: "unlocked", was: "open"})
     await page.click("#message-body")
-    assert.equal((await state()).countdown, null)
+    assert.equal((await state()).counting, false)
     await page.evaluate(() => window.finished("Remind me again", true))
     await fromApp({type: "unlocked", was: "open"})
     await page.click("#message-assist-send")
@@ -449,12 +450,12 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     await fromApp({type: "unlocked", was: "locked"})
     let now = await state()
     assert.equal(now.submits, 2)
-    assert.equal(now.countdown, "Sending in 3…")
+    assert.equal(now.counting, true)
     assert.equal(now.words, "Over the lock screen")
     // Left alone, the words go, once.
     await page.waitForFunction(() => window.state().submits === 3, null, {timeout: 4_500})
     now = await state()
-    assert.equal(now.countdown, null)
+    assert.equal(now.counting, false)
   })
 
   await t.test("Don't send after an unlock sends nothing", async () => {
@@ -478,7 +479,7 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     assert.ok(now.calls.includes("hint:Unlock the phone to send this"))
     assert.equal(now.submits, 3)
     await fromApp({type: "unlocked", was: "locked"})
-    assert.equal((await state()).countdown, "Sending in 3…")
+    assert.equal((await state()).counting, true)
     await page.click("#message-assist-send")
     assert.equal((await state()).submits, 4)
   })
@@ -553,7 +554,7 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
   const countdown = async text => {
     await page.evaluate(t => window.finished(t, true), text)
     await fromApp({type: "unlocked", was: "open"})
-    assert.equal((await state()).countdown, "Sending in 3…")
+    assert.equal((await state()).counting, true)
   }
 
   await t.test("a dictation started during the countdown stops it", async () => {
@@ -561,7 +562,7 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
     await countdown("Push to talk")
     await page.evaluate(() => window.dictation("starting"))
     let now = await state()
-    assert.equal(now.countdown, null)
+    assert.equal(now.counting, false)
     assert.ok(kept(now.said))
     await run(4_000)
     now = await state()
@@ -573,7 +574,7 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
     await clear()
     await countdown("Locked meanwhile")
     await page.evaluate(() => window.visible(false))
-    assert.equal((await state()).countdown, null)
+    assert.equal((await state()).counting, false)
     await run(4_000)
     const now = await state()
     assert.equal(now.submits, 0)
@@ -588,7 +589,7 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
     await run(4_000)
     let now = await state()
     assert.equal(now.submits, 0)
-    assert.equal(now.countdown, null)
+    assert.equal(now.counting, false)
     assert.ok(kept(now.said))
     await page.evaluate(() => window.visible(true, {quietly: true}))
 
@@ -645,7 +646,7 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
       let now = await state()
       assert.deepEqual(now.said, [{type: "assist-state", state: "unsure", text}])
       assert.deepEqual(now.calls, ["hint:Not sent: check that these are your words"])
-      assert.equal(now.countdown, null)
+      assert.equal(now.counting, false)
       await run(4_000)
       assert.equal((await state()).submits, 0)
     }
@@ -666,21 +667,24 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
     await countdown("Call Zara")
     await page.evaluate(() => window.hook.write(document.getElementById("message-body"), "Call Sara"))
     const now = await state()
-    assert.equal(now.countdown, "Sending in 3…")
+    assert.equal(now.counting, true)
     assert.equal(now.words, "Call Sara")
     await page.click("#message-assist-cancel")
   })
 
-  await t.test("the screen going off while the unlock is asked for keeps the words", async () => {
+  await t.test("the screen going off while the unlock is asked for gives the words up", async () => {
     await clear()
     await page.evaluate(() => window.finished("Put away unsent", true))
     await fromApp({type: "screen-off"})
     // Android says so of the prompt too, a moment later.
     await fromApp({type: "unlock-failed"})
+    // The phone is woken and unlocked for something else.
+    await fromApp({type: "unlocked", was: "locked"})
     await run(4_000)
     const now = await state()
-    assert.equal(now.said.filter(m => m.type === "assist-state" && m.state === "kept").length, 1)
-    assert.equal(now.countdown, null)
+    assert.ok(!kept(now.said), "the app would offer to unlock and send")
+    assert.equal(now.said.at(-1).state, "idle")
+    assert.equal(now.counting, false)
     assert.equal(now.submits, 0)
     assert.equal(now.box, "Put away unsent")
   })
@@ -689,11 +693,27 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
     await clear()
     await countdown("Screen off")
     await fromApp({type: "screen-off"})
+    await fromApp({type: "unlocked", was: "locked"})
     await run(4_000)
     const now = await state()
-    assert.equal(now.countdown, null)
+    assert.equal(now.counting, false)
     assert.equal(now.submits, 0)
-    assert.ok(kept(now.said))
+    assert.equal(now.box, "Screen off")
+    assert.equal(now.said.at(-1).state, "idle")
+  })
+
+  await t.test("the screen going off after backing out of the unlock leaves nothing to send", async () => {
+    await clear()
+    await page.evaluate(() => window.finished("Tell Joseph to", true))
+    await fromApp({type: "unlock-failed"})
+    assert.equal((await state()).said.at(-1).state, "kept")
+    await fromApp({type: "screen-off"})
+    await fromApp({type: "unlocked", was: "locked"})
+    await run(4_000)
+    const now = await state()
+    assert.equal(now.said.at(-1).state, "idle")
+    assert.equal(now.submits, 0)
+    assert.equal(now.box, "Tell Joseph to")
   })
 
   await t.test("a new gesture forgets an unlock that was waited for", async () => {

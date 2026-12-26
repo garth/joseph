@@ -166,7 +166,6 @@ defmodule JosephWeb.ComposerComponents do
       >
       </p>
       <.dictation_panel :if={@dictation} id={@id} />
-      <.assist_countdown :if={@dictation and @joseph} id={@id} />
       {render_slot(@after_box)}
       <.action
         id={"#{@id}-send"}
@@ -304,11 +303,18 @@ defmodule JosephWeb.ComposerComponents do
   end
 
   @doc """
-  The countdown above the box before the words of the phone's assistant
-  gesture are sent (`assets/js/assist.js`): the words, all of them, a
-  button that sends at once and one that stops it and leaves the words in
-  the box. Long words scroll. A touch on the box, or a key, stops it too.
-  The `Dictation` hook shows it.
+  The countdown before the words of the phone's assistant gesture are sent
+  (`assets/js/assist.js`): the words, all of them, a button that stops it
+  and leaves the words in the box, one that sends at once, and a bar along
+  the bottom that runs down as the time goes. Long words scroll. A touch on
+  the box, or a key, stops it too.
+
+  It is a part of the conversation's lower stack that floats over the end
+  of the list, as the "Working" line does (`assets/js/underlay.js`), so
+  the list makes room for it and it is in view wherever the list is
+  scrolled to. The `Dictation` hook shows it, so its `data-shown` is the
+  browser's to keep. It does not blur what is behind it: its words have to
+  be read in three seconds, and WebKit pays for each blur.
   """
   attr :id, :string, required: true
 
@@ -317,32 +323,49 @@ defmodule JosephWeb.ComposerComponents do
     <div
       id={"#{@id}-assist"}
       phx-update="ignore"
-      hidden
-      class="absolute inset-x-0 bottom-full z-10 mb-2"
+      data-underlay-float="wide"
+      data-shown="false"
+      inert
+      role="group"
+      aria-labelledby={"#{@id}-assist-title"}
+      class="under-float glass glass-solid inset-x-0 origin-bottom pt-2 pr-2 pb-4 pl-4"
     >
-      <div class="glass w-full rounded-3xl py-2 pr-2 pl-4">
-        <p
-          id={"#{@id}-assist-words"}
-          data-assist-words
-          class={[
-            "max-h-[40dvh] overflow-y-auto pt-1 pr-2 pb-2 text-lg/7 wrap-anywhere",
-            "whitespace-pre-wrap text-ink empty:hidden"
-          ]}
-        >
+      <p
+        id={"#{@id}-assist-words"}
+        data-assist-words
+        class={[
+          "max-h-[40dvh] overflow-y-auto pt-1 pr-2 pb-2 text-lg/7 wrap-anywhere",
+          "whitespace-pre-wrap text-ink empty:hidden"
+        ]}
+      >
+      </p>
+      <div class="flex items-center gap-2">
+        <p id={"#{@id}-assist-title"} class="min-w-0 flex-1 text-sm font-semibold text-ink">
+          Sending to Joseph
         </p>
-        <div class="flex min-h-10 items-center gap-2">
-          <span
-            data-assist-text
-            role="status"
-            class="min-w-0 flex-1 text-sm font-semibold text-ink tabular-nums"
-          ></span>
-          <.action id={"#{@id}-assist-cancel"} type="button" data-assist-cancel>
-            Don't send
-          </.action>
-          <.action id={"#{@id}-assist-send"} type="button" variant="primary" data-assist-send>
-            Send now
-          </.action>
-        </div>
+        <.action
+          id={"#{@id}-assist-cancel"}
+          type="button"
+          class="min-h-11 shrink-0 bg-ink/10 hover:bg-ink/15"
+          data-assist-cancel
+        >
+          Don't send
+        </.action>
+        <.action
+          id={"#{@id}-assist-send"}
+          type="button"
+          variant="primary"
+          class="min-h-11 shrink-0"
+          data-assist-send
+        >
+          Send now
+        </.action>
+      </div>
+      <div
+        aria-hidden="true"
+        class="absolute inset-x-5 bottom-1.5 h-1 overflow-hidden rounded-full bg-ink/20"
+      >
+        <div data-assist-bar class="h-full origin-left rounded-full bg-primary"></div>
       </div>
     </div>
     """

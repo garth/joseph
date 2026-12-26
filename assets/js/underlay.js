@@ -30,14 +30,28 @@
 // stack itself, as `<property>-edge` and `<property>-radius`.
 //
 // Something marked data-underlay-float (the "Working" line over the
-// message box) floats outside the stack, over the list. It is no part of
+// message box, and the countdown before the assistant gesture's words are
+// sent) floats outside the stack, over the list. It is no part of
 // the stack's height or its frost, but the list is padded for it as well,
 // with the stack's gap, so the end of the last message is not left under
 // it. That room is written apart, as `<property>-float`, because app.css
 // slides the list's padding to it when the float comes or goes, and does
 // not slide the stack's own height (the message box as lines are typed).
 // A float marked data-shown="false" is there but hidden, fading out or
-// away, and takes no room.
+// away, and takes no room. The server says so for a float it draws, and
+// the page for one LiveView leaves to it (phx-update="ignore").
+//
+// Two floats can show at once. One marked data-underlay-float="wide" is
+// as wide as the stack, so whatever comes before it in the stack and
+// would lie on it stands above it: the other floats, and anything marked
+// data-underlay-lift (the button that goes to the latest message). The
+// hook writes how far up on each of them, as --under-float-lift, and
+// app.css slides them there. As the room changes it also marks the list
+// and the stack with data-float-way, "in" when it grows and "out" when it
+// shrinks, which picks the timing of the slide. A float that goes because
+// a message has come in its place is marked data-gave-way: the room it
+// gives back then slides with the timing of the message growing in, "in"
+// as well, or the end of the list would rise and sink again.
 //
 // Every hook on the page is measured in one go and then written in one
 // go: a write between two readings would make the browser lay the page
@@ -63,19 +77,32 @@ export const edgeIndex = (parts, side) => {
 export const floatRoom = (floats, gap) =>
   floats.filter(h => h > 0).reduce((total, h) => total + h + gap, 0)
 
+// How far up each part of a stack stands, given what it is: the room of
+// the wide floats that show and come after it. Parts are {height, wide},
+// from the top down.
+export const lifts = (parts, gap) =>
+  parts.map((_part, i) => floatRoom(parts.slice(i + 1).filter(part => part.wide).map(part => part.height), gap))
+
 // Whether a part of a stack is a float that takes no room now.
 const hiddenFloat = el => el.hasAttribute("data-underlay-float") && el.dataset.shown === "false"
 
 // What the hook writes on elements LiveView draws, which LiveView is
 // told to leave as the hook left it.
 const SETTLING = "data-underlay-settling"
-const KEPT = ["style", SETTLING]
+const WAY = "data-float-way"
+const GAVE_WAY = "data-gave-way"
+const KEPT = ["style", SETTLING, WAY]
 const kept = new WeakSet()
 const keep = (hook, el) => {
   if (kept.has(el)) return
   kept.add(el)
   // A hook that a test made by hand has no LiveView behind it.
-  if (typeof hook.js === "function") hook.js().ignoreAttributes(el, KEPT)
+  if (typeof hook.js !== "function") return
+  // LiveView leaves the inside of an ignored element alone but not its
+  // data attributes, so the page's own word on whether a float shows is
+  // named too. A second call for an element would replace the first.
+  const own = el.matches('[data-underlay-float][phx-update="ignore"]') ? ["data-shown", GAVE_WAY] : []
+  hook.js().ignoreAttributes(el, [...KEPT, ...own])
 }
 
 // While a page's stacks are first measured, or measured afresh after a
@@ -173,7 +200,9 @@ export const Underlay = {
   // the floating parts out, so they are watched one by one.
   observe() {
     if (!sizes) return
-    const wanted = new Set([this.el, ...this.el.querySelectorAll(":scope > [data-underlay-float]")])
+    const floats = this.el.querySelectorAll(":scope > [data-underlay-float]")
+    for (const el of floats) keep(this, el)
+    const wanted = new Set([this.el, ...floats])
     for (const el of this.watched) {
       if (wanted.has(el)) continue
       sizes.unobserve(el)
@@ -203,14 +232,19 @@ export const Underlay = {
     const parts = children.map(child => {
       const float = child.hasAttribute("data-underlay-float")
       const height = float ? (hiddenFloat(child) ? 0 : child.offsetHeight) : child.getBoundingClientRect().height
-      return {height, float}
+      return {height, float, wide: child.dataset.underlayFloat === "wide"}
     })
     const gap = parseFloat(getComputedStyle(this.el).rowGap) || 0
     const floats = parts.filter(part => part.float).map(part => part.height)
     const i = edgeIndex(parts, this.side)
     const corner = this.side === "top" ? "borderBottomLeftRadius" : "borderTopLeftRadius"
+    const up = lifts(parts, gap)
+    const lifted = children
+      .map((child, i) => [child, measured(up[i])])
+      .filter(([child]) => child.hasAttribute("data-underlay-float") || child.hasAttribute("data-underlay-lift"))
     return {
       value,
+      lifted,
       float: measured(floatRoom(floats, gap)),
       edge: i < 0 ? "0px" : `${parts[i].height}px`,
       radius: i < 0 ? "0px" : getComputedStyle(children[i])[corner],
@@ -218,17 +252,32 @@ export const Underlay = {
   },
   // Writes what was read, where it differs from what is there. Says
   // whether the room a list keeps has changed.
-  write({value, float, edge, radius}) {
+  write({value, float, edge, radius, lifted}) {
     let room = false
-    for (const el of this.targets()) {
+    const targets = this.targets()
+    if (this.stack) this.slide(targets, parseFloat(float))
+    for (const el of targets) {
       room = this.set(el, this.property, value) || room
       if (this.stack) room = this.set(el, `${this.property}-float`, float) || room
     }
     if (this.stack) {
+      for (const [el, lift] of lifted) this.set(el, "--under-float-lift", lift)
       this.set(this.el, `${this.property}-edge`, edge)
       this.set(this.el, `${this.property}-radius`, radius)
     }
     return room
+  },
+  // Says on the lists and the stack which way the room is going, before
+  // it is written, so that the slide takes that way's timing.
+  slide(targets, room) {
+    const before = this.room ?? 0
+    this.room = room
+    if (room === before) return
+    const way = room > before || this.el.querySelector(`:scope > [${GAVE_WAY}]`) ? "in" : "out"
+    for (const el of [this.el, ...targets]) {
+      keep(this, el)
+      el.setAttribute(WAY, way)
+    }
   },
   set(el, name, value) {
     own(this, el, name)

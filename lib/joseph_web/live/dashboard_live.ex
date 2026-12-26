@@ -199,8 +199,7 @@ defmodule JosephWeb.DashboardLive do
   defp toolbar_status?(%{attention: attention}) when is_binary(attention), do: true
   defp toolbar_status?(%{status: status}), do: status not in ~w(idle starting running)
 
-  # Whether the "Working" line shows, as the word its `data-shown` and the
-  # list's `data-float-shown` carry.
+  # Whether the "Working" line shows, as the word its `data-shown` carries.
   defp busy_shown(%Session{status: status}), do: to_string(status in ~w(starting running))
 
   defp filter_task(id, coordinator) when is_binary(id) do
@@ -469,7 +468,6 @@ defmodule JosephWeb.DashboardLive do
             data-motion={if(@message_motion, do: "on", else: "off")}
             data-jump="messages-jump"
             data-filter={view_key(assigns)}
-            data-float-shown={@coordinator && busy_shown(@coordinator)}
             data-earlier={to_string(@earlier?)}
             aria-label={messages_label(view(assigns))}
             tabindex="-1"
@@ -568,14 +566,16 @@ defmodule JosephWeb.DashboardLive do
           </div>
 
           <%!-- What floats over the end of the list: the button that goes to
-          the latest message, the line that says Joseph is at work, and the
-          message box. The line floats above the stack on its own glass
+          the latest message, the line that says Joseph is at work, the
+          countdown before the assistant gesture's words are sent, and the
+          message box. The line and the countdown float above the stack
           (`data-underlay-float`), so the frost behind the message box does
-          not grow when it shows. The line is always drawn while Joseph
-          runs, and `data-shown` says whether it shows, so that app.css can
+          not grow when one shows. They are always drawn while Joseph is there,
+          and `data-shown` says whether each shows, so that app.css can
           fade it in and out while the list's end slides to make room. The
-          list has the same word as `data-float-shown`, which picks the
-          timing of that slide. --%>
+          countdown is next to the message box and never moves, since its
+          buttons have three seconds to be hit; the line stands above it
+          when both show. --%>
           <div
             id="conversation-bottom"
             phx-hook="Underlay"
@@ -594,6 +594,11 @@ defmodule JosephWeb.DashboardLive do
               <span class="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
               {if @coordinator.status == "starting", do: "Starting", else: "Working"}
             </div>
+
+            <.assist_countdown
+              :if={@coordinator != nil and Joseph.Dictation.enabled?()}
+              id="message"
+            />
 
             <div :if={!@coordinator} id="coordinator-missing" class="glass p-4">
               <p class="mb-2 text-sm text-ink-muted">Joseph is not running.</p>

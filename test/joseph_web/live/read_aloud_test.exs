@@ -33,8 +33,17 @@ defmodule JosephWeb.ReadAloudLiveTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(view, "#message-dictation[data-assist=message-assist]")
-    assert has_element?(view, "#message-form > #message-assist[hidden][phx-update=ignore]")
-    assert has_element?(view, "#message-assist [data-assist-text][role=status]")
+    # It stands in the stack at the end of the conversation, as the
+    # "Working" line does, drawn but hidden until there is a countdown.
+    assert has_element?(
+             view,
+             "#conversation-bottom > #message-assist[data-underlay-float=wide][phx-update=ignore]"
+           )
+
+    assert has_element?(view, ~s(#message-assist[data-shown="false"][inert]))
+    refute has_element?(view, "#message-form #message-assist")
+    assert has_element?(view, "#message-assist[role=group][aria-labelledby=message-assist-title]")
+    assert has_element?(view, "#message-assist [aria-hidden=true] > [data-assist-bar]")
     assert has_element?(view, "#message-assist-send[type=button][data-assist-send]")
     assert has_element?(view, "#message-assist-cancel[type=button][data-assist-cancel]")
   end

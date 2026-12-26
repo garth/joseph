@@ -799,7 +799,7 @@ defmodule JosephWeb.JosephComponents do
 
   def jump_to_end(assigns) do
     ~H"""
-    <div id={@id} phx-update="ignore" class="relative z-10 h-0">
+    <div id={@id} phx-update="ignore" data-underlay-lift class="relative z-10 h-0">
       <button
         type="button"
         id={"#{@id}-button"}

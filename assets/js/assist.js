@@ -7,24 +7,33 @@
 // do, and if the box was empty they are sent:
 //
 //   * With the phone unlocked, after a short countdown above the box,
-//     which shows the words and which "Don't send", a touch on the box or
-//     a key stops, leaving the words there to edit. So does anything that
-//     means the user is no longer watching it or has moved on: the page
-//     going out of sight (the phone locking), the phone's screen going
-//     off, or another dictation starting. At nought it sends only from a
-//     page in sight, with no dictation running and no files waiting to go
-//     with the words.
+//     which shows the words and a bar that runs down, and which "Don't
+//     send", a touch on the box or a key stops, leaving the words there to
+//     edit. So does anything that means the user is no longer watching it
+//     or has moved on: the page going out of sight (the phone locking),
+//     the phone's screen going off, or another dictation starting. At the
+//     end it sends only from a page in sight, with no dictation running
+//     and no files waiting to go with the words.
 //   * Over the lock screen, the app covers the conversation with a screen
 //     of its own, and sending waits for the phone to be unlocked: the
 //     app asks Android to show the unlock, and once the user has unlocked
 //     the same countdown runs. Android's prompt covers the app's screen
 //     and takes every touch, so an unlock alone is no sign that the user
 //     wants the words sent, and until then they had no way to say no. If
-//     they do not unlock, or the screen goes off, the words stay in the
-//     box and the app's screen offers to unlock or to throw them away. A
-//     later unlock for some other reason sends nothing: the app says
-//     "unlocked" only of an unlock asked for these words and not given up
-//     since (Unlocks in the Android app).
+//     they back out of the unlock, the words stay in the box and the
+//     app's screen offers to unlock or to throw them away. A later unlock
+//     for some other reason sends nothing: the app says "unlocked" only of
+//     an unlock asked for these words and not given up since (Unlocks in
+//     the Android app).
+//
+// The screen going off means stop, at any point before the words have
+// gone: while Joseph listens, while the words are written down, while they
+// wait for the server or for the unlock, and during the countdown. It is
+// how a user who has thought better of it puts the phone away (the power
+// button), and a screen that goes off by itself cannot be told from that.
+// The words stay in the box, nothing waits for an unlock any more, and the
+// app's screen goes, so that the phone wakes to its own lock screen
+// (giveUp).
 //
 // Over the lock screen the app shows the words as they are heard, from the
 // live text, and then the final ones. It is only ever told the words of
@@ -99,8 +108,7 @@
 //                                       (each with the words heard so far
 //                                       as text, once there are any),
 //                                       "sending", "kept" (the words are
-//                                       in the box, unsent, with the text
-//                                       if the app has not had it), "draft"
+//                                       in the box, unsent), "draft"
 //                                       (added to a draft), "nothing"
 //                                       (nothing was heard), "error" (text
 //                                       says what),
@@ -121,7 +129,8 @@
 //                                       reads it, and says why, as whyNot()
 //                                       in read_aloud.js does), "login" (the
 //                                       page wants a login first), "sent" or
-//                                       "idle"
+//                                       "idle" (nothing is going on, so the
+//                                       app's screen goes)
 //   app -> page   {type: "assist-stop"} the app's screen was tapped: stop
 //                                       listening
 //   app -> page   {type: "assist-discard"}
@@ -149,7 +158,8 @@
 //                                       or {..., id, failed: true} when
 //                                       the app could not sign
 //   app -> page   {type: "screen-off"}  the phone's screen went off, which
-//                                       also stops the listening
+//                                       ends the gesture: nothing it heard
+//                                       is sent
 //
 // And for the settings (AssistantSetting):
 //
@@ -164,7 +174,7 @@
 //
 // The pure parts (assistStep, afterText) are tested in node, in
 // assets/test/assist.test.mjs, and the countdown in a browser, in
-// assets/test/read_aloud_dom.test.mjs.
+// assets/test/countdown_dom.test.mjs and read_aloud_dom.test.mjs.
 
 import {appSince, hasApp, onApp, tellApp} from "./android.js"
 import {PAUSE} from "./pause.js"
@@ -195,6 +205,10 @@ export const PROOF_WAIT_MS = 5000
 
 // How long the countdown before sending lasts, in seconds.
 export const SEND_AFTER = 3
+
+// How long the countdown's box waits for the message it sent to show in
+// the conversation before it goes, in milliseconds.
+export const GIVE_WAY_MS = 1000
 
 // How long a gesture waits for the page to take it, in milliseconds. The
 // app waits as long (Assist.WAIT_MS in the Android app).
@@ -306,27 +320,16 @@ function install() {
   })
   onApp("screen-off", () => {
     for (const hook of hooks) {
-      // Its words are not ready yet. The phone may be unlocked for some
-      // other reason by the time they are.
-      if (hook.assisting) hook.screenWentOff = true
-      // Nobody can see that Joseph listens.
-      if (hook.assisting) hook.stopListening("screen-off")
-      if (hook.countdown) keep(hook)
-      // A question still with the server waits for an unlock. Its answer
-      // is dropped, since nobody was watching for it.
-      else if (hook.quick) {
-        hook.quick = null
-        letScreenGo()
-        keep(hook)
+      // Nobody can see that Joseph listens. The words are not ready yet:
+      // assistFinished gives them up when they are.
+      if (hook.assisting) {
+        hook.screenWentOff = true
+        hook.stopListening("screen-off")
       }
       // An answered question is finished with: its words do not stay in
       // the box as a draft.
-      else if (hook.answered) discard(hook)
-      // The app is signing for words about to go.
-      else if (hook.proving) {
-        stopProving(hook)
-        keep(hook)
-      } else notUnlocked(hook)
+      if (hook.answered) discard(hook)
+      else if (hook.countdown || hook.proving || hook.waiting) giveUp(hook)
     }
   })
   onApp("speech", ({id, state}) => {
@@ -346,20 +349,32 @@ function install() {
         hook.answered = false
         hook.waiting = "unlock"
         answerOver()
-        notUnlocked(hook, leftWords(hook) ?? undefined)
+        notUnlocked(hook)
       } else notUnlocked(hook)
     }
   })
 }
 
-// The user backed out of the unlock, or the screen went off before it was
-// given: the words stay in the box until the user asks for them to go. The
-// app has `text` already, unless the screen went off before it was ready.
-function notUnlocked(hook, text) {
+// The user backed out of the unlock: the words stay in the box until they
+// ask for them to go, which the app's screen offers.
+function notUnlocked(hook) {
   if (hook.waiting !== "unlock") return
   hook.waiting = "unlock-again"
-  report(hook, "kept", text)
+  report(hook, "kept")
   hook.hint("Unlock the phone to send this")
+}
+
+// The screen went off before the words had gone: the user has put the
+// phone away, so nothing is to send them any more but the user's own
+// press of Send. They stay in the box, and the app's screen goes. A page
+// of its own on waking, with a button that unlocks and sends, would sit
+// between the user and an ordinary unlock.
+function giveUp(hook) {
+  settle(hook)
+  stopCountdown(hook)
+  hook.proof = null
+  report(hook, "idle")
+  hook.say("Not sent")
 }
 
 // The gesture can come before any message box is drawn (the app sends it
@@ -434,6 +449,7 @@ export function assistMounted(hook) {
 export function assistDestroyed(hook) {
   hooks.delete(hook)
   stopCountdown(hook)
+  if (leaving) leaving()
   awaitAnswer(false)
   answerOver()
 }
@@ -526,6 +542,8 @@ export function assistFinished(
   if (next === "long" || next === "unsure" || next === "send") {
     if (wasEmpty && box && box.value.trim() === text.trim()) leave(hook, box.value)
   }
+  // The screen went off before the words were ready.
+  if (hook.screenWentOff) return giveUp(hook)
   if (next === "nothing") return report(hook, "nothing")
   if (next === "long") {
     report(hook, "long")
@@ -540,15 +558,13 @@ export function assistFinished(
     report(hook, "unsure", text)
     return hook.hint("Not sent: check that these are your words")
   }
-  // With the screen off nobody would see the answer.
-  if (quick && !hook.screenWentOff && hasApp() && appSince(APP_QUICK_SINCE)) return askQuick(hook, text, quick)
+  if (quick && hasApp() && appSince(APP_QUICK_SINCE)) return askQuick(hook, text, quick)
   toUnlock(hook, text)
 }
 
 // The words are ready to go, once the phone is unlocked for them.
 function toUnlock(hook, text) {
   hook.waiting = "unlock"
-  if (hook.screenWentOff) return notUnlocked(hook, text)
   report(hook, "sending", text)
   // In a browser there is no lock screen to ask about.
   if (hasApp()) tellApp({type: "unlock"})
@@ -583,7 +599,7 @@ function askQuick(hook, text, quick) {
       if (!asked.backedOut) return toUnlock(hook, text)
       // The user has already backed out of an unlock for these words.
       hook.waiting = "unlock"
-      return notUnlocked(hook, text)
+      return notUnlocked(hook)
     }
     hook.answered = true
     const how = voice === "server" ? {speak: false, play: true} : {speak: voice === "app"}
@@ -605,10 +621,14 @@ function unlocked(hook) {
 }
 
 function send(hook) {
-  stopCountdown(hook)
-  stopProving(hook)
+  // "Send now" pressed as the words are being signed for.
+  if (hook.proving) return
+  if (hook.countdown) hook.countdown.over()
   const box = hook.box()
-  if (!box || !box.form || box.value.trim() === "") return report(hook, "idle")
+  if (!box || !box.form || box.value.trim() === "") {
+    stopCountdown(hook)
+    return report(hook, "idle")
+  }
   if (held(hook, box)) return keep(hook)
   const nonce = hook.proof
   hook.proof = null
@@ -639,6 +659,8 @@ function wording(box) {
 // Sends the box's words as the gesture's, with `mark` in the form's
 // hidden field for this one send: the app's proof, or "1" for none.
 function submit(hook, box, mark) {
+  const panel = endCountdown(hook)
+  if (panel) giveWay(panel)
   const field = box.form.querySelector("[data-assist-mark]")
   if (field) field.value = mark
   box.form.requestSubmit()
@@ -656,7 +678,6 @@ function prove(hook, box, nonce, tries) {
   const text = wording(box)
   const typed = () => {
     if (hook.ours || hook.proving !== proving) return
-    stopProving(hook)
     keep(hook)
   }
   const proving = {stop: () => box.removeEventListener("input", typed)}
@@ -665,7 +686,10 @@ function prove(hook, box, nonce, tries) {
   askProof(nonce, text).then(proof => {
     if (hook.proving !== proving) return
     stopProving(hook)
-    if (box.value.trim() === "") return report(hook, "idle")
+    if (box.value.trim() === "") {
+      stopCountdown(hook)
+      return report(hook, "idle")
+    }
     if (!proof) {
       keep(hook)
       return hook.hint("Not sent: the phone did not show that it was unlocked")
@@ -708,9 +732,11 @@ function askProof(nonce, text) {
   })
 }
 
-// The countdown is stopped and the words stay in the box, unsent.
+// The countdown is stopped and the words stay in the box, unsent. Until
+// the form has gone it is not too late: the app may still be signing.
 function keep(hook) {
   stopCountdown(hook)
+  stopProving(hook)
   report(hook, "kept")
   hook.say("Not sent")
 }
@@ -731,21 +757,29 @@ function forget(hook) {
 }
 
 // The countdown above the box, which shows the words that will go, all of
-// them, and sends when it reaches nought.
+// them, and sends when its bar has run out. The box floats over the end of
+// the conversation as the "Working" line does (underlay.js): `data-shown`
+// says whether it shows, and app.css brings it in and takes it away.
+//
+// The bar and the send go by one clock, which starts with the first frame
+// the box is drawn in, so a page that is slow to come back after the
+// unlock still gives the user the whole time to say no. A page that draws
+// nothing for as long as the countdown lasts sends nothing.
 function countdown(hook) {
   const panel = document.getElementById(hook.el.dataset.assist || "")
   if (!panel) return send(hook)
   stopCountdown(hook)
+  if (leaving) leaving()
   const box = hook.box()
-  const text = panel.querySelector("[data-assist-text]")
-  let left = SEND_AFTER
-  const show = () => (text.textContent = `Sending in ${left}…`)
   const words = panel.querySelector("[data-assist-words]")
+  const bar = panel.querySelector("[data-assist-bar]")
   const showWords = () => words && (words.textContent = box ? box.value.trim() : "")
-  show()
   showWords()
-  panel.hidden = false
-  hook.say(`Sending in ${left} seconds`)
+  for (const run of bar?.getAnimations?.() ?? []) run.cancel()
+  panel.removeAttribute("data-gave-way")
+  show(panel, true)
+  // Read out once. The bar says the rest to those who see it.
+  hook.say(`This will be sent in ${SEND_AFTER} seconds. Press Don't send to stop it.`)
 
   // Anything the user does to the box or the panel stops it, and the
   // words stay to be edited and sent by hand.
@@ -783,21 +817,88 @@ function countdown(hook) {
     [window, "joseph:dictation", dictating],
   ].filter(([target]) => target)
   listeners.forEach(([target, type, fn]) => target.addEventListener(type, fn))
-  const timer = window.setInterval(() => {
-    left -= 1
-    if (left > 0) return show()
-    send(hook)
-  }, 1000)
-  hook.countdown = {panel, timer, listeners}
+
+  const lasts = SEND_AFTER * 1000
+  let timer = window.setTimeout(() => keep(hook), lasts)
+  const frame = window.requestAnimationFrame(() => {
+    window.clearTimeout(timer)
+    running.run = runDown(bar, lasts)
+    timer = window.setTimeout(() => send(hook), lasts)
+  })
+  const running = {
+    panel,
+    run: null,
+    // No more time passes, and the bar stands where it is. The box can
+    // still be stopped while the app signs for the words.
+    over: () => {
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+      running.run?.pause()
+    },
+    end: () => {
+      running.over()
+      listeners.forEach(([target, type, fn]) => target.removeEventListener(type, fn))
+    },
+  }
+  hook.countdown = running
+}
+
+// Runs the bar down from full to nothing in `ms`. It moves with reduced
+// motion too, since it is what says how long is left.
+function runDown(bar, ms) {
+  if (!bar || typeof bar.animate !== "function") return null
+  const run = bar.animate([{transform: "scaleX(1)"}, {transform: "scaleX(0)"}], {duration: ms, fill: "forwards"})
+  run.startTime = document.timeline.currentTime
+  return run
+}
+
+// Shows the countdown's box or takes it away. One on its way out takes no
+// press.
+function show(panel, shown) {
+  panel.inert = !shown
+  panel.dataset.shown = String(shown)
+}
+
+// Ends the countdown and leaves its box where it is, for the caller to
+// take away. Gives it back, or null when none was running.
+function endCountdown(hook) {
+  const running = hook.countdown
+  if (!running) return null
+  hook.countdown = null
+  running.end()
+  return running.panel
 }
 
 function stopCountdown(hook) {
-  const running = hook.countdown
-  if (!running) return
-  hook.countdown = null
-  window.clearInterval(running.timer)
-  running.listeners.forEach(([target, type, fn]) => target.removeEventListener(type, fn))
-  running.panel.hidden = true
+  const panel = endCountdown(hook)
+  if (panel) show(panel, false)
+}
+
+// Takes away a box that waits for its message, or null.
+let leaving = null
+
+// The words have gone. The box stays, with nothing on it to press, until
+// they show in the conversation as a message, so that the room it gives
+// back goes to the message growing in and the list does not sink and rise
+// again (data-gave-way tells underlay.js to slide both alike). If none
+// shows soon the box goes anyway.
+function giveWay(panel) {
+  const list = document.getElementById("messages")
+  panel.inert = true
+  const gone = () => {
+    leaving = null
+    window.clearTimeout(timer)
+    watch.disconnect()
+    show(panel, false)
+  }
+  const watch = new MutationObserver(changes => {
+    if (!changes.some(change => change.addedNodes.length > 0)) return
+    panel.setAttribute("data-gave-way", "")
+    gone()
+  })
+  if (list) watch.observe(list, {childList: true})
+  const timer = window.setTimeout(gone, list ? GIVE_WAY_MS : 0)
+  leaving = gone
 }
 
 // The settings' section (#settings-assistant), shown in the Android app

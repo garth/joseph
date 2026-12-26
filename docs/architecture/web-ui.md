@@ -147,7 +147,7 @@ Keep them out of the dashboard:
 
 - A custom property written on `<html>`, or on any ancestor of `#messages`. A custom property is inherited, so every element below takes the change. Write it on the element that uses it, have LiveView leave that element's `style` alone (`this.js().ignoreAttributes(el, ["style"])` in a hook, `liveSocket.js()` elsewhere), and register it in `app.css` with `@property` and `inherits: false` when the element has the messages inside it. `syntax: "*"` with no initial value keeps `var()`'s fallback working. `Underlay`, `GlassRefract`, `watchViewport`, `TopicPicker` and `UsagePanel` all write this way. A pseudo-element does not see a property that is not inherited, and WebKit does not follow a change through `inherit`, so hand such a value on in a second, plain property (`--_offset` on `.under-top`).
 - A property of the list's own that holds a sum of those (`--_x: calc(var(--under-top) + …)` on `.under-scroll`): it is inherited too.
-- A `:has()` on an ancestor of `#messages` or `#tasks-scroll`. Put the state on the element the rule styles, as an attribute (`data-float-shown` on the list).
+- A `:has()` on an ancestor of `#messages` or `#tasks-scroll`. Put the state on the element the rule styles, as an attribute (`data-float-way` on the list).
 - A rule that names every descendant of an element by an attribute, as daisyUI's button did (`[class~="not-prose"] *`): Chromium then works out everything inside an element again whenever that attribute changes on it, and for `class` that is every class LiveView or a hook toggles. `app.css` leaves daisyUI's `button` out for this, and `CoreComponents.button/1` draws a `glass-btn`. Check a new daisyUI release for the same before taking it.
 
 The `ScrollBottom` hook's `show()` writes the jump button only when what it shows has changed, since it runs for every scroll event.
@@ -155,14 +155,19 @@ The `ScrollBottom` hook's `show()` writes the jump button only when what it show
 
 The pages' socket is compressed (`compress: true` on `/live` in `JosephWeb.Endpoint`, checked over a real socket in `test/joseph_web/live_socket_compression_test.exs`): the reply to a page's join is all of its HTML again, 1.5 MB for 900 messages and 190 KB on the wire.
 
-### The Working line
+### The Working line and the countdown
 
 The "Working" line (`#coordinator-busy`, `data-underlay-float`, `.under-float`) floats just above the lower stack on its own small blur, out of the sheet; the list is padded for it.
 It is drawn whenever Joseph runs, with `data-shown` saying whether it shows, and fades in and out in CSS; the hook writes its room apart as `<property>-float` (none while `data-shown="false"`), and the list's padding slides to it through the registered property `--under-float-room`, with the messages' timings (`--motion-*` in `app.css`, the same as `ENTER_MS`, `LEAVE_MS` and their easings in `list_motion.js`; `assets/test/motion_tokens.test.mjs` checks they agree).
 `ScrollBottom` follows the list's own running transitions as well as its items', so a list at its end stays there while the room slides.
-The slide out has its own timing, which `app.css` picks by the list's `data-float-shown`; the server gives the list that beside the line's `data-shown` (`busy_shown/1` in `dashboard_live.ex`).
+The slide out has its own timing, which `app.css` picks by the list's `data-float-way` (`in` or `out`); the `Underlay` hook writes it with the room, by whether the room grew or shrank. A float that a new message takes the place of (`data-gave-way`) gives its room back with the entering timing, the same as the message growing in; with the two timings mixed, the end of the list rose 15 px and sank again.
+
+The countdown before the assistant gesture's words are sent (`#message-assist`, `assist_countdown/1`, [dictation.md](dictation.md)) is a second float in the same stack, with the same class, room and transitions, and its own `data-shown`, which the `Dictation` hook writes.
+It has `data-underlay-float="wide"`: it is as wide as the stack, so nothing fits beside it, and what comes before it in the stack is lifted over it (`lifts` in `underlay.js`, handed to `app.css` as `--under-float-lift`). So the Working line stands above the countdown when both show, and the button to the end of the list (`data-underlay-lift`) above that, while the countdown itself never moves under a finger.
+Being in the stack and not in the list, it is in view wherever the list is scrolled to; a reader who has scrolled back stays where they were.
+It has the solid fill `--glass-solid-firm` and no blur of its own, since its words must be read in three seconds and WebKit pays for each blur.
 Nothing slides for two frames after a stack is first measured (`data-underlay-settling` on the lists and their lower stacks) or with reduced motion.
-`assets/test/busy_line_dom.test.mjs` checks it in Chromium with the real `app.css`.
+`assets/test/busy_line_dom.test.mjs` and `countdown_dom.test.mjs` check them in a browser with the real `app.css` (Chromium, or WebKit with `DOM_TEST_BROWSER=webkit`).
 
 ### Scrims, the task sheet and safe areas
 

@@ -80,18 +80,18 @@ export function userSocket() {
 `
 
 const PAGE = `<!doctype html>
-<html><head></head><body>
+<html><head><style>[data-shown="false"] { visibility: hidden }</style></head><body>
 <form id="message-form"><textarea id="message-body"></textarea></form>
 <div id="message-dictation" data-box="message-body" data-message="message-note" data-assist="message-assist">
   <button type="button" data-dictation-button>Dictate</button>
   <span data-dictation-status></span>
   <span data-dictation-time></span>
 </div>
-<div id="message-assist" hidden>
+<div id="message-assist" data-shown="false" inert>
   <p data-assist-words></p>
-  <span data-assist-text></span>
   <button type="button" data-assist-cancel>Don't send</button>
   <button type="button" data-assist-send>Send now</button>
+  <div data-assist-bar></div>
 </div>
 <p id="message-note" hidden></p>
 <script type="module">
@@ -314,22 +314,41 @@ test("a dictation by the microphone button tells the app no words", {skip}, asyn
   assert.deepEqual(await page.evaluate(() => states()), [])
 })
 
-test("the screen going off while the user speaks keeps the words for a later say-so", {skip}, async t => {
+test("the screen going off while the user speaks gives the words up", {skip}, async t => {
   const page = await open(t)
   await gesture(page)
   await fromApp(page, {type: "screen-off"})
   await finish(page, "Call the garage")
   assert.equal(await box(page), "Call the garage")
-  assert.deepEqual(await last(page), {type: "assist-state", state: "kept", text: "Call the garage"})
-  // No unlock was asked for, so none that comes for some other reason counts.
+  // The app is told no words, and that nothing is going on, so that it
+  // leaves the lock screen.
+  assert.deepEqual(await last(page), {type: "assist-state", state: "idle"})
   assert.equal(await page.evaluate(() => said.some(m => m.type === "unlock")), false)
-  // The app's "Unlock and send" is the user's word that they may go.
+  // No unlock counts any more.
   await fromApp(page, {type: "unlocked", was: "locked"})
-  await page.waitForSelector("#message-assist:not([hidden])")
+  assert.equal(await page.evaluate(() => document.getElementById("message-assist").dataset.shown), "false")
   assert.deepEqual(await page.evaluate(() => sent), [])
   // The next gesture starts afresh.
   await dictate(page, "What is the time?")
   assert.equal((await last(page)).state, "sending")
+})
+
+// The power button pressed while the words are written down, or a word
+// that may not be the user's: neither leaves a page that offers to send.
+test("the screen going off as the words are written down gives them up too", {skip}, async t => {
+  for (const text of ["Tell Joseph to", "Thank you."]) {
+    const page = await open(t)
+    await gesture(page)
+    await fromApp(page, {type: "assist-stop"})
+    await page.waitForFunction(() => hook.state === "transcribing")
+    await fromApp(page, {type: "screen-off"})
+    await finish(page, text)
+    assert.equal(await box(page), text)
+    assert.deepEqual(await last(page), {type: "assist-state", state: "idle"})
+    await fromApp(page, {type: "unlocked", was: "locked"})
+    assert.equal(await page.evaluate(() => hook.countdown ?? null), null)
+    assert.deepEqual(await page.evaluate(() => sent), [])
+  }
 })
 
 test("words a refused gesture left do not make the next one a draft", {skip}, async t => {
