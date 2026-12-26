@@ -9,6 +9,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 - Joseph's replies and the quick answers at the lock screen are now read in a voice made on the server, the same on every device, and the words no longer go to the phone's or the browser's speech service. It is off until you set `services.joseph.speech.enable = true;`, which adds the unit `joseph-speech` (Piper on the CPU, on `127.0.0.1:8785`). It takes about 1 GB of disk and up to 600 MB of memory. See [Reading aloud](setup.md#reading-aloud).
 - Until you turn it on, a device with read-aloud on reads nothing and says why. To go on hearing the device's own voice, tick **Use this device's own voice when the server's cannot be used** in that device's settings.
 - The Android app must be built and installed again, at version 0.6.0. An older app reads nothing in the server's voice and says that it needs an update. Over the lock screen it shows a quick answer without a word about the voice, while 0.6.0 says there when no voice is set up.
+- While it reads a reply the app shows a silent notification with a **Stop reading** button. Android 17 would otherwise silence the reading with the screen off or another app in front, unless the phone was connected under **This phone**. The app has a new permission for this, to run a media playback service, which Android grants at install without asking.
 
 ## 26 December 2026: smarter push-to-talk
 

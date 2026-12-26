@@ -418,7 +418,8 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     await page.waitForFunction(() => window.state().submits === 1, null, {timeout: 4_500})
     now = await state()
     assert.equal(now.counting, false)
-    assert.ok(now.said.some(m => m.type === "assist-state" && m.state === "sent"))
+    // Read-aloud is on, so the app is told that the reply will be read.
+    assert.deepEqual(now.said.at(-1), {type: "assist-state", state: "sent", aloud: true})
   })
 
   await t.test("Don't send leaves the words in the box", async () => {
@@ -499,6 +500,17 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     const now = await state()
     assert.deepEqual(now.said, [{type: "assist-state", state: "draft"}])
     assert.equal(now.submits, 4)
+  })
+
+  await t.test("with read-aloud off, the app is told that the reply will not be read", async () => {
+    await page.uncheck("#settings-read-aloud-on")
+    await clear()
+    await page.evaluate(() => window.finished("Book a table", true))
+    await fromApp({type: "unlocked", was: "open"})
+    await page.click("#message-assist-send")
+    const now = await state()
+    assert.equal(now.submits, 5)
+    assert.deepEqual(now.said.at(-1), {type: "assist-state", state: "sent", aloud: false})
   })
 })
 

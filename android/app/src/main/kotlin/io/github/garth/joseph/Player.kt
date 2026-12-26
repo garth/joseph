@@ -32,7 +32,8 @@ import java.util.concurrent.TimeUnit
  * phone call or music the user starts, and does not begin during a call.
  * MainActivity stops it when headphones are taken out. Android keeps the
  * phone awake while sound plays, and a wake lock does so between two
- * pieces, when the page has the next one to fetch. What the server could
+ * pieces, when the page has the next one to fetch. Android 17 plays it out
+ * of sight only while ReadingService runs. What the server could
  * not make comes with `play-end` as text, if the user lets the phone's own
  * voice read it, and goes to `speakRest` once the pieces have been heard.
  *
@@ -45,6 +46,9 @@ class Player(
     private val speakRest: (String, List<String>) -> Unit,
 ) {
     private var current: Reading? = null
+
+    /** Whether a reading is going on, also while it waits for a piece. */
+    val reading: Boolean get() = current != null
 
     private val audio = context.getSystemService(AudioManager::class.java)
     private val attributes = ReadingSound.attributes()

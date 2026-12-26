@@ -128,9 +128,10 @@
 //                                       when read-aloud is on and no voice
 //                                       reads it, and says why, as whyNot()
 //                                       in read_aloud.js does), "login" (the
-//                                       page wants a login first), "sent" or
-//                                       "idle" (nothing is going on, so the
-//                                       app's screen goes)
+//                                       page wants a login first), "sent"
+//                                       (`aloud` says whether the reply will
+//                                       be read aloud) or "idle" (nothing is
+//                                       going on, so the app's screen goes)
 //   app -> page   {type: "assist-stop"} the app's screen was tapped: stop
 //                                       listening
 //   app -> page   {type: "assist-discard"}
@@ -522,7 +523,7 @@ export function report(hook, state, text, more = {}) {
   // for. An answer is let go of once it is being read (askQuick).
   const heard = state === "listening" || state === "transcribing"
   if (state !== "answer") awaitAnswer(state === "asking" || (heard && Boolean(hook?.assisting?.locked)))
-  tellApp(text === undefined ? {type: "assist-state", state} : {type: "assist-state", state, text, ...more})
+  tellApp({type: "assist-state", state, ...(text === undefined ? {} : {text}), ...more})
 }
 
 // The dictation the gesture started has its final text, which the hook
@@ -667,7 +668,9 @@ function submit(hook, box, mark) {
   // LiveView has read the form by now. What the user sends next is their
   // own.
   if (field) field.value = ""
-  report(hook, "sent")
+  // Whether the reply will be read decides whether the app keeps itself
+  // allowed to play it should the screen go off first.
+  report(hook, "sent", undefined, {aloud: readAloudOn() && engine() !== null})
 }
 
 // Has the app sign `nonce` and the words, then sends them with the

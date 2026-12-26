@@ -248,6 +248,16 @@ class MainActivity : ComponentActivity() {
     /** When read-aloud may read with the phone locked. */
     private val lockedReading = LockedReading()
 
+    /** Looks again at whether the reading's service is needed, once the time for the next reply or for the gesture's is over. */
+    private val holdAgain = Runnable { holdReading() }
+
+    /** The reading's notification has a button that stops it, or the wait for the gesture's reply. */
+    private val stopFromNotice = {
+        lockedReading.replyUnwanted()
+        stopReading()
+        holdReading()
+    }
+
     /** Whether a quick answer has been read aloud and may still be going on. */
     private var answerRead = false
 
@@ -271,13 +281,21 @@ class MainActivity : ComponentActivity() {
     /** The phone's text-to-speech, started the first time the page asks for it. */
     private var speechStarted: Speech? = null
     private val speech: Speech
-        get() = speechStarted ?: Speech(this) { page?.postMessage(it.toString()) }.also { speechStarted = it }
+        get() = speechStarted ?: Speech(this) {
+            page?.postMessage(it.toString())
+            readingSaid(it)
+        }.also { speechStarted = it }
 
     /**
      * Plays replies in the server's voice. What the server could not make
      * goes on in the phone's own, if the page sends it.
      */
-    private val player by lazy { Player(this, ::playerSays) { id, rest -> speech.speak(id, rest) } }
+    private val player: Player by lazy {
+        Player(this, ::playerSays) { id, rest ->
+            speech.speak(id, rest)
+            holdReading()
+        }
+    }
 
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = goBack()
@@ -297,6 +315,7 @@ class MainActivity : ComponentActivity() {
         // The volume keys change the volume replies are read at, whether or
         // not one is being read.
         volumeControlStream = ReadingSound.STREAM
+        ReadingService.stopReading = stopFromNotice
 
         web = PageView(this, ::released)
         unreachable = unreachableView()
@@ -440,6 +459,12 @@ class MainActivity : ComponentActivity() {
         web.removeCallbacks(unanswered)
         player.stop()
         speechStarted?.shutdown()
+        web.removeCallbacks(holdAgain)
+        // Unless the app has been opened again meanwhile, and it is that one's.
+        if (ReadingService.stopReading === stopFromNotice) {
+            ReadingService.stopReading = null
+            ReadingService.want(this, null)
+        }
         web.destroy()
         super.onDestroy()
     }
@@ -554,7 +579,10 @@ class MainActivity : ComponentActivity() {
                 page = reply
                 val state = message.optString("state")
                 val text = Assist.textOf(message)
-                if (state == "sent") lockedReading.assistSent()
+                if (state == "sent") {
+                    lockedReading.assistSent(message.optBoolean("aloud"))
+                    holdReading()
+                }
                 if (assist.buzz(state)) buzz()
                 // A quick answer is for the cover. If the phone was
                 // unlocked while the server worked it out there is none,
@@ -569,6 +597,7 @@ class MainActivity : ComponentActivity() {
                     answerRead = true
                     player.stop()
                     speech.speak(Assist.ANSWER_ID, Speech.pieces(listOf(text)))
+                    holdReading()
                 }
                 if (Assist.silent(state, message)) answerSilent(Assist.ANSWER_ID, R.string.assist_answer_no_voice)
             }
@@ -589,6 +618,7 @@ class MainActivity : ComponentActivity() {
                 if (!lockedReading.mayStart(locked)) return tellPage(Speech.state(id, "stopped"))
                 player.stop()
                 speech.speak(id, Speech.pieces(List(chunks.length()) { chunks.opt(it) }))
+                holdReading()
             }
             "play-start" -> {
                 page = reply
@@ -596,6 +626,7 @@ class MainActivity : ComponentActivity() {
                 if (!mayPlay(id)) return tellPage(Speech.state(id, "stopped"))
                 speechStarted?.stop()
                 player.start(id)
+                holdReading()
             }
             "play" -> player.play(message.optString("id"), message.optInt("index", -1), message.optString("audio"))
             "play-end" -> {
@@ -1242,6 +1273,29 @@ class MainActivity : ComponentActivity() {
     private fun playerSays(message: JSONObject) {
         tellPage(message)
         if (message.optString("state") == "error") answerSilent(message.optString("id"))
+        readingSaid(message)
+    }
+
+    // Runs the service that lets a reading be heard out of sight for as
+    // long as there is a reading or the gesture's reply is due (ReadingHold).
+    private fun holdReading() {
+        web.removeCallbacks(holdAgain)
+        val due = lockedReading.dueFor()
+        val what = ReadingHold.what(player.reading || speechStarted?.reading == true, due)
+        if (what == ReadingHold.For.REPLY) web.postDelayed(holdAgain, due)
+        ReadingService.want(this, what)
+    }
+
+    // A reading has begun or ended. One that came to its end keeps the
+    // service for a moment, for the next reply the page has waiting; one
+    // that was stopped or failed does not. Even then the look comes after
+    // what is going on now, which may be the start of the reading that takes
+    // its place.
+    private fun readingSaid(message: JSONObject) {
+        if (message.optString("type") != "speech") return
+        val next = message.optString("state") == "done"
+        web.removeCallbacks(holdAgain)
+        web.postDelayed(holdAgain, if (next) ReadingHold.NEXT_MS else 0)
     }
 
     // The page and its notice are covered, so the cover itself says that
