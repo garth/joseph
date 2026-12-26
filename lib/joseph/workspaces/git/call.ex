@@ -55,9 +55,11 @@ defmodule Joseph.Workspaces.Git.Call do
   helpers and SSH command; settings an operator needs, such as a proxy or
   a certificate, come from `GIT_CONFIG_*` variables in the server's
   environment. With the sandbox set, the folder is in a mount of its own,
-  read-only and out of every other process's reach. Without it the folder
-  is a private one in the temporary folder, which other processes of the
-  same user could change while git runs.
+  read-only and out of every other process's reach. The files of SSH's
+  configuration that belong to root are mounted there as checked copies,
+  since SSH refuses them otherwise (`Joseph.Workspaces.Git.Ssh`). Without
+  the sandbox the folder is a private one in the temporary folder, which
+  other processes of the same user could change while git runs.
 
   With a sandbox set that does not work, the commands fail. They are
   never run without it instead.
@@ -66,7 +68,7 @@ defmodule Joseph.Workspaces.Git.Call do
   require Logger
 
   alias Joseph.{Command, ServerEnv}
-  alias Joseph.Workspaces.Git.{Dirs, Hosts}
+  alias Joseph.Workspaces.Git.{Dirs, Hosts, Ssh}
 
   # Git runs a hook that its configuration defines when `hook.<event>` is
   # enabled, whatever `core.hooksPath` says. These are the events the
@@ -429,8 +431,82 @@ defmodule Joseph.Workspaces.Git.Call do
             exists?(path),
             do: {name, path}
 
-      run_remote(jail(), text, links, args, remote_environment(theirs), timeout)
+      variables = remote_environment(theirs)
+
+      with {:ok, variables, files} <- connection(url, theirs, variables),
+           do: run_remote(jail(), text, links, files, args, variables, timeout)
     end
+  end
+
+  # A host that is down can take the connection and never answer it, and a
+  # task's start waits for the fetch. So connecting has a limit of its own,
+  # shorter than the command's: SSH is given one unless its configuration
+  # has one, and for the protocols git has no such setting for the server
+  # connects once itself first. Also gives the files of SSH's configuration
+  # that the sandbox needs a copy of (`Joseph.Workspaces.Git.Ssh`).
+  defp connection(url, theirs, variables) do
+    limit = Application.get_env(:joseph, :git_connect_timeout, 10_000)
+
+    cond do
+      Hosts.host(url) == :local ->
+        {:ok, variables, []}
+
+      url =~ ~r{\A(https?|git)://} ->
+        if not proxy?(theirs) and silent?(url, limit),
+          do: {"the remote's host took no connection in #{limit} ms: Connection timed out", 128},
+          else: {:ok, variables, []}
+
+      true ->
+        {_, command} = List.keyfind(variables, "GIT_SSH_COMMAND", 0)
+        found = Ssh.look(command, url, variables)
+        seconds = max(div(limit, 1000), 1)
+
+        command =
+          if found.connect_timeout?,
+            do: command <> " -o ConnectTimeout=#{seconds}",
+            else: command
+
+        {:ok, List.keystore(variables, "GIT_SSH_COMMAND", 0, {"GIT_SSH_COMMAND", command}),
+         found.files}
+    end
+  end
+
+  # Whether the host lets a connection wait until the limit, at every kind
+  # of address it has. Any other answer, a refusal for one, is git's to
+  # give.
+  defp silent?(url, limit) do
+    {:host, host} = Hosts.host(url)
+    %URI{port: port, scheme: scheme} = URI.parse(url)
+    port = port || if(scheme == "git", do: 9418)
+
+    if port == nil do
+      false
+    else
+      Enum.reduce_while([:inet, :inet6], false, fn family, silent? ->
+        case :gen_tcp.connect(String.to_charlist(host), port, [family, active: false], limit) do
+          {:ok, socket} ->
+            :gen_tcp.close(socket)
+            {:halt, false}
+
+          {:error, reason} ->
+            {:cont, silent? or reason in [:timeout, :etimedout]}
+        end
+      end)
+    end
+  end
+
+  # With a proxy it is the proxy that connects, so nothing is tried. The
+  # settings git reads here are the system's and the server's own.
+  defp proxy?(theirs) do
+    system = for {"system", key, value} <- theirs, do: {key, value}
+
+    Enum.any?(
+      ~w(http_proxy https_proxy HTTPS_PROXY all_proxy ALL_PROXY GIT_PROXY_COMMAND),
+      &(variable(&1) not in [nil, ""])
+    ) or
+      Enum.any?(system ++ ServerEnv.git_settings(), fn {key, _value} ->
+        String.downcase(key) =~ ~r/\A(http\..*proxy|core\.gitproxy)\z/
+      end)
   end
 
   defp refspec(remote), do: "+refs/heads/*:refs/remotes/#{remote}/*"
@@ -693,6 +769,9 @@ defmodule Joseph.Workspaces.Git.Call do
       [{"GIT_WORK_TREE", nil}, {"GIT_COMMON_DIR", nil}, {"GIT_CONFIG_GLOBAL", "/dev/null"}] ++
       Map.to_list(ServerEnv.git_variables(settings)) ++
       [
+        # `Git.fetch_or_refused/2` reads what went wrong in English.
+        {"LC_ALL", "C.UTF-8"},
+        {"LANGUAGE", nil},
         {"GIT_ALLOW_PROTOCOL", variable("GIT_ALLOW_PROTOCOL") || @protocols},
         {"GIT_SSH_COMMAND", ssh_command(theirs)},
         # Set and empty, these two mean that there is no such program.
@@ -704,8 +783,24 @@ defmodule Joseph.Workspaces.Git.Call do
   # In a sandbox that sees the whole machine, as the user's login and SSH
   # need it to, but has a git folder of its own. The configuration comes
   # in on a pipe, so that no file of it is there to be changed first.
-  defp run_remote(jail, text, links, args, variables, timeout) when is_binary(jail) do
-    wrapper = ~s(printf '%s' "$JOSEPH_GIT_CONFIG_TEXT" | exec "$@" 3<&0 </dev/null)
+  #
+  # So do the copies of SSH's files, each from the file itself, which the
+  # shell opens. Only bash can name a descriptor above 9.
+  defp run_remote(jail, text, links, files, args, variables, timeout) when is_binary(jail) do
+    {shell, most} =
+      case System.find_executable("bash") do
+        nil -> {["sh"], 6}
+        bash -> {[bash, "--posix"], 100}
+      end
+
+    if length(files) > most,
+      do: Logger.warning("SSH reads more configuration files than the server's git can copy")
+
+    files = files |> Enum.take(most) |> Enum.with_index(4)
+
+    wrapper =
+      Enum.map_join(files, fn {_path, fd} -> ~s(exec #{fd}<"$1"; shift\n) end) <>
+        ~s(printf '%s' "$JOSEPH_GIT_CONFIG_TEXT" | exec "$@" 3<&0 </dev/null)
 
     argv =
       ["--die-with-parent", "--dev-bind", "/", "/", "--dev", "/dev", "--tmpfs", @private_dir] ++
@@ -720,17 +815,18 @@ defmodule Joseph.Workspaces.Git.Call do
         Enum.flat_map(links, fn {name, path} ->
           ["--symlink", path, Path.join(@private_dir, name)]
         end) ++
+        Enum.flat_map(files, fn {path, fd} -> ["--ro-bind-data", "#{fd}", path] end) ++
         ["--remount-ro", @private_dir, "--unsetenv", "JOSEPH_GIT_CONFIG_TEXT", "--", git() | args]
 
     with_env(
-      "sh",
-      ["-c", wrapper, "sh", jail | argv],
+      hd(shell),
+      tl(shell) ++ ["-c", wrapper, "sh"] ++ Enum.map(files, &elem(&1, 0)) ++ [jail | argv],
       [{"GIT_DIR", @private_dir}, {"JOSEPH_GIT_CONFIG_TEXT", text} | variables],
       timeout
     )
   end
 
-  defp run_remote(nil, text, links, args, variables, timeout) do
+  defp run_remote(nil, text, links, _files, args, variables, timeout) do
     private_folder(fn dir -> run_in(dir, text, links, args, variables, timeout) end)
   end
 

@@ -337,8 +337,11 @@ defmodule Joseph.GitModesTest do
       git!(source, ["checkout", "--quiet", "-b", "elsewhere"])
 
       for branch <- ["main", "two"] do
-        assert {:error, {:default_unknown, "app"}} =
+        assert {:error, {:default_unknown, "app", reason}} =
                  start(coordinator, %{lane: "branch", branch: branch})
+
+        assert reason =~ "not one the server fetches from (gitHosts)"
+        assert Workspaces.explain({:default_unknown, "app", reason}) =~ "because #{reason}"
       end
 
       assert Workspaces.explain({:default_unknown, "app"}) =~
@@ -368,13 +371,40 @@ defmodule Joseph.GitModesTest do
       assert reason == "git does not read the repository's configuration"
     end
 
-    test "a fetch that fails, as offline, is no refusal", %{coordinator: coordinator} = context do
-      git!(context.source, ["remote", "set-url", "origin", Path.join(context.base, "gone.git")])
+    test "a fetch that fails is told to the task and to Joseph, in the server's words",
+         %{coordinator: coordinator} = context do
+      push_from_elsewhere(context, "new.txt")
+      gone = Path.join(context.base, "made-up-words.git")
+      git!(context.source, ["remote", "set-url", "origin", gone])
 
-      assert {:ok, %{task: task} = result} = start(coordinator)
+      {result, log} = ExUnit.CaptureLog.with_log(fn -> start(coordinator) end)
+      assert {:ok, %{task: task, fetch_failed: reason} = result} = result
+      assert reason == "of a problem the server does not recognise"
       refute Map.has_key?(result, :fetch_refused)
+      assert log =~ "could not fetch in #{context.source}, because #{reason}"
+      refute log =~ "made-up-words"
+
       assert [brief] = Enum.map(Sessions.list_inputs(task.id), & &1.body)
-      refute brief =~ "did not fetch"
+      assert brief =~ "could not from the repository's remote, because #{reason}. The branch"
+      refute brief =~ "made-up-words"
+
+      # The branch is cut from what was last fetched.
+      workspace = Workspaces.get(task.workspace_id)
+      refute File.exists?(Path.join(workspace.path, "new.txt"))
+      assert File.exists?(Path.join(workspace.path, "log.txt"))
+
+      assert {:ok, %{fetch_failed: ^reason}} =
+               Tools.call(coordinator, "start_task", %{
+                 "brief" => "a",
+                 "workspace" => %{"type" => "repo", "repo" => "app", "branch" => "two"}
+               })
+    end
+
+    test "a fetch that works is not mentioned", %{coordinator: coordinator} do
+      assert {:ok, %{task: task} = result} = start(coordinator)
+      refute Map.has_key?(result, :fetch_failed)
+      assert [brief] = Enum.map(Sessions.list_inputs(task.id), & &1.body)
+      refute brief =~ "fetch"
     end
 
     test "a request for the direct lane is refused, and nothing starts",
@@ -678,6 +708,8 @@ defmodule Joseph.GitModesTest do
       assert second.status == "failed"
       assert [%{"reason" => reason}] = events(second, "workspace_not_ready")
       assert reason =~ "could not bring the checkout of the default branch at #{workspace.path}"
+      assert reason =~ "It did not fetch, because of a problem the server does not recognise"
+      refute reason =~ context.remote
     end
   end
 

@@ -148,7 +148,7 @@ defmodule Joseph.Tasks do
                {lines, refused} = link_peers(caller, task, peers, attrs[:peer_purpose]),
                {:ok, _input} <-
                  send_brief(task.id, %{
-                   body: brief <> fetch_refused_line(workspace) <> lines,
+                   body: brief <> not_fetched_line(workspace) <> lines,
                    sender: sender(caller),
                    attachments: attachments
                  }) do
@@ -156,7 +156,7 @@ defmodule Joseph.Tasks do
 
             with {:ok, result} <-
                    started_or_queued(caller, Sessions.get_session(task.id), policy, rule),
-                 do: {:ok, result |> refused_peers(refused) |> fetch_refused(workspace)}
+                 do: {:ok, result |> refused_peers(refused) |> not_fetched(workspace)}
           end
       end
     end
@@ -229,19 +229,29 @@ defmodule Joseph.Tasks do
   end
 
   # A new worktree whose branch was cut from what was last fetched, because
-  # the server would not fetch, says so to the task and to Joseph.
-  defp fetch_refused_line(%Workspace{fetch_refused: reason}) when is_binary(reason),
+  # the server would not fetch or could not, says so to the task and to
+  # Joseph.
+  defp not_fetched_line(%Workspace{fetch_refused: reason}) when is_binary(reason),
+    do: not_fetched_line("did not fetch", reason)
+
+  defp not_fetched_line(%Workspace{fetch_failed: reason}) when is_binary(reason),
+    do: not_fetched_line("tried to fetch and could not", reason)
+
+  defp not_fetched_line(_workspace), do: ""
+
+  defp not_fetched_line(what, reason),
     do:
-      "\n\nThe server did not fetch from the repository's remote before making this " <>
-        "worktree, because #{reason}. The branch starts from what was last fetched, " <>
+      "\n\nBefore making this worktree the server #{what} from the repository's remote, " <>
+        "because #{reason}. The branch starts from what was last fetched, " <>
         "which may be out of date."
 
-  defp fetch_refused_line(_workspace), do: ""
-
-  defp fetch_refused(result, %Workspace{fetch_refused: reason}) when is_binary(reason),
+  defp not_fetched(result, %Workspace{fetch_refused: reason}) when is_binary(reason),
     do: Map.put(result, :fetch_refused, reason)
 
-  defp fetch_refused(result, _workspace), do: result
+  defp not_fetched(result, %Workspace{fetch_failed: reason}) when is_binary(reason),
+    do: Map.put(result, :fetch_failed, reason)
+
+  defp not_fetched(result, _workspace), do: result
 
   defp refused_peers(result, []), do: result
   defp refused_peers(result, refused), do: Map.put(result, :peers_refused, refused)

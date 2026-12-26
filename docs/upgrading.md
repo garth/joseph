@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 26 December 2026: fetching over SSH in the sandbox
+
+- The server's fetches over SSH work again on NixOS. Since the update of 25 December they failed where the SSH configuration includes a file that belongs to root, as NixOS's does by default, and tasks started from old code with nothing said. If you turned off `programs.ssh.systemd-ssh-proxy.enable` or the sandbox (`JOSEPH_GIT_JAIL`) to get round it, you can turn it on again after this update.
+- When a fetch fails, `start_task` (`fetch_failed`), the task's brief and the journal now say so, with one of four fixed reasons. A task on the direct lane is still not started then, and its error gives the same reason in place of git's own output. [How the server uses git](setup.md#how-the-server-uses-git) has the reasons.
+- A host that does not take a connection is given up on after ten seconds. It could hold up a task's start for two minutes.
+
 ## 25 December 2026: the server's own git
 
 - The git commands the server runs no longer use anything a repository's own configuration names: hooks, filters, credential helpers, an SSH command. Those on local files run in a sandbox (bubblewrap, which the NixOS module brings). Git run by you or by an agent works as before. Without the NixOS module, set `JOSEPH_GIT_JAIL` to the path of `bwrap`; the server logs a warning at start when it is not set. [How the server uses git](setup.md#how-the-server-uses-git) has the rest.
