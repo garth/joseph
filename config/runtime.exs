@@ -462,11 +462,64 @@ if config_env() != :test do
           seconds
         else
           _ -> nil
+        end,
+      # The end of speech (Joseph.Dictation.Turn): joseph-voice's address,
+      # and whether its verdicts are acted on ("on"), only logged
+      # ("shadow", the default) or not asked for ("off").
+      turn_url: System.get_env("JOSEPH_VOICE_URL"),
+      turn:
+        case System.get_env("JOSEPH_DICTATION_TURN") do
+          value when value in ~w(on shadow off) -> value
+          _ -> nil
         end
     ]
     |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
 
   config :joseph, :dictation, dictation
+
+  # Reading aloud (Joseph.Speech): joseph-speech's address, the names of its
+  # voices with commas between them, and the one that reads until another
+  # is chosen in the settings.
+  config :joseph, :speech,
+    url: System.get_env("JOSEPH_SPEECH_URL"),
+    voices: String.split(System.get_env("JOSEPH_SPEECH_VOICES") || "", ",", trim: true),
+    voice: System.get_env("JOSEPH_SPEECH_VOICE")
+
+  # The quick lane (Joseph.QuickAnswers): short answers to a request
+  # spoken at a locked phone. services.joseph.dictation.quick sets these.
+  # It is off unless JOSEPH_QUICK is 1. The addresses of the outside
+  # services are fixed in the code and are no setting, so that none can
+  # send the key or a place anywhere else. The place is optional: the
+  # weather is for where the phone is, and for this one when the phone
+  # cannot say.
+  quick_number = fn name, low, high ->
+    with value when is_binary(value) <- System.get_env(name),
+         {number, ""} when number >= low and number <= high <- Float.parse(value) do
+      number
+    else
+      _ -> nil
+    end
+  end
+
+  quick =
+    [
+      enabled: System.get_env("JOSEPH_QUICK") in ~w(1 true),
+      answers:
+        case System.get_env("JOSEPH_QUICK_ANSWERS") do
+          value when value in ~w(local anthropic) -> value
+          _ -> nil
+        end,
+      model: System.get_env("JOSEPH_QUICK_MODEL"),
+      # The file is read at each request and its contents are kept
+      # nowhere: not in the configuration and not in a log.
+      key_file: System.get_env("JOSEPH_QUICK_KEY_FILE"),
+      place: System.get_env("JOSEPH_QUICK_PLACE"),
+      latitude: quick_number.("JOSEPH_QUICK_LATITUDE", -90, 90),
+      longitude: quick_number.("JOSEPH_QUICK_LONGITUDE", -180, 180)
+    ]
+    |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
+
+  config :joseph, :quick_answers, quick
 
   # Subscriptions (Joseph.Subscriptions): the topics a subscription may
   # listen to, separated by commas, and the MQTT broker. The broker must

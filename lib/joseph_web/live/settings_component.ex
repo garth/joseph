@@ -37,6 +37,7 @@ defmodule JosephWeb.SettingsComponent do
   alias Joseph.Preferences
   alias Joseph.Push
   alias Joseph.Sessions
+  alias Joseph.Speech
   alias JosephWeb.OverlayFeed
 
   @id "settings-menu"
@@ -156,6 +157,7 @@ defmodule JosephWeb.SettingsComponent do
     |> load()
     |> load_agents()
     |> assign_progress()
+    |> assign_voice()
     |> assign_archive()
     |> assign(:memory_on, Joseph.Memory.enabled?())
   end
@@ -473,6 +475,13 @@ defmodule JosephWeb.SettingsComponent do
             {adb_text(@phone.adb)}
             <.clock id="phone-adb-time" at={@phone.adb.at} />
           </p>
+          <p
+            :if={@phone_view in [:connected, :waiting] && @phone && lock_text(@phone)}
+            id="phone-lock"
+            class="mt-1 text-sm text-ink-muted"
+          >
+            {lock_text(@phone)}
+          </p>
           <div
             :if={@phone_view in [:connected, :waiting] && @phone_location}
             id="phone-location"
@@ -574,12 +583,14 @@ defmodule JosephWeb.SettingsComponent do
           >
           </p>
           <p
-            :if={@dictation}
-            id="keep-screen-on-dictation"
+            id="keep-screen-on-note"
             data-keep-on-note
             class="mt-1 text-sm text-ink-muted"
           >
-            Either way, the screen stays on while you dictate.
+            {if @dictation,
+              do:
+                "Either way, the screen stays on while you dictate and while a reply is read aloud.",
+              else: "Either way, the screen stays on while a reply is read aloud."}
           </p>
         </section>
 
@@ -610,6 +621,111 @@ defmodule JosephWeb.SettingsComponent do
           </div>
           <p id="push-to-talk-state" data-ptt-state role="status" class="mt-2 text-sm text-ink-muted">
           </p>
+        </section>
+
+        <%!-- Kept in this browser too, by the ReadAloudSetting hook
+             (assets/js/read_aloud.js), which says which voice reads.
+             LiveView goes on updating data-voice, though it ignores what
+             is inside. --%>
+        <section
+          id="settings-read-aloud"
+          phx-hook="ReadAloudSetting"
+          phx-update="ignore"
+          data-voice={@voice && Speech.label(@voice)}
+          class="glass-solid settings-card p-5"
+        >
+          <h2 class="text-sm font-bold">Read replies aloud on this device</h2>
+          <p class="mt-1 text-sm text-ink-muted">
+            Joseph's new replies are read aloud while the conversation is open. Code blocks and web addresses are left out. Stop reading with the button above the message box, or with Escape.
+          </p>
+          <label class="mt-3 flex items-center gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              id="settings-read-aloud-on"
+              data-read-aloud-on
+              class="checkbox checkbox-sm"
+            /> Read replies aloud
+          </label>
+          <label class="mt-3 flex items-start gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              id="settings-read-aloud-device"
+              data-read-aloud-device
+              class="checkbox checkbox-sm mt-0.5"
+            />
+            <span>
+              Use this device's own voice when the server's cannot be used
+              <span class="block font-normal text-ink-muted">
+                The device's voice may send the words to the company that makes it, such as Google.
+              </span>
+            </span>
+          </label>
+          <div class="mt-3 flex flex-wrap items-center gap-3">
+            <.action id="settings-read-aloud-try" type="button" data-read-aloud-try>
+              <.icon name="hero-speaker-wave" class="size-4" /> Hear the voice
+            </.action>
+          </div>
+          <p
+            id="settings-read-aloud-state"
+            data-read-aloud-state
+            role="status"
+            class="mt-2 text-sm text-ink-muted"
+          >
+          </p>
+        </section>
+
+        <section
+          :if={length(@voices) > 1}
+          id="settings-voice"
+          class="glass-solid settings-card p-5"
+        >
+          <h2 class="text-sm font-bold">Joseph's voice</h2>
+          <p class="mt-1 text-sm text-ink-muted">
+            The voice that reads replies aloud, on every device.
+          </p>
+          <.form
+            for={@voice_form}
+            id="settings-voice-form"
+            phx-change="voice_save"
+            phx-submit="voice_save"
+            phx-target={@myself}
+            class="mt-3"
+          >
+            <label for="settings-voice-name" class="block text-sm font-medium">Voice</label>
+            <select id="settings-voice-name" name={@voice_form[:name].name} class={field_class()}>
+              {Phoenix.HTML.Form.options_for_select(@voices, @voice_form[:name].value)}
+            </select>
+          </.form>
+        </section>
+
+        <%!-- Drawn in the Android app alone, from 0.4.1: the
+             AssistantSetting hook (assets/js/assist.js) asks the app
+             whether it is the phone's digital assistant and shows the
+             section. It needs dictation. --%>
+        <section
+          :if={@dictation}
+          id="settings-assistant"
+          phx-hook="AssistantSetting"
+          phx-update="ignore"
+          hidden
+          class="glass-solid settings-card p-5"
+        >
+          <h2 class="text-sm font-bold">Joseph as this phone's assistant</h2>
+          <p class="mt-1 text-sm text-ink-muted">
+            Make Joseph the phone's digital assistant, and holding the power button opens the conversation with the microphone on, over the lock screen too. Pause when you have finished, or tap, and what you said is sent. Over the lock screen, the phone asks you to unlock it first.
+          </p>
+          <p
+            id="settings-assistant-state"
+            data-assistant-state
+            role="status"
+            class="mt-2 text-sm text-ink-muted"
+          >
+          </p>
+          <div class="mt-3 flex gap-2">
+            <.action id="settings-assistant-open" type="button" data-assistant-open>
+              <.icon name="hero-cog-6-tooth" class="size-4" /> Open Android's settings
+            </.action>
+          </div>
         </section>
 
         <section id="devices" class="glass-solid settings-card p-5">
@@ -878,6 +994,18 @@ defmodule JosephWeb.SettingsComponent do
   end
 
   defp settings_event("progress_save", _params, socket), do: {:noreply, socket}
+
+  defp settings_event("voice_save", %{"voice" => %{"name" => name}}, socket) do
+    socket =
+      case Speech.choose(name) do
+        {:ok, name} -> say(socket, :info, "Joseph now reads in the voice #{Speech.label(name)}.")
+        {:error, :unknown} -> say(socket, :error, "That voice is not installed.")
+      end
+
+    {:noreply, assign_voice(socket)}
+  end
+
+  defp settings_event("voice_save", _params, socket), do: {:noreply, socket}
 
   defp settings_event("archive_save", %{"archive" => %{"days" => days}}, socket) do
     socket =
@@ -1364,6 +1492,16 @@ defmodule JosephWeb.SettingsComponent do
     assign(socket, :progress_form, to_form(%{"level" => Preferences.progress()}, as: :progress))
   end
 
+  defp assign_voice(socket) do
+    voice = Speech.voice()
+
+    assign(socket,
+      voice: voice,
+      voice_form: to_form(%{"name" => voice}, as: :voice),
+      voices: Enum.map(Speech.voices(), &{Speech.label(&1), &1})
+    )
+  end
+
   defp progress_choices do
     [
       {"off", "Off",
@@ -1428,12 +1566,19 @@ defmodule JosephWeb.SettingsComponent do
 
   defp location_other(_view, _device), do: nil
 
+  # The switch covers the quick lane's weather too, which no notification
+  # tells of (`Joseph.Phone.Location.nearby/2`).
+  @weather_reads "Asking the locked phone about the weather, where the server offers " <>
+                   "quick answers, also reads it, to about a kilometre and for the " <>
+                   "forecast only. That shows no notification, and it works with " <>
+                   "notifications blocked."
+
   # Whether Joseph may ask where the phone is (`Joseph.Phone.Location`),
   # as the app says: the switch is on the phone.
   defp location_text("on"),
     do:
       "On. Joseph may ask where this phone is, and the phone shows a notification " <>
-        "each time it does."
+        "each time it does. " <> @weather_reads
 
   defp location_text("permission"),
     do:
@@ -1448,14 +1593,16 @@ defmodule JosephWeb.SettingsComponent do
   defp location_text("notifications"),
     do:
       "On, but Android does not let the app show notifications, or the \"Phone access\" " <>
-        "kind is blocked. The phone gives its location only when it can show you that it " <>
-        "was read, so allow them for Joseph in the phone's settings."
+        "kind is blocked. The phone gives Joseph its location only when it can show you that " <>
+        "it was read, so allow them for Joseph in the phone's settings. " <> @weather_reads
 
   defp location_text(_off),
     do:
       "Off. Turned on, Joseph asks where this phone is only when you ask for something " <>
         "that needs it, at most once a minute and a few times an hour, and the phone shows " <>
-        "a notification each time. Nothing is tracked, and the server keeps no record of " <>
+        "a notification each time. " <>
+        @weather_reads <>
+        " Nothing is tracked, and the server keeps no record of " <>
         "where the phone was. A place Joseph is given is in what Joseph has read, though: " <>
         "it goes to the model Joseph runs on and stays in Joseph's transcript on the " <>
         "server, and what Joseph then says about it stays in the conversation like any " <>
@@ -1471,6 +1618,26 @@ defmodule JosephWeb.SettingsComponent do
     do:
       "adb is reached at #{Joseph.Phone.Adb.target(adb)}, by Wireless debugging, " <>
         "as the phone said at"
+
+  # What the app said of the phone's screen lock, for the assistant
+  # gesture (`Joseph.Phone.Unlock`). An app from before it said anything
+  # gets no line.
+  defp lock_text(%{lock_secure: false}),
+    do:
+      "This phone has no screen lock with a PIN, a pattern or a password, so the " <>
+        "assistant gesture sends what it hears without an unlock."
+
+  defp lock_text(%{unlock: true}),
+    do:
+      "Words the assistant gesture hears over the lock screen are sent only once " <>
+        "Android confirms to the server that the phone is unlocked."
+
+  defp lock_text(%{lock_secure: true}),
+    do:
+      "This phone cannot confirm an unlock to the server, which needs Android 15, " <>
+        "so for the assistant gesture the app's own word is taken."
+
+  defp lock_text(_status), do: nil
 
   defp phone_time(:connected, %{connected_at: at}), do: at
   defp phone_time(:waiting, %{connected_at: at}), do: at

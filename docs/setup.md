@@ -266,6 +266,39 @@ The hold is kept in `JOSEPH_EDITOR_HOLD_FILE`, or `editor-hold` in the runtime l
 
 In development the editor works only at the address the server is configured with, `http://localhost:<PORT>`, since its websockets must come from that origin. `http://127.0.0.1:<PORT>` is another origin and gets no terminal.
 
+## Reading aloud
+
+Joseph's replies can be read aloud in a voice made on the server. It is off until you set:
+
+```nix
+services.joseph.speech.enable = true;
+```
+
+That adds `joseph-speech.service`, which runs [Piper](https://github.com/OHF-Voice/piper1-gpl) on the CPU and listens on `127.0.0.1:8785`, and points the server at it. The unit has no network but the loopback, no access to the GPU or to your files, and writes nothing of what it reads to a file or the journal. Each device then turns the reading on for itself: see [Reading replies aloud](using.md#reading-replies-aloud).
+
+Without it nothing is read aloud. A device with read-aloud turned on says that no voice is set up on the server, unless its user has let the device's own voice read.
+
+It needs about 1 GB of disk for Piper and its libraries, and for each voice, which is kept loaded, 250 to 600 MB of memory. The longest texts take the most, and it is not given back until the unit restarts; systemd stops the unit at 1 GB with one voice, and 512 MB more for each other voice. On a processor with 8 cores and 16 threads that had other work running, a sentence of 100 characters took a quarter of a second to make with the default 4 threads and half a second with 1, and a short reply was heard within half a second of appearing on the page. It uses no CPU while nothing is read.
+
+The default voice is `northern_english_male`, fetched from Piper's collection with a fixed hash. Others can be added under `speech.voices`, each with its model and configuration file, and then chosen in the web app's settings; `speech.voice` is the one that reads until somebody chooses. The [voice samples](https://rhasspy.github.io/piper-samples/) let you hear them first.
+
+```nix
+services.joseph.speech.voices.alba = {
+  model = pkgs.fetchurl {
+    url = "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9/en/en_GB/alba/medium/en_GB-alba-medium.onnx";
+    hash = "sha256-...";
+  };
+  config = pkgs.fetchurl {
+    url = "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9/en/en_GB/alba/medium/en_GB-alba-medium.onnx.json";
+    hash = "sha256-...";
+  };
+};
+```
+
+Piper and the script that runs it are under the GNU GPL, version 3 or later, and each voice has a licence of its own, in the `MODEL_CARD` beside it. The default voice was made from recordings under CC BY-SA 4.0. Using them on your own server asks nothing of you. If you pass Piper on, the GPL's terms apply, and if you pass the voice on, its makers must be credited and any version you change must carry the same licence. [NOTICE](../NOTICE) has the credits, and the GPL's text is in [nix/speech/COPYING](../nix/speech/COPYING).
+
+Without the NixOS module, run `nix/speech/joseph_speech.py` with a Python that has `piper-tts`, giving it `--voice NAME=/path/to/voice.onnx` for each voice (the `.onnx.json` beside it) and `--port`, and set [`JOSEPH_SPEECH_URL`, `JOSEPH_SPEECH_VOICES` and `JOSEPH_SPEECH_VOICE`](configuration.md#environment-variables).
+
 ## Connecting to an MQTT broker
 
 The server can listen to an MQTT broker on the same machine and notify your devices when a message arrives, such as one from NUT when the UPS goes on battery. [Notifications from MQTT](using.md#notifications-from-mqtt) covers the subscription files.

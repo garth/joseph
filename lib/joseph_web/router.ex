@@ -19,7 +19,8 @@ defmodule JosephWeb.Router do
     plug :secure_cookie
   end
 
-  # The document viewer fetches JSON from the app's own pages. It has what
+  # The document viewer fetches JSON from the app's own pages, and a page
+  # that reads aloud posts JSON for its speech. It has what
   # :browser gives a response (the session, the login check, the browser
   # headers and the forgery check for anything but a read), with JSON as
   # well as HTML accepted, so a fetch may say it wants JSON.
@@ -124,6 +125,8 @@ defmodule JosephWeb.Router do
     pipe_through [:browser_json, :require_device]
 
     get "/documents/:session_id/*path", DocumentController, :show
+    # Its parameters are the words of the conversation, so no log has them.
+    post "/speech", SpeechController, :create, log: false
   end
 
   # LiveDashboard, in every environment, for a look into the running

@@ -697,8 +697,9 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
    property that is not inherited, so the upper stack hands its offset to
    its frost as --_offset.
 
-   What floats beside the lower stack (.under-float, the "Working" line)
-   has its room apart, --under-bottom-float, and the list's padding
+   What floats beside the lower stack (.under-float: the "Working" line,
+   and the countdown before the assistant gesture's words are sent) has
+   its room apart, --under-bottom-float, and the list's padding
    slides to it (--under-float-room) as the float fades in or out, so the
    messages slide up to make room and back down after it. ScrollBottom
    keeps a list that was at its end there frame by frame while it slides.
@@ -713,6 +714,7 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
   --motion-leave-ease: cubic-bezier(0.4, 0, 0.2, 1);
 }
 @property --under-float-room { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --under-float-lift { syntax: "*"; inherits: false; }
 @property --under-top { syntax: "*"; inherits: false; }
 @property --under-top-float { syntax: "*"; inherits: false; }
 @property --under-bottom { syntax: "*"; inherits: false; }
@@ -755,10 +757,10 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     transition: --under-float-room var(--motion-enter) var(--motion-enter-ease);
   }
   /* On the way out the room goes with the float's own timing. The list
-     says which way it is going itself (data-float-shown, which the server
-     gives it beside the float's data-shown): a :has() on the box here
-     made every change inside the conversation restyle all of it. */
-  .under-scroll[data-float-shown="false"] {
+     says which way it is going itself (data-float-way, which the Underlay
+     hook writes with the room): a :has() on the box here made every
+     change inside the conversation restyle all of it. */
+  .under-scroll[data-float-way="out"] {
     transition-duration: var(--motion-leave);
     transition-timing-function: var(--motion-leave-ease);
   }
@@ -895,20 +897,34 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
      While it is hidden (data-shown="false") it is still there, faded and
      dropped a little, so it can rise in and sink away with the list; it
      becomes visible at once on the way in and hidden only at the end of
-     the way out, so a quick hide and show turns back where it is. */
+     the way out, so a quick hide and show turns back where it is.
+
+     Two can show at once. The Underlay hook writes how far up each
+     stands (--under-float-lift) on what would lie on a float as wide as
+     the stack, and it slides there, with the timing of the room's slide
+     (data-float-way on the stack). */
   .under-bottom > .under-float {
     position: absolute;
     left: 0.25rem;
     bottom: 100%;
+    translate: 0 calc(-1 * var(--under-float-lift, 0px));
     transform-origin: left bottom;
     transition:
       opacity var(--motion-enter) var(--motion-enter-ease),
       translate var(--motion-enter) var(--motion-enter-ease),
       scale var(--motion-enter) var(--motion-enter-ease);
   }
+  .under-bottom > [data-underlay-lift] {
+    translate: 0 calc(-1 * var(--under-float-lift, 0px));
+    transition: translate var(--motion-enter) var(--motion-enter-ease);
+  }
+  .under-bottom[data-float-way="out"] > :is(.under-float, [data-underlay-lift]) {
+    transition-duration: var(--motion-leave);
+    transition-timing-function: var(--motion-leave-ease);
+  }
   .under-bottom > .under-float[data-shown="false"] {
     opacity: 0;
-    translate: 0 0.5rem;
+    translate: 0 calc(0.5rem - var(--under-float-lift, 0px));
     scale: 0.94;
     visibility: hidden;
     transition:
@@ -921,19 +937,24 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
      marks the lists and their lower stacks for two frames), nor for a
      reader who asks for less motion. */
   .under-scroll[data-underlay-settling],
+  .under-bottom[data-underlay-settling] > [data-underlay-lift],
   .under-bottom[data-underlay-settling] > .under-float,
   .under-bottom[data-underlay-settling] > .under-float[data-shown="false"] {
     transition: none;
   }
   @media (prefers-reduced-motion: reduce) {
     .under-scroll,
-    .under-scroll[data-float-shown="false"],
+    .under-scroll[data-float-way="out"],
+    .under-bottom > [data-underlay-lift],
     .under-bottom > .under-float,
     .under-bottom > .under-float[data-shown="false"] {
       transition: none;
     }
   }
-  .under-bottom > .glass.under-float {
+  /* The countdown (.glass-solid) blurs nothing, so its tint is firm enough
+     for its words to be read over a message that has scrolled under it. */
+  .under-bottom > .glass-solid.under-float { --_tint: var(--glass-solid-firm); }
+  .under-bottom > .glass.under-float:not(.glass-solid) {
     --_tint: var(--glass-tint-bar);
     --_blur: var(--glass-blur-thin);
     -webkit-backdrop-filter: blur(var(--_blur)) saturate(var(--_sat));

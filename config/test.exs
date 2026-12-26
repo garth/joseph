@@ -180,3 +180,13 @@ config :joseph, Joseph.Tasks, report_retry_ms: 1
 # engines go to Req.Test stubs.
 config :joseph, :dictation,
   req_options: [plug: {Req.Test, Joseph.Dictation.Engines}, retry: false]
+
+# Speech made on the server is off unless a test turns it on, and its
+# requests to the service go to a Req.Test stub.
+config :joseph, :speech, req_options: [plug: {Req.Test, Joseph.Speech.Engine}, retry: false]
+
+# The quick lane is off unless a test turns it on, and its requests to
+# the outside services (the weather, Anthropic's API) go to a Req.Test
+# stub. Its requests to the local model go to the dictation stub above.
+config :joseph, :quick_answers,
+  req_options: [plug: {Req.Test, Joseph.QuickAnswers.Outside}, retry: false]

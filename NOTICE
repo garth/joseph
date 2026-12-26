@@ -1,1 +1,22 @@
 Required Notice: Copyright Garth Williams (https://github.com/garth/joseph)
+
+priv/towns is made from the GeoNames geographical database
+(https://www.geonames.org/), licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/) and changed. See
+priv/towns/COPYRIGHT.
+
+nix/speech/joseph_speech.py is under the GNU General Public License,
+version 3 or later, and not under the licence of the rest of this
+repository. It is the only file that is. It imports Piper
+(https://github.com/OHF-Voice/piper1-gpl), which is under the same licence,
+as is espeak-ng, which Piper uses. The licence's text is in
+nix/speech/COPYING. The Joseph server is a separate program that talks to
+this one over HTTP. Piper is not part of this repository: Nix fetches it
+when services.joseph.speech is turned on.
+
+The voice northern_english_male, which Nix fetches with it, is from Piper's
+collection (https://huggingface.co/rhasspy/piper-voices) and was trained on
+recordings from OpenSLR's SLR83, "Crowdsourced high-quality UK and Ireland
+English Dialect speech data set" (http://www.openslr.org/83/), licensed
+under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). It is
+used as it was published.

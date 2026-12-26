@@ -1,0 +1,4129 @@
+# From GeoNames (geonames.org), CC BY 4.0, changed by dev/towns/convert.py. See COPYRIGHT.
+|andorra|	AD	Andorra
+|canillo|	AD.02	Canillo
+|encamp|	AD.03	Encamp
+|la massana|	AD.04	La Massana
+|ordino|	AD.05	Ordino
+|sant julia de loria|	AD.06	Sant Julià de Loria
+|andorra la vella|	AD.07	Andorra la Vella
+|escaldes engordany|	AD.08	Escaldes-Engordany
+|united arab emirates|uae|emirates|	AE	United Arab Emirates
+|abu dhabi|	AE.01	Abu Dhabi
+|ajman|	AE.02	Ajman
+|dubai|	AE.03	Dubai
+|fujairah|	AE.04	Fujairah
+|ras al khaimah|	AE.05	Ras Al Khaimah
+|sharjah|	AE.06	Sharjah
+|umm al quwain|	AE.07	Umm Al Quwain
+|afghanistan|	AF	Afghanistan
+|badakhshan|	AF.01	Badakhshan
+|badghis|	AF.02	Badghis
+|baghlan|	AF.03	Baghlan
+|bamyan|	AF.05	Bamyan
+|farah|	AF.06	Farah
+|faryab|	AF.07	Faryab
+|ghazni|	AF.08	Ghazni
+|ghowr|	AF.09	Ghowr
+|helmand|	AF.10	Helmand
+|herat|	AF.11	Herat
+|kabul|	AF.13	Kabul
+|kapisa|	AF.14	Kapisa
+|logar|	AF.17	Logar
+|nangarhar|	AF.18	Nangarhar
+|nimroz|	AF.19	Nimroz
+|kandahar|	AF.23	Kandahar
+|kunduz|	AF.24	Kunduz
+|takhar|	AF.26	Takhar
+|maidan wardak province|	AF.27	Maidan Wardak Province
+|zabul|	AF.28	Zabul
+|paktika|	AF.29	Paktika
+|balkh|	AF.30	Balkh
+|jowzjan|	AF.31	Jowzjan
+|samangan|	AF.32	Samangan
+|sar e pol province|	AF.33	Sar-e Pol Province
+|kunar|	AF.34	Kunar
+|laghman|	AF.35	Laghman
+|paktia|	AF.36	Paktia
+|khowst|	AF.37	Khowst
+|nuristan|	AF.38	Nuristan
+|oruzgan|	AF.39	Oruzgan
+|parwan|	AF.40	Parwan
+|daykundi|	AF.41	Daykundi
+|panjshir|	AF.42	Panjshir
+|antigua and barbuda|	AG	Antigua and Barbuda
+|barbuda|	AG.01	Barbuda
+|saint george parish|	AG.03	Saint George Parish
+|saint john parish|	AG.04	Saint John Parish
+|saint mary parish|	AG.05	Saint Mary Parish
+|saint paul parish|	AG.06	Saint Paul Parish
+|saint peter parish|	AG.07	Saint Peter Parish
+|saint philip parish|	AG.08	Saint Philip Parish
+|anguilla|	AI	Anguilla
+|blowing point|	AI.11205389	Blowing Point
+|sandy ground|	AI.11205392	Sandy Ground
+|sandy hill|	AI.11205393	Sandy Hill
+|the valley|	AI.11205396	The Valley
+|east end|	AI.11205433	East End
+|north hill|	AI.11205436	North Hill
+|west end|	AI.11205437	West End
+|south hill|	AI.11205438	South Hill
+|the quarter|	AI.11205439	The Quarter
+|north side|	AI.11205440	North Side
+|island harbour|	AI.11205441	Island Harbour
+|george hill|	AI.11205442	George Hill
+|stoney ground|	AI.11205443	Stoney Ground
+|the farrington|	AI.11205444	The Farrington
+|albania|	AL	Albania
+|berat county|	AL.40	Berat County
+|diber county|	AL.41	Dibër County
+|durres county|	AL.42	Durrës County
+|elbasan county|	AL.43	Elbasan County
+|fier county|	AL.44	Fier County
+|gjirokaster county|	AL.45	Gjirokastër County
+|korce county|	AL.46	Korçë County
+|kukes county|	AL.47	Kukës County
+|lezhe county|	AL.48	Lezhë County
+|shkoder county|	AL.49	Shkodër County
+|tirana|	AL.50	Tirana
+|vlore county|	AL.51	Vlorë County
+|armenia|	AM	Armenia
+|aragatsotn|	AM.01	Aragatsotn
+|ararat|	AM.02	Ararat
+|armavir|	AM.03	Armavir
+|gegharkunik|	AM.04	Gegharkunik
+|kotayk|	AM.05	Kotayk
+|lori|	AM.06	Lori
+|shirak|	AM.07	Shirak
+|syunik|	AM.08	Syunik
+|tavush|	AM.09	Tavush
+|vayots dzor|	AM.10	Vayots Dzor
+|yerevan|	AM.11	Yerevan
+|angola|	AO	Angola
+|benguela|	AO.01	Benguela
+|bie|	AO.02	Bíe
+|cabinda|	AO.03	Cabinda
+|cuanza norte|	AO.05	Cuanza Norte
+|kwanza sul|	AO.06	Kwanza Sul
+|cunene|	AO.07	Cunene
+|huambo|	AO.08	Huambo
+|huila|	AO.09	Huíla
+|malanje|	AO.12	Malanje
+|namibe|	AO.13	Namibe
+|moxico|	AO.14	Moxico
+|uige|	AO.15	Uíge
+|zaire|	AO.16	Zaire
+|luanda norte|	AO.17	Luanda Norte
+|lunda sul|	AO.18	Lunda Sul
+|bengo|	AO.19	Bengo
+|luanda|	AO.20	Luanda
+|cubango|	AO.CBG	Cubango
+|cuando province|	AO.CUB	Cuando Province
+|icolo e bengo province|	AO.ICB	Icolo e Bengo Province
+|argentina|	AR	Argentina
+|buenos aires|	AR.01	Buenos Aires
+|catamarca|	AR.02	Catamarca
+|chaco|	AR.03	Chaco
+|chubut|	AR.04	Chubut
+|cordoba|	AR.05	Cordoba
+|corrientes|	AR.06	Corrientes
+|buenos aires fd|	AR.07	Buenos Aires F.D.
+|entre rios|	AR.08	Entre Rios
+|formosa|	AR.09	Formosa
+|jujuy|	AR.10	Jujuy
+|la pampa|	AR.11	La Pampa
+|la rioja|	AR.12	La Rioja
+|mendoza|	AR.13	Mendoza
+|misiones|	AR.14	Misiones
+|neuquen|	AR.15	Neuquen
+|rio negro|	AR.16	Rio Negro
+|salta|	AR.17	Salta
+|san juan|	AR.18	San Juan
+|san luis|	AR.19	San Luis
+|santa cruz|	AR.20	Santa Cruz
+|santa fe|	AR.21	Santa Fe
+|santiago del estero|	AR.22	Santiago del Estero
+|tierra del fuego|	AR.23	Tierra del Fuego
+|tucuman|	AR.24	Tucuman
+|american samoa|	AS	American Samoa
+|eastern district|	AS.010	Eastern District
+|swains island|	AS.040	Swains Island
+|western district|	AS.050	Western District
+|austria|	AT	Austria
+|burgenland|	AT.01	Burgenland
+|carinthia|	AT.02	Carinthia
+|lower austria|	AT.03	Lower Austria
+|upper austria|	AT.04	Upper Austria
+|salzburg|	AT.05	Salzburg
+|styria|	AT.06	Styria
+|tyrol|	AT.07	Tyrol
+|vorarlberg|	AT.08	Vorarlberg
+|vienna|	AT.09	Vienna
+|australia|	AU	Australia
+|australian capital territory|	AU.01	Australian Capital Territory
+|new south wales|	AU.02	New South Wales
+|northern territory|	AU.03	Northern Territory
+|queensland|	AU.04	Queensland
+|south australia|	AU.05	South Australia
+|tasmania|	AU.06	Tasmania
+|victoria|	AU.07	Victoria
+|western australia|	AU.08	Western Australia
+|aruba|	AW	Aruba
+|aland islands|	AX	Aland Islands
+|mariehamn|	AX.211	Mariehamn
+|alands landsbygd|	AX.212	Ålands landsbygd
+|azerbaijan|	AZ	Azerbaijan
+|abseron|	AZ.01	Abşeron
+|agcabǝdi|aghjabadi rayon|	AZ.02	Ağcabǝdi
+|agdam|	AZ.03	Ağdam
+|agdas|	AZ.04	Ağdaş
+|agstafa|	AZ.05	Ağstafa
+|agsu district|	AZ.06	Agsu District
+|shirvan|	AZ.07	Shirvan
+|astara|	AZ.08	Astara
+|baki|	AZ.09	Baki
+|balakan district|	AZ.10	Balakan District
+|barda|	AZ.11	Barda
+|beyləqan|beylaqan|	AZ.12	Beyləqan
+|bilasuvar district|	AZ.13	Bilasuvar District
+|jabrayil|	AZ.14	Jabrayil
+|jalilabad|	AZ.15	Jalilabad
+|daskǝsǝn|dashkasan rayon|	AZ.16	Daşkǝsǝn
+|shabran|	AZ.17	Shabran
+|fuzuli district|	AZ.18	Fuzuli District
+|gadabay district|	AZ.19	Gadabay District
+|gǝncǝ|ganja city|	AZ.20	Gǝncǝ
+|goranboy district|	AZ.21	Goranboy District
+|goycay|goeycay|	AZ.22	Göyçay
+|hacıqabul|haciqabul|	AZ.23	Hacıqabul
+|imisli|	AZ.24	İmişli
+|ismayilli district|	AZ.25	Ismayilli District
+|kalbajar|	AZ.26	Kalbajar
+|kurdamir district|	AZ.27	Kurdamir District
+|lachin rayon|	AZ.28	Lachin Rayon
+|lənkəran|lankaran|	AZ.29	Lənkəran
+|lerik district|	AZ.31	Lerik District
+|masally|	AZ.32	Masally
+|mingacevir city|	AZ.33	Mingacevir City
+|naftalan|	AZ.34	Naftalan
+|nakhchivan|	AZ.35	Nakhchivan
+|neftcala|	AZ.36	Neftçala
+|oguz|	AZ.37	Oğuz
+|qabala district|	AZ.38	Qabala District
+|qax|	AZ.39	Qax
+|qazax|	AZ.40	Qazax
+|qobustan|	AZ.41	Qobustan
+|quba|	AZ.42	Quba
+|qubadlı|qubadli|	AZ.43	Qubadlı
+|qusar district|	AZ.44	Qusar District
+|saatlı|saatli|	AZ.45	Saatlı
+|sabirabad district|	AZ.46	Sabirabad District
+|shaki city|	AZ.48	Shaki City
+|salyan district|	AZ.49	Salyan District
+|samaxı|samaxi|	AZ.50	Şamaxı
+|sǝmkir|shamkir rayon|	AZ.51	Şǝmkir
+|samux|	AZ.52	Samux
+|siyǝzǝn|siazan rayon|	AZ.53	Siyǝzǝn
+|sumqayit|	AZ.54	Sumqayit
+|shusha|	AZ.55	Shusha
+|tartar district|	AZ.57	Tartar District
+|tovuz district|	AZ.58	Tovuz District
+|ucar|	AZ.59	Ucar
+|xacmaz|	AZ.60	Xaçmaz
+|goygol rayon|	AZ.62	Goygol Rayon
+|xızı|xizi|	AZ.63	Xızı
+|khojaly|	AZ.64	Khojaly
+|khojavend|	AZ.65	Khojavend
+|yardimli district|	AZ.66	Yardimli District
+|yevlax|	AZ.67	Yevlax
+|yevlax city|	AZ.68	Yevlax City
+|zangilan district|	AZ.69	Zangilan District
+|zaqatala district|	AZ.70	Zaqatala District
+|zardab|	AZ.71	Zardab
+|bosnia and herzegovina|	BA	Bosnia and Herzegovina
+|federation of bh|	BA.01	
+|srpska|	BA.02	Srpska
+|brcko|	BA.BRC	Brčko
+|barbados|	BB	Barbados
+|christ church|	BB.01	Christ Church
+|saint andrew|	BB.02	Saint Andrew
+|saint james|	BB.04	Saint James
+|saint john|	BB.05	Saint John
+|saint joseph|	BB.06	Saint Joseph
+|saint lucy|	BB.07	Saint Lucy
+|saint michael|	BB.08	Saint Michael
+|saint peter|	BB.09	Saint Peter
+|saint philip|	BB.10	Saint Philip
+|saint thomas|	BB.11	Saint Thomas
+|bangladesh|	BD	Bangladesh
+|dhaka division|	BD.81	Dhaka Division
+|khulna division|	BD.82	Khulna Division
+|rajshahi division|	BD.83	Rajshahi Division
+|chittagong|	BD.84	Chittagong
+|barisal division|	BD.85	Barisal Division
+|sylhet division|	BD.86	Sylhet Division
+|rangpur division|	BD.87	Rangpur Division
+|mymensingh division|	BD.H	Mymensingh Division
+|belgium|	BE	Belgium
+|brussels capital|	BE.BRU	Brussels Capital
+|flanders|	BE.VLG	Flanders
+|wallonia|	BE.WAL	Wallonia
+|burkina faso|	BF	Burkina Faso
+|boucle du mouhoun|	BF.01	Boucle du Mouhoun
+|cascades region|	BF.02	Cascades Region
+|centre|	BF.03	Centre
+|centre est|	BF.04	Centre-Est
+|centre nord|	BF.05	Centre-Nord
+|centre ouest|	BF.06	Centre-Ouest
+|centre sud|	BF.07	Centre-Sud
+|est|	BF.08	Est
+|hauts bassins|	BF.09	Hauts-Bassins
+|nord|	BF.10	Nord
+|plateau central|	BF.11	Plateau-Central
+|sahel|	BF.12	Sahel
+|sud ouest|	BF.13	Sud-Ouest
+|bulgaria|	BG	Bulgaria
+|blagoevgrad|	BG.38	Blagoevgrad
+|burgas|	BG.39	Burgas
+|dobrich|	BG.40	Dobrich
+|gabrovo|	BG.41	Gabrovo
+|sofia capital|	BG.42	Sofia-Capital
+|haskovo|	BG.43	Haskovo
+|kardzhali|	BG.44	Kardzhali
+|kyustendil|	BG.45	Kyustendil
+|lovech|	BG.46	Lovech
+|montana|	BG.47	Montana
+|pazardzhik|	BG.48	Pazardzhik
+|pernik|	BG.49	Pernik
+|pleven|	BG.50	Pleven
+|plovdiv|	BG.51	Plovdiv
+|razgrad|	BG.52	Razgrad
+|ruse|	BG.53	Ruse
+|shumen|	BG.54	Shumen
+|silistra|	BG.55	Silistra
+|sliven|	BG.56	Sliven
+|smolyan|	BG.57	Smolyan
+|sofia|	BG.58	Sofia
+|stara zagora|	BG.59	Stara Zagora
+|targovishte|	BG.60	Targovishte
+|varna|	BG.61	Varna
+|veliko tarnovo|	BG.62	Veliko Tarnovo
+|vidin|	BG.63	Vidin
+|vratsa|	BG.64	Vratsa
+|yambol|	BG.65	Yambol
+|bahrain|	BH	Bahrain
+|muharraq|	BH.15	Muharraq
+|manama|	BH.16	Manama
+|southern governorate|	BH.17	Southern Governorate
+|northern|	BH.19	Northern
+|burundi|	BI	Burundi
+|bubanza|	BI.09	Bubanza
+|bururi|	BI.10	Bururi
+|cankuzo|	BI.11	Cankuzo
+|cibitoke|	BI.12	Cibitoke
+|gitega|	BI.13	Gitega
+|kayanza|	BI.15	Kayanza
+|kirundo|	BI.16	Kirundo
+|makamba|	BI.17	Makamba
+|muyinga|	BI.18	Muyinga
+|ngozi|	BI.19	Ngozi
+|rutana|	BI.20	Rutana
+|ruyigi|	BI.21	Ruyigi
+|bujumbura mairie|	BI.24	Bujumbura Mairie
+|bujumbura rural|	BI.25	Bujumbura Rural
+|rumonge|	BI.26	Rumonge
+|benin|	BJ	Benin
+|alibori|	BJ.07	Alibori
+|atakora|	BJ.08	Atakora
+|atlantique|	BJ.09	Atlantique
+|borgou|	BJ.10	Borgou
+|collines|	BJ.11	Collines
+|kouffo|	BJ.12	Kouffo
+|donga|	BJ.13	Donga
+|littoral|	BJ.14	Littoral
+|mono|	BJ.15	Mono
+|oueme|	BJ.16	Ouémé
+|plateau|	BJ.17	Plateau
+|zou|	BJ.18	Zou
+|saint barthelemy|	BL	Saint Barthelemy
+|bermuda|	BM	Bermuda
+|devonshire|	BM.01	Devonshire
+|hamilton|	BM.02	Hamilton
+|hamilton city|	BM.03	Hamilton city
+|paget|	BM.04	Paget
+|pembroke|	BM.05	Pembroke
+|saint georges|saint georges parish|	BM.07	Saint Georgeʼs
+|sandys|	BM.08	Sandys
+|smiths|smiths parish|	BM.09	Smithʼs
+|southampton|	BM.10	Southampton
+|warwick|	BM.11	Warwick
+|brunei|	BN	Brunei
+|belait|	BN.01	Belait
+|brunei muara district|	BN.02	Brunei-Muara District
+|temburong|	BN.03	Temburong
+|tutong|	BN.04	Tutong
+|bolivia|	BO	Bolivia
+|chuquisaca department|	BO.01	Chuquisaca Department
+|cochabamba|	BO.02	Cochabamba
+|beni department|	BO.03	Beni Department
+|la paz department|	BO.04	La Paz Department
+|oruro|	BO.05	Oruro
+|pando|	BO.06	Pando
+|potosi department|	BO.07	Potosí Department
+|santa cruz department|	BO.08	Santa Cruz Department
+|tarija department|	BO.09	Tarija Department
+|bonaire saint eustatius and saba|	BQ	Bonaire, Saint Eustatius and Saba 
+|bonaire|	BQ.BO	Bonaire
+|saba|	BQ.SB	Saba
+|sint eustatius|	BQ.SE	Sint Eustatius
+|brazil|	BR	Brazil
+|acre|	BR.01	Acre
+|alagoas|	BR.02	Alagoas
+|amapa|	BR.03	Amapá
+|amazonas|	BR.04	Amazonas
+|bahia|	BR.05	Bahia
+|ceara|	BR.06	Ceará
+|federal district|	BR.07	Federal District
+|espirito santo|	BR.08	Espírito Santo
+|mato grosso do sul|	BR.11	Mato Grosso do Sul
+|maranhao|	BR.13	Maranhão
+|mato grosso|	BR.14	Mato Grosso
+|minas gerais|	BR.15	Minas Gerais
+|para|	BR.16	Pará
+|paraiba|	BR.17	Paraíba
+|parana|	BR.18	Paraná
+|piaui|	BR.20	Piauí
+|rio de janeiro|	BR.21	Rio de Janeiro
+|rio grande do norte|	BR.22	Rio Grande do Norte
+|rio grande do sul|	BR.23	Rio Grande do Sul
+|rondonia|	BR.24	Rondônia
+|roraima|	BR.25	Roraima
+|santa catarina|	BR.26	Santa Catarina
+|sao paulo|	BR.27	São Paulo
+|sergipe|	BR.28	Sergipe
+|goias|	BR.29	Goiás
+|pernambuco|	BR.30	Pernambuco
+|tocantins|	BR.31	Tocantins
+|bahamas|	BS	Bahamas
+|bimini|	BS.05	Bimini
+|cat island|	BS.06	Cat Island
+|exuma|	BS.10	Exuma
+|inagua|	BS.13	Inagua
+|long island|	BS.15	Long Island
+|mayaguana|	BS.16	Mayaguana
+|ragged island|	BS.18	Ragged Island
+|harbour island|	BS.22	Harbour Island
+|new providence|	BS.23	New Providence
+|acklins|	BS.24	Acklins
+|freeport|	BS.25	Freeport
+|berry islands|	BS.32	Berry Islands
+|san salvador|	BS.35	San Salvador
+|black point|	BS.36	Black Point
+|central abaco|	BS.37	Central Abaco
+|central eleuthera|	BS.39	Central Eleuthera
+|crooked island and long cay|	BS.40	Crooked Island and Long Cay
+|east grand bahama|	BS.41	East Grand Bahama
+|grand cay|	BS.42	Grand Cay
+|hope town|	BS.43	Hope Town
+|mangrove cay|	BS.44	Mangrove Cay
+|moores island|	BS.45	Moore’s Island
+|north abaco|	BS.46	North Abaco
+|north andros|	BS.47	North Andros
+|north eleuthera|	BS.48	North Eleuthera
+|rum cay|	BS.49	Rum Cay
+|south abaco|	BS.50	South Abaco
+|south andros|	BS.51	South Andros
+|south eleuthera|	BS.52	South Eleuthera
+|spanish wells|	BS.53	Spanish Wells
+|west grand bahama|	BS.54	West Grand Bahama
+|bhutan|	BT	Bhutan
+|bumthang district|	BT.05	Bumthang District
+|chukha|	BT.06	Chukha
+|tsirang district|	BT.07	Tsirang District
+|dagana|	BT.08	Dagana
+|sarpang district|	BT.09	Sarpang District
+|lhuntse|	BT.11	Lhuntse
+|mongar|	BT.12	Mongar
+|paro|	BT.13	Paro
+|pemagatshel|	BT.14	Pemagatshel
+|punakha|	BT.15	Punakha
+|samtse district|	BT.16	Samtse District
+|samdrup jongkhar|	BT.17	Samdrup Jongkhar
+|zhemgang district|	BT.18	Zhemgang District
+|trashigang district|	BT.19	Trashigang District
+|thimphu district|	BT.20	Thimphu District
+|tongsa|	BT.21	Tongsa
+|wangdi phodrang|	BT.22	Wangdi Phodrang
+|gasa|	BT.23	Gasa
+|trashi yangste|	BT.24	Trashi Yangste
+|botswana|	BW	Botswana
+|central|	BW.01	Central
+|ghanzi|	BW.03	Ghanzi
+|kgalagadi|	BW.04	Kgalagadi
+|kgatleng|	BW.05	Kgatleng
+|kweneng|	BW.06	Kweneng
+|north east|	BW.08	North-East
+|south east|	BW.09	South-East
+|ngwaketsi|	BW.10	Ngwaketsi
+|north west|	BW.11	North-West
+|chobe|	BW.12	Chobe
+|city of francistown|	BW.13	City of Francistown
+|gaborone|	BW.14	Gaborone
+|jwaneng|	BW.15	Jwaneng
+|lobatse|	BW.16	Lobatse
+|selibe phikwe|	BW.17	Selibe Phikwe
+|belarus|	BY	Belarus
+|brest|	BY.01	Brest
+|homyel voblasc|	BY.02	Homyel’ Voblasc’
+|grodnenskaya|	BY.03	Grodnenskaya
+|minsk city|	BY.04	Minsk City
+|minsk|	BY.05	Minsk
+|mogilev|	BY.06	Mogilev
+|vitebsk|	BY.07	Vitebsk
+|belize|	BZ	Belize
+|belize district|	BZ.01	Belize District
+|cayo district|	BZ.02	Cayo District
+|corozal district|	BZ.03	Corozal District
+|orange walk district|	BZ.04	Orange Walk District
+|stann creek|	BZ.05	Stann Creek
+|toledo district|	BZ.06	Toledo District
+|canada|	CA	Canada
+|alberta|	CA.01	Alberta
+|british columbia|	CA.02	British Columbia
+|manitoba|	CA.03	Manitoba
+|new brunswick|	CA.04	New Brunswick
+|newfoundland and labrador|	CA.05	Newfoundland and Labrador
+|nova scotia|	CA.07	Nova Scotia
+|ontario|	CA.08	Ontario
+|prince edward island|	CA.09	Prince Edward Island
+|quebec|	CA.10	Quebec
+|saskatchewan|	CA.11	Saskatchewan
+|yukon|	CA.12	Yukon
+|northwest territories|	CA.13	Northwest Territories
+|nunavut|	CA.14	Nunavut
+|cocos islands|	CC	Cocos Islands
+|democratic republic of the congo|	CD	Democratic Republic of the Congo
+|equateur|	CD.02	Équateur
+|east kasai|	CD.04	East Kasai
+|kinshasa|	CD.06	Kinshasa
+|bas congo|	CD.08	Bas-Congo
+|maniema|	CD.10	Maniema
+|north kivu|	CD.11	North Kivu
+|south kivu|	CD.12	South Kivu
+|bas uele|	CD.13	Bas-Uele
+|haut katanga|	CD.14	Haut-Katanga
+|haut lomami|	CD.15	Haut-Lomami
+|haut uele|	CD.16	Haut-Uele
+|ituri|	CD.17	Ituri
+|kasai|	CD.18	Kasai
+|kwango|	CD.19	Kwango
+|kwilu|	CD.20	Kwilu
+|lomami|	CD.21	Lomami
+|lualaba|	CD.22	Lualaba
+|kasai central|	CD.23	Kasai-Central
+|mai ndombe|	CD.24	Mai-Ndombe
+|mongala|	CD.25	Mongala
+|nord ubangi|	CD.26	Nord-Ubangi
+|sankuru|	CD.27	Sankuru
+|sud ubangi|	CD.28	Sud-Ubangi
+|tanganyika|	CD.29	Tanganyika
+|tshopo|	CD.30	Tshopo
+|tshuapa|	CD.31	Tshuapa
+|central african republic|	CF	Central African Republic
+|bamingui bangoran|	CF.01	Bamingui-Bangoran
+|basse kotto|	CF.02	Basse-Kotto
+|haute kotto|	CF.03	Haute-Kotto
+|mambere kadei|	CF.04	Mambéré-Kadéï
+|haut mbomou|	CF.05	Haut-Mbomou
+|kemo|	CF.06	Kémo
+|lobaye|	CF.07	Lobaye
+|mbomou|	CF.08	Mbomou
+|nana mambere|	CF.09	Nana-Mambéré
+|ouaka|	CF.11	Ouaka
+|ouham|	CF.12	Ouham
+|ouham pende|	CF.13	Ouham-Pendé
+|vakaga|	CF.14	Vakaga
+|nana grebizi|	CF.15	Nana-Grébizi
+|sangha mbaere|	CF.16	Sangha-Mbaéré
+|ombella mpoko|	CF.17	Ombella-M'Poko
+|bangui|	CF.18	Bangui
+|mambere|	CF.19	Mambéré
+|ouham fafa|	CF.20	Ouham-Fafa
+|lim pende|	CF.21	Lim-Pendé
+|republic of the congo|	CG	Republic of the Congo
+|bouenza|	CG.01	Bouenza
+|kouilou|	CG.04	Kouilou
+|lekoumou|	CG.05	Lékoumou
+|likouala|	CG.06	Likouala
+|niari|	CG.07	Niari
+|plateaux|	CG.08	Plateaux
+|sangha|	CG.10	Sangha
+|pool|	CG.11	Pool
+|brazzaville|	CG.12	Brazzaville
+|cuvette|	CG.13	Cuvette
+|cuvette ouest|	CG.14	Cuvette-Ouest
+|pointe noire|	CG.15	Pointe-Noire
+|switzerland|	CH	Switzerland
+|aargau|	CH.AG	Aargau
+|appenzell innerrhoden|	CH.AI	Appenzell Innerrhoden
+|appenzell ausserrhoden|	CH.AR	Appenzell Ausserrhoden
+|bern|	CH.BE	Bern
+|basel landschaft|	CH.BL	Basel-Landschaft
+|basel city|	CH.BS	Basel-City
+|fribourg|	CH.FR	Fribourg
+|geneva|	CH.GE	Geneva
+|glarus|	CH.GL	Glarus
+|grisons|	CH.GR	Grisons
+|jura|	CH.JU	Jura
+|lucerne|	CH.LU	Lucerne
+|neuchatel|	CH.NE	Neuchâtel
+|nidwalden|	CH.NW	Nidwalden
+|obwalden|	CH.OW	Obwalden
+|saint gallen|	CH.SG	Saint Gallen
+|schaffhausen|	CH.SH	Schaffhausen
+|solothurn|	CH.SO	Solothurn
+|schwyz|	CH.SZ	Schwyz
+|thurgau|	CH.TG	Thurgau
+|ticino|	CH.TI	Ticino
+|uri|	CH.UR	Uri
+|vaud|	CH.VD	Vaud
+|valais|	CH.VS	Valais
+|zug|	CH.ZG	Zug
+|zurich|	CH.ZH	Zurich
+|ivory coast|cote divoire|	CI	Ivory Coast
+|bas sassandra district|	CI.76	Bas-Sassandra District
+|denguele district|	CI.77	Denguélé District
+|montagnes|	CI.78	Montagnes
+|lacs district|	CI.81	Lacs District
+|lagunes district|	CI.82	Lagunes District
+|savanes district|	CI.87	Savanes District
+|vallee du bandama district|	CI.90	Vallée du Bandama District
+|zanzan district|	CI.92	Zanzan District
+|abidjan autonomous district|	CI.93	Abidjan Autonomous District
+|comoe district|	CI.94	Comoé District
+|goh djiboua|	CI.95	Goh-Djiboua
+|sassandra marahoue|	CI.96	Sassandra-Marahoue
+|woroba|	CI.97	Woroba
+|yamoussoukro|	CI.98	Yamoussoukro
+|cook islands|	CK	Cook Islands
+|rarotonga|	CK.11695425	Rarotonga
+|chile|	CL	Chile
+|valparaiso|	CL.01	Valparaiso
+|aysen|	CL.02	Aysén
+|antofagasta|	CL.03	Antofagasta
+|araucania|	CL.04	Araucania
+|atacama|	CL.05	Atacama
+|biobio|	CL.06	Biobio
+|coquimbo region|	CL.07	Coquimbo Region
+|ohiggins region|	CL.08	O'Higgins Region
+|region of magallanes|	CL.10	Region of Magallanes
+|maule region|	CL.11	Maule Region
+|santiago metropolitan|	CL.12	Santiago Metropolitan
+|los lagos region|	CL.14	Los Lagos Region
+|tarapaca|	CL.15	Tarapacá
+|arica y parinacota region|	CL.16	Arica y Parinacota Region
+|los rios region|	CL.17	Los Ríos Region
+|nuble|	CL.18	Ñuble
+|cameroon|	CM	Cameroon
+|east|	CM.04	East
+|littoral|	CM.05	Littoral
+|north west|	CM.07	North-West
+|west|	CM.08	West
+|south west|	CM.09	South-West
+|adamaoua|	CM.10	Adamaoua
+|centre|	CM.11	Centre
+|far north|	CM.12	Far North
+|north|	CM.13	North
+|south|	CM.14	South
+|china|	CN	China
+|anhui|	CN.01	Anhui
+|zhejiang|	CN.02	Zhejiang
+|jiangxi|	CN.03	Jiangxi
+|jiangsu|	CN.04	Jiangsu
+|jilin|	CN.05	Jilin
+|qinghai|	CN.06	Qinghai
+|fujian|	CN.07	Fujian
+|heilongjiang|	CN.08	Heilongjiang
+|henan|	CN.09	Henan
+|hebei|	CN.10	Hebei
+|hunan|	CN.11	Hunan
+|hubei|	CN.12	Hubei
+|xinjiang|	CN.13	Xinjiang
+|tibet|	CN.14	Tibet
+|gansu|	CN.15	Gansu
+|guangxi|	CN.16	Guangxi
+|guizhou|	CN.18	Guizhou
+|liaoning|	CN.19	Liaoning
+|inner mongolia|	CN.20	Inner Mongolia
+|ningxia|	CN.21	Ningxia
+|beijing|	CN.22	Beijing
+|shanghai|	CN.23	Shanghai
+|shanxi|	CN.24	Shanxi
+|shandong|	CN.25	Shandong
+|shaanxi|	CN.26	Shaanxi
+|tianjin|	CN.28	Tianjin
+|yunnan|	CN.29	Yunnan
+|guangdong|	CN.30	Guangdong
+|hainan|	CN.31	Hainan
+|sichuan|	CN.32	Sichuan
+|chongqing|	CN.33	Chongqing
+|colombia|	CO	Colombia
+|amazonas department|	CO.01	Amazonas Department
+|antioquia|	CO.02	Antioquia
+|arauca department|	CO.03	Arauca Department
+|atlantico|	CO.04	Atlántico
+|caqueta|	CO.08	Caquetá
+|cauca department|	CO.09	Cauca Department
+|cesar department|	CO.10	Cesar Department
+|choco|	CO.11	Chocó
+|cordoba|	CO.12	Córdoba
+|guaviare department|	CO.14	Guaviare Department
+|guainia department|	CO.15	Guainía Department
+|huila department|	CO.16	Huila Department
+|la guajira department|	CO.17	La Guajira Department
+|meta department|	CO.19	Meta Department
+|narino|	CO.20	Nariño
+|norte de santander department|	CO.21	Norte de Santander Department
+|putumayo department|	CO.22	Putumayo Department
+|quindio department|	CO.23	Quindío Department
+|risaralda department|	CO.24	Risaralda Department
+|san andres y providencia|	CO.25	San Andres y Providencia
+|santander department|	CO.26	Santander Department
+|sucre department|	CO.27	Sucre Department
+|tolima department|	CO.28	Tolima Department
+|valle del cauca department|	CO.29	Valle del Cauca Department
+|vaupes|	CO.30	Vaupés
+|vichada department|	CO.31	Vichada Department
+|casanare department|	CO.32	Casanare Department
+|cundinamarca|	CO.33	Cundinamarca
+|bogota dc|	CO.34	Bogota D.C.
+|bolivar|	CO.35	Bolívar
+|boyaca|	CO.36	Boyacá
+|caldas department|	CO.37	Caldas Department
+|magdalena department|	CO.38	Magdalena Department
+|costa rica|	CR	Costa Rica
+|alajuela province|	CR.01	Alajuela Province
+|cartago province|	CR.02	Cartago Province
+|guanacaste province|	CR.03	Guanacaste Province
+|heredia province|	CR.04	Heredia Province
+|limon province|	CR.06	Limón Province
+|puntarenas province|	CR.07	Puntarenas Province
+|san jose|	CR.08	San José
+|cuba|	CU	Cuba
+|pinar del rio|	CU.01	Pinar del Río
+|havana|	CU.02	Havana
+|matanzas province|	CU.03	Matanzas Province
+|isla de la juventud|	CU.04	Isla de la Juventud
+|camaguey|	CU.05	Camagüey
+|ciego de avila province|	CU.07	Ciego de Ávila Province
+|cienfuegos province|	CU.08	Cienfuegos Province
+|granma province|	CU.09	Granma Province
+|guantanamo province|	CU.10	Guantánamo Province
+|holguin province|	CU.12	Holguín Province
+|las tunas province|	CU.13	Las Tunas Province
+|sancti spiritus province|	CU.14	Sancti Spíritus Province
+|santiago de cuba province|	CU.15	Santiago de Cuba Province
+|villa clara province|	CU.16	Villa Clara Province
+|artemisa|	CU.AR	Artemisa
+|mayabeque|	CU.MA	Mayabeque
+|cabo verde|	CV	Cabo Verde
+|boa vista|	CV.01	Boa Vista
+|brava|	CV.02	Brava
+|maio|	CV.04	Maio
+|paul|	CV.05	Paul
+|sal|	CV.08	Sal
+|sao vicente|	CV.11	São Vicente
+|mosteiros|	CV.13	Mosteiros
+|praia|	CV.14	Praia
+|santa catarina|	CV.15	Santa Catarina
+|santa cruz|	CV.16	Santa Cruz
+|sao domingos|	CV.17	São Domingos
+|sao filipe|	CV.18	São Filipe
+|sao miguel|	CV.19	São Miguel
+|tarrafal|	CV.20	Tarrafal
+|porto novo|	CV.21	Porto Novo
+|ribeira brava|	CV.22	Ribeira Brava
+|ribeira grande de santiago|	CV.23	Ribeira Grande de Santiago
+|santa catarina do fogo|	CV.24	Santa Catarina do Fogo
+|sao lourenco dos orgaos|	CV.25	São Lourenço dos Órgãos
+|sao salvador do mundo|	CV.26	São Salvador do Mundo
+|tarrafal de sao nicolau|	CV.27	Tarrafal de São Nicolau
+|curacao|	CW	Curacao
+|christmas island|	CX	Christmas Island
+|cyprus|	CY	Cyprus
+|ammochostos|	CY.01	Ammochostos
+|keryneia|	CY.02	Keryneia
+|larnaka|	CY.03	Larnaka
+|nicosia|	CY.04	Nicosia
+|limassol|	CY.05	Limassol
+|pafos|	CY.06	Pafos
+|czechia|czech republic|the czech republic|	CZ	Czechia
+|prague|	CZ.52	Prague
+|south moravian|	CZ.78	South Moravian
+|south bohemian region|	CZ.79	South Bohemian Region
+|vysocina|	CZ.80	Vysocina
+|carlsbad region|	CZ.81	Carlsbad Region
+|hradec kralove region|	CZ.82	Hradec Králové Region
+|liberec region|	CZ.83	Liberec Region
+|olomouc region|	CZ.84	Olomouc Region
+|moravian silesian region|	CZ.85	Moravian-Silesian Region
+|pardubice region|	CZ.86	Pardubice Region
+|plzen region|	CZ.87	Plzeň Region
+|central bohemia|	CZ.88	Central Bohemia
+|usti nad labem region|	CZ.89	Ústí nad Labem Region
+|zlin|	CZ.90	Zlín
+|germany|	DE	Germany
+|baden wurttemberg|	DE.01	Baden-Wurttemberg
+|bavaria|	DE.02	Bavaria
+|bremen|	DE.03	Bremen
+|hamburg|	DE.04	Hamburg
+|hesse|	DE.05	Hesse
+|lower saxony|	DE.06	Lower Saxony
+|north rhine westphalia|	DE.07	North Rhine-Westphalia
+|rheinland pfalz|	DE.08	Rheinland-Pfalz
+|saarland|	DE.09	Saarland
+|schleswig holstein|	DE.10	Schleswig-Holstein
+|brandenburg|	DE.11	Brandenburg
+|mecklenburg vorpommern|	DE.12	Mecklenburg-Vorpommern
+|saxony|	DE.13	Saxony
+|saxony anhalt|	DE.14	Saxony-Anhalt
+|thuringia|	DE.15	Thuringia
+|state of berlin|	DE.16	State of Berlin
+|djibouti|	DJ	Djibouti
+|ali sabieh|	DJ.01	Ali Sabieh
+|obock|	DJ.04	Obock
+|tadjourah|	DJ.05	Tadjourah
+|dikhil|	DJ.06	Dikhil
+|djibouti|	DJ.07	Djibouti
+|arta|	DJ.08	Arta
+|denmark|	DK	Denmark
+|capital region|	DK.17	Capital Region
+|central jutland|	DK.18	Central Jutland
+|north denmark|	DK.19	North Denmark
+|zealand|	DK.20	Zealand
+|south denmark|	DK.21	South Denmark
+|dominica|	DM	Dominica
+|saint andrew parish|	DM.02	Saint Andrew Parish
+|saint david parish|	DM.03	Saint David Parish
+|saint george parish|	DM.04	Saint George Parish
+|saint john parish|	DM.05	Saint John Parish
+|saint joseph parish|	DM.06	Saint Joseph Parish
+|saint luke parish|	DM.07	Saint Luke Parish
+|saint mark parish|	DM.08	Saint Mark Parish
+|saint patrick parish|	DM.09	Saint Patrick Parish
+|saint paul parish|	DM.10	Saint Paul Parish
+|saint peter parish|	DM.11	Saint Peter Parish
+|dominican republic|	DO	Dominican Republic
+|azua province|	DO.01	Azua Province
+|baoruco province|	DO.02	Baoruco Province
+|barahona province|	DO.03	Barahona Province
+|dajabon|	DO.04	Dajabón
+|duarte province|	DO.06	Duarte Province
+|espaillat province|	DO.08	Espaillat Province
+|independencia|	DO.09	Independencia
+|la altagracia province|	DO.10	La Altagracia Province
+|elias pina|	DO.11	Elías Piña
+|la romana|	DO.12	La Romana
+|maria trinidad sanchez|	DO.14	María Trinidad Sánchez
+|monte cristi province|	DO.15	Monte Cristi Province
+|pedernales province|	DO.16	Pedernales Province
+|puerto plata|	DO.18	Puerto Plata
+|hermanas mirabal|	DO.19	Hermanas Mirabal
+|samana|	DO.20	Samaná
+|sanchez ramirez|	DO.21	Sánchez Ramírez
+|san juan province|	DO.23	San Juan Province
+|san pedro de macoris|	DO.24	San Pedro de Macorís
+|santiago province|	DO.25	Santiago Province
+|santiago rodriguez|	DO.26	Santiago Rodríguez
+|valverde province|	DO.27	Valverde Province
+|el seibo|	DO.28	El Seíbo
+|hato mayor province|	DO.29	Hato Mayor Province
+|la vega|	DO.30	La Vega
+|monsenor nouel|	DO.31	Monseñor Nouel
+|monte plata province|	DO.32	Monte Plata Province
+|san cristobal|	DO.33	San Cristóbal
+|nacional|	DO.34	Nacional
+|peravia|	DO.35	Peravia
+|san jose de ocoa|	DO.36	San José de Ocoa
+|santo domingo province|	DO.37	Santo Domingo Province
+|algeria|	DZ	Algeria
+|algiers|	DZ.01	Algiers
+|batna|	DZ.03	Batna
+|constantine|	DZ.04	Constantine
+|medea|	DZ.06	Medea
+|mostaganem|	DZ.07	Mostaganem
+|oran|	DZ.09	Oran
+|saida|	DZ.10	Saida
+|setif|	DZ.12	Sétif
+|tiaret|	DZ.13	Tiaret
+|tizi ouzou|	DZ.14	Tizi Ouzou
+|tlemcen|	DZ.15	Tlemcen
+|bejaia|	DZ.18	Béjaïa
+|biskra|	DZ.19	Biskra
+|blida|	DZ.20	Blida
+|bouira|	DZ.21	Bouira
+|djelfa|	DZ.22	Djelfa
+|guelma|	DZ.23	Guelma
+|jijel|	DZ.24	Jijel
+|laghouat|	DZ.25	Laghouat
+|mascara|	DZ.26	Mascara
+|msila|	DZ.27	M'Sila
+|oum el bouaghi|	DZ.29	Oum el Bouaghi
+|sidi bel abbes|	DZ.30	Sidi Bel Abbès
+|skikda|	DZ.31	Skikda
+|tebessa|	DZ.33	Tébessa
+|adrar|	DZ.34	Adrar
+|ain defla|	DZ.35	Aïn Defla
+|ain temouchent|	DZ.36	Aïn Témouchent
+|annaba|	DZ.37	Annaba
+|bechar|	DZ.38	Béchar
+|bordj bou arreridj|	DZ.39	Bordj Bou Arréridj
+|boumerdes|	DZ.40	Boumerdes
+|chlef|	DZ.41	Chlef
+|el bayadh|	DZ.42	El Bayadh
+|el oued|	DZ.43	El Oued
+|el tarf|	DZ.44	El Tarf
+|ghardaia|	DZ.45	Ghardaia
+|illizi|	DZ.46	Illizi
+|khenchela|	DZ.47	Khenchela
+|mila|	DZ.48	Mila
+|naama|	DZ.49	Naama
+|ouargla|	DZ.50	Ouargla
+|relizane|	DZ.51	Relizane
+|souk ahras|	DZ.52	Souk Ahras
+|tamanrasset|	DZ.53	Tamanrasset
+|tindouf|	DZ.54	Tindouf
+|tipaza|	DZ.55	Tipaza
+|tissemsilt|	DZ.56	Tissemsilt
+|beni abbes|	DZ.BA	Beni Abbes
+|djanet|	DZ.DJ	Djanet
+|el menia|	DZ.EM	El Menia
+|in guezzam|	DZ.IG	In Guezzam
+|in salah|	DZ.IS	In Salah
+|el mghair|	DZ.MG	El Mghair
+|ouled djellal|	DZ.OD	Ouled Djellal
+|touggourt|	DZ.TG	Touggourt
+|timimoun|	DZ.TM	Timimoun
+|ecuador|	EC	Ecuador
+|galapagos|	EC.01	Galápagos
+|azuay|	EC.02	Azuay
+|bolivar|	EC.03	Bolívar
+|canar|	EC.04	Canar
+|carchi|	EC.05	Carchi
+|chimborazo province|	EC.06	Chimborazo Province
+|cotopaxi|	EC.07	Cotopaxi
+|el oro|	EC.08	El Oro
+|esmeraldas|	EC.09	Esmeraldas
+|guayas|	EC.10	Guayas
+|imbabura|	EC.11	Imbabura
+|loja|	EC.12	Loja
+|los rios|	EC.13	Los Ríos
+|manabi|	EC.14	Manabí
+|morona santiago province|	EC.15	Morona-Santiago Province
+|pastaza province|	EC.17	Pastaza Province
+|pichincha|	EC.18	Pichincha
+|tungurahua province|	EC.19	Tungurahua Province
+|zamora chinchipe|	EC.20	Zamora Chinchipe
+|sucumbios|	EC.22	Sucumbíos
+|napo|	EC.23	Napo
+|orellana province|	EC.24	Orellana Province
+|santa elena|	EC.25	Santa Elena
+|santo domingo de los tsachilas|	EC.26	Santo Domingo de los Tsáchilas
+|estonia|	EE	Estonia
+|harjumaa|	EE.01	Harjumaa
+|hiiumaa|	EE.02	Hiiumaa
+|ida virumaa|	EE.03	Ida-Virumaa
+|jarvamaa|jaervamaa|	EE.04	Järvamaa
+|jogevamaa|	EE.05	Jõgevamaa
+|laane|laeaene|	EE.07	Lääne
+|laane virumaa|laeaene virumaa|	EE.08	Lääne-Virumaa
+|parnumaa|paernumaa|	EE.11	Pärnumaa
+|polvamaa|	EE.12	Põlvamaa
+|raplamaa|	EE.13	Raplamaa
+|saare|	EE.14	Saare
+|tartu|	EE.18	Tartu
+|valgamaa|	EE.19	Valgamaa
+|viljandimaa|	EE.20	Viljandimaa
+|vorumaa|	EE.21	Võrumaa
+|egypt|	EG	Egypt
+|dakahlia|	EG.01	Dakahlia
+|red sea|	EG.02	Red Sea
+|beheira|	EG.03	Beheira
+|faiyum|	EG.04	Faiyum
+|gharbia|	EG.05	Gharbia
+|alexandria|	EG.06	Alexandria
+|ismailia|	EG.07	Ismailia
+|giza|	EG.08	Giza
+|monufia|	EG.09	Monufia
+|minya|	EG.10	Minya
+|cairo|	EG.11	Cairo
+|qalyubia|	EG.12	Qalyubia
+|new valley|	EG.13	New Valley
+|sharqia|	EG.14	Sharqia
+|suez|	EG.15	Suez
+|aswan|	EG.16	Aswan
+|asyut|	EG.17	Asyut
+|beni suweif|	EG.18	Beni Suweif
+|port said|	EG.19	Port Said
+|damietta|	EG.20	Damietta
+|kafr el sheikh|	EG.21	Kafr el-Sheikh
+|matruh|	EG.22	Matruh
+|qena|	EG.23	Qena
+|sohag|	EG.24	Sohag
+|south sinai|	EG.26	South Sinai
+|north sinai|	EG.27	North Sinai
+|luxor|	EG.28	Luxor
+|western sahara|	EH	Western Sahara
+|eritrea|	ER	Eritrea
+|anseba|	ER.01	Anseba
+|debub|	ER.02	Debub
+|southern red sea|	ER.03	Southern Red Sea
+|gash barka|	ER.04	Gash-Barka
+|maekel|	ER.05	Maekel
+|northern red sea|	ER.06	Northern Red Sea
+|spain|	ES	Spain
+|balearic islands|	ES.07	Balearic Islands
+|la rioja|	ES.27	La Rioja
+|madrid|	ES.29	Madrid
+|murcia|	ES.31	Murcia
+|navarre|	ES.32	Navarre
+|asturias|	ES.34	Asturias
+|cantabria|	ES.39	Cantabria
+|andalusia|	ES.51	Andalusia
+|aragon|	ES.52	Aragon
+|canary islands|	ES.53	Canary Islands
+|castille la mancha|	ES.54	Castille-La Mancha
+|castille and leon|	ES.55	Castille and León
+|catalonia|	ES.56	Catalonia
+|extremadura|	ES.57	Extremadura
+|galicia|	ES.58	Galicia
+|basque country|	ES.59	Basque Country
+|valencia|	ES.60	Valencia
+|ceuta|	ES.CE	Ceuta
+|melilla|	ES.ML	Melilla
+|ethiopia|	ET	Ethiopia
+|addis ababa|	ET.44	Addis Ababa
+|afar|	ET.45	Āfar
+|amhara|	ET.46	Amhara
+|binshangul gumuz|	ET.47	Bīnshangul Gumuz
+|dire dawa|	ET.48	Dire Dawa
+|gambela|	ET.49	Gambela
+|harari|	ET.50	Harari
+|oromiya|	ET.51	Oromiya
+|somali|	ET.52	Somali
+|tigray|	ET.53	Tigray
+|central ethiopia regional state|	ET.55	Central Ethiopia Regional State
+|south ethiopia regional state|	ET.56	South Ethiopia Regional State
+|sidama region|	ET.SI	Sidama Region
+|south west ethiopia peoples region|	ET.SW	South West Ethiopia Peoples' Region
+|finland|	FI	Finland
+|uusimaa|	FI.01	Uusimaa
+|southwest finland|	FI.02	Southwest Finland
+|satakunta|	FI.04	Satakunta
+|kanta hame|kanta haeme|	FI.05	Kanta-Häme
+|pirkanmaa|	FI.06	Pirkanmaa
+|paijat hame|	FI.07	Paijat-Hame
+|kymenlaakso|	FI.08	Kymenlaakso
+|south karelia|	FI.09	South Karelia
+|south savo|	FI.10	South Savo
+|north savo|	FI.11	North Savo
+|north karelia|	FI.12	North Karelia
+|central finland|	FI.13	Central Finland
+|south ostrobothnia|	FI.14	South Ostrobothnia
+|ostrobothnia|	FI.15	Ostrobothnia
+|central ostrobothnia|	FI.16	Central Ostrobothnia
+|north ostrobothnia|	FI.17	North Ostrobothnia
+|kainuu|	FI.18	Kainuu
+|lapland|	FI.19	Lapland
+|fiji|	FJ	Fiji
+|central|	FJ.01	Central
+|eastern|	FJ.02	Eastern
+|northern|	FJ.03	Northern
+|rotuma|	FJ.04	Rotuma
+|western|	FJ.05	Western
+|falkland islands|	FK	Falkland Islands
+|micronesia|	FM	Micronesia
+|kosrae|	FM.01	Kosrae
+|pohnpei state|	FM.02	Pohnpei State
+|chuuk|	FM.03	Chuuk
+|yap state|	FM.04	Yap State
+|faroe islands|	FO	Faroe Islands
+|norðoyar|nordoyar|	FO.NO	Norðoyar
+|eysturoy|	FO.OS	Eysturoy
+|sandoy|	FO.SA	Sandoy
+|streymoy|	FO.ST	Streymoy
+|suðuroy|suduroy|	FO.SU	Suðuroy
+|vagar|	FO.VG	Vágar
+|france|	FR	France
+|ile de france|	FR.11	Île-de-France
+|centre val de loire|	FR.24	Centre-Val de Loire
+|bourgogne franche comte|	FR.27	Bourgogne-Franche-Comté
+|normandy|	FR.28	Normandy
+|hauts de france|	FR.32	Hauts-de-France
+|grand est|	FR.44	Grand Est
+|pays de la loire|	FR.52	Pays de la Loire
+|brittany|	FR.53	Brittany
+|new aquitaine|	FR.75	New Aquitaine
+|occitanie|	FR.76	Occitanie
+|auvergne rhone alpes|	FR.84	Auvergne-Rhône-Alpes
+|provence alpes cote dazur|	FR.93	Provence-Alpes-Côte d'Azur
+|corsica|	FR.94	Corsica
+|gabon|	GA	Gabon
+|estuaire|	GA.01	Estuaire
+|haut ogooue|	GA.02	Haut-Ogooué
+|moyen ogooue|	GA.03	Moyen-Ogooué
+|ngouni|	GA.04	Ngouni
+|nyanga|	GA.05	Nyanga
+|ogooue ivindo|	GA.06	Ogooué-Ivindo
+|ogooue lolo|	GA.07	Ogooué-Lolo
+|ogooue maritime|	GA.08	Ogooué-Maritime
+|woleu ntem|	GA.09	Woleu-Ntem
+|united kingdom|uk|the uk|britain|great britain|	GB	United Kingdom
+|england|	GB.ENG	England
+|barnsley|	GB.ENG.A3	Barnsley
+|bath and north east somerset|	GB.ENG.A4	Bath and North East Somerset
+|city and borough of birmingham|birmingham|	GB.ENG.A7	City and Borough of Birmingham
+|blackburn with darwen|	GB.ENG.A8	Blackburn with Darwen
+|blackpool|	GB.ENG.A9	Blackpool
+|bournemouth christchurch and poole council|	GB.ENG.AA	Bournemouth, Christchurch and Poole Council
+|borough of bolton|bolton|	GB.ENG.B1	Borough of Bolton
+|bracknell forest|	GB.ENG.B3	Bracknell Forest
+|bradford|	GB.ENG.B4	Bradford
+|brighton and hove|	GB.ENG.B6	Brighton and Hove
+|city of bristol|bristol|	GB.ENG.B7	City of Bristol
+|buckinghamshire|	GB.ENG.B9	Buckinghamshire
+|borough of bury|bury|	GB.ENG.C1	Borough of Bury
+|calderdale|	GB.ENG.C2	Calderdale
+|cambridgeshire|	GB.ENG.C3	Cambridgeshire
+|cornwall|	GB.ENG.C6	Cornwall
+|coventry|	GB.ENG.C7	Coventry
+|cumbria|	GB.ENG.C9	Cumbria
+|darlington|	GB.ENG.D1	Darlington
+|derby|	GB.ENG.D2	Derby
+|derbyshire|	GB.ENG.D3	Derbyshire
+|devon|	GB.ENG.D4	Devon
+|doncaster|	GB.ENG.D5	Doncaster
+|dorset|	GB.ENG.D6	Dorset
+|dudley|	GB.ENG.D7	Dudley
+|county durham|durham|	GB.ENG.D8	County Durham
+|east riding of yorkshire|	GB.ENG.E1	East Riding of Yorkshire
+|east sussex|	GB.ENG.E2	East Sussex
+|essex|	GB.ENG.E4	Essex
+|gateshead|	GB.ENG.E5	Gateshead
+|gloucestershire|	GB.ENG.E6	Gloucestershire
+|borough of halton|halton|	GB.ENG.E9	Borough of Halton
+|hampshire|	GB.ENG.F2	Hampshire
+|hartlepool|	GB.ENG.F5	Hartlepool
+|herefordshire|	GB.ENG.F7	Herefordshire
+|hertfordshire|	GB.ENG.F8	Hertfordshire
+|isle of wight|	GB.ENG.G2	Isle of Wight
+|kent|	GB.ENG.G5	Kent
+|city of kingston upon hull|kingston upon hull|	GB.ENG.G6	City of Kingston upon Hull
+|kirklees|	GB.ENG.G8	Kirklees
+|knowsley|	GB.ENG.G9	Knowsley
+|greater london|	GB.ENG.GLA	Greater London
+|lancashire|	GB.ENG.H2	Lancashire
+|city and borough of leeds|leeds|	GB.ENG.H3	City and Borough of Leeds
+|city of leicester|leicester|	GB.ENG.H4	City of Leicester
+|leicestershire|	GB.ENG.H5	Leicestershire
+|lincolnshire|	GB.ENG.H7	Lincolnshire
+|liverpool|	GB.ENG.H8	Liverpool
+|luton|	GB.ENG.I1	Luton
+|manchester|	GB.ENG.I2	Manchester
+|medway|	GB.ENG.I3	Medway
+|middlesbrough|	GB.ENG.I5	Middlesbrough
+|milton keynes|	GB.ENG.I6	Milton Keynes
+|newcastle upon tyne|	GB.ENG.I7	Newcastle upon Tyne
+|norfolk|	GB.ENG.I9	Norfolk
+|north east lincolnshire|	GB.ENG.J2	North East Lincolnshire
+|north lincolnshire|	GB.ENG.J3	North Lincolnshire
+|north somerset|	GB.ENG.J4	North Somerset
+|north tyneside|	GB.ENG.J5	North Tyneside
+|northumberland|	GB.ENG.J6	Northumberland
+|north yorkshire|	GB.ENG.J7	North Yorkshire
+|nottingham|	GB.ENG.J8	Nottingham
+|nottinghamshire|	GB.ENG.J9	Nottinghamshire
+|borough of oldham|oldham|	GB.ENG.K1	Borough of Oldham
+|oxfordshire|	GB.ENG.K2	Oxfordshire
+|peterborough|	GB.ENG.K3	Peterborough
+|plymouth|	GB.ENG.K4	Plymouth
+|portsmouth|	GB.ENG.K6	Portsmouth
+|reading|	GB.ENG.K7	Reading
+|redcar and cleveland|	GB.ENG.K9	Redcar and Cleveland
+|borough of rochdale|rochdale|	GB.ENG.L2	Borough of Rochdale
+|rotherham|	GB.ENG.L3	Rotherham
+|district of rutland|rutland|	GB.ENG.L4	District of Rutland
+|city and borough of salford|salford|	GB.ENG.L5	City and Borough of Salford
+|shropshire|	GB.ENG.L6	Shropshire
+|sandwell|	GB.ENG.L7	Sandwell
+|sefton|	GB.ENG.L8	Sefton
+|sheffield|	GB.ENG.L9	Sheffield
+|slough|	GB.ENG.M1	Slough
+|solihull|	GB.ENG.M2	Solihull
+|somerset|	GB.ENG.M3	Somerset
+|southampton|	GB.ENG.M4	Southampton
+|southend on sea|	GB.ENG.M5	Southend-on-Sea
+|south gloucestershire|	GB.ENG.M6	South Gloucestershire
+|south tyneside|	GB.ENG.M7	South Tyneside
+|staffordshire|	GB.ENG.M9	Staffordshire
+|saint helens|	GB.ENG.N1	St. Helens
+|borough of stockport|stockport|	GB.ENG.N2	Borough of Stockport
+|stockton on tees|	GB.ENG.N3	Stockton-on-Tees
+|stoke on trent|	GB.ENG.N4	Stoke-on-Trent
+|suffolk|	GB.ENG.N5	Suffolk
+|sunderland|	GB.ENG.N6	Sunderland
+|surrey|	GB.ENG.N7	Surrey
+|borough of swindon|swindon|	GB.ENG.N9	Borough of Swindon
+|north northamptonshire|	GB.ENG.NNH	North Northamptonshire
+|borough of tameside|tameside|	GB.ENG.O1	Borough of Tameside
+|telford and wrekin|	GB.ENG.O2	Telford and Wrekin
+|borough of thurrock|thurrock|	GB.ENG.O3	Borough of Thurrock
+|borough of torbay|torbay|	GB.ENG.O4	Borough of Torbay
+|trafford|	GB.ENG.O6	Trafford
+|city and borough of wakefield|wakefield|	GB.ENG.O7	City and Borough of Wakefield
+|walsall|	GB.ENG.O8	Walsall
+|warrington|	GB.ENG.P2	Warrington
+|warwickshire|	GB.ENG.P3	Warwickshire
+|west berkshire|	GB.ENG.P4	West Berkshire
+|west sussex|	GB.ENG.P6	West Sussex
+|borough of wigan|wigan|	GB.ENG.P7	Borough of Wigan
+|wiltshire|	GB.ENG.P8	Wiltshire
+|royal borough of windsor and maidenhead|windsor and maidenhead|	GB.ENG.P9	Royal Borough of Windsor and Maidenhead
+|metropolitan borough of wirral|wirral|	GB.ENG.Q1	Metropolitan Borough of Wirral
+|wokingham|	GB.ENG.Q2	Wokingham
+|wolverhampton|	GB.ENG.Q3	Wolverhampton
+|worcestershire|	GB.ENG.Q4	Worcestershire
+|city of york|york|	GB.ENG.Q5	City of York
+|west northamptonshire|	GB.ENG.WNH	West Northamptonshire
+|bedford|	GB.ENG.Z5	Bedford
+|central bedfordshire|	GB.ENG.Z6	Central Bedfordshire
+|cheshire east|	GB.ENG.Z7	Cheshire East
+|cheshire west and chester|	GB.ENG.Z8	Cheshire West and Chester
+|northern ireland|	GB.NIR	Northern Ireland
+|antrim and newtownabbey|	GB.NIR.N09000001	Antrim and Newtownabbey
+|armagh city banbridge and craigavon|	GB.NIR.N09000002	Armagh City Banbridge and Craigavon
+|city of belfast|belfast|	GB.NIR.N09000003	City of Belfast
+|causeway coast and glens|	GB.NIR.N09000004	Causeway Coast and Glens
+|derry city and strabane|	GB.NIR.N09000005	Derry City and Strabane
+|fermanagh and omagh|	GB.NIR.N09000006	Fermanagh and Omagh
+|lisburn and castlereagh|	GB.NIR.N09000007	Lisburn and Castlereagh
+|mid and east antrim|	GB.NIR.N09000008	Mid and East Antrim
+|mid ulster|	GB.NIR.N09000009	Mid Ulster
+|newry mourne and down|	GB.NIR.N09000010	Newry Mourne and Down
+|ards and north down|	GB.NIR.N09000011	Ards and North Down
+|scotland|	GB.SCT	Scotland
+|aberdeen city|	GB.SCT.T5	Aberdeen City
+|aberdeenshire|	GB.SCT.T6	Aberdeenshire
+|angus|	GB.SCT.T7	Angus
+|argyll and bute|	GB.SCT.T8	Argyll and Bute
+|the scottish borders|	GB.SCT.T9	The Scottish Borders
+|clackmannanshire|	GB.SCT.U1	Clackmannanshire
+|dumfries and galloway|	GB.SCT.U2	Dumfries and Galloway
+|dundee city|	GB.SCT.U3	Dundee City
+|east ayrshire|	GB.SCT.U4	East Ayrshire
+|east dunbartonshire|	GB.SCT.U5	East Dunbartonshire
+|east lothian|	GB.SCT.U6	East Lothian
+|east renfrewshire|	GB.SCT.U7	East Renfrewshire
+|city of edinburgh|edinburgh|	GB.SCT.U8	City of Edinburgh
+|falkirk|	GB.SCT.U9	Falkirk
+|fife|	GB.SCT.V1	Fife
+|glasgow city|	GB.SCT.V2	Glasgow City
+|highland|	GB.SCT.V3	Highland
+|inverclyde|	GB.SCT.V4	Inverclyde
+|midlothian|	GB.SCT.V5	Midlothian
+|moray|	GB.SCT.V6	Moray
+|north ayrshire|	GB.SCT.V7	North Ayrshire
+|north lanarkshire|	GB.SCT.V8	North Lanarkshire
+|orkney islands|	GB.SCT.V9	Orkney Islands
+|perth and kinross|	GB.SCT.W1	Perth and Kinross
+|renfrewshire|	GB.SCT.W2	Renfrewshire
+|shetland islands|	GB.SCT.W3	Shetland Islands
+|south ayrshire|	GB.SCT.W4	South Ayrshire
+|south lanarkshire|	GB.SCT.W5	South Lanarkshire
+|stirling|	GB.SCT.W6	Stirling
+|west dunbartonshire|	GB.SCT.W7	West Dunbartonshire
+|eilean siar|	GB.SCT.W8	Eilean Siar
+|west lothian|	GB.SCT.W9	West Lothian
+|wales|	GB.WLS	Wales
+|anglesey|	GB.WLS.X1	Anglesey
+|blaenau gwent|	GB.WLS.X2	Blaenau Gwent
+|bridgend county borough|	GB.WLS.X3	Bridgend county borough
+|caerphilly county borough|	GB.WLS.X4	Caerphilly County Borough
+|cardiff|	GB.WLS.X5	Cardiff
+|county of ceredigion|ceredigion|	GB.WLS.X6	County of Ceredigion
+|carmarthenshire|	GB.WLS.X7	Carmarthenshire
+|conwy|	GB.WLS.X8	Conwy
+|denbighshire|	GB.WLS.X9	Denbighshire
+|county of flintshire|flintshire|	GB.WLS.Y1	County of Flintshire
+|gwynedd|	GB.WLS.Y2	Gwynedd
+|merthyr tydfil county borough|	GB.WLS.Y3	Merthyr Tydfil County Borough
+|monmouthshire|	GB.WLS.Y4	Monmouthshire
+|neath port talbot|	GB.WLS.Y5	Neath Port Talbot
+|newport|	GB.WLS.Y6	Newport
+|pembrokeshire|	GB.WLS.Y7	Pembrokeshire
+|sir powys|	GB.WLS.Y8	Sir Powys
+|rhondda cynon taf|	GB.WLS.Y9	Rhondda Cynon Taf
+|city and county of swansea|swansea|	GB.WLS.Z1	City and County of Swansea
+|torfaen county borough|	GB.WLS.Z2	Torfaen County Borough
+|vale of glamorgan|	GB.WLS.Z3	Vale of Glamorgan
+|wrexham|	GB.WLS.Z4	Wrexham
+|grenada|	GD	Grenada
+|saint andrew parish|	GD.01	Saint Andrew Parish
+|saint david parish|	GD.02	Saint David Parish
+|saint george parish|	GD.03	Saint George Parish
+|saint john parish|	GD.04	Saint John Parish
+|saint mark parish|	GD.05	Saint Mark Parish
+|saint patrick parish|	GD.06	Saint Patrick Parish
+|carriacou and petite martinique|	GD.10	Carriacou and Petite Martinique
+|georgia|	GE	Georgia
+|abkhazia|	GE.02	Abkhazia
+|adjara|	GE.04	Adjara
+|tbilisi|	GE.51	Tbilisi
+|guria|	GE.65	Guria
+|imereti|	GE.66	Imereti
+|kakheti|	GE.67	Kakheti
+|kvemo kartli|	GE.68	Kvemo Kartli
+|mtskheta mtianeti|	GE.69	Mtskheta-Mtianeti
+|racha lechkhumi and kvemo svaneti|	GE.70	Racha-Lechkhumi and Kvemo Svaneti
+|samegrelo and zemo svaneti|	GE.71	Samegrelo and Zemo Svaneti
+|samtskhe javakheti|	GE.72	Samtskhe-Javakheti
+|shida kartli|	GE.73	Shida Kartli
+|french guiana|	GF	French Guiana
+|guyane|	GF.GF	Guyane
+|guernsey|	GG	Guernsey
+|saint pierre du bois|	GG.6417213	St Pierre du Bois
+|torteval|	GG.6417214	Torteval
+|saint saviour|	GG.6417215	Saint Saviour
+|forest|	GG.6417223	Forest
+|saint martin|	GG.6417224	St Martin
+|saint andrew|	GG.6417226	Saint Andrew
+|saint peter port|	GG.6417228	St Peter Port
+|castel|	GG.6417229	Castel
+|saint sampson|	GG.6417233	St Sampson
+|alderney|	GG.8989934	Alderney
+|ghana|	GH	Ghana
+|greater accra|	GH.01	Greater Accra
+|ashanti|	GH.02	Ashanti
+|central|	GH.04	Central
+|eastern|	GH.05	Eastern
+|northern|	GH.06	Northern
+|volta|	GH.08	Volta
+|western|	GH.09	Western
+|upper east|	GH.10	Upper East
+|upper west|	GH.11	Upper West
+|ahafo|	GH.12	Ahafo
+|bono|	GH.13	Bono
+|bono east|	GH.14	Bono East
+|north east|	GH.15	North East
+|oti|	GH.16	Oti
+|savannah|	GH.17	Savannah
+|western north|	GH.18	Western North
+|gibraltar|	GI	Gibraltar
+|greenland|	GL	Greenland
+|kujalleq|	GL.04	Kujalleq
+|qeqqata|	GL.06	Qeqqata
+|sermersooq|	GL.07	Sermersooq
+|qeqertalik|	GL.11839534	Qeqertalik
+|avannaata|	GL.11839537	Avannaata
+|gambia|	GM	Gambia
+|banjul|	GM.01	Banjul
+|lower river|	GM.02	Lower River
+|central river|	GM.03	Central River
+|upper river|	GM.04	Upper River
+|western|	GM.05	Western
+|north bank|	GM.07	North Bank
+|guinea|	GN	Guinea
+|conakry|	GN.04	Conakry
+|boke region|	GN.B	Boké Region
+|kindia|	GN.D	Kindia
+|faranah|	GN.F	Faranah
+|kankan region|	GN.K	Kankan Region
+|labe region|	GN.L	Labé Region
+|mamou region|	GN.M	Mamou Region
+|nzerekore region|	GN.N	Nzérékoré Region
+|guadeloupe|	GP	Guadeloupe
+|guadeloupe|	GP.GP	Guadeloupe
+|equatorial guinea|	GQ	Equatorial Guinea
+|annobon|	GQ.03	Annobon
+|bioko norte|	GQ.04	Bioko Norte
+|bioko sur|	GQ.05	Bioko Sur
+|centro sur|	GQ.06	Centro Sur
+|kie ntem|	GQ.07	Kié-Ntem
+|litoral|	GQ.08	Litoral
+|wele nzas|	GQ.09	Wele-Nzas
+|djibloho|	GQ.10	Djibloho
+|greece|	GR	Greece
+|mount athos|	GR.736572	Mount Athos
+|east macedonia and thrace|	GR.ESYE11	East Macedonia and Thrace
+|central macedonia|	GR.ESYE12	Central Macedonia
+|west macedonia|	GR.ESYE13	West Macedonia
+|thessaly|	GR.ESYE14	Thessaly
+|epirus|	GR.ESYE21	Epirus
+|ionian islands|	GR.ESYE22	Ionian Islands
+|west greece|	GR.ESYE23	West Greece
+|central greece|	GR.ESYE24	Central Greece
+|peloponnese|	GR.ESYE25	Peloponnese
+|attica|	GR.ESYE31	Attica
+|north aegean|	GR.ESYE41	North Aegean
+|south aegean|	GR.ESYE42	South Aegean
+|crete|	GR.ESYE43	Crete
+|south georgia and the south sandwich islands|	GS	South Georgia and the South Sandwich Islands
+|guatemala|	GT	Guatemala
+|alta verapaz|	GT.01	Alta Verapaz
+|baja verapaz|	GT.02	Baja Verapaz
+|chimaltenango|	GT.03	Chimaltenango
+|chiquimula|	GT.04	Chiquimula
+|el progreso|	GT.05	El Progreso
+|escuintla|	GT.06	Escuintla
+|guatemala|	GT.07	Guatemala
+|huehuetenango|	GT.08	Huehuetenango
+|izabal department|	GT.09	Izabal Department
+|jalapa|	GT.10	Jalapa
+|jutiapa|	GT.11	Jutiapa
+|peten|	GT.12	Petén
+|quetzaltenango|	GT.13	Quetzaltenango
+|quiche|	GT.14	Quiché
+|retalhuleu|	GT.15	Retalhuleu
+|sacatepequez|	GT.16	Sacatepéquez
+|san marcos|	GT.17	San Marcos
+|santa rosa department|	GT.18	Santa Rosa Department
+|solola|	GT.19	Sololá
+|suchitepeque|	GT.20	Suchitepeque
+|totonicapan|	GT.21	Totonicapán
+|zacapa|	GT.22	Zacapa
+|guam|	GU	Guam
+|agana heights|	GU.AH	Agana Heights
+|hagatna|	GU.AN	Hagatna
+|asan|	GU.AS	Asan
+|agat|	GU.AT	Agat
+|barrigada|	GU.BA	Barrigada
+|chalan pago ordot|	GU.CP	Chalan Pago-Ordot
+|dededo|	GU.DD	Dededo
+|inarajan|	GU.IN	Inarajan
+|mangilao|	GU.MA	Mangilao
+|merizo|	GU.ME	Merizo
+|mongmong toto maite|	GU.MT	Mongmong-Toto-Maite
+|piti|	GU.PI	Piti
+|sinajana|	GU.SJ	Sinajana
+|santa rita|	GU.SR	Santa Rita
+|talofofo|	GU.TF	Talofofo
+|tamuning|	GU.TM	Tamuning
+|umatac|	GU.UM	Umatac
+|yigo|	GU.YG	Yigo
+|yona|	GU.YN	Yona
+|guinea bissau|	GW	Guinea-Bissau
+|bafata|	GW.01	Bafatá
+|quinara|	GW.02	Quinara
+|oio|	GW.04	Oio
+|bolama|	GW.05	Bolama
+|cacheu|	GW.06	Cacheu
+|tombali|	GW.07	Tombali
+|gabu|	GW.10	Gabú
+|bissau|	GW.11	Bissau
+|biombo|	GW.12	Biombo
+|guyana|	GY	Guyana
+|barima waini|	GY.10	Barima-Waini
+|cuyuni mazaruni|	GY.11	Cuyuni-Mazaruni
+|demerara mahaica|	GY.12	Demerara-Mahaica
+|east berbice corentyne|	GY.13	East Berbice-Corentyne
+|essequibo islands west demerara|	GY.14	Essequibo Islands-West Demerara
+|mahaica berbice|	GY.15	Mahaica-Berbice
+|pomeroon supenaam|	GY.16	Pomeroon-Supenaam
+|potaro siparuni|	GY.17	Potaro-Siparuni
+|upper demerara berbice|	GY.18	Upper Demerara-Berbice
+|upper takutu upper essequibo|	GY.19	Upper Takutu-Upper Essequibo
+|hong kong|	HK	Hong Kong
+|central and western|	HK.HCW	Central and Western
+|eastern district|	HK.HEA	Eastern District
+|southern district|	HK.HSO	Southern District
+|wan chai|	HK.HWC	Wan Chai
+|kowloon city|	HK.KKC	Kowloon City
+|kwun tong district|	HK.KKT	Kwun Tong District
+|sham shui po district|	HK.KSS	Sham Shui Po District
+|wong tai sin district|	HK.KWT	Wong Tai Sin District
+|yau tsim mong district|	HK.KYT	Yau Tsim Mong District
+|islands|	HK.NIS	Islands
+|kwai tsing district|	HK.NKT	Kwai Tsing District
+|north district|	HK.NNO	North District
+|sai kung district|	HK.NSK	Sai Kung District
+|sha tin|	HK.NST	Sha Tin
+|tuen mun|	HK.NTM	Tuen Mun
+|tai po|	HK.NTP	Tai Po
+|tsuen wan|	HK.NTW	Tsuen Wan
+|yuen long|	HK.NYL	Yuen Long
+|honduras|	HN	Honduras
+|atlantida department|	HN.01	Atlántida Department
+|choluteca department|	HN.02	Choluteca Department
+|colon department|	HN.03	Colón Department
+|comayagua department|	HN.04	Comayagua Department
+|copan department|	HN.05	Copán Department
+|cortes department|	HN.06	Cortés Department
+|el paraiso department|	HN.07	El Paraíso Department
+|francisco morazan department|	HN.08	Francisco Morazán Department
+|gracias a dios department|	HN.09	Gracias a Dios Department
+|intibuca department|	HN.10	Intibucá Department
+|bay islands|	HN.11	Bay Islands
+|la paz department|	HN.12	La Paz Department
+|lempira department|	HN.13	Lempira Department
+|ocotepeque department|	HN.14	Ocotepeque Department
+|olancho department|	HN.15	Olancho Department
+|santa barbara department|	HN.16	Santa Bárbara Department
+|valle department|	HN.17	Valle Department
+|yoro department|	HN.18	Yoro Department
+|croatia|	HR	Croatia
+|bjelovar bilogora|	HR.01	Bjelovar-Bilogora
+|brod posavina|	HR.02	Brod-Posavina
+|dubrovnik neretva|	HR.03	Dubrovnik-Neretva
+|istria|	HR.04	Istria
+|karlovac|	HR.05	Karlovac
+|koprivnica krizevci|	HR.06	Koprivnica-Križevci
+|krapina zagorje|	HR.07	Krapina-Zagorje
+|lika senj|	HR.08	Lika-Senj
+|međimurje|megimurje|	HR.09	Međimurje
+|county of osijek baranja|	HR.10	County of Osijek-Baranja
+|pozega slavonia|	HR.11	Požega-Slavonia
+|primorje gorski kotar|	HR.12	Primorje-Gorski Kotar
+|sibenik knin|	HR.13	Šibenik-Knin
+|sisak moslavina|	HR.14	Sisak-Moslavina
+|split dalmatia|	HR.15	Split-Dalmatia
+|varazdin|	HR.16	Varaždin
+|virovitica podravina|	HR.17	Virovitica-Podravina
+|vukovar srijem|	HR.18	Vukovar-Srijem
+|zadar|	HR.19	Zadar
+|zagreb county|	HR.20	Zagreb County
+|zagreb|	HR.21	Zagreb
+|haiti|	HT	Haiti
+|nord ouest|	HT.03	Nord-Ouest
+|artibonite|	HT.06	Artibonite
+|centre|	HT.07	Centre
+|nord|	HT.09	Nord
+|nord est|	HT.10	Nord-Est
+|ouest|	HT.11	Ouest
+|sud|	HT.12	Sud
+|sud est|	HT.13	Sud-Est
+|grandanse|	HT.14	Grand'Anse
+|nippes|	HT.15	Nippes
+|hungary|	HU	Hungary
+|bacs kiskun|	HU.01	Bács-Kiskun
+|baranya|	HU.02	Baranya
+|bekes county|	HU.03	Bekes County
+|borsod abauj zemplen|	HU.04	Borsod-Abaúj-Zemplén
+|budapest|	HU.05	Budapest
+|csongrad|	HU.06	Csongrád
+|fejer|	HU.08	Fejér
+|gyor moson sopron|	HU.09	Győr-Moson-Sopron
+|hajdu bihar|	HU.10	Hajdú-Bihar
+|heves county|	HU.11	Heves County
+|komarom esztergom|	HU.12	Komárom-Esztergom
+|nograd|	HU.14	Nógrád
+|pest county|	HU.16	Pest County
+|somogy county|	HU.17	Somogy County
+|szabolcs szatmar bereg|	HU.18	Szabolcs-Szatmár-Bereg
+|jasz nagykun szolnok|	HU.20	Jász-Nagykun-Szolnok
+|tolna county|	HU.21	Tolna County
+|vas county|	HU.22	Vas County
+|veszprem|	HU.23	Veszprém
+|zala county|	HU.24	Zala County
+|indonesia|	ID	Indonesia
+|aceh|	ID.01	Aceh
+|bali|	ID.02	Bali
+|bengkulu|	ID.03	Bengkulu
+|jakarta|	ID.04	Jakarta
+|jambi|	ID.05	Jambi
+|central java|	ID.07	Central Java
+|east java|	ID.08	East Java
+|yogyakarta|	ID.10	Yogyakarta
+|west kalimantan|	ID.11	West Kalimantan
+|south kalimantan|	ID.12	South Kalimantan
+|central kalimantan|	ID.13	Central Kalimantan
+|east kalimantan|	ID.14	East Kalimantan
+|lampung|	ID.15	Lampung
+|west nusa tenggara|	ID.17	West Nusa Tenggara
+|east nusa tenggara|	ID.18	East Nusa Tenggara
+|central sulawesi|	ID.21	Central Sulawesi
+|southeast sulawesi|	ID.22	Southeast Sulawesi
+|west sumatra|	ID.24	West Sumatra
+|north sumatra|	ID.26	North Sumatra
+|maluku|	ID.28	Maluku
+|north maluku|	ID.29	North Maluku
+|west java|	ID.30	West Java
+|north sulawesi|	ID.31	North Sulawesi
+|south sumatra|	ID.32	South Sumatra
+|banten|	ID.33	Banten
+|gorontalo|	ID.34	Gorontalo
+|bangka belitung islands|	ID.35	
+|papua|	ID.36	Papua
+|riau|	ID.37	Riau
+|south sulawesi|	ID.38	South Sulawesi
+|west papua|	ID.39	West Papua
+|riau islands|	ID.40	Riau Islands
+|west sulawesi|	ID.41	West Sulawesi
+|north kalimantan|	ID.42	North Kalimantan
+|southwest papua|	ID.PD	Southwest Papua
+|highland papua|	ID.PE	Highland Papua
+|south papua|	ID.PS	South Papua
+|central papua|	ID.PT	Central Papua
+|ireland|republic of ireland|	IE	Ireland
+|connacht|	IE.C	Connacht
+|county galway|galway|	IE.C.10	County Galway
+|mayo county|	IE.C.20	Mayo County
+|roscommon|	IE.C.24	Roscommon
+|sligo|	IE.C.25	Sligo
+|leinster|	IE.L	Leinster
+|county carlow|carlow|	IE.L.01	County Carlow
+|kildare|	IE.L.12	Kildare
+|kilkenny|	IE.L.13	Kilkenny
+|laois|	IE.L.15	Laois
+|an longfort|	IE.L.18	An Longfort
+|louth|	IE.L.19	Louth
+|meath|	IE.L.21	Meath
+|uibh fhaili|	IE.L.23	Uíbh Fhailí
+|westmeath|	IE.L.29	Westmeath
+|wexford|	IE.L.30	Wexford
+|wicklow|	IE.L.31	Wicklow
+|dublin city|	IE.L.33	Dublin City
+|dun laoghaire rathdown|	IE.L.34	Dún Laoghaire-Rathdown
+|fingal county|	IE.L.35	Fingal County
+|south dublin|	IE.L.39	South Dublin
+|munster|	IE.M	Munster
+|clare|	IE.M.03	Clare
+|county cork|cork|	IE.M.04	County Cork
+|kerry|	IE.M.11	Kerry
+|county tipperary|tipperary|	IE.M.26	County Tipperary
+|limerick city and county council|	IE.M.42	Limerick City and County Council
+|county waterford|waterford|	IE.M.44	County Waterford
+|ulster|	IE.U	Ulster
+|an cabhan|	IE.U.02	An Cabhán
+|county donegal|donegal|	IE.U.06	County Donegal
+|county monaghan|monaghan|	IE.U.22	County Monaghan
+|israel|	IL	Israel
+|southern district|	IL.01	Southern District
+|central district|	IL.02	Central District
+|northern district|	IL.03	Northern District
+|haifa|	IL.04	Haifa
+|tel aviv|	IL.05	Tel Aviv
+|jerusalem|	IL.06	Jerusalem
+|judea and samaria area|	IL.WE	Judea and Samaria Area
+|isle of man|	IM	Isle of Man
+|andreas|	IM.9782164	Andreas
+|arbory|	IM.9782165	Arbory
+|ballaugh|	IM.9782166	Ballaugh
+|braddan|	IM.9782167	Braddan
+|bride|	IM.9782168	Bride
+|castletown|	IM.9782169	Castletown
+|douglas|	IM.9782170	Douglas
+|jurby|	IM.9782172	Jurby
+|laxey|	IM.9782173	Laxey
+|lezayre|	IM.9782176	Lezayre
+|malew|	IM.9782182	Malew
+|marown|	IM.9782183	Marown
+|maughold|	IM.9782184	Maughold
+|michael|	IM.9782185	Michael
+|onchan|	IM.9782186	Onchan
+|patrick|	IM.9782187	Patrick
+|peel|	IM.9782188	Peel
+|port erin|	IM.9782189	Port Erin
+|port saint mary|	IM.9782190	Port St Mary
+|ramsey|	IM.9782191	Ramsey
+|santon|	IM.9782193	Santon
+|india|	IN	India
+|andaman and nicobar|	IN.01	Andaman and Nicobar
+|andhra pradesh|	IN.02	Andhra Pradesh
+|assam|	IN.03	Assam
+|chandigarh|	IN.05	Chandigarh
+|delhi|	IN.07	Delhi
+|gujarat|	IN.09	Gujarat
+|haryana|	IN.10	Haryana
+|himachal pradesh|	IN.11	Himachal Pradesh
+|jammu and kashmir|	IN.12	Jammu and Kashmir
+|kerala|	IN.13	Kerala
+|lakshadweep|	IN.14	Lakshadweep
+|maharashtra|	IN.16	Maharashtra
+|manipur|	IN.17	Manipur
+|meghalaya|	IN.18	Meghalaya
+|karnataka|	IN.19	Karnataka
+|nagaland|	IN.20	Nagaland
+|odisha|	IN.21	Odisha
+|puducherry|	IN.22	Puducherry
+|punjab|	IN.23	Punjab
+|rajasthan|	IN.24	Rajasthan
+|tamil nadu|	IN.25	Tamil Nadu
+|tripura|	IN.26	Tripura
+|west bengal|	IN.28	West Bengal
+|sikkim|	IN.29	Sikkim
+|arunachal pradesh|	IN.30	Arunachal Pradesh
+|mizoram|	IN.31	Mizoram
+|goa|	IN.33	Goa
+|bihar|	IN.34	Bihar
+|madhya pradesh|	IN.35	Madhya Pradesh
+|uttar pradesh|	IN.36	Uttar Pradesh
+|chhattisgarh|	IN.37	Chhattisgarh
+|jharkhand|	IN.38	Jharkhand
+|uttarakhand|	IN.39	Uttarakhand
+|telangana|	IN.40	Telangana
+|ladakh|	IN.41	Ladakh
+|dadra and nagar haveli and daman and diu|	IN.52	Dadra and Nagar Haveli and Daman and Diu
+|iraq|	IQ	Iraq
+|anbar|	IQ.01	Anbar
+|basra|	IQ.02	Basra
+|muthanna|	IQ.03	Muthanna
+|al qadisiyah|	IQ.04	Al-Qadisiyah
+|sulaymaniyah|	IQ.05	Sulaymaniyah
+|babil|	IQ.06	Babil
+|baghdad|	IQ.07	Baghdad
+|duhok|	IQ.08	Duhok
+|dhi qar|	IQ.09	Dhi Qar
+|diyala|	IQ.10	Diyala
+|erbil|	IQ.11	Erbil
+|karbala|	IQ.12	Karbala
+|kirkuk|	IQ.13	Kirkuk
+|maysan|	IQ.14	Maysan
+|nineveh|	IQ.15	Nineveh
+|wasit|	IQ.16	Wasit
+|najaf|	IQ.17	Najaf
+|salah ad din|	IQ.18	Salah ad Din
+|halabja|	IQ.19	Halabja
+|iran|	IR	Iran
+|west azerbaijan|	IR.01	West Azerbaijan
+|chaharmahal and bakhtiari|	IR.03	Chaharmahal and Bakhtiari
+|sistan and baluchestan|	IR.04	Sistan and Baluchestan
+|kohgiluyeh and boyer ahmad|	IR.05	Kohgiluyeh and Boyer-Ahmad
+|fars|	IR.07	Fars
+|gilan province|	IR.08	Gilan Province
+|hamadan province|	IR.09	Hamadan Province
+|ilam province|	IR.10	Ilam Province
+|hormozgan|	IR.11	Hormozgan
+|kermanshah province|	IR.13	Kermanshah Province
+|khuzestan|	IR.15	Khuzestan
+|kurdistan province|	IR.16	Kurdistan Province
+|bushehr|	IR.22	Bushehr
+|lorestan province|	IR.23	Lorestan Province
+|semnan|	IR.25	Semnan
+|tehran|	IR.26	Tehran
+|isfahan|	IR.28	Isfahan
+|kerman|	IR.29	Kerman
+|ardabil province|	IR.32	Ardabil Province
+|east azerbaijan|	IR.33	East Azerbaijan
+|markazi|	IR.34	Markazi
+|mazandaran|	IR.35	Māzandarān
+|zanjan|	IR.36	Zanjan
+|golestan|	IR.37	Golestan
+|qazvin province|	IR.38	Qazvin Province
+|qom province|	IR.39	Qom Province
+|yazd province|	IR.40	Yazd Province
+|south khorasan province|	IR.41	South Khorasan Province
+|razavi khorasan|	IR.42	Razavi Khorasan
+|north khorasan|	IR.43	North Khorasan
+|alborz province|	IR.44	Alborz Province
+|iceland|	IS	Iceland
+|east|	IS.38	East
+|capital region|	IS.39	Capital Region
+|northeast|	IS.40	Northeast
+|northwest|	IS.41	Northwest
+|south|	IS.42	South
+|southern peninsula|	IS.43	Southern Peninsula
+|westfjords|	IS.44	Westfjords
+|west|	IS.45	West
+|italy|	IT	Italy
+|abruzzo|	IT.01	Abruzzo
+|basilicate|	IT.02	Basilicate
+|calabria|	IT.03	Calabria
+|campania|	IT.04	Campania
+|emilia romagna|	IT.05	Emilia-Romagna
+|friuli venezia giulia|	IT.06	Friuli Venezia Giulia
+|lazio|	IT.07	Lazio
+|liguria|	IT.08	Liguria
+|lombardy|	IT.09	Lombardy
+|the marches|	IT.10	The Marches
+|molise|	IT.11	Molise
+|piedmont|	IT.12	Piedmont
+|apulia|	IT.13	Apulia
+|sardinia|	IT.14	Sardinia
+|sicily|	IT.15	Sicily
+|tuscany|	IT.16	Tuscany
+|trentino alto adige|	IT.17	Trentino-Alto Adige
+|umbria|	IT.18	Umbria
+|aosta valley|	IT.19	Aosta Valley
+|veneto|	IT.20	Veneto
+|jersey|	JE	Jersey
+|saint clement|	JE.3237072	St Clement
+|saint helier|	JE.3237864	St Helier
+|jamaica|	JM	Jamaica
+|clarendon|	JM.01	Clarendon
+|hanover|	JM.02	Hanover
+|manchester|	JM.04	Manchester
+|portland parish|	JM.07	Portland Parish
+|saint andrew parish|	JM.08	Saint Andrew Parish
+|saint ann parish|	JM.09	Saint Ann Parish
+|saint catherine parish|	JM.10	Saint Catherine Parish
+|saint elizabeth|	JM.11	St. Elizabeth
+|saint james parish|	JM.12	Saint James Parish
+|saint mary parish|	JM.13	Saint Mary Parish
+|saint thomas parish|	JM.14	Saint Thomas Parish
+|trelawny parish|	JM.15	Trelawny Parish
+|westmoreland|	JM.16	Westmoreland
+|kingston|	JM.17	Kingston
+|jordan|	JO	Jordan
+|balqa|	JO.02	Balqa
+|karak|	JO.09	Karak
+|tafielah|	JO.12	Tafielah
+|mafraq|	JO.15	Mafraq
+|amman|	JO.16	Amman
+|zarqa|	JO.17	Zarqa
+|irbid|	JO.18	Irbid
+|maan|	JO.19	Ma’an
+|ajloun|	JO.20	Ajloun
+|aqaba|	JO.21	Aqaba
+|jerash|	JO.22	Jerash
+|madaba|	JO.23	Madaba
+|japan|	JP	Japan
+|aichi|	JP.01	Aichi
+|akita|	JP.02	Akita
+|aomori|	JP.03	Aomori
+|chiba|	JP.04	Chiba
+|ehime|	JP.05	Ehime
+|fukui|	JP.06	Fukui
+|fukuoka|	JP.07	Fukuoka
+|fukushima|	JP.08	Fukushima
+|gifu|	JP.09	Gifu
+|gunma|	JP.10	Gunma
+|hiroshima|	JP.11	Hiroshima
+|hokkaido|	JP.12	Hokkaido
+|hyogo|	JP.13	Hyōgo
+|ibaraki|	JP.14	Ibaraki
+|ishikawa|	JP.15	Ishikawa
+|iwate|	JP.16	Iwate
+|kagawa|	JP.17	Kagawa
+|kagoshima|	JP.18	Kagoshima
+|kanagawa|	JP.19	Kanagawa
+|kochi|	JP.20	Kochi
+|kumamoto|	JP.21	Kumamoto
+|kyoto|	JP.22	Kyoto
+|mie|	JP.23	Mie
+|miyagi|	JP.24	Miyagi
+|miyazaki|	JP.25	Miyazaki
+|nagano|	JP.26	Nagano
+|nagasaki|	JP.27	Nagasaki
+|nara|	JP.28	Nara
+|niigata|	JP.29	Niigata
+|oita|	JP.30	Oita
+|okayama|	JP.31	Okayama
+|osaka|	JP.32	Osaka
+|saga|	JP.33	Saga
+|saitama|	JP.34	Saitama
+|shiga|	JP.35	Shiga
+|shimane|	JP.36	Shimane
+|shizuoka|	JP.37	Shizuoka
+|tochigi|	JP.38	Tochigi
+|tokushima|	JP.39	Tokushima
+|tokyo|	JP.40	Tokyo
+|tottori|	JP.41	Tottori
+|toyama|	JP.42	Toyama
+|wakayama|	JP.43	Wakayama
+|yamagata|	JP.44	Yamagata
+|yamaguchi|	JP.45	Yamaguchi
+|yamanashi|	JP.46	Yamanashi
+|okinawa|	JP.47	Okinawa
+|kenya|	KE	Kenya
+|nairobi county|	KE.05	Nairobi County
+|baringo|	KE.10	Baringo
+|bomet county|	KE.11	Bomet County
+|bungoma county|	KE.12	Bungoma County
+|busia county|	KE.13	Busia County
+|elegeyo marakwet|marakwet district|	KE.14	Elegeyo-Marakwet
+|embu county|	KE.15	Embu County
+|garissa county|	KE.16	Garissa County
+|homa bay county|	KE.17	Homa Bay County
+|isiolo county|	KE.18	Isiolo County
+|kajiado county|	KE.19	Kajiado County
+|kakamega county|	KE.20	Kakamega County
+|kericho county|	KE.21	Kericho County
+|kiambu county|	KE.22	Kiambu County
+|kilifi county|	KE.23	Kilifi County
+|kirinyaga county|	KE.24	Kirinyaga County
+|kisii county|	KE.25	Kisii County
+|kisumu county|	KE.26	Kisumu County
+|kitui county|	KE.27	Kitui County
+|kwale county|	KE.28	Kwale County
+|laikipia|	KE.29	Laikipia
+|lamu|	KE.30	Lamu
+|machakos county|	KE.31	Machakos County
+|makueni county|	KE.32	Makueni County
+|mandera county|	KE.33	Mandera County
+|marsabit county|	KE.34	Marsabit County
+|meru county|	KE.35	Meru County
+|migori county|	KE.36	Migori County
+|mombasa county|	KE.37	Mombasa County
+|muranga|	KE.38	Murang'A
+|nakuru county|	KE.39	Nakuru County
+|nandi|	KE.40	Nandi
+|narok county|	KE.41	Narok County
+|nyamira county|	KE.42	Nyamira county
+|nyandarua county|	KE.43	Nyandarua County
+|nyeri county|	KE.44	Nyeri County
+|samburu county|	KE.45	Samburu County
+|siaya county|	KE.46	Siaya County
+|taita taveta|	KE.47	Taita Taveta
+|tana river county|	KE.48	Tana River County
+|tharaka nithi|	KE.49	Tharaka - Nithi
+|trans nzoia|	KE.50	Trans Nzoia
+|turkana county|	KE.51	Turkana County
+|uasin gishu county|	KE.52	Uasin Gishu County
+|vihiga county|	KE.53	Vihiga County
+|wajir county|	KE.54	Wajir County
+|west pokot county|	KE.55	West Pokot County
+|kyrgyzstan|	KG	Kyrgyzstan
+|bishkek|	KG.01	Bishkek
+|chuy region|	KG.02	Chuy Region
+|jalal abad region|	KG.03	Jalal-Abad Region
+|naryn region|	KG.04	Naryn Region
+|talas region|	KG.06	Talas Region
+|issyk kul|	KG.07	Issyk-Kul
+|osh region|	KG.08	Osh Region
+|batken|	KG.09	Batken
+|cambodia|	KH	Cambodia
+|kampong cham|	KH.02	Kampong Cham
+|kampong chhnang|	KH.03	Kampong Chhnang
+|kampong speu province|	KH.04	Kampong Speu Province
+|kampong thom|	KH.05	Kampong Thom
+|kandal|	KH.07	Kandal
+|koh kong|	KH.08	Koh Kong
+|kratie|	KH.09	Kratie
+|mondolkiri|	KH.10	Mondolkiri
+|pursat|	KH.12	Pursat
+|preah vihear|	KH.13	Preah Vihear
+|prey veng|	KH.14	Prey Veng
+|stung treng|	KH.17	Stung Treng
+|svay rieng|	KH.18	Svay Rieng
+|takeo|	KH.19	Takeo
+|kampot|	KH.21	Kampot
+|phnom penh|	KH.22	Phnom Penh
+|ratanakiri|	KH.23	Ratanakiri
+|siem reap|	KH.24	Siem Reap
+|banteay meanchey|	KH.25	Banteay Meanchey
+|kep|	KH.26	Kep
+|otar meanchey|	KH.27	Ŏtâr Méanchey
+|preah sihanouk|	KH.28	Preah Sihanouk
+|battambang|	KH.29	Battambang
+|pailin|	KH.30	Pailin
+|tboung khmum|	KH.31	Tboung Khmum
+|kiribati|	KI	Kiribati
+|gilbert islands|	KI.01	Gilbert Islands
+|comoros|	KM	Comoros
+|anjouan|	KM.01	Anjouan
+|grande comore|	KM.02	Grande Comore
+|moheli|	KM.03	Mohéli
+|saint kitts and nevis|	KN	Saint Kitts and Nevis
+|christ church nichola town|	KN.01	Christ Church Nichola Town
+|saint anne sandy point|	KN.02	Saint Anne Sandy Point
+|saint george basseterre|	KN.03	Saint George Basseterre
+|saint george gingerland|	KN.04	Saint George Gingerland
+|saint james windwa|	KN.05	Saint James Windwa
+|saint john capesterre|	KN.06	Saint John Capesterre
+|saint john figtree|	KN.07	Saint John Figtree
+|saint mary cayon|	KN.08	Saint Mary Cayon
+|saint paul capesterre|	KN.09	Saint Paul Capesterre
+|saint paul charlestown|	KN.10	Saint Paul Charlestown
+|saint peter basseterre|	KN.11	Saint Peter Basseterre
+|saint thomas lowland|	KN.12	Saint Thomas Lowland
+|middle island|	KN.13	Middle Island
+|trinity palmetto point|	KN.15	Trinity Palmetto Point
+|north korea|	KP	North Korea
+|chagang|	KP.01	Chagang
+|south hamgyong|	KP.03	South Hamgyong
+|south hwanghae|	KP.06	South Hwanghae
+|north hwanghae|	KP.07	North Hwanghae
+|kangwon do|	KP.09	Kangwŏn-do
+|pyongan bukto|	KP.11	P'yŏngan-bukto
+|pyongyang|	KP.12	Pyongyang
+|yanggang do|	KP.13	Yanggang-do
+|nampo|	KP.14	Nampo
+|south pyongan|	KP.15	South Pyongan
+|north hamgyong|	KP.17	North Hamgyong
+|rason|	KP.18	Rason
+|kaesong|	KP.19	Kaesong
+|south korea|korea|	KR	South Korea
+|jeju do|	KR.01	Jeju-do
+|jeollabuk do|	KR.03	Jeollabuk-do
+|north chungcheong|	KR.05	North Chungcheong
+|gangwon do|	KR.06	Gangwon-do
+|busan|	KR.10	Busan
+|seoul|	KR.11	Seoul
+|incheon|	KR.12	Incheon
+|gyeonggi do|	KR.13	Gyeonggi-do
+|gyeongsangbuk do|	KR.14	Gyeongsangbuk-do
+|daegu|	KR.15	Daegu
+|jeollanam do|	KR.16	Jeollanam-do
+|chungcheongnam do|	KR.17	Chungcheongnam-do
+|gwangju|	KR.18	Gwangju
+|daejeon|	KR.19	Daejeon
+|gyeongsangnam do|	KR.20	Gyeongsangnam-do
+|ulsan|	KR.21	Ulsan
+|sejong si|	KR.22	Sejong-si
+|kuwait|	KW	Kuwait
+|al asimah|	KW.02	Al Asimah
+|al ahmadi|	KW.04	Al Aḩmadī
+|al jahra governorate|	KW.05	Al Jahra Governorate
+|al farwaniyah|	KW.07	Al Farwaniyah
+|hawalli|	KW.08	Hawalli
+|mubarak al kabir|	KW.09	Mubārak al Kabīr
+|cayman islands|	KY	Cayman Islands
+|george town|	KY.10346796	George Town
+|west bay|	KY.10375968	West Bay
+|bodden town|	KY.10375969	Bodden Town
+|north side|	KY.10375970	North Side
+|east end|	KY.10375971	East End
+|sister island|	KY.10375972	Sister Island
+|kazakhstan|	KZ	Kazakhstan
+|almaty region|	KZ.01	Almaty Region
+|almaty|	KZ.02	Almaty
+|aqmola|	KZ.03	Aqmola
+|aktobe|	KZ.04	Aktobe
+|astana|	KZ.05	Astana
+|atyrau oblisi|	KZ.06	Atyrau Oblisi
+|west kazakhstan|	KZ.07	West Kazakhstan
+|baikonur|	KZ.08	Baikonur
+|mangystau|	KZ.09	Mangystau
+|turkistan|	KZ.10	Turkistan
+|pavlodar region|	KZ.11	Pavlodar Region
+|karaganda|	KZ.12	Karaganda
+|abai region|	KZ.12510143	Abai Region
+|zhetysu region|	KZ.12510144	Zhetysu Region
+|ulytau region|	KZ.12510145	Ulytau Region
+|kostanay|	KZ.13	Kostanay
+|kyzylorda|	KZ.14	Kyzylorda
+|east kazakhstan|	KZ.15	East Kazakhstan
+|shymkent|	KZ.1537272	Shymkent
+|north kazakhstan|	KZ.16	North Kazakhstan
+|zhambyl|	KZ.17	Zhambyl
+|laos|	LA	Laos
+|attapu|	LA.01	Attapu
+|champasak province|	LA.02	Champasak Province
+|houaphan|	LA.03	Houaphan
+|oudomxai|	LA.07	Oudômxai
+|xiagnabouli|	LA.13	Xiagnabouli
+|xiangkhoang|	LA.14	Xiangkhoang
+|khammouane province|	LA.15	Khammouane Province
+|loungnamtha|	LA.16	Loungnamtha
+|luang prabang province|	LA.17	Luang Prabang Province
+|phongsali|	LA.18	Phôngsali
+|salavan province|	LA.19	Salavan Province
+|savannakhet province|	LA.20	Savannakhet Province
+|bokeo|	LA.22	Bokeo
+|bolikhamsai|	LA.23	Bolikhamsai
+|vientiane prefecture|	LA.24	Vientiane Prefecture
+|xekong|	LA.26	Xékong
+|vientiane|	LA.27	Vientiane
+|lebanon|	LB	Lebanon
+|beirut|	LB.04	Beirut
+|mount lebanon|	LB.05	Mount Lebanon
+|south governorate|	LB.06	South Governorate
+|nabatieh|	LB.07	Nabatieh
+|bekaa|	LB.08	Bekaa
+|north lebanon|	LB.09	North Lebanon
+|akkar|	LB.10	Akkar
+|baalbek hermel governorate|	LB.11	Baalbek-Hermel Governorate
+|saint lucia|	LC	Saint Lucia
+|anse la raye|	LC.01	Anse-la-Raye
+|castries|	LC.03	Castries
+|choiseul|	LC.04	Choiseul
+|dennery|	LC.05	Dennery
+|gros islet|	LC.06	Gros-Islet
+|laborie|	LC.07	Laborie
+|micoud|	LC.08	Micoud
+|soufriere|	LC.09	Soufrière
+|vieux fort|	LC.10	Vieux-Fort
+|liechtenstein|	LI	Liechtenstein
+|balzers|	LI.01	Balzers
+|eschen|	LI.02	Eschen
+|gamprin|	LI.03	Gamprin
+|mauren|	LI.04	Mauren
+|planken|	LI.05	Planken
+|ruggell|	LI.06	Ruggell
+|schaan|	LI.07	Schaan
+|schellenberg|	LI.08	Schellenberg
+|triesen|	LI.09	Triesen
+|triesenberg|	LI.10	Triesenberg
+|vaduz|	LI.11	Vaduz
+|sri lanka|	LK	Sri Lanka
+|central province|	LK.29	Central Province
+|north central province|	LK.30	North Central Province
+|north western province|	LK.32	North Western Province
+|sabaragamuwa province|	LK.33	Sabaragamuwa Province
+|southern province|	LK.34	Southern Province
+|uva province|	LK.35	Uva Province
+|western province|	LK.36	Western Province
+|eastern province|	LK.37	Eastern Province
+|northern province|	LK.38	Northern Province
+|liberia|	LR	Liberia
+|bong county|	LR.01	Bong County
+|nimba|	LR.09	Nimba
+|sinoe county|	LR.10	Sinoe County
+|grand bassa county|	LR.11	Grand Bassa County
+|grand cape mount county|	LR.12	Grand Cape Mount County
+|maryland county|	LR.13	Maryland County
+|montserrado county|	LR.14	Montserrado County
+|bomi county|	LR.15	Bomi County
+|grand kru county|	LR.16	Grand Kru County
+|margibi county|	LR.17	Margibi County
+|river cess county|	LR.18	River Cess County
+|grand gedeh county|	LR.19	Grand Gedeh County
+|lofa county|	LR.20	Lofa County
+|gbarpolu county|	LR.21	Gbarpolu County
+|river gee county|	LR.22	River Gee County
+|lesotho|	LS	Lesotho
+|berea|	LS.10	Berea
+|butha buthe|	LS.11	Butha-Buthe
+|leribe|	LS.12	Leribe
+|mafeteng district|	LS.13	Mafeteng District
+|maseru district|	LS.14	Maseru District
+|mohales hoek district|	LS.15	Mohale's Hoek District
+|mokhotlong district|	LS.16	Mokhotlong District
+|qachas nek district|	LS.17	Qacha's Nek District
+|quthing|	LS.18	Quthing
+|thaba tseka|	LS.19	Thaba-Tseka
+|lithuania|	LT	Lithuania
+|alytus|	LT.56	Alytus
+|kaunas|	LT.57	Kaunas
+|klaipeda county|	LT.58	Klaipėda County
+|marijampole county|	LT.59	Marijampolė County
+|panevezys|	LT.60	Panevėžys
+|siauliai|	LT.61	Siauliai
+|taurage county|	LT.62	Tauragė County
+|telsiai|	LT.63	Telsiai
+|utena|	LT.64	Utena
+|vilnius|	LT.65	Vilnius
+|luxembourg|	LU	Luxembourg
+|capellen|	LU.CA	Capellen
+|diekirch|	LU.DI	Diekirch
+|esch sur alzette|	LU.ES	Esch-sur-Alzette
+|grevenmacher|	LU.GR	Grevenmacher
+|luxembourg|	LU.LU	Luxembourg
+|mersch|	LU.ME	Mersch
+|redange|	LU.RD	Redange
+|remich|	LU.RM	Remich
+|wiltz|	LU.WI	Wiltz
+|latvia|	LV	Latvia
+|aizkraukle municipality|	LV.01	Aizkraukle Municipality
+|aluksne municipality|	LV.02	Alūksne Municipality
+|balvi municipality|	LV.03	Balvi Municipality
+|bauska municipality|	LV.04	Bauska Municipality
+|cesis municipality|	LV.05	Cēsis Municipality
+|daugavpils|	LV.06	Daugavpils
+|dobele municipality|	LV.08	Dobele Municipality
+|gulbene municipality|	LV.09	Gulbene Municipality
+|jekabpils municipality|	LV.10	Jēkabpils Municipality
+|jelgava|	LV.11	Jelgava
+|jurmala|	LV.13	Jūrmala
+|kraslava municipality|	LV.14	Krāslava Municipality
+|kuldiga municipality|	LV.15	Kuldīga Municipality
+|liepaja|	LV.16	Liepaja
+|limbazi municipality|	LV.18	Limbaži Municipality
+|ludza municipality|	LV.19	Ludza Municipality
+|madonas novads|	LV.20	Madonas novads
+|ogre|	LV.21	Ogre
+|preilu novads|	LV.22	Preiļu novads
+|rezekne|	LV.23	Rēzekne
+|riga|	LV.25	Riga
+|saldus rajons|	LV.27	Saldus Rajons
+|talsu novads|	LV.28	Talsu novads
+|tukums municipality|	LV.29	Tukums Municipality
+|valka|	LV.30	Valka
+|valmiera|	LV.31	Valmiera
+|ventspils|	LV.32	Ventspils
+|adazi|	LV.34	Ādaži
+|kekava|	LV.80	Ķekava
+|livani|	LV.90	Līvāni
+|marupe|	LV.95	Mārupe
+|olaine|	LV.A2	Olaine
+|ropazi municipality|	LV.B5	Ropaži Municipality
+|salaspils municipality|	LV.C3	Salaspils Municipality
+|saulkrasti municipality|	LV.C5	Saulkrasti Municipality
+|sigulda municipality|	LV.C7	Sigulda Municipality
+|smiltene municipality|	LV.D1	Smiltene Municipality
+|south kurzeme municipality|	LV.DN	South Kurzeme Municipality
+|varaklani municipality|	LV.E1	Varakļāni Municipality
+|libya|	LY	Libya
+|al jabal al akhdar|	LY.63	Al Jabal al Akhdar
+|al jufrah|	LY.64	Al Jufrah
+|al kufrah|	LY.65	Al Kufrah
+|al marj|	LY.66	Al Marj
+|an nuqat al khams|	LY.67	An Nuqat al Khams
+|az zawiyah|	LY.68	Az Zawiyah
+|banghazi|	LY.69	Banghazi
+|darnah|	LY.70	Darnah
+|ghat|	LY.71	Ghat
+|misratah|	LY.72	Misratah
+|murzuq district|	LY.73	Murzuq District
+|nalut|	LY.74	Nalut
+|sabha district|	LY.75	Sabha District
+|surt|	LY.76	Surt
+|tripoli|	LY.77	Tripoli
+|wadi ash shati|	LY.78	Wadi ash Shati'
+|al butnan|	LY.79	Al Butnan
+|jabal al gharbi|	LY.80	Jabal al Gharbi
+|al jafarah|	LY.81	Al Jafarah
+|al marqab|	LY.82	Al Marqab
+|al wahat|	LY.83	Al Wahat
+|wadi al hayat|	LY.84	Wadi al Hayat
+|morocco|	MA	Morocco
+|tanger tetouan al hoceima|	MA.01	Tanger-Tetouan-Al Hoceima
+|oriental|	MA.02	Oriental
+|fes meknes|	MA.03	Fes-Meknes
+|rabat sale kenitra|	MA.04	Rabat-Salé-Kénitra
+|beni mellal khenifra|	MA.05	Beni Mellal-Khenifra
+|casablanca settat|	MA.06	Casablanca-Settat
+|marrakesh safi|	MA.07	Marrakesh-Safi
+|draa tafilalet|	MA.08	Drâa-Tafilalet
+|souss massa|	MA.09	Souss-Massa
+|guelmim oued noun|	MA.10	Guelmim-Oued Noun
+|laayoune sakia el hamra|	MA.11	Laayoune-Sakia El Hamra
+|dakhla oued ed dahab|	MA.12	Dakhla-Oued Ed-Dahab
+|monaco|	MC	Monaco
+|municipality of monaco|	MC.00	Municipality of Monaco
+|moldova|	MD	Moldova
+|gagauzia|	MD.51	Gagauzia
+|chisinau municipality|	MD.57	Chișinău Municipality
+|transnistria|	MD.58	Transnistria
+|anenii noi|	MD.59	Anenii Noi
+|balti|	MD.60	Bălţi
+|basarabeasca|	MD.61	Basarabeasca
+|bender municipality|	MD.62	Bender Municipality
+|briceni|	MD.63	Briceni
+|cahul|	MD.64	Cahul
+|cantemir|	MD.65	Cantemir
+|calarasi|	MD.66	Călăraşi
+|causeni|	MD.67	Căuşeni
+|cimislia|	MD.68	Cimişlia
+|criuleni|	MD.69	Criuleni
+|donduseni|	MD.70	Donduşeni
+|drochia|	MD.71	Drochia
+|dubasari district|	MD.72	Dubăsari District
+|raionul edinet|	MD.73	Raionul Edineţ
+|falesti|	MD.74	Fălești
+|floresti|	MD.75	Floreşti
+|glodeni|	MD.76	Glodeni
+|hincesti|	MD.77	Hînceşti
+|ialoveni|	MD.78	Ialoveni
+|leova|	MD.79	Leova
+|nisporeni|	MD.80	Nisporeni
+|raionul ocnita|	MD.81	Raionul Ocniţa
+|orhei|	MD.82	Orhei
+|rezina|	MD.83	Rezina
+|riscani|	MD.84	Rîşcani
+|singerei|	MD.85	Sîngerei
+|soldanesti|	MD.86	Şoldăneşti
+|soroca district|	MD.87	Soroca District
+|stefan voda|	MD.88	Stefan-Voda
+|straseni|	MD.89	Strășeni
+|taraclia|	MD.90	Taraclia
+|telenesti|	MD.91	Teleneşti
+|ungheni|	MD.92	Ungheni
+|montenegro|	ME	Montenegro
+|andrijevica|	ME.01	Andrijevica
+|bar|	ME.02	Bar
+|berane|	ME.03	Berane
+|bijelo polje|	ME.04	Bijelo Polje
+|budva|	ME.05	Budva
+|cetinje|	ME.06	Cetinje
+|danilovgrad|	ME.07	Danilovgrad
+|herceg novi|	ME.08	Herceg Novi
+|opstina kolasin|	ME.09	Opština Kolašin
+|kotor|	ME.10	Kotor
+|mojkovac|	ME.11	Mojkovac
+|opstina niksic|	ME.12	Opština Nikšić
+|opstina plav|	ME.13	Opština Plav
+|pljevlja|	ME.14	Pljevlja
+|opstina pluzine|	ME.15	Opština Plužine
+|podgorica|	ME.16	Podgorica
+|rozaje municipality|	ME.17	Rožaje Municipality
+|opstina savnik|	ME.18	Opština Šavnik
+|tivat|	ME.19	Tivat
+|ulcinj|	ME.20	Ulcinj
+|opstina zabljak|	ME.21	Opština Žabljak
+|gusinje municipality|	ME.22	Gusinje Municipality
+|petnjica municipality|	ME.23	Petnjica Municipality
+|tuzi municipality|	ME.24	Tuzi Municipality
+|zeta|	ME.25	Zeta
+|saint martin|	MF	Saint Martin
+|madagascar|	MG	Madagascar
+|analamanga|	MG.11	Analamanga
+|vakinankaratra|	MG.12	Vakinankaratra
+|itasy|	MG.13	Itasy
+|bongolava|	MG.14	Bongolava
+|upper matsiatra|	MG.21	Upper Matsiatra
+|amoroni mania|	MG.22	Amoron'i Mania
+|ihorombe|	MG.24	Ihorombe
+|atsimo atsinanana|	MG.25	Atsimo-Atsinanana
+|fitovinany region|	MG.26	Fitovinany Region
+|vatovavy region|	MG.27	Vatovavy Region
+|atsinanana|	MG.31	Atsinanana
+|analanjirofo|	MG.32	Analanjirofo
+|alaotra mangoro|	MG.33	Alaotra Mangoro
+|boeny|	MG.41	Boeny
+|sofia|	MG.42	Sofia
+|betsiboka|	MG.43	Betsiboka
+|melaky|	MG.44	Melaky
+|atsimo andrefana|	MG.51	Atsimo-Andrefana
+|androy|	MG.52	Androy
+|anosy|	MG.53	Anosy
+|menabe|	MG.54	Menabe
+|diana|	MG.71	Diana
+|sava|	MG.72	Sava
+|marshall islands|	MH	Marshall Islands
+|ailinglaplap atoll|	MH.010	Ailinglaplap Atoll
+|ailuk atoll|	MH.030	Ailuk Atoll
+|arno atoll|	MH.040	Arno Atoll
+|aur atoll|	MH.050	Aur Atoll
+|ebon atoll|	MH.080	Ebon Atoll
+|enewetak atoll|	MH.090	Enewetak Atoll
+|jabat island|	MH.110	Jabat Island
+|jaluit atoll|	MH.120	Jaluit Atoll
+|kili island|	MH.140	Kili Island
+|kwajalein atoll|	MH.150	Kwajalein Atoll
+|lae atoll|	MH.160	Lae Atoll
+|lib island|	MH.170	Lib Island
+|likiep atoll|	MH.180	Likiep Atoll
+|majuro atoll|	MH.190	Majuro Atoll
+|maloelap atoll|	MH.300	Maloelap Atoll
+|mejit island|	MH.310	Mejit Island
+|mili atoll|	MH.320	Mili Atoll
+|namdrik atoll|	MH.330	Namdrik Atoll
+|namu atoll|	MH.340	Namu Atoll
+|rongelap atoll|	MH.350	Rongelap Atoll
+|ujae atoll|	MH.390	Ujae Atoll
+|utrik atoll|	MH.410	Utrik Atoll
+|wotho atoll|	MH.420	Wotho Atoll
+|wotje atoll|	MH.430	Wotje Atoll
+|north macedonia|	MK	North Macedonia
+|arachinovo|	MK.01	Arachinovo
+|berovo|	MK.04	Berovo
+|bitola|	MK.06	Bitola
+|bogdanci|	MK.08	Bogdanci
+|bosilovo|	MK.11	Bosilovo
+|brvenica|	MK.12	Brvenica
+|centar zhupa|	MK.18	Centar Zhupa
+|chucher sandevo|	MK.20	Chucher Sandevo
+|delchevo|	MK.22	Delchevo
+|demir kapija|	MK.25	Demir Kapija
+|dolneni|	MK.28	Dolneni
+|gevgelija|	MK.33	Gevgelija
+|gradsko|	MK.35	Gradsko
+|ilinden|	MK.36	Ilinden
+|karbinci|	MK.40	Karbinci
+|kichevo|	MK.43	Kichevo
+|kochani|	MK.46	Kochani
+|konche|	MK.47	Konche
+|kratovo|	MK.51	Kratovo
+|kriva palanka|	MK.52	Kriva Palanka
+|krivogashtani|	MK.53	Krivogashtani
+|krushevo|	MK.54	Krushevo
+|lipkovo|	MK.59	Lipkovo
+|lozovo|	MK.60	Lozovo
+|makedonska kamenica|	MK.62	Makedonska Kamenica
+|negotino|	MK.69	Negotino
+|novo selo|	MK.72	Novo Selo
+|pehchevo|	MK.78	Pehchevo
+|petrovec|	MK.79	Petrovec
+|plasnica|	MK.80	Plasnica
+|probishtip|	MK.83	Probishtip
+|radovish|	MK.84	Radovish
+|rankovce|	MK.85	Rankovce
+|resen|	MK.86	Resen
+|rosoman|	MK.87	Rosoman
+|sopiste|	MK.92	Sopište
+|staro nagorichane|	MK.97	Staro Nagorichane
+|shtip|	MK.98	Shtip
+|studenichani|	MK.A2	Studenichani
+|sveti nikole|	MK.A4	Sveti Nikole
+|tearce|	MK.A5	Tearce
+|vasilevo|	MK.A9	Vasilevo
+|vevchani|	MK.B3	Vevchani
+|vinica|	MK.B4	Vinica
+|vrapchishte|	MK.B7	Vrapchishte
+|zelenikovo|	MK.C2	Zelenikovo
+|zhelino|	MK.C3	Zhelino
+|zrnovci|	MK.C6	Zrnovci
+|bogovinje|	MK.C7	Bogovinje
+|chashka|	MK.C9	Chashka
+|debar|	MK.D2	Debar
+|demir hisar|	MK.D3	Demir Hisar
+|gostivar|	MK.D4	Gostivar
+|jegunovce|	MK.D5	Jegunovce
+|kavadarci|	MK.D6	Kavadarci
+|kumanovo|	MK.D7	Kumanovo
+|makedonski brod|	MK.D8	Makedonski Brod
+|mogila|	MK.D9	Mogila
+|novaci|	MK.E1	Novaci
+|ohrid|	MK.E2	Ohrid
+|prilep|	MK.E3	Prilep
+|mavrovo and rostusa|	MK.E4	Mavrovo and Rostuša
+|dojran|	MK.E5	Dojran
+|struga|	MK.E6	Struga
+|strumica|	MK.E7	Strumica
+|tetovo|	MK.E8	Tetovo
+|valandovo|	MK.E9	Valandovo
+|veles|	MK.F1	Veles
+|debarca|	MK.F5	Debarca
+|grad skopje|	MK.F6	Grad Skopje
+|mali|	ML	Mali
+|bamako|	ML.01	Bamako
+|kayes|	ML.03	Kayes
+|mopti|	ML.04	Mopti
+|segou|	ML.05	Ségou
+|sikasso|	ML.06	Sikasso
+|koulikoro|	ML.07	Koulikoro
+|tombouctou|	ML.08	Tombouctou
+|gao|	ML.09	Gao
+|kidal|	ML.10	Kidal
+|taoudenit|	ML.12070575	Taoudénit
+|menaka|	ML.12070577	Ménaka
+|myanmar|	MM	Myanmar
+|rakhine|	MM.01	Rakhine
+|chin state|	MM.02	Chin State
+|ayeyarwady|	MM.03	Ayeyarwady
+|kachin state|	MM.04	Kachin State
+|kayin state|	MM.05	Kayin State
+|kayah state|	MM.06	Kayah State
+|mandalay region|	MM.08	Mandalay Region
+|sagaing region|	MM.10	Sagaing Region
+|shan state|	MM.11	Shan State
+|tanintharyi region|	MM.12	Tanintharyi Region
+|mon|	MM.13	Mon
+|magway|	MM.15	Magway
+|bago region|	MM.16	Bago Region
+|yangon|	MM.17	Yangon
+|nay pyi taw|	MM.18	Nay Pyi Taw
+|mongolia|	MN	Mongolia
+|arkhangai province|	MN.01	Arkhangai Province
+|bayankhongor|	MN.02	Bayankhongor
+|bayan olgii province|bayan oelgii province|	MN.03	Bayan-Ölgii Province
+|east aimak|	MN.06	East Aimak
+|east gobi aymag|	MN.07	East Gobi Aymag
+|middle govi|	MN.08	Middle Govĭ
+|dzabkhan|	MN.09	Dzabkhan
+|govi altai province|	MN.10	Govi-Altai Province
+|hentiy|	MN.11	Hentiy
+|hovd|	MN.12	Hovd
+|khovsgol province|khoevsgoel province|	MN.13	Khövsgöl Province
+|omnogovi|oemnoegovi|	MN.14	Ömnögovĭ
+|ovorhangay|oevoerhangay|	MN.15	Övörhangay
+|selenge province|	MN.16	Selenge Province
+|suhbaatar|	MN.17	Sühbaatar
+|central aimak|	MN.18	Central Aimak
+|uvs province|	MN.19	Uvs Province
+|ulaanbaatar|	MN.20	Ulaanbaatar
+|bulgan|	MN.21	Bulgan
+|darhan uul|	MN.23	Darhan Uul
+|govi sumber|	MN.24	Govĭ-Sumber
+|orhon|	MN.25	Orhon
+|macao|	MO	Macao
+|our lady of carmo|	MO.11875159	Our Lady of Carmo
+|saint francis xavier|	MO.11875161	Saint Francis Xavier
+|northern mariana islands|	MP	Northern Mariana Islands
+|saipan|	MP.110	Saipan
+|tinian|	MP.120	Tinian
+|martinique|	MQ	Martinique
+|martinique|	MQ.MQ	Martinique
+|mauritania|	MR	Mauritania
+|hodh ech chargi|	MR.01	Hodh Ech Chargi
+|hodh el gharbi|	MR.02	Hodh El Gharbi
+|assaba|	MR.03	Assaba
+|gorgol|	MR.04	Gorgol
+|brakna|	MR.05	Brakna
+|trarza|	MR.06	Trarza
+|adrar|	MR.07	Adrar
+|dakhlet nouadhibou|	MR.08	Dakhlet Nouadhibou
+|tagant|	MR.09	Tagant
+|guidimaka|	MR.10	Guidimaka
+|tiris zemmour|	MR.11	Tiris Zemmour
+|inchiri|	MR.12	Inchiri
+|nouakchott west|	MR.13	Nouakchott West
+|nouakchott north|	MR.14	Nouakchott North
+|nouakchott south|	MR.15	Nouakchott South
+|montserrat|	MS	Montserrat
+|saint anthony|	MS.01	Saint Anthony
+|saint peter|	MS.03	Saint Peter
+|malta|	MT	Malta
+|mauritius|	MU	Mauritius
+|black river|	MU.12	Black River
+|flacq|	MU.13	Flacq
+|grand port|	MU.14	Grand Port
+|moka|	MU.15	Moka
+|pamplemousses|	MU.16	Pamplemousses
+|plaines wilhems|	MU.17	Plaines Wilhems
+|port louis|	MU.18	Port Louis
+|riviere du rempart|	MU.19	Rivière du Rempart
+|savanne|	MU.20	Savanne
+|agalega islands|	MU.21	Agalega Islands
+|cargados carajos|	MU.22	Cargados Carajos
+|rodrigues|	MU.23	Rodrigues
+|maldives|	MV	Maldives
+|seenu|	MV.01	Seenu
+|laamu|	MV.05	Laamu
+|southern ari atoll|	MV.10346475	Southern Ari Atoll
+|baa atholhu|	MV.31	Baa Atholhu
+|dhaalu atholhu|	MV.32	Dhaalu Atholhu
+|faafu atholhu|	MV.33	Faafu Atholhu
+|gaafu alif atoll|	MV.34	Gaafu Alif Atoll
+|gaafu dhaalu atoll|	MV.35	Gaafu Dhaalu Atoll
+|haa alifu atholhu|	MV.36	Haa Alifu Atholhu
+|haa dhaalu atholhu|	MV.37	Haa Dhaalu Atholhu
+|kaafu atoll|	MV.38	Kaafu Atoll
+|faadhippolhu atoll|	MV.39	Faadhippolhu Atoll
+|meemu atholhu|	MV.41	Meemu Atholhu
+|gnyaviyani atoll|	MV.42	Gnyaviyani Atoll
+|noonu atoll|	MV.43	Noonu Atoll
+|raa atoll|	MV.44	Raa Atoll
+|shaviyani atholhu|	MV.45	Shaviyani Atholhu
+|thaa atholhu|	MV.46	Thaa Atholhu
+|vaavu atholhu|	MV.47	Vaavu Atholhu
+|malawi|	MW	Malawi
+|central region|	MW.C	Central Region
+|northern region|	MW.N	Northern Region
+|southern region|	MW.S	Southern Region
+|mexico|	MX	Mexico
+|aguascalientes|	MX.01	Aguascalientes
+|baja california|	MX.02	Baja California
+|baja california sur|	MX.03	Baja California Sur
+|campeche|	MX.04	Campeche
+|chiapas|	MX.05	Chiapas
+|chihuahua|	MX.06	Chihuahua
+|coahuila|	MX.07	Coahuila
+|colima|	MX.08	Colima
+|mexico city|	MX.09	Mexico City
+|durango|	MX.10	Durango
+|guanajuato|	MX.11	Guanajuato
+|guerrero|	MX.12	Guerrero
+|hidalgo|	MX.13	Hidalgo
+|jalisco|	MX.14	Jalisco
+|mexico|	MX.15	México
+|michoacan|	MX.16	Michoacán
+|morelos|	MX.17	Morelos
+|nayarit|	MX.18	Nayarit
+|nuevo leon|	MX.19	Nuevo León
+|oaxaca|	MX.20	Oaxaca
+|puebla|	MX.21	Puebla
+|queretaro|	MX.22	Querétaro
+|quintana roo|	MX.23	Quintana Roo
+|san luis potosi|	MX.24	San Luis Potosí
+|sinaloa|	MX.25	Sinaloa
+|sonora|	MX.26	Sonora
+|tabasco|	MX.27	Tabasco
+|tamaulipas|	MX.28	Tamaulipas
+|tlaxcala|	MX.29	Tlaxcala
+|veracruz|	MX.30	Veracruz
+|yucatan|	MX.31	Yucatán
+|zacatecas|	MX.32	Zacatecas
+|malaysia|	MY	Malaysia
+|johor|	MY.01	Johor
+|kedah|	MY.02	Kedah
+|kelantan|	MY.03	Kelantan
+|melaka|	MY.04	Melaka
+|negeri sembilan|	MY.05	Negeri Sembilan
+|pahang|	MY.06	Pahang
+|perak|	MY.07	Perak
+|perlis|	MY.08	Perlis
+|penang|	MY.09	Penang
+|sarawak|	MY.11	Sarawak
+|selangor|	MY.12	Selangor
+|terengganu|	MY.13	Terengganu
+|kuala lumpur|	MY.14	Kuala Lumpur
+|labuan|	MY.15	Labuan
+|sabah|	MY.16	Sabah
+|putrajaya|	MY.17	Putrajaya
+|mozambique|	MZ	Mozambique
+|cabo delgado province|	MZ.01	Cabo Delgado Province
+|gaza province|	MZ.02	Gaza Province
+|inhambane province|	MZ.03	Inhambane Province
+|maputo province|	MZ.04	Maputo Province
+|sofala|	MZ.05	Sofala
+|nampula|	MZ.06	Nampula
+|niassa province|	MZ.07	Niassa Province
+|tete|	MZ.08	Tete
+|zambezia province|	MZ.09	Zambezia Province
+|manica|	MZ.10	Manica
+|maputo city|	MZ.11	Maputo City
+|namibia|	NA	Namibia
+|khomas region|	NA.21	Khomas Region
+|zambezi region|	NA.28	Zambezi Region
+|erongo region|	NA.29	Erongo Region
+|hardap region|	NA.30	Hardap Region
+|karas region|	NA.31	Karas Region
+|kunene region|	NA.32	Kunene Region
+|ohangwena region|	NA.33	Ohangwena Region
+|omaheke region|	NA.35	Omaheke Region
+|omusati region|	NA.36	Omusati Region
+|oshana region|	NA.37	Oshana Region
+|oshikoto region|	NA.38	Oshikoto Region
+|otjozondjupa region|	NA.39	Otjozondjupa Region
+|kavango east|	NA.40	Kavango East
+|kavango west|	NA.41	Kavango West
+|new caledonia|	NC	New Caledonia
+|north province|	NC.01	North Province
+|south province|	NC.02	South Province
+|loyalty islands|	NC.03	Loyalty Islands
+|niger|	NE	Niger
+|agadez|	NE.01	Agadez
+|diffa|	NE.02	Diffa
+|dosso region|	NE.03	Dosso Region
+|maradi region|	NE.04	Maradi Region
+|tahoua region|	NE.06	Tahoua Region
+|zinder region|	NE.07	Zinder Region
+|niamey|	NE.08	Niamey
+|tillaberi region|	NE.09	Tillabéri Region
+|norfolk island|	NF	Norfolk Island
+|nigeria|	NG	Nigeria
+|lagos|	NG.05	Lagos
+|fct|	NG.11	FCT
+|ogun state|	NG.16	Ogun State
+|akwa ibom state|	NG.21	Akwa Ibom State
+|cross river state|	NG.22	Cross River State
+|kaduna state|	NG.23	Kaduna State
+|katsina state|	NG.24	Katsina State
+|anambra|	NG.25	Anambra
+|benue state|	NG.26	Benue State
+|borno state|	NG.27	Borno State
+|imo state|	NG.28	Imo State
+|kano state|	NG.29	Kano State
+|kwara state|	NG.30	Kwara State
+|niger state|	NG.31	Niger State
+|oyo state|	NG.32	Oyo State
+|adamawa|	NG.35	Adamawa
+|delta|	NG.36	Delta
+|edo state|	NG.37	Edo State
+|jigawa state|	NG.39	Jigawa State
+|kebbi|	NG.40	Kebbi
+|kogi state|	NG.41	Kogi State
+|osun state|	NG.42	Osun State
+|taraba state|	NG.43	Taraba State
+|yobe state|	NG.44	Yobe State
+|abia state|	NG.45	Abia State
+|bauchi|	NG.46	Bauchi
+|enugu state|	NG.47	Enugu State
+|ondo state|	NG.48	Ondo State
+|plateau state|	NG.49	Plateau State
+|rivers state|	NG.50	Rivers State
+|sokoto|	NG.51	Sokoto
+|bayelsa state|	NG.52	Bayelsa State
+|ebonyi state|	NG.53	Ebonyi State
+|ekiti state|	NG.54	Ekiti State
+|gombe state|	NG.55	Gombe State
+|nasarawa state|	NG.56	Nasarawa State
+|zamfara state|	NG.57	Zamfara State
+|nicaragua|	NI	Nicaragua
+|boaco department|	NI.01	Boaco Department
+|carazo department|	NI.02	Carazo Department
+|chinandega department|	NI.03	Chinandega Department
+|chontales department|	NI.04	Chontales Department
+|esteli department|	NI.05	Estelí Department
+|granada department|	NI.06	Granada Department
+|jinotega department|	NI.07	Jinotega Department
+|leon department|	NI.08	León Department
+|madriz department|	NI.09	Madriz Department
+|managua department|	NI.10	Managua Department
+|masaya department|	NI.11	Masaya Department
+|matagalpa department|	NI.12	Matagalpa Department
+|nueva segovia department|	NI.13	Nueva Segovia Department
+|rio san juan department|	NI.14	Río San Juan Department
+|rivas department|	NI.15	Rivas Department
+|north caribbean coast|	NI.17	North Caribbean Coast
+|south caribbean coast|	NI.18	South Caribbean Coast
+|the netherlands|netherlands|holland|	NL	Netherlands
+|drenthe|	NL.01	Drenthe
+|friesland|	NL.02	Friesland
+|gelderland|	NL.03	Gelderland
+|groningen|	NL.04	Groningen
+|limburg|	NL.05	Limburg
+|north brabant|	NL.06	North Brabant
+|north holland|	NL.07	North Holland
+|utrecht|	NL.09	Utrecht
+|zeeland|	NL.10	Zeeland
+|south holland|	NL.11	South Holland
+|overijssel|	NL.15	Overijssel
+|flevoland|	NL.16	Flevoland
+|norway|	NO	Norway
+|akershus|	NO.01	Akershus
+|buskerud|	NO.04	Buskerud
+|finnmark|	NO.05	Finnmark
+|møre og romsdal|more og romsdal|	NO.08	Møre og Romsdal
+|nordland|	NO.09	Nordland
+|oslo|	NO.12	Oslo
+|østfold|ostfold|	NO.13	Østfold
+|rogaland|	NO.14	Rogaland
+|telemark|	NO.17	Telemark
+|troms|	NO.18	Troms
+|vestfold|	NO.20	Vestfold
+|trøndelag|trondelag|	NO.21	Trøndelag
+|innlandet|	NO.34	Innlandet
+|agder|	NO.42	Agder
+|vestland|	NO.46	Vestland
+|nepal|	NP	Nepal
+|koshi|	NP.1	Koshi
+|madhesh|	NP.2	Madhesh
+|bagmati province|	NP.3	Bagmati Province
+|gandaki pradesh|	NP.4	Gandaki Pradesh
+|lumbini province|	NP.5	Lumbini Province
+|karnali pradesh|	NP.6	Karnali Pradesh
+|sudurpashchim pradesh|	NP.7	Sudurpashchim Pradesh
+|nauru|	NR	Nauru
+|aiwo district|	NR.01	Aiwo District
+|anabar district|	NR.02	Anabar District
+|anibare district|	NR.04	Anibare District
+|baiti district|	NR.05	Baiti District
+|ijuw district|	NR.10	Ijuw District
+|uaboe district|	NR.13	Uaboe District
+|yaren district|	NR.14	Yaren District
+|niue|	NU	Niue
+|new zealand|	NZ	New Zealand
+|chatham islands|	NZ.10	Chatham Islands
+|auckland|	NZ.E7	Auckland
+|bay of plenty|	NZ.E8	Bay of Plenty
+|canterbury|	NZ.E9	Canterbury
+|gisborne|	NZ.F1	Gisborne
+|hawkes bay region|	NZ.F2	Hawke's Bay Region
+|manawatu wanganui|	NZ.F3	Manawatu-Wanganui
+|marlborough|	NZ.F4	Marlborough
+|nelson region|	NZ.F5	Nelson Region
+|northland|	NZ.F6	Northland
+|otago|	NZ.F7	Otago
+|southland|	NZ.F8	Southland
+|taranaki region|	NZ.F9	Taranaki Region
+|waikato region|	NZ.G1	Waikato Region
+|wellington region|	NZ.G2	Wellington Region
+|west coast|	NZ.G3	West Coast
+|tasman district|	NZ.TAS	Tasman District
+|oman|	OM	Oman
+|ad dakhiliyah|	OM.01	Ad Dakhiliyah
+|al batinah south|	OM.02	Al Batinah South
+|al wusta governorate|	OM.03	Al Wusta Governorate
+|southeastern governorate|	OM.04	Southeastern Governorate
+|muscat|	OM.06	Muscat
+|musandam governorate|	OM.07	Musandam Governorate
+|dhofar|	OM.08	Dhofar
+|ad dhahirah|	OM.09	Ad Dhahirah
+|al buraimi|	OM.10	Al Buraimi
+|al batinah north|	OM.11	Al Batinah North
+|northeastern governorate|	OM.12	Northeastern Governorate
+|panama|	PA	Panama
+|bocas del toro province|	PA.01	Bocas del Toro Province
+|chiriqui province|	PA.02	Chiriquí Province
+|cocle|	PA.03	Coclé
+|colon|	PA.04	Colón
+|darien|	PA.05	Darién
+|herrera province|	PA.06	Herrera Province
+|los santos province|	PA.07	Los Santos Province
+|panama|	PA.08	Panamá
+|guna yala|	PA.09	Guna Yala
+|veraguas province|	PA.10	Veraguas Province
+|embera|	PA.11	Embera
+|ngobe bugle comarca|ngoebe bugle comarca|	PA.12	Ngöbe-Buglé Comarca
+|panama oeste province|	PA.13	Panamá Oeste Province
+|peru|	PE	Peru
+|amazonas|	PE.01	Amazonas
+|ancash|	PE.02	Ancash
+|apurimac department|	PE.03	Apurímac Department
+|arequipa|	PE.04	Arequipa
+|ayacucho|	PE.05	Ayacucho
+|cajamarca department|	PE.06	Cajamarca Department
+|callao|	PE.07	Callao
+|cuzco department|	PE.08	Cuzco Department
+|huancavelica|	PE.09	Huancavelica
+|huanuco department|	PE.10	Huánuco Department
+|ica|	PE.11	Ica
+|junin|	PE.12	Junin
+|la libertad|	PE.13	La Libertad
+|lambayeque|	PE.14	Lambayeque
+|lima region|	PE.15	Lima region
+|loreto|	PE.16	Loreto
+|madre de dios|	PE.17	Madre de Dios
+|moquegua department|	PE.18	Moquegua Department
+|pasco|	PE.19	Pasco
+|piura|	PE.20	Piura
+|puno|	PE.21	Puno
+|san martin department|	PE.22	San Martín Department
+|tacna|	PE.23	Tacna
+|tumbes|	PE.24	Tumbes
+|ucayali|	PE.25	Ucayali
+|lima province|	PE.LMA	Lima Province
+|french polynesia|	PF	French Polynesia
+|iles du vent|	PF.01	Îles du Vent
+|leeward islands|	PF.02	Leeward Islands
+|marquesas islands|	PF.04	Marquesas Islands
+|austral islands|	PF.05	Austral Islands
+|papua new guinea|	PG	Papua New Guinea
+|gulf province|	PG.02	Gulf Province
+|milne bay province|	PG.03	Milne Bay Province
+|oro province|	PG.04	Oro Province
+|southern highlands province|	PG.05	Southern Highlands Province
+|western province|	PG.06	Western Province
+|bougainville|	PG.07	Bougainville
+|chimbu province|	PG.08	Chimbu Province
+|eastern highlands province|	PG.09	Eastern Highlands Province
+|east new britain province|	PG.10	East New Britain Province
+|east sepik province|	PG.11	East Sepik Province
+|madang province|	PG.12	Madang Province
+|manus province|	PG.13	Manus Province
+|morobe province|	PG.14	Morobe Province
+|new ireland|	PG.15	New Ireland
+|western highlands province|	PG.16	Western Highlands Province
+|west new britain province|	PG.17	West New Britain Province
+|sandaun province|	PG.18	Sandaun Province
+|enga province|	PG.19	Enga Province
+|national capital|	PG.20	National Capital
+|hela province|	PG.21	Hela Province
+|jiwaka province|	PG.22	Jiwaka Province
+|philippines|	PH	Philippines
+|ilocos|	PH.01	Ilocos
+|cagayan valley|	PH.02	Cagayan Valley
+|central luzon|	PH.03	Central Luzon
+|bicol region|	PH.05	Bicol Region
+|western visayas|	PH.06	Western Visayas
+|central visayas|	PH.07	Central Visayas
+|eastern visayas|	PH.08	Eastern Visayas
+|zamboanga peninsula|	PH.09	Zamboanga Peninsula
+|northern mindanao|	PH.10	Northern Mindanao
+|davao region|	PH.11	Davao Region
+|soccsksargen|	PH.12	Soccsksargen
+|caraga|	PH.13	Caraga
+|autonomous region in muslim mindanao|	PH.14	Autonomous Region in Muslim Mindanao
+|cordillera|	PH.15	Cordillera
+|calabarzon|	PH.40	Calabarzon
+|mimaropa|	PH.41	Mimaropa
+|national capital region|	PH.NCR	National Capital Region
+|pakistan|	PK	Pakistan
+|balochistan|	PK.02	Balochistan
+|khyber pakhtunkhwa|	PK.03	Khyber Pakhtunkhwa
+|punjab|	PK.04	Punjab
+|sindh|	PK.05	Sindh
+|azad kashmir|	PK.06	Azad Kashmir
+|gilgit baltistan|	PK.07	Gilgit-Baltistan
+|islamabad|	PK.08	Islamabad
+|poland|	PL	Poland
+|lower silesia|	PL.72	Lower Silesia
+|kujawsko pomorskie|	PL.73	Kujawsko-Pomorskie
+|łodz voivodeship|lodz voivodeship|	PL.74	Łódź Voivodeship
+|lublin|	PL.75	Lublin
+|lubusz|	PL.76	Lubusz
+|lesser poland|	PL.77	Lesser Poland
+|mazovia|	PL.78	Mazovia
+|opole voivodeship|	PL.79	Opole Voivodeship
+|subcarpathia|	PL.80	Subcarpathia
+|podlasie|	PL.81	Podlasie
+|pomerania|	PL.82	Pomerania
+|silesia|	PL.83	Silesia
+|swietokrzyskie|	PL.84	Świętokrzyskie
+|warmia masuria|	PL.85	Warmia-Masuria
+|greater poland|	PL.86	Greater Poland
+|west pomerania|	PL.87	West Pomerania
+|saint pierre and miquelon|	PM	Saint Pierre and Miquelon
+|miquelon langlade|	PM.97501	Miquelon-Langlade
+|saint pierre|	PM.97502	Saint-Pierre
+|pitcairn|	PN	Pitcairn
+|puerto rico|	PR	Puerto Rico
+|adjuntas|	PR.001	Adjuntas
+|aguada|	PR.003	Aguada
+|aguadilla|	PR.005	Aguadilla
+|aguas buenas|	PR.007	Aguas Buenas
+|aibonito|	PR.009	Aibonito
+|anasco|	PR.011	Añasco
+|arecibo|	PR.013	Arecibo
+|arroyo|	PR.015	Arroyo
+|barceloneta|	PR.017	Barceloneta
+|barranquitas|	PR.019	Barranquitas
+|bayamon|	PR.021	Bayamón
+|cabo rojo|	PR.023	Cabo Rojo
+|caguas|	PR.025	Caguas
+|camuy|	PR.027	Camuy
+|canovanas|	PR.029	Canóvanas
+|carolina|	PR.031	Carolina
+|catano|	PR.033	Cataño
+|cayey|	PR.035	Cayey
+|ceiba|	PR.037	Ceiba
+|ciales|	PR.039	Ciales
+|cidra|	PR.041	Cidra
+|coamo|	PR.043	Coamo
+|comerio|	PR.045	Comerío
+|corozal|	PR.047	Corozal
+|culebra|	PR.049	Culebra
+|dorado|	PR.051	Dorado
+|fajardo|	PR.053	Fajardo
+|florida|	PR.054	Florida
+|guanica|	PR.055	Guánica
+|guayama|	PR.057	Guayama
+|guayanilla|	PR.059	Guayanilla
+|guaynabo|	PR.061	Guaynabo
+|gurabo|	PR.063	Gurabo
+|hatillo|	PR.065	Hatillo
+|hormigueros|	PR.067	Hormigueros
+|humacao|	PR.069	Humacao
+|isabela|	PR.071	Isabela
+|jayuya|	PR.073	Jayuya
+|juana diaz|	PR.075	Juana Díaz
+|juncos|	PR.077	Juncos
+|lajas|	PR.079	Lajas
+|lares|	PR.081	Lares
+|las marias|	PR.083	Las Marías
+|las piedras|	PR.085	Las Piedras
+|loiza|	PR.087	Loíza
+|luquillo|	PR.089	Luquillo
+|manati|	PR.091	Manatí
+|maricao|	PR.093	Maricao
+|maunabo|	PR.095	Maunabo
+|mayaguez|mayagueez|	PR.097	Mayagüez
+|moca|	PR.099	Moca
+|morovis|	PR.101	Morovis
+|naguabo|	PR.103	Naguabo
+|naranjito|	PR.105	Naranjito
+|orocovis|	PR.107	Orocovis
+|patillas|	PR.109	Patillas
+|penuelas|	PR.111	Peñuelas
+|ponce|	PR.113	Ponce
+|quebradillas|	PR.115	Quebradillas
+|rincon|	PR.117	Rincón
+|rio grande|	PR.119	Río Grande
+|sabana grande|	PR.121	Sabana Grande
+|salinas|	PR.123	Salinas
+|san german|	PR.125	San Germán
+|san juan|	PR.127	San Juan
+|san lorenzo|	PR.129	San Lorenzo
+|san sebastian|	PR.131	San Sebastián
+|santa isabel|	PR.133	Santa Isabel
+|toa alta|	PR.135	Toa Alta
+|toa baja|	PR.137	Toa Baja
+|trujillo alto|	PR.139	Trujillo Alto
+|utuado|	PR.141	Utuado
+|vega alta|	PR.143	Vega Alta
+|vega baja|	PR.145	Vega Baja
+|vieques|	PR.147	Vieques
+|villalba|	PR.149	Villalba
+|yabucoa|	PR.151	Yabucoa
+|yauco|	PR.153	Yauco
+|palestinian territory|	PS	Palestinian Territory
+|gaza strip|	PS.GZ	Gaza Strip
+|west bank|	PS.WE	West Bank
+|portugal|	PT	Portugal
+|aveiro|	PT.02	Aveiro
+|beja|	PT.03	Beja
+|braga|	PT.04	Braga
+|braganca|	PT.05	Bragança
+|castelo branco|	PT.06	Castelo Branco
+|coimbra|	PT.07	Coimbra
+|evora|	PT.08	Évora
+|faro|	PT.09	Faro
+|madeira|	PT.10	Madeira
+|guarda|	PT.11	Guarda
+|leiria|	PT.13	Leiria
+|lisbon|	PT.14	Lisbon
+|portalegre|	PT.16	Portalegre
+|porto|	PT.17	Porto
+|santarem|	PT.18	Santarém
+|setubal|	PT.19	Setúbal
+|viana do castelo|	PT.20	Viana do Castelo
+|vila real|	PT.21	Vila Real
+|viseu|	PT.22	Viseu
+|azores|	PT.23	Azores
+|palau|	PW	Palau
+|aimeliik|	PW.01	Aimeliik
+|airai|	PW.02	Airai
+|angaur|	PW.03	Angaur
+|hatohobei|	PW.04	Hatohobei
+|kayangel|	PW.05	Kayangel
+|koror|	PW.06	Koror
+|melekeok|	PW.07	Melekeok
+|ngaraard|	PW.08	Ngaraard
+|ngarchelong|	PW.09	Ngarchelong
+|ngardmau|	PW.10	Ngardmau
+|ngatpang|	PW.11	Ngatpang
+|ngchesar|	PW.12	Ngchesar
+|ngeremlengui|	PW.13	Ngeremlengui
+|ngiwal|	PW.14	Ngiwal
+|peleliu|	PW.15	Peleliu
+|sonsorol|	PW.16	Sonsorol
+|paraguay|	PY	Paraguay
+|alto parana department|	PY.01	Alto Paraná Department
+|amambay department|	PY.02	Amambay Department
+|caaguazu department|	PY.04	Caaguazú Department
+|caazapa|	PY.05	Caazapá
+|central department|	PY.06	Central Department
+|concepcion|	PY.07	Concepción
+|cordillera department|	PY.08	Cordillera Department
+|guaira|	PY.10	Guairá
+|itapua|	PY.11	Itapúa
+|misiones department|	PY.12	Misiones Department
+|neembucu department|	PY.13	Ñeembucú Department
+|paraguari|	PY.15	Paraguarí
+|presidente hayes|	PY.16	Presidente Hayes
+|san pedro department|	PY.17	San Pedro Department
+|canindeyu|	PY.19	Canindeyú
+|asuncion|	PY.22	Asuncion
+|alto paraguay|	PY.23	Alto Paraguay
+|boqueron department|	PY.24	Boquerón Department
+|qatar|	QA	Qatar
+|baladiyat ad dawhah|	QA.01	Baladiyat ad Dawhah
+|al khor|	QA.04	Al Khor
+|baladiyat ar rayyan|	QA.06	Baladiyat ar Rayyan
+|madinat ash shamal|	QA.08	Madinat ash Shamal
+|umm salal|	QA.09	Umm Salal
+|al wakrah|	QA.10	Al Wakrah
+|al daayen|	QA.13	Al Daayen
+|al shahaniya|	QA.14	Al-Shahaniya
+|reunion|	RE	Reunion
+|reunion|	RE.RE	Reunion
+|romania|	RO	Romania
+|alba county|	RO.01	Alba County
+|arad county|	RO.02	Arad County
+|arges|	RO.03	Arges
+|bacau county|	RO.04	Bacău County
+|bihor county|	RO.05	Bihor County
+|bistrita nasaud county|	RO.06	Bistrița-Năsăud County
+|botosani county|	RO.07	Botoșani County
+|braila county|	RO.08	Brăila County
+|brasov county|	RO.09	Brașov County
+|bucharest|	RO.10	Bucharest
+|buzau county|	RO.11	Buzău County
+|caras severin county|	RO.12	Caraș-Severin County
+|cluj county|	RO.13	Cluj County
+|constanta county|	RO.14	Constanța County
+|covasna county|	RO.15	Covasna County
+|dambovita county|	RO.16	Dâmbovița County
+|dolj|	RO.17	Dolj
+|galati county|	RO.18	Galați County
+|gorj county|	RO.19	Gorj County
+|harghita county|	RO.20	Harghita County
+|hunedoara county|	RO.21	Hunedoara County
+|ialomita county|	RO.22	Ialomița County
+|iasi county|	RO.23	Iași County
+|maramures|	RO.25	Maramureş
+|mehedinti county|	RO.26	Mehedinți County
+|mures county|	RO.27	Mureș County
+|neamt county|	RO.28	Neamț County
+|olt|	RO.29	Olt
+|prahova|	RO.30	Prahova
+|salaj county|	RO.31	Sălaj County
+|satu mare county|	RO.32	Satu Mare County
+|sibiu county|	RO.33	Sibiu County
+|suceava|	RO.34	Suceava
+|teleorman county|	RO.35	Teleorman County
+|timis county|	RO.36	Timiș County
+|tulcea county|	RO.37	Tulcea County
+|vaslui county|	RO.38	Vaslui County
+|valcea county|	RO.39	Vâlcea County
+|vrancea|	RO.40	Vrancea
+|calarasi county|	RO.41	Călărași County
+|giurgiu county|	RO.42	Giurgiu County
+|ilfov|	RO.43	Ilfov
+|serbia|	RS	Serbia
+|central serbia|	RS.SE	Central Serbia
+|vojvodina|	RS.VO	Vojvodina
+|russia|	RU	Russia
+|adygeya republic|	RU.01	Adygeya Republic
+|altai|	RU.03	Altai
+|altai krai|	RU.04	Altai Krai
+|amur oblast|	RU.05	Amur Oblast
+|arkhangelskaya|	RU.06	Arkhangelskaya
+|astrakhan oblast|	RU.07	Astrakhan Oblast
+|bashkortostan republic|	RU.08	Bashkortostan Republic
+|belgorod oblast|	RU.09	Belgorod Oblast
+|bryansk oblast|	RU.10	Bryansk Oblast
+|buryatiya republic|	RU.11	Buryatiya Republic
+|chechnya|	RU.12	Chechnya
+|chelyabinsk|	RU.13	Chelyabinsk
+|chukotka|	RU.15	Chukotka
+|chuvash republic|	RU.16	Chuvash Republic
+|dagestan|	RU.17	Dagestan
+|ingushetiya republic|	RU.19	Ingushetiya Republic
+|irkutsk oblast|	RU.20	Irkutsk Oblast
+|ivanovo oblast|	RU.21	Ivanovo Oblast
+|kabardino balkariya republic|	RU.22	Kabardino-Balkariya Republic
+|kaliningrad oblast|	RU.23	Kaliningrad Oblast
+|kalmykiya republic|	RU.24	Kalmykiya Republic
+|kaluga oblast|	RU.25	Kaluga Oblast
+|karachayevo cherkesiya republic|	RU.27	Karachayevo-Cherkesiya Republic
+|karelia|	RU.28	Karelia
+|kuzbass|	RU.29	Kuzbass
+|khabarovsk|	RU.30	Khabarovsk
+|khakasiya republic|	RU.31	Khakasiya Republic
+|khanty mansia|	RU.32	Khanty-Mansia
+|kirov oblast|	RU.33	Kirov Oblast
+|komi|	RU.34	Komi
+|kostroma oblast|	RU.37	Kostroma Oblast
+|krasnodar krai|	RU.38	Krasnodar Krai
+|kurgan oblast|	RU.40	Kurgan Oblast
+|kursk oblast|	RU.41	Kursk Oblast
+|leningradskaya oblast|	RU.42	Leningradskaya Oblast'
+|lipetsk oblast|	RU.43	Lipetsk Oblast
+|magadan oblast|	RU.44	Magadan Oblast
+|mariy el republic|	RU.45	Mariy-El Republic
+|mordoviya republic|	RU.46	Mordoviya Republic
+|moscow oblast|	RU.47	Moscow Oblast
+|moscow|	RU.48	Moscow
+|murmansk|	RU.49	Murmansk
+|nenets|	RU.50	Nenets
+|nizhny novgorod oblast|	RU.51	Nizhny Novgorod Oblast
+|novgorod oblast|	RU.52	Novgorod Oblast
+|novosibirsk oblast|	RU.53	Novosibirsk Oblast
+|omsk oblast|	RU.54	Omsk Oblast
+|orenburg oblast|	RU.55	Orenburg Oblast
+|oryol oblast|	RU.56	Oryol oblast
+|penza oblast|	RU.57	Penza Oblast
+|primorye|	RU.59	Primorye
+|pskov oblast|	RU.60	Pskov Oblast
+|rostov|	RU.61	Rostov
+|ryazan oblast|	RU.62	Ryazan Oblast
+|sakha|	RU.63	Sakha
+|sakhalin oblast|	RU.64	Sakhalin Oblast
+|samara oblast|	RU.65	Samara Oblast
+|saint petersburg|	RU.66	St. Petersburg
+|saratov oblast|	RU.67	Saratov Oblast
+|north ossetia alania|	RU.68	
+|smolensk oblast|	RU.69	Smolensk Oblast
+|stavropol kray|	RU.70	Stavropol Kray
+|sverdlovsk oblast|	RU.71	Sverdlovsk Oblast
+|tambov oblast|	RU.72	Tambov Oblast
+|tatarstan republic|	RU.73	Tatarstan Republic
+|tomsk oblast|	RU.75	Tomsk Oblast
+|tula oblast|	RU.76	Tula Oblast
+|tver oblast|	RU.77	Tver Oblast
+|tyumen oblast|	RU.78	Tyumen Oblast
+|republic of tyva|	RU.79	Republic of Tyva
+|udmurtiya republic|	RU.80	Udmurtiya Republic
+|ulyanovsk|	RU.81	Ulyanovsk
+|vladimir oblast|	RU.83	Vladimir Oblast
+|volgograd oblast|	RU.84	Volgograd Oblast
+|vologda oblast|	RU.85	Vologda Oblast
+|voronezh oblast|	RU.86	Voronezh Oblast
+|yamalo nenets|	RU.87	Yamalo-Nenets
+|yaroslavl oblast|	RU.88	Yaroslavl Oblast
+|jewish autonomous oblast|	RU.89	Jewish Autonomous Oblast
+|perm krai|	RU.90	Perm Krai
+|krasnoyarsk krai|	RU.91	Krasnoyarsk Krai
+|kamchatka|	RU.92	Kamchatka
+|zabaykalskiy transbaikal kray|	RU.93	Zabaykalskiy (Transbaikal) Kray
+|rwanda|	RW	Rwanda
+|eastern province|	RW.11	Eastern Province
+|kigali|	RW.12	Kigali
+|northern province|	RW.13	Northern Province
+|western province|	RW.14	Western Province
+|southern province|	RW.15	Southern Province
+|saudi arabia|	SA	Saudi Arabia
+|al bahah region|	SA.02	Al Bahah Region
+|medina region|	SA.05	Medina Region
+|eastern province|	SA.06	Eastern Province
+|al qassim region|	SA.08	Al-Qassim Region
+|riyadh region|	SA.10	Riyadh Region
+|asir region|	SA.11	
+|hail region|	SA.13	Ha'il Region
+|mecca region|	SA.14	Mecca Region
+|northern borders region|	SA.15	Northern Borders Region
+|najran region|	SA.16	Najran Region
+|jazan region|	SA.17	Jazan Region
+|tabuk region|	SA.19	Tabuk Region
+|al jawf region|	SA.20	Al Jawf Region
+|solomon islands|	SB	Solomon Islands
+|malaita province|	SB.03	Malaita Province
+|guadalcanal province|	SB.06	Guadalcanal Province
+|isabel province|	SB.07	Isabel Province
+|makira ulawa province|	SB.08	Makira-Ulawa Province
+|temotu province|	SB.09	Temotu Province
+|central province|	SB.10	Central Province
+|western province|	SB.11	Western Province
+|choiseul province|	SB.12	Choiseul Province
+|honiara|	SB.14	Honiara
+|seychelles|	SC	Seychelles
+|anse boileau|	SC.02	Anse Boileau
+|anse royale|	SC.05	Anse Royale
+|baie sainte anne|	SC.07	Baie Sainte Anne
+|beau vallon|	SC.08	Beau Vallon
+|bel ombre|	SC.10	Bel Ombre
+|cascade|	SC.11	Cascade
+|takamaka|	SC.23	Takamaka
+|la digue and inner islands|	SC.25	La Digue and Inner Islands
+|la riviere anglaise|	SC.26	La Rivière Anglaise
+|port glaud|	SC.27	Port Glaud
+|sudan|	SD	Sudan
+|khartoum|	SD.29	Khartoum
+|red sea|	SD.36	Red Sea
+|al jazirah|	SD.38	Al Jazirah
+|al qadarif|	SD.39	Al Qaḑārif
+|white nile|	SD.41	White Nile
+|blue nile|	SD.42	Blue Nile
+|northern state|	SD.43	Northern State
+|western darfur|	SD.47	Western Darfur
+|southern darfur|	SD.49	Southern Darfur
+|southern kordofan|	SD.50	Southern Kordofan
+|kassala|	SD.52	Kassala
+|river nile|	SD.53	River Nile
+|northern darfur|	SD.55	Northern Darfur
+|north kordofan|	SD.56	North Kordofan
+|sennar|	SD.58	Sennar
+|eastern darfur|	SD.60	Eastern Darfur
+|central darfur|	SD.61	Central Darfur
+|west kordofan|	SD.62	West Kordofan
+|sweden|	SE	Sweden
+|blekinge|	SE.02	Blekinge
+|gavleborg|gaevleborg|	SE.03	Gävleborg
+|gotland|	SE.05	Gotland
+|halland|	SE.06	Halland
+|jamtland|jaemtland|	SE.07	Jämtland
+|jonkoping|joenkoeping|	SE.08	Jönköping
+|kalmar|	SE.09	Kalmar
+|dalarna|	SE.10	Dalarna
+|kronoberg|	SE.12	Kronoberg
+|norrbotten|	SE.14	Norrbotten
+|orebro|oerebro|	SE.15	Örebro
+|ostergotland|oestergoetland|	SE.16	Östergötland
+|sodermanland|soedermanland|	SE.18	Södermanland
+|uppsala|	SE.21	Uppsala
+|varmland|vaermland|	SE.22	Värmland
+|vasterbotten|vaesterbotten|	SE.23	Västerbotten
+|vasternorrland|vaesternorrland|	SE.24	Västernorrland
+|vastmanland|vaestmanland|	SE.25	Västmanland
+|stockholm|	SE.26	Stockholm
+|skane|	SE.27	Skåne
+|vastra gotaland|vaestra goetaland|	SE.28	Västra Götaland
+|singapore|	SG	Singapore
+|saint helena|	SH	Saint Helena
+|ascension|	SH.01	Ascension
+|saint helena|	SH.02	Saint Helena
+|tristan da cunha|	SH.03	Tristan da Cunha
+|slovenia|	SI	Slovenia
+|municipality of ajdovscina|	SI.01	Municipality of Ajdovščina
+|municipality of beltinci|	SI.02	Municipality of Beltinci
+|municipality of bled|	SI.03	Municipality of Bled
+|municipality of bohinj|	SI.04	Municipality of Bohinj
+|municipality of borovnica|	SI.05	Municipality of Borovnica
+|municipality of bovec|	SI.06	Municipality of Bovec
+|municipality of brda|	SI.07	Municipality of Brda
+|municipality of brezice|	SI.08	Municipality of Brežice
+|municipality of brezovica|	SI.09	Municipality of Brezovica
+|urban municipality of celje|	SI.11	Urban Municipality of Celje
+|municipality of cerklje na gorenjskem|	SI.12	Municipality of Cerklje na Gorenjskem
+|municipality of cerknica|	SI.13	Municipality of Cerknica
+|municipality of cerkno|	SI.14	Municipality of Cerkno
+|municipality of crensovci|	SI.15	Municipality of Črenšovci
+|municipality of crna na koroskem|	SI.16	Municipality of Črna na Koroškem
+|municipality of crnomelj|	SI.17	Municipality of Črnomelj
+|municipality of divaca|	SI.19	Municipality of Divača
+|municipality of dobrepolje|	SI.20	Municipality of Dobrepolje
+|dol pri ljubljani|	SI.22	Dol pri Ljubljani
+|municipality of dornava|	SI.24	Municipality of Dornava
+|municipality of dravograd|	SI.25	Municipality of Dravograd
+|municipality of duplek|	SI.26	Municipality of Duplek
+|municipality of gorenja vas poljane|	SI.27	
+|municipality of gorisnica|	SI.28	Municipality of Gorišnica
+|municipality of gornja radgona|	SI.29	Municipality of Gornja Radgona
+|municipality of gornji grad|	SI.30	Municipality of Gornji Grad
+|municipality of gornji petrovci|	SI.31	Municipality of Gornji Petrovci
+|municipality of grosuplje|	SI.32	Municipality of Grosuplje
+|municipality of hrastnik|	SI.34	Municipality of Hrastnik
+|municipality of hrpelje kozina|	SI.35	
+|municipality of idrija|	SI.36	Municipality of Idrija
+|municipality of ilirska bistrica|	SI.38	Municipality of Ilirska Bistrica
+|municipality of ivancna gorica|	SI.39	Municipality of Ivančna Gorica
+|municipality of izola|	SI.40	Municipality of Izola
+|municipality of jursinci|	SI.42	Municipality of Juršinci
+|municipality of kanal ob soci|	SI.44	Municipality of Kanal ob Soči
+|municipality of kidricevo|	SI.45	Municipality of Kidričevo
+|municipality of kobarid|	SI.46	Municipality of Kobarid
+|municipality of kobilje|	SI.47	Municipality of Kobilje
+|municipality of komen|	SI.49	Municipality of Komen
+|urban municipality of koper|	SI.50	Urban Municipality of Koper
+|municipality of kozje|	SI.51	Municipality of Kozje
+|urban municipality of kranj|	SI.52	Urban Municipality of Kranj
+|municipality of kranjska gora|	SI.53	Municipality of Kranjska Gora
+|urban municipality of krsko|	SI.54	Urban Municipality of Krško
+|municipality of kungota|	SI.55	Municipality of Kungota
+|municipality of lasko|	SI.57	Municipality of Laško
+|ljubljana|	SI.61	Ljubljana
+|municipality of ljubno|	SI.62	Municipality of Ljubno
+|logatec|	SI.64	Logatec
+|municipality of loski potok|	SI.66	Municipality of Loški Potok
+|lukovica|	SI.68	Lukovica
+|municipality of medvode|	SI.71	Municipality of Medvode
+|municipality of menges|	SI.72	Municipality of Mengeš
+|municipality of metlika|	SI.73	Municipality of Metlika
+|municipality of mezica|	SI.74	Municipality of Mežica
+|municipality of mislinja|	SI.76	Municipality of Mislinja
+|municipality of moravce|	SI.77	Municipality of Moravče
+|municipality of moravske toplice|	SI.78	Municipality of Moravske Toplice
+|municipality of mozirje|	SI.79	Municipality of Mozirje
+|urban municipality of murska sobota|	SI.80	Urban Municipality of Murska Sobota
+|municipality of muta|	SI.81	Municipality of Muta
+|municipality of naklo|	SI.82	Municipality of Naklo
+|municipality of nazarje|	SI.83	Municipality of Nazarje
+|urban municipality of nova gorica|	SI.84	Urban Municipality of Nova Gorica
+|municipality of odranci|	SI.86	Municipality of Odranci
+|municipality of ormoz|	SI.87	Municipality of Ormož
+|municipality of osilnica|	SI.88	Municipality of Osilnica
+|pesnica|	SI.89	Pesnica
+|pivka|	SI.91	Pivka
+|municipality of podcetrtek|	SI.92	Municipality of Podčetrtek
+|municipality of postojna|	SI.94	Municipality of Postojna
+|municipality of puconci|	SI.97	Municipality of Puconci
+|municipality of race fram|	SI.98	
+|municipality of radece|	SI.99	Municipality of Radeče
+|municipality of radenci|	SI.A1	Municipality of Radenci
+|municipality of radlje ob dravi|	SI.A2	Municipality of Radlje ob Dravi
+|radovljica|	SI.A3	Radovljica
+|municipality of rogasovci|	SI.A6	Municipality of Rogašovci
+|municipality of rogaska slatina|	SI.A7	Municipality of Rogaška Slatina
+|municipality of rogatec|	SI.A8	Municipality of Rogatec
+|municipality of semic|	SI.B1	Municipality of Semič
+|municipality of sencur|	SI.B2	Municipality of Šenčur
+|municipality of sentilj|	SI.B3	Municipality of Šentilj
+|municipality of sentjernej|	SI.B4	Municipality of Šentjernej
+|municipality of sevnica|	SI.B6	Municipality of Sevnica
+|municipality of sezana|	SI.B7	Municipality of Sežana
+|municipality of skocjan|	SI.B8	Municipality of Škocjan
+|skofja loka|	SI.B9	Škofja Loka
+|municipality of skofljica|	SI.C1	Municipality of Škofljica
+|urban municipality of slovenj gradec|	SI.C2	Urban Municipality of Slovenj Gradec
+|municipality of slovenske konjice|	SI.C4	Municipality of Slovenske Konjice
+|municipality of smarje pri jelsah|	SI.C5	Municipality of Šmarje pri Jelšah
+|municipality of smartno ob paki|	SI.C6	Municipality of Šmartno ob Paki
+|municipality of sostanj|	SI.C7	Municipality of Šoštanj
+|municipality of starse|	SI.C8	Municipality of Starše
+|municipality of store|	SI.C9	Municipality of Štore
+|municipality of sveti jurij ob scavnici|	SI.D1	Municipality of Sveti Jurij ob Ščavnici
+|municipality of tolmin|	SI.D2	Municipality of Tolmin
+|municipality of trbovlje|	SI.D3	Municipality of Trbovlje
+|trebnje|	SI.D4	Trebnje
+|municipality of trzic|	SI.D5	Municipality of Tržič
+|municipality of turnisce|	SI.D6	Municipality of Turnišče
+|urban municipality of velenje|	SI.D7	Urban Municipality of Velenje
+|municipality of velike lasce|	SI.D8	Municipality of Velike Lašče
+|municipality of vipava|	SI.E1	Municipality of Vipava
+|municipality of vitanje|	SI.E2	Municipality of Vitanje
+|municipality of vodice|	SI.E3	Municipality of Vodice
+|municipality of vrhnika|	SI.E5	Municipality of Vrhnika
+|municipality of vuzenica|	SI.E6	Municipality of Vuzenica
+|municipality of zagorje ob savi|	SI.E7	Municipality of Zagorje ob Savi
+|municipality of zavrc|	SI.E9	Municipality of Zavrč
+|municipality of zelezniki|	SI.F1	Municipality of Železniki
+|municipality of ziri|	SI.F2	Municipality of Žiri
+|municipality of zrece|	SI.F3	Municipality of Zreče
+|municipality of benedikt|	SI.F4	Municipality of Benedikt
+|municipality of bistrica ob sotli|	SI.F5	Municipality of Bistrica ob Sotli
+|municipality of bloke|	SI.F6	Municipality of Bloke
+|municipality of braslovce|	SI.F7	Municipality of Braslovče
+|municipality of cankova|	SI.F8	Municipality of Cankova
+|municipality of cerkvenjak|	SI.F9	Municipality of Cerkvenjak
+|destrnik|	SI.G1	Destrnik
+|municipality of dobje|	SI.G2	Municipality of Dobje
+|dobrna|	SI.G3	Dobrna
+|municipality of dobrova polhov gradec|	SI.G4	
+|municipality of dobrovnik|	SI.G5	Municipality of Dobrovnik
+|dolenjske toplice|	SI.G6	Dolenjske Toplice
+|municipality of domzale|	SI.G7	Municipality of Domžale
+|grad|	SI.G8	Grad
+|hajdina|	SI.G9	Hajdina
+|municipality of hoce slivnica|	SI.H1	
+|municipality of hodos|	SI.H2	Municipality of Hodoš
+|municipality of horjul|	SI.H3	Municipality of Horjul
+|municipality of jesenice|	SI.H4	Municipality of Jesenice
+|municipality of jezersko|	SI.H5	Municipality of Jezersko
+|municipality of kamnik|	SI.H6	Municipality of Kamnik
+|municipality of kocevje|	SI.H7	Municipality of Kočevje
+|komenda|	SI.H8	Komenda
+|municipality of kostel|	SI.H9	Municipality of Kostel
+|municipality of krizevci|	SI.I1	Municipality of Križevci
+|municipality of kuzma|	SI.I2	Municipality of Kuzma
+|municipality of lenart|	SI.I3	Municipality of Lenart
+|municipality of lendava|	SI.I4	Municipality of Lendava
+|municipality of litija|	SI.I5	Municipality of Litija
+|ljutomer|	SI.I6	Ljutomer
+|municipality of loska dolina|	SI.I7	Municipality of Loška Dolina
+|municipality of lovrenc na pohorju|	SI.I8	Municipality of Lovrenc na Pohorju
+|municipality of luce|	SI.I9	Municipality of Luče
+|municipality of majsperk|	SI.J1	Municipality of Majšperk
+|urban municipality of maribor|	SI.J2	Urban Municipality of Maribor
+|municipality of markovci|	SI.J3	Municipality of Markovci
+|municipality of miklavz na dravskem polju|	SI.J4	Municipality of Miklavž na Dravskem Polju
+|municipality of miren kostanjevica|	SI.J5	
+|municipality of mirna pec|	SI.J6	Municipality of Mirna Peč
+|urban municipality of novo mesto|	SI.J7	Urban Municipality of Novo Mesto
+|municipality of oplotnica|	SI.J8	Municipality of Oplotnica
+|municipality of piran|	SI.J9	Municipality of Piran
+|municipality of podlehnik|	SI.K1	Municipality of Podlehnik
+|municipality of podvelka|	SI.K2	Municipality of Podvelka
+|municipality of polzela|	SI.K3	Municipality of Polzela
+|prebold|	SI.K4	Prebold
+|municipality of preddvor|	SI.K5	Municipality of Preddvor
+|municipality of prevalje|	SI.K6	Municipality of Prevalje
+|urban municipality of ptuj|	SI.K7	Urban Municipality of Ptuj
+|municipality of ravne na koroskem|	SI.K8	Municipality of Ravne na Koroškem
+|municipality of razkrizje|	SI.K9	Municipality of Razkrižje
+|municipality of ribnica|	SI.L1	Municipality of Ribnica
+|municipality of ribnica na pohorju|	SI.L2	Municipality of Ribnica na Pohorju
+|municipality of ruse|	SI.L3	Municipality of Ruše
+|municipality of salovci|	SI.L4	Municipality of Šalovci
+|municipality of selnica ob dravi|	SI.L5	Municipality of Selnica ob Dravi
+|municipality of sempeter vrtojba|	SI.L6	
+|sentjur|	SI.L7	Sentjur
+|municipality of slovenska bistrica|	SI.L8	Municipality of Slovenska Bistrica
+|municipality of smartno pri litiji|	SI.L9	Municipality of Šmartno pri Litiji
+|municipality of sodrazica|	SI.M1	Municipality of Sodražica
+|municipality of solcava|	SI.M2	Municipality of Solčava
+|municipality of sveta ana|	SI.M3	Municipality of Sveta Ana
+|municipality of sveti andraz v slovenskih goricah|	SI.M4	Municipality of Sveti Andraž v Slovenskih Goricah
+|municipality of tabor|	SI.M5	Municipality of Tabor
+|municipality of tisina|	SI.M6	Municipality of Tišina
+|municipality of trnovska vas|	SI.M7	Municipality of Trnovska Vas
+|municipality of trzin|	SI.M8	Municipality of Trzin
+|municipality of velika polana|	SI.M9	Municipality of Velika Polana
+|municipality of verzej|	SI.N1	Municipality of Veržej
+|municipality of videm|	SI.N2	Municipality of Videm
+|municipality of vojnik|	SI.N3	Municipality of Vojnik
+|municipality of vransko|	SI.N4	Municipality of Vransko
+|municipality of zalec|	SI.N5	Municipality of Žalec
+|municipality of zetale|	SI.N6	Municipality of Žetale
+|municipality of zirovnica|	SI.N7	Municipality of Žirovnica
+|municipality of zuzemberk|	SI.N8	Municipality of Žužemberk
+|municipality of apace|	SI.N9	Municipality of Apače
+|municipality of cirkulane|	SI.O1	Municipality of Cirkulane
+|gorje|	SI.O2	Gorje
+|municipality of kostanjevica na krki|	SI.O3	Municipality of Kostanjevica na Krki
+|log dragomer|	SI.O4	
+|municipality of makole|	SI.O5	Municipality of Makole
+|municipality of mirna|	SI.O6	Municipality of Mirna
+|municipality of mokronog trebelno|	SI.O7	
+|municipality of poljcane|	SI.O8	Municipality of Poljčane
+|municipality of recica ob savinji|	SI.O9	Municipality of Rečica ob Savinji
+|municipality of rence vogrsko|	SI.P1	
+|municipality of sentrupert|	SI.P2	Municipality of Šentrupert
+|municipality of smarjeske toplice|	SI.P3	Municipality of Šmarješke Toplice
+|municipality of sredisce ob dravi|	SI.P4	Municipality of Središče ob Dravi
+|municipality of straza|	SI.P5	Municipality of Straža
+|municipality of sveta trojica v slovenskih goricah|	SI.P6	Municipality of Sveta Trojica v Slovenskih Goricah
+|municipality of sveti jurij v slovenskih goricah|	SI.P7	Municipality of Sveti Jurij v Slovenskih Goricah
+|municipality of sveti tomaz|	SI.P8	Municipality of Sveti Tomaž
+|municipality of ankaran|	SI.P9	Municipality of Ankaran
+|svalbard and jan mayen|	SJ	Svalbard and Jan Mayen
+|svalbard|	SJ.21	Svalbard
+|jan mayen|	SJ.22	Jan Mayen
+|slovakia|	SK	Slovakia
+|banska bystrica region|	SK.01	Banská Bystrica Region
+|bratislava region|	SK.02	Bratislava Region
+|kosice region|	SK.03	Košice Region
+|nitra region|	SK.04	Nitra Region
+|presov region|	SK.05	Prešov Region
+|trencin region|	SK.06	Trenčín Region
+|trnava region|	SK.07	Trnava Region
+|zilina region|	SK.08	Žilina Region
+|sierra leone|	SL	Sierra Leone
+|eastern province|	SL.01	Eastern Province
+|northern province|	SL.02	Northern Province
+|southern province|	SL.03	Southern Province
+|western area|	SL.04	Western Area
+|north west|	SL.05	North West
+|san marino|	SM	San Marino
+|acquaviva|	SM.01	Acquaviva
+|chiesanuova|	SM.02	Chiesanuova
+|domagnano|	SM.03	Domagnano
+|faetano|	SM.04	Faetano
+|fiorentino|	SM.05	Fiorentino
+|borgo maggiore|	SM.06	Borgo Maggiore
+|san marino|	SM.07	San Marino
+|montegiardino|	SM.08	Montegiardino
+|serravalle|	SM.09	Serravalle
+|senegal|	SN	Senegal
+|dakar|	SN.01	Dakar
+|diourbel region|	SN.03	Diourbel Region
+|tambacounda|	SN.05	Tambacounda
+|thies|	SN.07	Thies
+|fatick|	SN.09	Fatick
+|kaolack|	SN.10	Kaolack
+|kolda|	SN.11	Kolda
+|ziguinchor|	SN.12	Ziguinchor
+|louga|	SN.13	Louga
+|saint louis|	SN.14	Saint-Louis
+|matam|	SN.15	Matam
+|kaffrine|	SN.16	Kaffrine
+|kedougou|	SN.17	Kedougou
+|sedhiou|	SN.18	Sédhiou
+|somalia|	SO	Somalia
+|bakool|	SO.01	Bakool
+|banaadir|	SO.02	Banaadir
+|bari|	SO.03	Bari
+|bay|	SO.04	Bay
+|galguduud|	SO.05	Galguduud
+|gedo|	SO.06	Gedo
+|hiiraan|	SO.07	Hiiraan
+|middle juba|	SO.08	Middle Juba
+|lower juba|	SO.09	Lower Juba
+|mudug|	SO.10	Mudug
+|sanaag|	SO.12	Sanaag
+|middle shabele|	SO.13	Middle Shabele
+|lower shabeelle|	SO.14	Lower Shabeelle
+|nugaal|	SO.18	Nugaal
+|togdheer|	SO.19	Togdheer
+|woqooyi galbeed|	SO.20	Woqooyi Galbeed
+|awdal|	SO.21	Awdal
+|sool|	SO.22	Sool
+|suriname|	SR	Suriname
+|brokopondo district|	SR.10	Brokopondo District
+|commewijne district|	SR.11	Commewijne District
+|coronie district|	SR.12	Coronie District
+|marowijne district|	SR.13	Marowijne District
+|nickerie district|	SR.14	Nickerie District
+|para district|	SR.15	Para District
+|paramaribo district|	SR.16	Paramaribo District
+|saramacca district|	SR.17	Saramacca District
+|wanica district|	SR.19	Wanica District
+|south sudan|	SS	South Sudan
+|central equatoria|	SS.01	Central Equatoria
+|eastern equatoria|	SS.02	Eastern Equatoria
+|jonglei|	SS.03	Jonglei
+|lakes|	SS.04	Lakes
+|northern bahr al ghazal|	SS.05	Northern Bahr al Ghazal
+|unity|	SS.06	Unity
+|upper nile|	SS.07	Upper Nile
+|warrap|	SS.08	Warrap
+|western bahr al ghazal|	SS.09	Western Bahr al Ghazal
+|western equatoria|	SS.10	Western Equatoria
+|sao tome and principe|	ST	Sao Tome and Principe
+|principe|	ST.01	Príncipe
+|sao tome island|	ST.02	São Tomé Island
+|el salvador|	SV	El Salvador
+|ahuachapan|	SV.01	Ahuachapan
+|cabanas|	SV.02	Cabanas
+|chalatenango department|	SV.03	Chalatenango Department
+|cuscatlan|	SV.04	Cuscatlan
+|la libertad department|	SV.05	La Libertad Department
+|la paz department|	SV.06	La Paz Department
+|la union|	SV.07	La Union
+|morazan|	SV.08	Morazan
+|san miguel department|	SV.09	San Miguel Department
+|san salvador department|	SV.10	San Salvador Department
+|santa ana department|	SV.11	Santa Ana Department
+|san vicente department|	SV.12	San Vicente Department
+|sonsonate department|	SV.13	Sonsonate Department
+|usulutan|	SV.14	Usulutan
+|sint maarten|	SX	Sint Maarten
+|syria|	SY	Syria
+|al hasakah|	SY.01	Al-Hasakah
+|latakia|	SY.02	Latakia
+|quneitra|	SY.03	Quneitra
+|raqqa|	SY.04	Raqqa
+|suwayda|	SY.05	Suwayda
+|daraa|	SY.06	Daraa
+|deir ez zor|	SY.07	Deir ez-Zor
+|rif dimashq|	SY.08	Rif-dimashq
+|aleppo|	SY.09	Aleppo
+|hama|	SY.10	Hama
+|homs|	SY.11	Homs
+|idlib|	SY.12	Idlib
+|damascus governorate|	SY.13	Damascus Governorate
+|tartus|	SY.14	Tartus
+|eswatini|	SZ	Eswatini
+|hhohho region|	SZ.01	Hhohho Region
+|lubombo region|	SZ.02	Lubombo Region
+|manzini region|	SZ.03	Manzini Region
+|shiselweni|	SZ.04	Shiselweni
+|turks and caicos islands|	TC	Turks and Caicos Islands
+|chad|	TD	Chad
+|batha|	TD.01	Batha
+|wadi fira|	TD.02	Wadi Fira
+|guera|	TD.05	Guéra
+|kanem|	TD.06	Kanem
+|lac|	TD.07	Lac
+|logone occidental|	TD.08	Logone Occidental
+|logone oriental|	TD.09	Logone Oriental
+|ouadai|	TD.12	Ouadaï
+|salamat|	TD.13	Salamat
+|tandjile|	TD.14	Tandjilé
+|chari baguirmi|	TD.15	Chari-Baguirmi
+|mayo kebbi est|	TD.16	Mayo-Kebbi Est
+|moyen chari|	TD.17	Moyen-Chari
+|hadjer lamis|	TD.18	Hadjer-Lamis
+|mandoul|	TD.19	Mandoul
+|mayo kebbi ouest|	TD.20	Mayo-Kebbi Ouest
+|ndjamena|	TD.21	N’Djaména
+|barh el gazel|	TD.22	Barh el Gazel
+|borkou|	TD.23	Borkou
+|sila|	TD.25	Sila
+|tibesti|	TD.26	Tibesti
+|ennedi est|	TD.27	Ennedi-Est
+|ennedi ouest|	TD.28	Ennedi-Ouest
+|french southern territories|	TF	French Southern Territories
+|kerguelen|	TF.03	Kerguelen
+|togo|	TG	Togo
+|centrale|	TG.22	Centrale
+|kara|	TG.23	Kara
+|maritime|	TG.24	Maritime
+|plateaux|	TG.25	Plateaux
+|savanes|	TG.26	Savanes
+|thailand|	TH	Thailand
+|mae hong son|	TH.01	Mae Hong Son
+|chiang mai|	TH.02	Chiang Mai
+|chiang rai|	TH.03	Chiang Rai
+|nan|	TH.04	Nan
+|lamphun|	TH.05	Lamphun
+|lampang|	TH.06	Lampang
+|phrae|	TH.07	Phrae
+|tak|	TH.08	Tak
+|sukhothai|	TH.09	Sukhothai
+|uttaradit|	TH.10	Uttaradit
+|kamphaeng phet|	TH.11	Kamphaeng Phet
+|phitsanulok|	TH.12	Phitsanulok
+|phichit|	TH.13	Phichit
+|phetchabun|	TH.14	Phetchabun
+|uthai thani|	TH.15	Uthai Thani
+|nakhon sawan|	TH.16	Nakhon Sawan
+|nong khai|	TH.17	Nong Khai
+|loei|	TH.18	Loei
+|sakon nakhon|	TH.20	Sakon Nakhon
+|khon kaen|	TH.22	Khon Kaen
+|kalasin|	TH.23	Kalasin
+|maha sarakham|	TH.24	Maha Sarakham
+|roi et|	TH.25	Roi Et
+|chaiyaphum|	TH.26	Chaiyaphum
+|nakhon ratchasima|	TH.27	Nakhon Ratchasima
+|buriram|	TH.28	Buriram
+|surin|	TH.29	Surin
+|si sa ket|	TH.30	Si Sa Ket
+|narathiwat|	TH.31	Narathiwat
+|chai nat|	TH.32	Chai Nat
+|sing buri|	TH.33	Sing Buri
+|lopburi|	TH.34	Lopburi
+|ang thong|	TH.35	Ang Thong
+|phra nakhon si ayutthaya|	TH.36	Phra Nakhon Si Ayutthaya
+|saraburi|	TH.37	Saraburi
+|nonthaburi|	TH.38	Nonthaburi
+|pathum thani|	TH.39	Pathum Thani
+|bangkok|	TH.40	Bangkok
+|phayao|	TH.41	Phayao
+|samut prakan|	TH.42	Samut Prakan
+|nakhon nayok|	TH.43	Nakhon Nayok
+|chachoengsao|	TH.44	Chachoengsao
+|chon buri|	TH.46	Chon Buri
+|rayong|	TH.47	Rayong
+|chanthaburi|	TH.48	Chanthaburi
+|trat|	TH.49	Trat
+|kanchanaburi|	TH.50	Kanchanaburi
+|suphan buri|	TH.51	Suphan Buri
+|ratchaburi|	TH.52	Ratchaburi
+|nakhon pathom|	TH.53	Nakhon Pathom
+|samut songkhram|	TH.54	Samut Songkhram
+|samut sakhon|	TH.55	Samut Sakhon
+|phetchaburi|	TH.56	Phetchaburi
+|prachuap khiri khan|	TH.57	Prachuap Khiri Khan
+|chumphon|	TH.58	Chumphon
+|ranong province|	TH.59	Ranong province
+|surat thani|	TH.60	Surat Thani
+|phang nga|	TH.61	Phang Nga
+|phuket|	TH.62	Phuket
+|krabi|	TH.63	Krabi
+|nakhon si thammarat|	TH.64	Nakhon Si Thammarat
+|trang|	TH.65	Trang
+|phatthalung|	TH.66	Phatthalung
+|satun|	TH.67	Satun
+|songkhla|	TH.68	Songkhla
+|pattani|	TH.69	Pattani
+|yala|	TH.70	Yala
+|yasothon|	TH.72	Yasothon
+|nakhon phanom|	TH.73	Nakhon Phanom
+|prachin buri|	TH.74	Prachin Buri
+|ubon ratchathani|	TH.75	Ubon Ratchathani
+|udon thani|	TH.76	Udon Thani
+|amnat charoen|	TH.77	Amnat Charoen
+|mukdahan|	TH.78	Mukdahan
+|nong bua lamphu|	TH.79	Nong Bua Lamphu
+|sa kaeo|	TH.80	Sa Kaeo
+|bueng kan|	TH.81	Bueng Kan
+|tajikistan|	TJ	Tajikistan
+|gorno badakhshan|	TJ.01	Gorno-Badakhshan
+|khatlon province|	TJ.02	Khatlon Province
+|sughd|	TJ.03	Sughd
+|dushanbe|	TJ.04	Dushanbe
+|republican subordination|	TJ.RR	Republican Subordination
+|tokelau|	TK	Tokelau
+|atafu|	TK.A	Atafu
+|fakaofo|	TK.F	Fakaofo
+|nukunonu|	TK.N	Nukunonu
+|timor leste|	TL	Timor Leste
+|aileu|	TL.AL	Aileu
+|ainaro|	TL.AN	Ainaro
+|baucau|	TL.BA	Baucau
+|bobonaro|	TL.BO	Bobonaro
+|cova lima|	TL.CO	Cova Lima
+|dili municipality|	TL.DI	Dili Municipality
+|ermera|	TL.ER	Ermera
+|lautem|	TL.LA	Lautém
+|liquica|	TL.LI	Liquiçá
+|manufahi|	TL.MF	Manufahi
+|manatuto|	TL.MT	Manatuto
+|oecusse|	TL.OE	Oecusse
+|viqueque|	TL.VI	Viqueque
+|turkmenistan|	TM	Turkmenistan
+|ahal|	TM.01	Ahal
+|balkan|	TM.02	Balkan
+|dasoguz|	TM.03	Dasoguz
+|lebap|	TM.04	Lebap
+|mary|	TM.05	Mary
+|ashgabat|	TM.S	Ashgabat
+|tunisia|	TN	Tunisia
+|kasserine governorate|	TN.02	Kasserine Governorate
+|kairouan|	TN.03	Kairouan
+|jendouba governorate|	TN.06	Jendouba Governorate
+|kef governorate|	TN.14	Kef Governorate
+|mahdia governorate|	TN.15	Mahdia Governorate
+|monastir governorate|	TN.16	Monastir Governorate
+|beja governorate|	TN.17	Béja Governorate
+|bizerte governorate|	TN.18	Bizerte Governorate
+|nabeul governorate|	TN.19	Nabeul Governorate
+|siliana governorate|	TN.22	Siliana Governorate
+|sousse governorate|	TN.23	Sousse Governorate
+|ben arous governorate|	TN.27	Ben Arous Governorate
+|medenine governorate|	TN.28	Medenine Governorate
+|gabes governorate|	TN.29	Gabès Governorate
+|gafsa|	TN.30	Gafsa
+|kebili governorate|	TN.31	Kebili Governorate
+|sfax governorate|	TN.32	Sfax Governorate
+|sidi bouzid governorate|	TN.33	Sidi Bouzid Governorate
+|tataouine|	TN.34	Tataouine
+|tozeur governorate|	TN.35	Tozeur Governorate
+|tunis governorate|	TN.36	Tunis Governorate
+|zaghouan governorate|	TN.37	Zaghouan Governorate
+|ariana governorate|	TN.38	Ariana Governorate
+|manouba|	TN.39	Manouba
+|tonga|	TO	Tonga
+|haapai|	TO.01	Haapai
+|tongatapu|	TO.02	Tongatapu
+|vavau|	TO.03	Vavau
+|niuas|	TO.NI	Niuas
+|turkey|turkiye|	TR	Turkey
+|adıyaman province|adiyaman province|	TR.02	Adıyaman Province
+|afyonkarahisar province|	TR.03	Afyonkarahisar Province
+|agrı|agri|	TR.04	Ağrı
+|amasya|	TR.05	Amasya
+|antalya|	TR.07	Antalya
+|artvin|	TR.08	Artvin
+|aydın|aydin|	TR.09	Aydın
+|balıkesir|balikesir|	TR.10	Balıkesir
+|bilecik|	TR.11	Bilecik
+|bingol|bingoel|	TR.12	Bingöl
+|bitlis|	TR.13	Bitlis
+|bolu|	TR.14	Bolu
+|burdur|	TR.15	Burdur
+|bursa province|	TR.16	Bursa Province
+|canakkale|	TR.17	Canakkale
+|corum|	TR.19	Çorum
+|denizli|	TR.20	Denizli
+|diyarbakır province|diyarbakir province|	TR.21	Diyarbakır Province
+|edirne|	TR.22	Edirne
+|elazıg|elazig|	TR.23	Elazığ
+|erzincan|	TR.24	Erzincan
+|erzurum|	TR.25	Erzurum
+|eskisehir|	TR.26	Eskişehir
+|giresun|	TR.28	Giresun
+|hatay|	TR.31	Hatay
+|mersin|	TR.32	Mersin
+|isparta|	TR.33	Isparta
+|istanbul|	TR.34	Istanbul
+|izmir province|	TR.35	İzmir Province
+|kastamonu|	TR.37	Kastamonu
+|kayseri|	TR.38	Kayseri
+|kırklareli|kirklareli|	TR.39	Kırklareli
+|kırsehir|kirsehir|	TR.40	Kırşehir
+|kocaeli|	TR.41	Kocaeli
+|kutahya|kuetahya|	TR.43	Kütahya
+|malatya|	TR.44	Malatya
+|manisa|	TR.45	Manisa
+|kahramanmaras|	TR.46	Kahramanmaraş
+|mugla|	TR.48	Muğla
+|mus|	TR.49	Muş
+|nevsehir province|	TR.50	Nevşehir Province
+|ordu|	TR.52	Ordu
+|rize province|	TR.53	Rize Province
+|sakarya|	TR.54	Sakarya
+|samsun|	TR.55	Samsun
+|sinop|	TR.57	Sinop
+|sivas|	TR.58	Sivas
+|tekirdag|	TR.59	Tekirdağ
+|tokat province|	TR.60	Tokat Province
+|trabzon|	TR.61	Trabzon
+|tunceli|	TR.62	Tunceli
+|sanlıurfa|sanliurfa|	TR.63	Şanlıurfa
+|usak|	TR.64	Uşak
+|van|	TR.65	Van
+|yozgat|	TR.66	Yozgat
+|ankara|	TR.68	Ankara
+|gumushane province|guemueshane province|	TR.69	Gümüşhane Province
+|hakkari|	TR.70	Hakkâri
+|konya|	TR.71	Konya
+|mardin|	TR.72	Mardin
+|nigde province|	TR.73	Niğde Province
+|siirt|	TR.74	Siirt
+|aksaray|	TR.75	Aksaray
+|batman|	TR.76	Batman
+|bayburt province|	TR.77	Bayburt Province
+|karaman|	TR.78	Karaman
+|kırıkkale|kirikkale|	TR.79	Kırıkkale
+|sırnak|sirnak|	TR.80	Şırnak
+|adana|	TR.81	Adana
+|cankırı|cankiri|	TR.82	Çankırı
+|gaziantep|	TR.83	Gaziantep
+|kars province|	TR.84	Kars Province
+|zonguldak province|	TR.85	Zonguldak Province
+|ardahan|	TR.86	Ardahan
+|bartın|bartin|	TR.87	Bartın
+|igdır|igdir|	TR.88	Iğdır
+|karabuk province|karabuek province|	TR.89	Karabük Province
+|kilis|	TR.90	Kilis
+|osmaniye|	TR.91	Osmaniye
+|yalova|	TR.92	Yalova
+|duzce|	TR.93	Düzce
+|trinidad and tobago|	TT	Trinidad and Tobago
+|borough of arima|	TT.01	Borough of Arima
+|mayaro|	TT.03	Mayaro
+|port of spain|	TT.05	Port of Spain
+|san fernando|	TT.10	San Fernando
+|tobago|	TT.11	Tobago
+|chaguanas|	TT.CHA	Chaguanas
+|couva tabaquite talparo|	TT.CTT	Couva-Tabaquite-Talparo
+|diego martin regional corporation|	TT.DMN	Diego Martin Regional Corporation
+|penal debe|	TT.PED	Penal/Debe
+|princes town|	TT.PRT	Princes Town
+|point fortin|	TT.PTF	Point Fortin
+|sangre grande regional corporation|	TT.SGE	Sangre Grande Regional Corporation
+|siparia regional corporation|	TT.SIP	Siparia Regional Corporation
+|san juan laventille|	TT.SJL	San Juan/Laventille
+|tunapuna piarco|	TT.TUP	Tunapuna/Piarco
+|tuvalu|	TV	Tuvalu
+|funafuti|	TV.FUN	Funafuti
+|niutao|	TV.NIT	Niutao
+|nukufetau|	TV.NKF	Nukufetau
+|nanumanga|	TV.NMG	Nanumanga
+|nui|	TV.NUI	Nui
+|vaitupu|	TV.VAI	Vaitupu
+|taiwan|	TW	Taiwan
+|fujian|	TW.01	Fujian
+|takao|	TW.02	Takao
+|taipei|	TW.03	Taipei
+|taiwan|	TW.04	Taiwan
+|tanzania|	TZ	Tanzania
+|pwani|	TZ.02	Pwani
+|dodoma|	TZ.03	Dodoma
+|iringa|	TZ.04	Iringa
+|kigoma|	TZ.05	Kigoma
+|kilimanjaro|	TZ.06	Kilimanjaro
+|lindi|	TZ.07	Lindi
+|mara|	TZ.08	Mara
+|mbeya|	TZ.09	Mbeya
+|morogoro|	TZ.10	Morogoro
+|mtwara|	TZ.11	Mtwara
+|mwanza|	TZ.12	Mwanza
+|pemba north|	TZ.13	Pemba North
+|ruvuma|	TZ.14	Ruvuma
+|shinyanga|	TZ.15	Shinyanga
+|singida|	TZ.16	Singida
+|tabora|	TZ.17	Tabora
+|tanga|	TZ.18	Tanga
+|kagera|	TZ.19	Kagera
+|pemba south|	TZ.20	Pemba South
+|zanzibar central south|	TZ.21	Zanzibar Central/South
+|zanzibar north|	TZ.22	Zanzibar North
+|dar es salaam region|	TZ.23	Dar es Salaam Region
+|rukwa|	TZ.24	Rukwa
+|zanzibar urban west|	TZ.25	Zanzibar Urban/West
+|arusha|	TZ.26	Arusha
+|manyara|	TZ.27	Manyara
+|geita|	TZ.28	Geita
+|katavi|	TZ.29	Katavi
+|njombe|	TZ.30	Njombe
+|simiyu|	TZ.31	Simiyu
+|songwe|	TZ.32	Songwe
+|ukraine|	UA	Ukraine
+|cherkasy|	UA.01	Cherkasy
+|chernihiv oblast|	UA.02	Chernihiv Oblast
+|chernivtsi|	UA.03	Chernivtsi
+|dnipropetrovsk|	UA.04	Dnipropetrovsk
+|donetsk|	UA.05	Donetsk
+|ivano frankivsk|	UA.06	Ivano-Frankivsk
+|kharkiv|	UA.07	Kharkiv
+|kherson|	UA.08	Kherson
+|khmelnytskyi|	UA.09	Khmelnytskyi
+|kirovohrad|	UA.10	Kirovohrad
+|crimea|	UA.11	Crimea
+|kyiv city|	UA.12	Kyiv City
+|kyiv oblast|	UA.13	Kyiv Oblast
+|luhansk|	UA.14	Luhansk
+|lviv|	UA.15	Lviv
+|mykolaiv|	UA.16	Mykolaiv
+|odesa|	UA.17	Odesa
+|poltava|	UA.18	Poltava
+|rivne oblast|	UA.19	Rivne Oblast
+|sevastopol city|	UA.20	Sevastopol City
+|sumy|	UA.21	Sumy
+|ternopil|	UA.22	Ternopil
+|vinnytsia|	UA.23	Vinnytsia
+|volyn|	UA.24	Volyn
+|zakarpattia|	UA.25	Zakarpattia
+|zaporizhzhia|	UA.26	Zaporizhzhia
+|zhytomyr oblast|	UA.27	Zhytomyr Oblast
+|uganda|	UG	Uganda
+|central region|	UG.C	Central Region
+|eastern region|	UG.E	Eastern Region
+|northern region|	UG.N	Northern Region
+|western region|	UG.W	Western Region
+|united states|usa|us|america|united states of america|the united states|the states|	US	United States
+|alaska|ak|	US.AK	Alaska
+|alabama|al|	US.AL	Alabama
+|arkansas|ar|	US.AR	Arkansas
+|arizona|az|	US.AZ	Arizona
+|california|ca|	US.CA	California
+|colorado|co|	US.CO	Colorado
+|connecticut|ct|	US.CT	Connecticut
+|district of columbia|dc|	US.DC	District of Columbia
+|delaware|de|	US.DE	Delaware
+|florida|fl|	US.FL	Florida
+|georgia|ga|	US.GA	Georgia
+|hawaii|hi|	US.HI	Hawaii
+|iowa|ia|	US.IA	Iowa
+|idaho|id|	US.ID	Idaho
+|illinois|il|	US.IL	Illinois
+|indiana|in|	US.IN	Indiana
+|kansas|ks|	US.KS	Kansas
+|kentucky|ky|	US.KY	Kentucky
+|louisiana|la|	US.LA	Louisiana
+|massachusetts|ma|	US.MA	Massachusetts
+|maryland|md|	US.MD	Maryland
+|maine|me|	US.ME	Maine
+|michigan|mi|	US.MI	Michigan
+|minnesota|mn|	US.MN	Minnesota
+|missouri|mo|	US.MO	Missouri
+|mississippi|ms|	US.MS	Mississippi
+|montana|mt|	US.MT	Montana
+|north carolina|nc|	US.NC	North Carolina
+|north dakota|nd|	US.ND	North Dakota
+|nebraska|ne|	US.NE	Nebraska
+|new hampshire|nh|	US.NH	New Hampshire
+|new jersey|nj|	US.NJ	New Jersey
+|new mexico|nm|	US.NM	New Mexico
+|nevada|nv|	US.NV	Nevada
+|new york|ny|	US.NY	New York
+|ohio|oh|	US.OH	Ohio
+|oklahoma|ok|	US.OK	Oklahoma
+|oregon|or|	US.OR	Oregon
+|pennsylvania|pa|	US.PA	Pennsylvania
+|rhode island|ri|	US.RI	Rhode Island
+|south carolina|sc|	US.SC	South Carolina
+|south dakota|sd|	US.SD	South Dakota
+|tennessee|tn|	US.TN	Tennessee
+|texas|tx|	US.TX	Texas
+|utah|ut|	US.UT	Utah
+|virginia|va|	US.VA	Virginia
+|vermont|vt|	US.VT	Vermont
+|washington|wa|	US.WA	Washington
+|wisconsin|wi|	US.WI	Wisconsin
+|west virginia|wv|	US.WV	West Virginia
+|wyoming|wy|	US.WY	Wyoming
+|uruguay|	UY	Uruguay
+|artigas|	UY.01	Artigas
+|canelones|	UY.02	Canelones
+|cerro largo|	UY.03	Cerro Largo
+|colonia|	UY.04	Colonia
+|durazno department|	UY.05	Durazno Department
+|flores department|	UY.06	Flores Department
+|florida|	UY.07	Florida
+|lavalleja|	UY.08	Lavalleja
+|maldonado|	UY.09	Maldonado
+|montevideo department|	UY.10	Montevideo Department
+|paysandu department|	UY.11	Paysandú Department
+|rio negro department|	UY.12	Río Negro Department
+|rivera department|	UY.13	Rivera Department
+|rocha department|	UY.14	Rocha Department
+|salto department|	UY.15	Salto Department
+|san jose department|	UY.16	San José Department
+|soriano|	UY.17	Soriano
+|tacuarembo department|	UY.18	Tacuarembó Department
+|treinta y tres department|	UY.19	Treinta y Tres Department
+|uzbekistan|	UZ	Uzbekistan
+|andijan region|	UZ.01	Andijan Region
+|bukhara|	UZ.02	Bukhara
+|fergana|	UZ.03	Fergana
+|xorazm region|	UZ.05	Xorazm Region
+|namangan|	UZ.06	Namangan
+|navoiy region|	UZ.07	Navoiy Region
+|qashqadaryo|	UZ.08	Qashqadaryo
+|karakalpakstan|	UZ.09	Karakalpakstan
+|samarqand region|	UZ.10	Samarqand Region
+|surxondaryo region|	UZ.12	Surxondaryo Region
+|tashkent|	UZ.13	Tashkent
+|tashkent region|	UZ.14	Tashkent Region
+|jizzakh region|	UZ.15	Jizzakh Region
+|sirdaryo region|	UZ.16	Sirdaryo Region
+|vatican|	VA	Vatican
+|saint vincent and the grenadines|	VC	Saint Vincent and the Grenadines
+|charlotte parish|	VC.01	Charlotte Parish
+|saint andrew parish|	VC.02	Saint Andrew Parish
+|saint david parish|	VC.03	Saint David Parish
+|saint george parish|	VC.04	Saint George Parish
+|saint patrick parish|	VC.05	Saint Patrick Parish
+|grenadines parish|	VC.06	Grenadines Parish
+|venezuela|	VE	Venezuela
+|amazonas|	VE.01	Amazonas
+|anzoategui|	VE.02	Anzoátegui
+|apure|	VE.03	Apure
+|aragua|	VE.04	Aragua
+|barinas|	VE.05	Barinas
+|bolivar|	VE.06	Bolívar
+|carabobo|	VE.07	Carabobo
+|cojedes|	VE.08	Cojedes
+|delta amacuro|	VE.09	Delta Amacuro
+|falcon|	VE.11	Falcón
+|guarico|	VE.12	Guárico
+|lara|	VE.13	Lara
+|merida|	VE.14	Mérida
+|miranda|	VE.15	Miranda
+|monagas|	VE.16	Monagas
+|nueva esparta|	VE.17	Nueva Esparta
+|portuguesa|	VE.18	Portuguesa
+|sucre|	VE.19	Sucre
+|tachira|	VE.20	Táchira
+|trujillo|	VE.21	Trujillo
+|yaracuy|	VE.22	Yaracuy
+|zulia|	VE.23	Zulia
+|distrito federal|	VE.25	Distrito Federal
+|vargas|	VE.26	Vargas
+|british virgin islands|	VG	British Virgin Islands
+|us virgin islands|	VI	U.S. Virgin Islands
+|saint croix island|	VI.010	Saint Croix Island
+|saint john island|	VI.020	Saint John Island
+|saint thomas island|	VI.030	Saint Thomas Island
+|vietnam|	VN	Vietnam
+|hanoi|	VN.01	Hanoi
+|cao bang province|	VN.04	Cao Bằng Province
+|tuyen quang|	VN.08	Tuyen Quang
+|đien bien province|gjien bien province|	VN.11	Điện Biên Province
+|lai chau province|	VN.12	Lai Châu Province
+|son la province|	VN.14	Sơn La Province
+|lao cai|	VN.15	Lao Cai
+|thai nguyen|	VN.19	Thai Nguyen
+|lang son province|	VN.20	Lạng Sơn Province
+|quang ninh|	VN.22	Quảng Ninh
+|bac ninh|	VN.24	Bac Ninh
+|phu tho|	VN.25	Phu Tho
+|hai phong|	VN.31	Hai Phong
+|hung yen province|	VN.33	Hưng Yên Province
+|ninh binh|	VN.37	Ninh Binh
+|thanh hoa province|	VN.38	Thanh Hóa Province
+|nghe an province|	VN.40	Nghệ An Province
+|ha tinh province|	VN.42	Hà Tĩnh Province
+|quang tri|	VN.44	Quang Tri
+|thua thien hue province|	VN.46	Thừa Thiên Huế Province
+|da nang city|	VN.48	Da Nang City
+|quang ngai|	VN.51	Quang Ngai
+|gia lai|	VN.52	Gia Lai
+|khanh hoa|	VN.56	Khanh Hoa
+|dak lak|	VN.66	Dak Lak
+|lam dong|	VN.68	Lam Dong
+|dong nai|	VN.75	Dong Nai
+|ho chi minh city hcmc|	VN.79	Ho Chi Minh City (HCMC)
+|tay ninh|	VN.80	Tay Ninh
+|dong thap|	VN.82	Dong Thap
+|vinh long|	VN.86	Vinh Long
+|an giang|	VN.91	An Giang
+|can tho city|	VN.92	Can Tho City
+|ca mau|	VN.96	Ca Mau
+|vanuatu|	VU	Vanuatu
+|torba|	VU.07	Torba
+|sanma|	VU.13	Sanma
+|tafea|	VU.15	Tafea
+|malampa|	VU.16	Malampa
+|penama|	VU.17	Penama
+|shefa|	VU.18	Shefa
+|wallis and futuna|	WF	Wallis and Futuna
+|alo|	WF.98611	Alo
+|sigave|	WF.98612	Sigave
+|uvea|	WF.98613	Uvea
+|samoa|	WS	Samoa
+|aana|	WS.01	A'ana
+|aiga i le tai|	WS.02	Aiga-i-le-Tai
+|atua|	WS.03	Atua
+|faasaleleaga|	WS.04	Fa'asaleleaga
+|vaa o fonoti|	WS.06	Va'a-o-Fonoti
+|gagaifomauga|	WS.07	Gaga'ifomauga
+|palauli|	WS.08	Palauli
+|tuamasaga|	WS.10	Tuamasaga
+|vaisigano|	WS.11	Vaisigano
+|kosovo|	XK	Kosovo
+|ferizaj|	XK.10096138	Ferizaj
+|gjakova|	XK.10096859	Gjakova
+|gjilan|	XK.10097357	Gjilan
+|mitrovica|	XK.10097358	Mitrovica
+|pec|	XK.10097359	Pec
+|pristina|	XK.10097360	Pristina
+|prizren|	XK.10097361	Prizren
+|yemen|	YE	Yemen
+|abyan governorate|	YE.01	Abyan Governorate
+|aden|	YE.02	Aden
+|al mahrah governorate|	YE.03	Al Mahrah Governorate
+|muhafazat hadramaout|	YE.04	Muhafazat Hadramaout
+|shabwah|	YE.05	Shabwah
+|al hudaydah|	YE.08	Al Hudaydah
+|al mahwit governorate|	YE.10	Al Mahwit Governorate
+|dhamar|	YE.11	Dhamār
+|marib|	YE.14	Ma’rib
+|sadah|	YE.15	
+|sanaa governorate|	YE.16	Sanaa Governorate
+|al bayda|	YE.20	Al Bayda
+|al jawf|	YE.21	Al Jawf
+|hajjah|	YE.22	Ḩajjah
+|ibb governorate|	YE.23	Ibb Governorate
+|lahij|	YE.24	Laḩij
+|taizz|	YE.25	
+|amanat alasimah|	YE.26	Amanat Alasimah
+|raymah|	YE.27	Raymah
+|soqatra|	YE.28	Soqatra
+|mayotte|	YT	Mayotte
+|acoua|	YT.97601	Acoua
+|bandraboua|	YT.97602	Bandraboua
+|bandrele|	YT.97603	Bandrele
+|boueni|	YT.97604	Bouéni
+|chiconi|	YT.97605	Chiconi
+|chirongui|	YT.97606	Chirongui
+|dembeni|	YT.97607	Dembeni
+|dzaoudzi|	YT.97608	Dzaoudzi
+|kani keli|	YT.97609	Kani-Kéli
+|koungou|	YT.97610	Koungou
+|mamoudzou|	YT.97611	Mamoudzou
+|mtsamboro|	YT.97612	Mtsamboro
+|mtsangamouji|	YT.97613	M'Tsangamouji
+|ouangani|	YT.97614	Ouangani
+|pamandzi|	YT.97615	Pamandzi
+|sada|	YT.97616	Sada
+|tsingoni|	YT.97617	Tsingoni
+|south africa|	ZA	South Africa
+|kwazulu natal|	ZA.02	KwaZulu-Natal
+|free state|	ZA.03	Free State
+|eastern cape|	ZA.05	Eastern Cape
+|gauteng|	ZA.06	Gauteng
+|mpumalanga|	ZA.07	Mpumalanga
+|northern cape|	ZA.08	Northern Cape
+|limpopo|	ZA.09	Limpopo
+|north west|	ZA.10	North West
+|western cape|	ZA.11	Western Cape
+|zambia|	ZM	Zambia
+|western province|	ZM.01	Western Province
+|central province|	ZM.02	Central Province
+|eastern province|	ZM.03	Eastern Province
+|luapula province|	ZM.04	Luapula Province
+|northern province|	ZM.05	Northern Province
+|north western|	ZM.06	North-Western
+|southern province|	ZM.07	Southern Province
+|copperbelt|	ZM.08	Copperbelt
+|lusaka province|	ZM.09	Lusaka Province
+|muchinga|	ZM.10	Muchinga
+|zimbabwe|	ZW	Zimbabwe
+|manicaland|	ZW.01	Manicaland
+|midlands province|	ZW.02	Midlands Province
+|mashonaland central|	ZW.03	Mashonaland Central
+|mashonaland east province|	ZW.04	Mashonaland East Province
+|mashonaland west|	ZW.05	Mashonaland West
+|matabeleland north|	ZW.06	Matabeleland North
+|matabeleland south province|	ZW.07	Matabeleland South Province
+|masvingo province|	ZW.08	Masvingo Province
+|bulawayo|	ZW.09	Bulawayo
+|harare|	ZW.10	Harare

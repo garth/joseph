@@ -74,6 +74,9 @@
             inherit nixpkgs;
             pkgs = pkgsFor system;
           };
+          voice = import ./nix/tests/voice.nix { inherit nixpkgs pkgs; };
+          speech = import ./nix/tests/speech.nix { inherit nixpkgs pkgs; };
+          quick = import ./nix/tests/quick.nix { inherit nixpkgs pkgs; };
           # A machine with nothing but this flake's module, started and
           # asked for its health (nix/tests/install.nix).
           install = import ./nix/tests/install.nix {

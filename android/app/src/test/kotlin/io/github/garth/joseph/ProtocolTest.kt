@@ -191,6 +191,20 @@ class ProtocolTest {
         }
     }
 
+    @Test
+    fun theScreenLockIsToldWithTheUnlockKeyWhenThereIsOne() {
+        val told = JSONObject(Protocol.lock(byteArrayOf(1, 2, 3), secure = true))
+        assertEquals("lock", told.getString("type"))
+        assertEquals("AQID", told.getString("key"))
+        assertTrue(told.getBoolean("secure"))
+
+        // No key is said as no key, never as an empty one.
+        val none = JSONObject(Protocol.lock(null, secure = false))
+        assertEquals("lock", none.getString("type"))
+        assertEquals(false, none.has("key"))
+        assertEquals(false, none.getBoolean("secure"))
+    }
+
     // The words are the server's (test/joseph_web/app_socket_test.exs).
     @Test
     fun onlyALogoutFromAnotherDeviceIsSaidToBeOne() {

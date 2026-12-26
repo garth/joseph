@@ -49,6 +49,11 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `opencode.permissions` | `auto` | How OpenCode workers run: `auto` (OpenCode's `--auto`, which allows whatever OpenCode's own rules do not refuse; no sandbox) or `ask` (OpenCode's own rules, with each question sent to the web app as a permission request). |
 | `opencode.blockForcePush` | `true` | Refuse OpenCode workers a force push in either mode, with the same checks as `copilot.blockForcePush` except Copilot's `--deny-tool` rules. |
 | `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
+| `speech.enable` | `false` | A voice made on the server that reads Joseph's replies aloud, as `joseph-speech.service`. Without it nothing is read aloud, unless a device has been set to use its own voice. See [Reading aloud](setup.md#reading-aloud). |
+| `speech.voices` | `northern_english_male` | The voices that can be chosen in the settings, by name, each with a `model` (Piper's `.onnx` file) and a `config` (its `.onnx.json`). The default one stays when others are added. |
+| `speech.voice` | `"northern_english_male"` | The voice that reads until another is chosen in the settings. |
+| `speech.port` | `8785` | The port `joseph-speech` listens on, on 127.0.0.1. |
+| `speech.threads` | `4` | CPU threads used while speech is made. |
 | `sshDestination` | `null` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host`. Unset, it is `user` at `host`. See [Opening a workspace in a terminal](using.md#opening-a-workspace-in-a-terminal). |
 | `gitHosts` | `[ ]` | Hosts the server's own git may fetch from, besides github.com, gitlab.com, codeberg.org and bitbucket.org, such as `[ "git.example.com" ]`. A repository whose remote is on another host needs it here. Sets `JOSEPH_GIT_HOSTS`. See [How the server uses git](setup.md#how-the-server-uses-git). |
 | `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](setup.md#running-the-editor). |
@@ -118,6 +123,16 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |
 | `JOSEPH_DICTATION_INTERIM` | `0` or `false` turns live text off even with `JOSEPH_WHISPER_INTERIM_URL` set. |
 | `JOSEPH_DICTATION_INTERIM_EVERY` | Milliseconds of new audio between live passes, at least 200. `1000` by default. |
+| `JOSEPH_SPEECH_URL` | The address of `joseph-speech`, which makes the voice that reads replies aloud, such as `http://127.0.0.1:8785`. Without it the server has no voice. See [Reading aloud](setup.md#reading-aloud). |
+| `JOSEPH_SPEECH_VOICES` | The names of the voices it has, with commas between them. |
+| `JOSEPH_SPEECH_VOICE` | The one that reads until another is chosen in the settings. |
+| `JOSEPH_VOICE_URL` | The address of `joseph-voice`, the turn model that judges the end of speech in a dictation that a pause ends, such as `http://127.0.0.1:8784`. Without it no pause is judged. See [The end of speech](dictation.md#the-end-of-speech). |
+| `JOSEPH_DICTATION_TURN` | `shadow` (the default) logs the turn model's verdicts and acts on none, `on` acts on them, and `off` asks for none. |
+| `JOSEPH_QUICK` | `1` or `true` turns on quick answers at the lock screen: a short request spoken at the locked phone that needs nothing of the user's is answered without an unlock and without Joseph. Off without it. See [Quick answers at the lock screen](dictation.md#quick-answers-at-the-lock-screen). |
+| `JOSEPH_QUICK_ANSWERS` | What answers a question of general knowledge there: `local` (the default), the model at `JOSEPH_LLM_URL`, or `anthropic`, Anthropic's API. |
+| `JOSEPH_QUICK_MODEL` | The model asked with `anthropic`. `claude-haiku-5-5` by default. |
+| `JOSEPH_QUICK_KEY_FILE` | A file holding an Anthropic API key, for `anthropic`. The server reads the file at each request, and the key itself is never in the environment or the log. |
+| `JOSEPH_QUICK_PLACE`, `JOSEPH_QUICK_LATITUDE`, `JOSEPH_QUICK_LONGITUDE` | Optional: the place a quick answer gives the weather for when the phone cannot say where it is. Its name as the answer says it, and its coordinates in degrees, all three or none. |
 | `JOSEPH_LLM_URL` | The address of the local model's `llama-server`, for dictation's correction pass. |
 | `JOSEPH_LLM_RESTART_FILE` | A file the server writes when the local model needs a restart; the module watches it with a systemd path unit. |
 | `JOSEPH_WHISPER_RESTART_FILE` | The same for `whisper-server`, written when its text looks like a broken GPU's output. |

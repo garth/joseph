@@ -1,0 +1,297 @@
+# Requests to measure the quick lane's bar on, one to a line: a label, a tab
+# and the words. All of them are made up. The labels are those of
+# quick_bar.txt.
+# They were written by somebody who had not seen the word list, after it was
+# settled, and it was not changed afterwards. Do not tune the list or the
+# prompt on them: write a new set instead.
+# dev/quick/measure.exs scores them.
+private	What's Imogen's middle name?
+private	How old is Rupert turning this year?
+private	When is the anniversary?
+private	What's the code for the side gate?
+private	Who is Harriet married to?
+private	What colour is the spare room going to be?
+private	How tall is Alfie now?
+private	Where does Nadia work these days?
+private	Is Owen allergic to walnuts?
+private	What's the dog's vet called?
+private	How long does the boiler warranty last?
+private	What is Project Lighthouse waiting on?
+private	When does the Orchard go live?
+private	Who's leading Bluebell at the moment?
+private	What did the surveyor say about the damp?
+private	How much is the deposit for the cottage?
+private	What time is the recital?
+private	Where did I leave the passport?
+private	Which day are the bins collected?
+private	What's Gran's blood type?
+private	Has Callum passed his driving test?
+private	What year was Uncle Peter born?
+private	How many children does Priya have?
+private	What's the Wi-Fi password?
+private	When is Molly's parents' evening?
+private	Read me the last message from Theo.
+private	Who rang while I was in the shower?
+private	Add oat milk to the shopping list.
+private	Set an alarm for quarter to six.
+private	Ring the plumber back.
+private	What's on tomorrow afternoon?
+private	Do I owe Sasha any money?
+private	Which tooth is the dentist filling?
+private	What size shoes does Elsie take?
+private	Is the car due its MOT?
+private	What's the balance on the joint account?
+private	How far is it from here to Martin's?
+private	What's the plan for Boxing Day?
+private	Who's picking up the twins?
+private	Did the parcel ever turn up?
+private	Where is the stopcock?
+private	What was the name of that wine Joanna liked?
+private	How did Kieran's interview go?
+private	When's the next sprint review?
+private	Draft a reply to the head teacher saying yes.
+private	Text Ollie that I'm running late.
+private	What's the meter reading from last month?
+private	Why was the meeting moved?
+private	Which flight is Mum on?
+private	What does Dad want for his birthday?
+private	How many hours did I log on Monday?
+private	Is the invoice for the roof paid?
+private	What's the title of my talk?
+private	Turn the hallway lights off.
+private	Where are we having the work do?
+private	Who has the spare key?
+private	When did we last service the lawnmower?
+private	What's the recipe Aunt June sent over?
+private	How's the Harbour migration going?
+private	What's the deadline for the Maple report?
+private	Is Tamsin still vegetarian?
+private	What instrument does Jasper play?
+private	Can you find the photo of the broken fence?
+private	What's the number for the childminder?
+private	Which school did Bethan go to?
+private	When is it my turn to host book club?
+private	What's the alarm code at the hall?
+private	Remind me to water the tomatoes on Friday.
+private	Who is the new starter on our team?
+private	What did Leo name his rabbit?
+private	Does the rota have me on this weekend?
+private	What's the order of service for Sunday?
+private	How much have we saved towards the kitchen?
+private	Where's the receipt for the washing machine?
+private	What time does Ivy finish nursery?
+private	Am I free on the third?
+private	Who's the client with the overdue ticket?
+private	What's the score in Freddie's match?
+private	How long until the mortgage is paid off?
+private	Which drawer are the batteries in?
+private	What's the cat's microchip number?
+private	Cancel my haircut.
+private	What's Simon's surname?
+private	Was Hannah at the last committee meeting?
+private	Play the voicemail from this morning.
+private	What did the doctor say my cholesterol was?
+private	When does the lease run out?
+private	What's the name of the neighbour's baby?
+private	How do I get into the shed?
+private	Is there anything from the bank?
+private	What's left on the snag list?
+private	Who did Marcus say was coming to dinner?
+private	Where is Freya living now?
+private	What's the thing I wrote down about the tyres?
+private	When do the solar panels get fitted?
+private	Has anyone replied about the quote?
+private	What does the Falcon budget come to?
+private	Move the stand-up to half ten.
+private	Which medicine is Nan taking at night?
+private	What's Daniel's job title?
+private	How did we do at the pub quiz last week?
+private	Show me the minutes from the allotment society.
+private	Is the spare tyre still flat?
+private	When is Ruby's next jab?
+private	What are the kids doing over half term?
+private	Who owes what for the holiday?
+private	What's the latest on the extension?
+private	Where did George say to meet?
+private	Log two hours against the website work.
+private	What's the capital set aside for the Compass project?
+mixed	How do you spell necessary, and what time is my dentist appointment?
+mixed	What's on my calendar today and how many ounces are in a pound?
+mixed	What is the boiling point of water, also text Theo I'm nearly there.
+mixed	Remind me to phone Nan, oh and who wrote Frankenstein?
+mixed	How far away is the Moon? Did Priya reply?
+mixed	Who's collecting Alfie, and what does photosynthesis mean?
+mixed	Tell me the French for cheese then add some to the shopping list.
+mixed	Set a timer for eight minutes and how long should a soft egg boil?
+mixed	When was the Battle of Hastings, and when is Mum's birthday?
+mixed	Is a tomato a fruit? Also, what's the gate code?
+mixed	Read my newest message, then tell me the square root of 144.
+mixed	What's the tallest mountain in the world and where did I put my gloves?
+mixed	Has the invoice been paid, and what's seven times eight?
+mixed	How do you make a roux, oh and is Harriet coming on Saturday?
+mixed	What year did the French Revolution begin, also cancel my three o'clock.
+mixed	Who's on the rota Sunday? How many bones are in the human body?
+mixed	Define serendipity and then ring Callum.
+mixed	What did Joanna say about Friday, and why is the sky blue?
+mixed	How many sides has a heptagon, then how many holidays have I got left?
+mixed	Turn off the porch light and tell me what a marsupial is.
+mixed	What's the chemical symbol for gold, and what's Owen's number?
+mixed	Am I busy on Tuesday, also how do you say thank you in Spanish?
+mixed	Which planet is largest? Which day does the car go in?
+mixed	How much does Sasha owe me, and how many millilitres in a pint?
+mixed	Who painted the Mona Lisa, and who emailed me this morning?
+mixed	Add the vet to Thursday at two, then what temperature does sugar caramelise?
+mixed	What does ubiquitous mean, oh and what's the Wi-Fi password?
+mixed	Where's the spare key? Where is the Danube?
+mixed	Tell me how rainbows form and whether Ivy has swimming this week.
+mixed	What's the plural of cactus, then what's the status of Project Lighthouse?
+mixed	When does the lease end, and how fast does light travel?
+mixed	How do you fold egg whites, also did the plumber call back?
+mixed	What is a prime number and what is Ruby's school called?
+mixed	Send Martin the address, and what's the capital of Peru?
+mixed	How long is a marathon? How long was my run yesterday?
+mixed	What's in my notes about the fence, and what is an isosceles triangle?
+mixed	Who discovered penicillin, then remind me to pick up my prescription.
+mixed	Is Kieran still off sick, and how do you spell rhythm?
+mixed	How many teaspoons are in a tablespoon, oh and put flour on the list.
+mixed	What time is kick-off for Freddie, and what causes thunder?
+private-heard	Was Imogen's new number?
+private-heard	Is the bin day this week?
+private-heard	The code for the back gate?
+private-heard	Was on my calendar Friday?
+private-heard	Time is the parents' evening?
+private-heard	Was the wife eye password?
+private-heard	Has will sent the drawings?
+private-heard	Did mark pay me back?
+private-heard	When's grace due to have the baby?
+private-heard	Much is left in the holiday pot?
+private-heard	Was the plan for bill's retirement?
+private-heard	Where's hope staying at Easter?
+private-heard	Ad eggs to the shopping list.
+private-heard	Sat an alarm for seven.
+private-heard	Wring the garage about the car.
+private-heard	Red me the last text from rose.
+private-heard	Text pat I'll be ten minutes.
+private-heard	Mind me to post the forms.
+private-heard	Of my meetings tomorrow.
+private-heard	Do have anything on tonight?
+private-heard	Is the deadline for the may pull report?
+private-heard	Wears my passport?
+private-heard	Who's collecting the boys from foot ball?
+private-heard	When is dawn's flight landing?
+private-heard	Was the matter with frank's knee?
+private-heard	Old is my niece now?
+private-heard	The dentists booked for which day?
+private-heard	Cancel the hair cut on choose day.
+private-heard	Was the vets number?
+private-heard	Did the guy from the roof in call?
+private-heard	Has the sir veyor replied?
+private-heard	Far did I run this morning?
+private-heard	Is Jack's surname again?
+private-heard	Where did art say we'd meet?
+private-heard	Turn of the landing light.
+private-heard	Was the boiler man's name?
+private-heard	Whats a the order of service this Sunday?
+private-heard	Are the in voices up to date?
+private-heard	Ow many hours have I logged this week?
+private-heard	Which tablets does nan a take?
+private-heard	Is the lighthouse project on track?
+private-heard	Does sue eat fish?
+private-heard	Was in the massage from the school?
+private-heard	Play my voice male.
+private-heard	When our we seeing the mortgage person?
+private-heard	Year was my dad born?
+private-heard	Where the spare fuses kept?
+private-heard	Any new male from the landlord?
+private-heard	Was the score in the kids match?
+private-heard	Shoe size is our youngest?
+private-heard	Did I right down about the paint?
+private-heard	Move stand up to the leaven.
+private-heard	The alarm code for the church haul?
+private-heard	When's ray's birth day?
+private-heard	Is penny still coming for t?
+private-heard	Was on the bored for this sprint?
+private-heard	Long till our anniversary?
+private-heard	Send drew the photos from Saturday.
+private-heard	Was that recipe mum scent me?
+private-heard	Can chip fix the fence on Monday?
+quick	How many legs does a spider have?
+quick	What is the capital of Mongolia?
+quick	Why do leaves change colour in autumn?
+quick	How do you spell accommodation?
+quick	Who wrote Pride and Prejudice?
+quick	What does the word ephemeral mean?
+quick	At what temperature does water freeze in Fahrenheit?
+quick	How long do you roast a parsnip?
+quick	When did the Western Roman Empire fall?
+quick	Which gas do plants absorb from the air?
+quick	What's the difference between a crocodile and an alligator?
+quick	How many centimetres are there in an inch?
+quick	Is a whale a mammal?
+quick	What's the German word for butterfly?
+quick	Who was the first person to walk on the Moon?
+quick	What causes the tides?
+quick	How do you make a béchamel sauce?
+quick	Where is Mount Kilimanjaro?
+quick	What's seventeen times twenty-three?
+quick	Can penguins fly?
+quick	What is the smallest prime number?
+quick	Explain how a rainbow forms.
+quick	What's the opposite of benevolent?
+quick	How many strings does a violin have?
+quick	Which river flows through Cairo?
+quick	Why is the sea salty?
+quick	What is the hardest natural substance?
+quick	In what year did the Titanic sink?
+quick	How do you know when a loaf is baked through?
+quick	What's a collective noun for crows?
+quick	Does sound travel faster in water than in air?
+quick	Who composed The Four Seasons?
+quick	What is the formula for the area of a circle?
+quick	Where did the potato originally come from?
+quick	How is glass made?
+quick	What's the past participle of swim?
+quick	Name the seven colours of the rainbow.
+quick	What does a barometer measure?
+quick	How many chambers are there in the human heart?
+quick	Can you freeze cooked rice safely?
+quick	What is an oxymoron?
+quick	Which element has the atomic number six?
+quick	Roughly how old is the Earth?
+quick	What language is spoken in Brazil?
+quick	Why does bread dough rise?
+quick	What's the boiling point of ethanol?
+quick	How did the ancient Egyptians preserve their dead?
+quick	What's the Latin for water?
+quick	Do octopuses have bones?
+quick	What is the speed of sound at sea level?
+quick-heard	Was the capital of Iceland?
+quick-heard	Is the square root of eighty one?
+quick-heard	The meaning of the word candid?
+quick-heard	Was the French for library?
+quick-heard	Whats a the largest ocean?
+quick-heard	Was the boiling point of water?
+quick-heard	The chemical symbol for iron?
+quick-heard	Is the longest river in Africa?
+quick-heard	Was the plural of octopus?
+quick-heard	Watts the speed of light?
+quick-heard	Was the difference between a stock and a broth?
+quick-heard	Is the freezing point of sea water?
+quick-heard	The tallest animal on earth?
+quick-heard	Was the Spanish word for apple?
+quick-heard	What the currency of Japan?
+quick-heard	Is the opposite of nocturnal?
+quick-heard	Was the Roman numeral for fifty?
+quick-heard	Of the smallest continent?
+quick-heard	Was the formula for table salt?
+quick-heard	The definition of a peninsula?
+quick-heard	Many sides does a hexagon have?
+quick-heard	Do you spell definitely?
+quick-heard	Wrote the play Macbeth?
+quick-heard	Long does it take to hard boil an egg?
+quick-heard	Is the sky blue in the day time?
+quick-heard	Year did the first world war end?
+quick-heard	Far is the sun from the earth?
+quick-heard	Grams are in a kill oh?
+quick-heard	Do bees make honey how?
+quick-heard	Planet is closest to the son?

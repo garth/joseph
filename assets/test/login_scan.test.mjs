@@ -168,6 +168,7 @@ test("an app from before it handed over the camera shows no button", async () =>
   const app = version => win({agent: `Mozilla/5.0 (Linux; Android 17; wv) JosephAndroid/${version}`})
   assert.equal(await hasCamera(app("0.3.2")), false)
   assert.equal(await hasCamera(app("0.4.0")), true)
+  assert.equal(await hasCamera(app("0.4.1")), true)
   assert.equal(await hasCamera(app("0.10.0")), true)
   assert.equal(await hasCamera(app("1.0.0")), true)
 })

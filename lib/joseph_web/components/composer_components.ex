@@ -21,13 +21,18 @@ defmodule JosephWeb.ComposerComponents do
   task's name first. On a touch screen the button is 44 pixels, and while
   it records a panel above the box (`<id>-dictation-panel`) says how to
   stop, with the time and the level, and is a stop button itself.
+
+  The dashboard's box for Joseph's conversation sets `joseph`. The phone's
+  assistant gesture then dictates into it, with a countdown above it
+  (`<id>-assist`) before the words are sent, and while a reply is read
+  aloud a "Stop reading" button shows above it (`#read-aloud`).
   """
 
   use Phoenix.Component
 
   import JosephWeb.CoreComponents, only: [icon: 1]
   import JosephWeb.AttachmentComponents, only: [attach_button: 1, pending_attachments: 1]
-  import JosephWeb.JosephComponents, only: [action: 1]
+  import JosephWeb.JosephComponents, only: [action: 1, progress_bar: 1]
 
   @doc """
   The form with the message box. `upload` is the attachments' upload and
@@ -53,6 +58,12 @@ defmodule JosephWeb.ComposerComponents do
   attr :class, :any, default: nil
   attr :dictation, :boolean, default: nil, doc: "defaults to `Joseph.Dictation.enabled?/0`"
   attr :session, :string, default: nil
+
+  attr :joseph, :boolean,
+    default: false,
+    doc:
+      "the box of Joseph's conversation, which the assistant gesture dictates into and by which replies are read aloud"
+
   attr :rest, :global, include: ~w(placeholder data-keep)
 
   slot :inner_block
@@ -75,6 +86,7 @@ defmodule JosephWeb.ComposerComponents do
       class={["relative flex flex-wrap items-end gap-2", @class]}
     >
       {render_slot(@above)}
+      <.read_aloud :if={@joseph} />
       <.pending_attachments
         id="attachments-pending"
         upload={@upload}
@@ -125,11 +137,23 @@ defmodule JosephWeb.ComposerComponents do
             class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3.5 pr-1 text-sm outline-none pointer-coarse:min-h-11 pointer-coarse:py-2.5"
             {@rest}
           ></textarea>
+          <%!-- The mark of a send that the phone's assistant gesture makes,
+          with the app's proof that the phone is unlocked
+          (assets/js/assist.js, Joseph.Phone.Unlock). The page fills it for
+          that one send, so it is the browser's to keep too. --%>
+          <input
+            :if={@joseph}
+            type="hidden"
+            id={"#{@id}-assist-mark"}
+            name={@form[:assist].name}
+            value=""
+            data-assist-mark
+          />
           <%!-- The message's key, which the Composer hook sets as it is sent. --%>
           <input type="hidden" id={"#{@id}-key"} name={@form[:key].name} data-message-key />
         </div>
         <.attach_button id="attach-files" for={@attach_form} inline />
-        <.dictation_button :if={@dictation} id={@id} session={@session} />
+        <.dictation_button :if={@dictation} id={@id} session={@session} assist={@joseph} />
         {render_slot(@inner_block)}
       </div>
       <p
@@ -186,6 +210,7 @@ defmodule JosephWeb.ComposerComponents do
   """
   attr :id, :string, required: true
   attr :session, :string, default: nil
+  attr :assist, :boolean, default: false, doc: "whether the assistant gesture dictates here"
 
   def dictation_button(assigns) do
     ~H"""
@@ -199,6 +224,7 @@ defmodule JosephWeb.ComposerComponents do
       data-panel={"#{@id}-dictation-panel"}
       data-live={"#{@id}-dictation-live"}
       data-session={@session}
+      data-assist={@assist && "#{@id}-assist"}
       class="dictation flex shrink-0 items-end"
     >
       <span data-dictation-time class="dictation-time self-center text-xs tabular-nums text-ink-muted"></span>
@@ -271,6 +297,111 @@ defmodule JosephWeb.ComposerComponents do
           data-dictation-panel-time
           class="min-w-9 text-right text-sm tabular-nums text-ink-muted empty:hidden"
         ></span>
+      </button>
+    </div>
+    """
+  end
+
+  @doc """
+  The countdown before the words of the phone's assistant gesture are sent
+  (`assets/js/assist.js`): the words, all of them, a button that stops it
+  and leaves the words in the box, one that sends at once, and the bar of a
+  file's upload (`progress_bar/1`), which fills as the time goes: the words
+  are sent when it is full. Long words scroll. A touch on the box, or a
+  key, stops it too.
+
+  It is a part of the conversation's lower stack that floats over the end
+  of the list, as the "Working" line does (`assets/js/underlay.js`), so
+  the list makes room for it and it is in view wherever the list is
+  scrolled to. The `Dictation` hook shows it, so its `data-shown` is the
+  browser's to keep. It does not blur what is behind it: its words have to
+  be read in three seconds, and WebKit pays for each blur.
+  """
+  attr :id, :string, required: true
+
+  def assist_countdown(assigns) do
+    ~H"""
+    <div
+      id={"#{@id}-assist"}
+      phx-update="ignore"
+      data-underlay-float="wide"
+      data-shown="false"
+      inert
+      role="group"
+      aria-labelledby={"#{@id}-assist-title"}
+      class="under-float glass glass-solid inset-x-0 origin-bottom py-2 pr-2 pl-4"
+    >
+      <p
+        id={"#{@id}-assist-words"}
+        data-assist-words
+        class={[
+          "max-h-[40dvh] overflow-y-auto pt-1 pr-2 pb-2 text-lg/7 wrap-anywhere",
+          "whitespace-pre-wrap text-ink empty:hidden"
+        ]}
+      >
+      </p>
+      <div class="flex items-center gap-2">
+        <p id={"#{@id}-assist-title"} class="min-w-0 flex-1 text-sm font-semibold text-ink">
+          Sending to Joseph
+        </p>
+        <.action
+          id={"#{@id}-assist-cancel"}
+          type="button"
+          class="min-h-11 shrink-0 bg-ink/10 hover:bg-ink/15"
+          data-assist-cancel
+        >
+          Don't send
+        </.action>
+        <.action
+          id={"#{@id}-assist-send"}
+          type="button"
+          variant="primary"
+          class="min-h-11 shrink-0"
+          data-assist-send
+        >
+          Send now
+        </.action>
+      </div>
+      <div class="pt-2 pr-2 pb-1">
+        <.progress_bar data-assist-bar />
+      </div>
+    </div>
+    """
+  end
+
+  @doc """
+  The "Stop reading" button over the conversation's box, shown while a
+  reply is read aloud (`assets/js/read_aloud.js`, whose `ReadAloud` hook
+  watches `#messages` from here), and the notice that a reply could not
+  be read.
+  """
+  def read_aloud(assigns) do
+    ~H"""
+    <div
+      id="read-aloud"
+      phx-hook="ReadAloud"
+      phx-update="ignore"
+      data-messages="messages"
+      hidden
+      class="flex basis-full flex-wrap justify-center gap-2"
+    >
+      <p
+        id="read-aloud-notice"
+        data-read-aloud-notice
+        role="status"
+        class="text-center text-xs text-ink-muted empty:hidden"
+      >
+      </p>
+      <button
+        type="button"
+        id="read-aloud-stop"
+        data-read-aloud-stop
+        class={[
+          "glass-btn min-h-10 cursor-pointer gap-1.5 text-xs",
+          "pointer-coarse:min-h-11"
+        ]}
+      >
+        <.icon name="hero-speaker-x-mark" class="size-4" /> Stop reading
       </button>
     </div>
     """

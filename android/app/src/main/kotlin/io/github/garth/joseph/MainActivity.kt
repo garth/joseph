@@ -3,18 +3,30 @@ package io.github.garth.joseph
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.app.KeyguardManager
+import android.app.role.RoleManager
+import android.content.BroadcastReceiver
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.CookieManager
@@ -39,6 +51,7 @@ import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
@@ -77,6 +90,12 @@ import java.util.Base64
  *   * When the server cannot be reached, the app shows a screen of its own
  *     with a button to try again. A page of the server's that says the
  *     editor is restarting is shown as it is (see [Server.editorAnswer]).
+ *   * Joseph can be the phone's digital assistant: holding the power
+ *     button opens the conversation with a dictation running, over the
+ *     lock screen too, where a screen of the app's own covers the
+ *     conversation (see [Assist]).
+ *   * Joseph's replies can be read aloud with the phone's own
+ *     text-to-speech, when the page's settings ask for it (see [Speech]).
  *   * The settings page can set up the app's own connection to the
  *     server, which [ConnectionService] then keeps open while the app is
  *     closed (see [Identity]). The server's notifications arrive over
@@ -89,7 +108,7 @@ class MainActivity : ComponentActivity() {
     private val server = Server(BuildConfig.SERVER_URL)
 
     private lateinit var web: PageView
-    private lateinit var unreachable: View
+    private lateinit var unreachable: ViewGroup
     private lateinit var unreachableDetail: TextView
 
     /** Set while a page is loading and has failed, so that it is not shown as loaded. */
@@ -191,6 +210,75 @@ class MainActivity : ComponentActivity() {
 
     private val connectionChanged: () -> Unit = { runOnUiThread { tellConnection() } }
 
+    /** The assistant gesture, until the page takes it, and the cover's words. */
+    private val assist = Assist()
+
+    /** Whether the app was opened over the lock screen by the gesture, and covers the page. */
+    private var overLock = false
+
+    /** Whether the page had the focus when the cover came, and is given it back. */
+    private var pageFocused = false
+
+    private lateinit var cover: View
+    private lateinit var coverTitle: TextView
+    private lateinit var coverWords: TextView
+    private lateinit var coverButtons: LinearLayout
+
+    /** What the cover shows now, and the page's text for it. */
+    private var covering: Assist.Cover? = null
+    private var coverDetail: String? = null
+
+    /** The unlock Android has been asked for, if one is waited for. */
+    private val unlocks = Unlocks()
+
+    /** Removes the cover once the user unlocks the phone, however they do it. */
+    private val present = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (Unlocks.unlocked(intent.action)) leaveLock()
+        }
+    }
+    private var presentWatched = false
+
+    /** Whether Android wanted the user to authenticate when the gesture came over the lock screen. */
+    private var deviceLocked = false
+
+    /** The key that shows the server the phone is unlocked. */
+    private val unlockKey = UnlockKey()
+
+    /** When read-aloud may read with the phone locked. */
+    private val lockedReading = LockedReading()
+
+    /** Whether a quick answer has been read aloud and may still be going on. */
+    private var answerRead = false
+
+    /** Stops what is read when the screen goes off, unless it is the reply to the gesture, and stops the countdown or the wait for an unlock. */
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (lockedReading.stopOnLock()) stopReading()
+            unlockGivenUp()
+            tellPage(JSONObject().put("type", "screen-off"))
+        }
+    }
+
+    /** Stops what is read when headphones are taken out or lose their connection. */
+    private val headphonesOut = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = stopReading()
+    }
+
+    /** Gives up on a page that has said nothing of the gesture's dictation, so the cover is never left without a way out. */
+    private val unanswered = Runnable { if (overLock && assist.unanswered()) showCover(Assist.Cover.FAILED, getString(R.string.assist_no_answer)) }
+
+    /** The phone's text-to-speech, started the first time the page asks for it. */
+    private var speechStarted: Speech? = null
+    private val speech: Speech
+        get() = speechStarted ?: Speech(this) { page?.postMessage(it.toString()) }.also { speechStarted = it }
+
+    /**
+     * Plays replies in the server's voice. What the server could not make
+     * goes on in the phone's own, if the page sends it.
+     */
+    private val player by lazy { Player(this, ::playerSays) { id, rest -> speech.speak(id, rest) } }
+
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = goBack()
     }
@@ -206,12 +294,17 @@ class MainActivity : ComponentActivity() {
         // the buttons, so the band is not needed.
         window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
+        // The volume keys change the volume replies are read at, whether or
+        // not one is being read.
+        volumeControlStream = ReadingSound.STREAM
 
         web = PageView(this, ::released)
         unreachable = unreachableView()
+        cover = coverView()
         val root = FrameLayout(this).apply {
             addView(web, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(unreachable, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(cover, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
         setContentView(root)
 
@@ -247,6 +340,16 @@ class MainActivity : ComponentActivity() {
         configure(web)
         onBackPressedDispatcher.addCallback(this, back)
         clearOldPhotos()
+        registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+        registerReceiver(headphonesOut, IntentFilter(ReadingSound.ENDS), RECEIVER_NOT_EXPORTED)
+
+        // Android started the activity again (the theme changed, say) and
+        // may keep it over the lock screen as the one before was. This one
+        // has no cover, so it leaves the lock screen.
+        if (savedInstanceState != null) {
+            setShowWhenLocked(false)
+            setTurnScreenOn(false)
+        }
 
         // The connection runs whether or not the app is open. Opening the
         // app starts it again if something stopped it.
@@ -257,7 +360,10 @@ class MainActivity : ComponentActivity() {
 
         // An activity that is started again is handed the intent it first
         // had, and a share in it has been dealt with already.
-        if (savedInstanceState == null) receive(intent)
+        if (savedInstanceState == null) {
+            receive(intent)
+            assistFrom(intent)
+        }
         val pressed = if (savedInstanceState == null) notificationPage(intent) else null
         if (pressed != null) {
             web.loadUrl(pressed)
@@ -269,6 +375,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         receive(intent)
+        assistFrom(intent)
         notificationPage(intent)?.let { web.loadUrl(it) }
     }
 
@@ -291,6 +398,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         ConnectionService.start(this)
+    }
+
+    // Once the app is out of sight it no longer opens over the lock screen
+    // by itself: only the next gesture does that.
+    override fun onStop() {
+        super.onStop()
+        if (unlockGivenUp()) tellPage(JSONObject().put("type", "unlock-failed"))
+        if (overLock) leaveLock()
     }
 
     override fun onPause() {
@@ -319,6 +434,12 @@ class MainActivity : ComponentActivity() {
         chooser?.onReceiveValue(null)
         chooser = null
         Connection.unlisten(connectionChanged)
+        if (presentWatched) unregisterReceiver(present)
+        unregisterReceiver(screenOff)
+        unregisterReceiver(headphonesOut)
+        web.removeCallbacks(unanswered)
+        player.stop()
+        speechStarted?.shutdown()
         web.destroy()
         super.onDestroy()
     }
@@ -332,6 +453,9 @@ class MainActivity : ComponentActivity() {
             allowFileAccess = false
             allowContentAccess = false
             setSupportMultipleWindows(false)
+            // The page keeps the focus where it was when the app comes back
+            // to it (from the cover, say), and not on its first control.
+            setNeedInitialFocus(false)
             userAgentString = Server.userAgent(userAgentString, BuildConfig.VERSION_NAME)
             // A dictation that push-to-talk starts from a button the app
             // hears (PushToTalk) begins with no touch on the page, and the
@@ -366,7 +490,11 @@ class MainActivity : ComponentActivity() {
     // "notifications-ask", "location-on" and "location-off"
     // (assets/js/phone.js has what each means), and "ptt-key" with the key
     // the app is to catch for push-to-talk, or null for none
-    // (assets/js/ptt.js).
+    // (assets/js/ptt.js). For the assistant gesture "assist-taken",
+    // "assist-state" and "unlock" (assets/js/assist.js), for the settings
+    // "assistant-state" and "assistant-settings", and for reading aloud
+    // "speak", "speak-stop" and "speech-info" (assets/js/read_aloud.js),
+    // and "play-start", "play" and "play-end" (assets/js/server_voice.js).
     // They are meant to come from the settings, but any page of the server's
     // origin can send them, the editor's among them, so none of them is
     // acted on alone where it would cost the user their connection.
@@ -380,6 +508,7 @@ class MainActivity : ComponentActivity() {
             "hello" -> {
                 page = reply
                 offer()
+                offerAssist()
             }
             "taken" -> if (message.optString("id") == share?.id) share = null
             "watch-release" -> {
@@ -420,6 +549,71 @@ class MainActivity : ComponentActivity() {
                 val name = if (message.isNull("key")) null else message.optString("key")
                 if (pushToTalk.choose(name)) tellPushToTalk(PushToTalk.KEY_SOURCE, false)
             }
+            "assist-taken" -> assist.taken()
+            "assist-state" -> {
+                page = reply
+                val state = message.optString("state")
+                val text = Assist.textOf(message)
+                if (state == "sent") lockedReading.assistSent()
+                if (assist.buzz(state)) buzz()
+                // A quick answer is for the cover. If the phone was
+                // unlocked while the server worked it out there is none,
+                // and the page sends the words to Joseph as it would have,
+                // unless the phone has locked again since.
+                if (state == "answer" && !overLock) {
+                    return tellPage(UnlockProof.open(getSystemService(KeyguardManager::class.java).isKeyguardLocked))
+                }
+                showCover(assist.cover(state, text), text)
+                if (overLock && text != null && assist.reads(state, message.optBoolean("speak"), text, message.optBoolean("play"))) {
+                    lockedReading.answer()
+                    answerRead = true
+                    player.stop()
+                    speech.speak(Assist.ANSWER_ID, Speech.pieces(listOf(text)))
+                }
+                if (Assist.silent(state, message)) answerSilent(Assist.ANSWER_ID, R.string.assist_answer_no_voice)
+            }
+            "unlock" -> {
+                page = reply
+                unlock()
+            }
+            "unlock-proof" -> {
+                page = reply
+                proveUnlock(message)
+            }
+            "speak" -> {
+                page = reply
+                val id = Speech.safeId(message.optString("id")) ?: return
+                val chunks = message.optJSONArray("chunks") ?: return
+                // Nothing is read to a locked phone but the reply to the gesture.
+                val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+                if (!lockedReading.mayStart(locked)) return tellPage(Speech.state(id, "stopped"))
+                player.stop()
+                speech.speak(id, Speech.pieces(List(chunks.length()) { chunks.opt(it) }))
+            }
+            "play-start" -> {
+                page = reply
+                val id = Speech.safeId(message.optString("id")) ?: return
+                if (!mayPlay(id)) return tellPage(Speech.state(id, "stopped"))
+                speechStarted?.stop()
+                player.start(id)
+            }
+            "play" -> player.play(message.optString("id"), message.optInt("index", -1), message.optString("audio"))
+            "play-end" -> {
+                val id = message.optString("id")
+                val rest = message.optJSONArray("rest")
+                val pieces = Speech.pieces(List(rest?.length() ?: 0) { rest?.opt(it) })
+                if (player.end(id, pieces) && message.optBoolean("failed")) answerSilent(id)
+            }
+            "speak-stop" -> stopReading()
+            "speech-info" -> {
+                page = reply
+                speech.info()
+            }
+            "assistant-state" -> {
+                page = reply
+                tellAssistant()
+            }
+            "assistant-settings" -> openAssistantSettings()
             "notifications-ask" -> {
                 page = reply
                 if (notificationsAllowed()) tellConnection() else askingToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -535,6 +729,7 @@ class MainActivity : ComponentActivity() {
         ask(R.string.connection_stop, R.string.connection_stop_yes) {
             ConnectionService.stop(this)
             identity.forget()
+            unlockKey.forget()
             // What the server sent was for the connection that is going.
             Notices(this).clear()
             tellConnection()
@@ -580,7 +775,8 @@ class MainActivity : ComponentActivity() {
     // topmost and says again if another is still open. See Back.
     private fun goBack() {
         val open = viewersOpen && page != null
-        when (Back.step(open, web.canGoBack())) {
+        when (Back.step(open, web.canGoBack(), overLock)) {
+            Back.Step.LEAVE_COVER -> moveTaskToBack(true)
             Back.Step.CLOSE_LAYER -> {
                 viewersOpen = false
                 updateBack()
@@ -599,7 +795,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateBack() {
-        back.isEnabled = Back.taken(viewersOpen && page != null, web.canGoBack())
+        back.isEnabled = Back.taken(viewersOpen && page != null, web.canGoBack(), overLock)
     }
 
     // The touch the page watched has ended.
@@ -611,6 +807,14 @@ class MainActivity : ComponentActivity() {
     // and a release, and goes no further: it does not change the volume.
     // Every other key is Android's and the page's as usual.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Whether Android passes on the power button's release after the
+        // assistant gesture: it has not on the phones tried, and the
+        // dictation ends on a pause or a tap instead. Seen with
+        // `adb logcat -s JosephAssist`.
+        if (assist.waiting() || overLock) Log.i(ASSIST_LOG, "key ${KeyEvent.keyCodeToString(event.keyCode)} action ${event.action}")
+        // Over the lock screen no key is a push-to-talk key either, so the
+        // volume keys change the volume there.
+        if (overLock) return !CoverKeys.passes(event.keyCode, event.metaState) || super.dispatchKeyEvent(event)
         val down = event.action == KeyEvent.ACTION_DOWN
         if (!down && event.action != KeyEvent.ACTION_UP) return super.dispatchKeyEvent(event)
         return when (pushToTalk.key(event.keyCode, down, event.repeatCount)) {
@@ -626,6 +830,8 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun dispatchKeyShortcutEvent(event: KeyEvent): Boolean = overLock || super.dispatchKeyShortcutEvent(event)
 
     // A push-to-talk button went down or up. A Flic button will say the
     // same, with "flic" as its source.
@@ -711,6 +917,8 @@ class MainActivity : ComponentActivity() {
             // the new one says which key it wants caught.
             page = null
             pushToTalk.reset()
+            // What the page asked to be read goes with it.
+            stopReading()
             viewersOpen = false
             updateBack()
         }
@@ -739,6 +947,12 @@ class MainActivity : ComponentActivity() {
         // The system may stop the WebView's own process to free memory.
         // The activity starts again with the page it was on.
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            // The dictation went with the page. Over the lock screen the
+            // activity would come back uncovered, so it leaves first.
+            if (overLock) {
+                leaveLock()
+                moveTaskToBack(true)
+            }
             recreate()
             return true
         }
@@ -748,6 +962,8 @@ class MainActivity : ComponentActivity() {
         failed = true
         unreachableDetail.text = getString(R.string.unreachable_detail, server.origin)
         unreachable.visibility = View.VISIBLE
+        // The unreachable page is under the cover, and its button is for an unlocked phone.
+        if (overLock) showCover(Assist.Cover.FAILED, getString(R.string.assist_unreachable))
     }
 
     private inner class Chrome : WebChromeClient() {
@@ -880,7 +1096,7 @@ class MainActivity : ComponentActivity() {
         File(cacheDir, CAPTURES).listFiles()?.filter { it.lastModified() < limit }?.forEach { it.delete() }
     }
 
-    private fun unreachableView(): View {
+    private fun unreachableView(): ViewGroup {
         val padding = (24 * resources.displayMetrics.density).toInt()
         unreachableDetail = TextView(this).apply {
             gravity = Gravity.CENTER
@@ -923,12 +1139,448 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // The assistant gesture. The page is told now if it has said hello, and
+    // after its next hello otherwise. Over the lock screen the app shows
+    // itself there, covered, and turns the screen on if it is off.
+    private fun assistFrom(intent: Intent?) {
+        if (intent == null || !Assist.asksForAssistant(intent.action)) return
+        val launcher = Assist.launcherOf(launchedBy()?.toString())
+        val roleHeld = getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_ASSISTANT)
+        // Every ask is logged, the refused ones too, so that one that came
+        // and was not taken can be seen with adb logcat -s JosephAssist.
+        val trusted = Assist.gesture(intent.action, intent.flags) &&
+            Assist.trusted(roleHeld, launcher, systemApp(launcher))
+        Log.i(ASSIST_LOG, "assist ${intent.action} from $launcher, assistant $roleHeld: ${if (trusted) "taken" else "refused"}")
+        if (!trusted) return
+        stopAnswer()
+        unlocks.over()
+        assist.requested()
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard.isKeyguardLocked) {
+            overLock = true
+            coverPage(true)
+            // A push-to-talk key held now is not heard being let go.
+            pushToTalk.releaseAll().forEach { tellPushToTalk(it, false) }
+            ConnectionService.leave.given()
+            deviceLocked = keyguard.isDeviceLocked
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+            if (!presentWatched) {
+                registerReceiver(present, IntentFilter(Unlocks.PRESENT), Unlocks.PRESENT_FROM)
+                presentWatched = true
+            }
+            updateBack()
+            showCover(Assist.Cover.STARTING, null)
+            web.removeCallbacks(unanswered)
+            web.postDelayed(unanswered, Assist.WAIT_MS + 500)
+        }
+        offerAssist()
+    }
+
+    // The app that started the activity, as Android recorded it. The
+    // intent's own referrer extras, which any sender can set, are put
+    // aside while it is read. In onNewIntent it is the new intent's.
+    private fun launchedBy(): Uri? {
+        val given = intent
+        setIntent(Intent())
+        return try {
+            referrer
+        } finally {
+            setIntent(given)
+        }
+    }
+
+    // Whether a package is part of the system image. A package Android
+    // will not show the app is not.
+    private fun systemApp(name: String?): Boolean {
+        if (name == null) return false
+        return try {
+            val flags = packageManager.getApplicationInfo(name, 0).flags
+            flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+    }
+
+    // The page is told whether the gesture came to a locked phone: only
+    // then does it ask the server for a quick answer before an unlock. A
+    // lock screen that a swipe dismisses is not a locked phone.
+    private fun offerAssist() {
+        if (!assist.waiting()) return
+        val locked = UnlockProof.locked(overLock, deviceLocked)
+        page?.postMessage(JSONObject().put("type", "assist").put("locked", locked).toString())
+    }
+
+    // A quick answer being read aloud stops when the user is done with it
+    // or makes the gesture again.
+    private fun stopAnswer() {
+        assist.answerOver()
+        if (!answerRead) return
+        answerRead = false
+        stopReading()
+    }
+
+    private fun stopReading() {
+        player.stop()
+        speechStarted?.stop()
+    }
+
+    // Whether the page may start a reading in the server's voice. The
+    // rules are those for the phone's own: a quick answer once a gesture,
+    // on the screen over the lock screen, and otherwise nothing to a locked
+    // phone but the reply to the gesture.
+    private fun mayPlay(id: String): Boolean {
+        if (id == Assist.ANSWER_ID) {
+            if (!overLock || !assist.plays()) return false
+            lockedReading.answer()
+            answerRead = true
+            return true
+        }
+        return lockedReading.mayStart(getSystemService(KeyguardManager::class.java).isKeyguardLocked)
+    }
+
+    private fun playerSays(message: JSONObject) {
+        tellPage(message)
+        if (message.optString("state") == "error") answerSilent(message.optString("id"))
+    }
+
+    // The page and its notice are covered, so the cover itself says that
+    // the answer it shows will not be heard.
+    private fun answerSilent(id: String, why: Int = R.string.assist_answer_silent) {
+        if (id != Assist.ANSWER_ID || covering != Assist.Cover.ANSWER) return
+        assist.silenced(getString(why))
+        showCover(Assist.Cover.ANSWER, coverDetail)
+    }
+
+    // The page has words to send, and asks for the phone to be unlocked
+    // first. It is told "open" if it already was, "locked" once the user
+    // has unlocked it, and "unlock-failed" if they did not. Only the unlock
+    // asked for here counts, and only until it is given up (Unlocks). A lock screen
+    // that goes without the user authenticating (a swipe, or a trusted
+    // place or watch holding the phone open) counts as "open": Android
+    // dismisses it at once, and that shows nothing of who holds the phone.
+    private fun unlock() {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (!keyguard.isKeyguardLocked) {
+            leaveLock()
+            tellPage(UnlockProof.open(keyguardLocked = false))
+            return
+        }
+        // The app is not over the lock screen, or the screen is off, so nobody
+        // is looking at it. A prompt put up now would wait for the next
+        // unlock, whatever that was for.
+        if (!overLock || !getSystemService(PowerManager::class.java).isInteractive) return tellPage(UnlockProof.cancelled())
+        // The prompt is already up for these words: the user pressed
+        // "Unlock and send" while the server still looked at them.
+        if (unlocks.asking) return
+        val authenticates = keyguard.isDeviceLocked
+        val request = unlocks.ask()
+        covering?.let { showCover(Assist.asked(it), coverDetail) }
+        val failed = {
+            if (unlocks.failed(request)) {
+                backedOut()
+                tellPage(UnlockProof.cancelled())
+            }
+        }
+        onceDrawn {
+            // Given up in the meantime.
+            if (!unlocks.waitsFor(request)) return@onceDrawn
+            keyguard.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() {
+                        if (!unlocks.succeeded(request)) return
+                        leaveLock()
+                        tellPage(JSONObject().put("type", "unlocked").put("was", UnlockProof.was(authenticates)))
+                    }
+
+                    override fun onDismissCancelled() = failed()
+
+                    override fun onDismissError() = failed()
+                },
+            )
+        }
+    }
+
+    // Runs `then` once the cover as it is now is on the screen. Android's
+    // prompt goes over what the screen showed when it was asked for, so the
+    // words would otherwise stay in the colours it makes hard to read.
+    private fun onceDrawn(then: () -> Unit) {
+        var done = false
+        val once = Runnable {
+            if (!done) {
+                done = true
+                then()
+            }
+        }
+        cover.viewTreeObserver.registerFrameCommitCallback { cover.post(once) }
+        cover.invalidate()
+        // If nothing is drawn, the prompt still comes.
+        cover.postDelayed(once, DRAWN_WAIT_MS)
+    }
+
+    // The unlock is no longer waited for, so one that comes later sends
+    // nothing. Answers whether one was waited for.
+    private fun unlockGivenUp(): Boolean {
+        if (!unlocks.over()) return false
+        backedOut()
+        return true
+    }
+
+    // Android's prompt has gone and the phone is still locked: the cover's
+    // buttons can be pressed again.
+    private fun backedOut() {
+        covering?.let { showCover(Assist.backedOut(it), coverDetail) }
+    }
+
+    // A page is about to send words the gesture heard, and asks for the
+    // signature that shows the server the phone is unlocked. Android lets
+    // the key sign only while it is, and the app does not ask it to while
+    // Android says the phone is locked (UnlockProof.prove). The signing
+    // can take a moment in the phone's secure chip, so it has a thread of
+    // its own.
+    private fun proveUnlock(message: JSONObject) {
+        val asked = UnlockProof.asked(message) ?: return
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        val bytes = UnlockProof.signed(server.origin, asked.nonce, asked.text)
+        Thread {
+            val signature = UnlockProof.prove(
+                locked = { keyguard.isDeviceLocked },
+                sign = { unlockKey.sign(bytes) },
+                pause = { Thread.sleep(UnlockProof.RETRY_MS) },
+            )
+            runOnUiThread {
+                if (signature == null) {
+                    // The key may be gone or be a new one. The connection tells the server which it is.
+                    ConnectionService.tellState(this)
+                    tellPage(UnlockProof.failed(asked.id))
+                } else {
+                    tellPage(UnlockProof.answer(asked.id, server.origin, signature))
+                }
+            }
+        }.start()
+    }
+
+    private fun tellPage(message: JSONObject) {
+        page?.postMessage(message.toString())
+    }
+
+    // The phone is unlocked, or the app has gone: the cover goes, and the
+    // app no longer shows over the lock screen.
+    private fun leaveLock() {
+        overLock = false
+        ConnectionService.leave.over()
+        deviceLocked = false
+        setShowWhenLocked(false)
+        setTurnScreenOn(false)
+        cover.visibility = View.GONE
+        coverPage(false)
+        covering = null
+        coverDetail = null
+        barIcons(dark = null)
+        web.removeCallbacks(unanswered)
+        if (presentWatched) {
+            unregisterReceiver(present)
+            presentWatched = false
+        }
+        updateBack()
+    }
+
+    // Puts what lies under the cover out of reach of keyboards and screen
+    // readers, and gives it back.
+    private fun coverPage(covered: Boolean) {
+        if (covered && !web.covered) pageFocused = web.hasFocus()
+        web.covered = covered
+        unreachable.importantForAccessibility =
+            if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        unreachable.descendantFocusability =
+            if (covered) ViewGroup.FOCUS_BLOCK_DESCENDANTS else ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        if (!covered && pageFocused) web.requestFocus()
+        if (!covered) pageFocused = false
+    }
+
+    // How the dictation stands, on the screen over the lock screen. The
+    // page's text is shown only where it is the words to send or what went
+    // wrong; a draft the box held is never shown there.
+    private fun showCover(state: Assist.Cover, detail: String?) {
+        if (!overLock) return
+        if (state == Assist.Cover.CLOSE) {
+            moveTaskToBack(true)
+            return
+        }
+        coverTitle.text = getString(
+            when (state) {
+                Assist.Cover.STARTING -> R.string.assist_starting
+                Assist.Cover.LISTENING -> R.string.assist_listening
+                Assist.Cover.WRITING -> R.string.assist_writing
+                Assist.Cover.UNLOCK_TO_SEND -> R.string.assist_unlock_to_send
+                Assist.Cover.NOT_SENT -> R.string.assist_not_sent
+                Assist.Cover.DRAFT -> R.string.assist_draft
+                Assist.Cover.NOTHING -> R.string.assist_nothing
+                Assist.Cover.FAILED -> R.string.assist_failed
+                Assist.Cover.LOGIN -> R.string.assist_login
+                Assist.Cover.LONG -> R.string.assist_long
+                Assist.Cover.UNSURE -> R.string.assist_unsure
+                Assist.Cover.ASKING -> R.string.assist_asking
+                Assist.Cover.ANSWER -> R.string.assist_answer
+                Assist.Cover.CLOSE -> R.string.assist_failed
+            }
+        )
+        coverWords.text = when {
+            state.words && assist.words != null -> "\u201c${Assist.fitted(assist.words.orEmpty(), state)}\u201d"
+            // Until the first words are heard, or with no live text.
+            state == Assist.Cover.LISTENING -> getString(R.string.assist_listening_detail)
+            state == Assist.Cover.FAILED || state == Assist.Cover.ANSWER -> assist.detail(state, detail)
+            else -> null
+        }
+        coverWords.textSize = if (coverWords.text.length <= Assist.LARGE_CHARS + 3) 26f else 20f
+        // Android dims the screen under its prompt, and the light theme's
+        // colours are too close to each other to be read through that.
+        val prompt = unlocks.asking || state == Assist.Cover.UNLOCK_TO_SEND
+        cover.setBackgroundColor(getColor(if (prompt) R.color.cover_prompt else R.color.surface))
+        val ink = getColor(if (prompt) R.color.cover_prompt_ink else R.color.cover_ink)
+        coverTitle.setTextColor(ink)
+        coverWords.setTextColor(ink)
+        barIcons(dark = if (prompt) false else null)
+        coverWords.visibility = if (coverWords.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+        coverButtons.removeAllViews()
+        for (button in Assist.buttons(state, unlocks.asking)) {
+            coverButtons.addView(
+                Button(this).apply {
+                    text = getString(
+                        when (button) {
+                            Assist.Button.STOP -> R.string.assist_stop
+                            Assist.Button.UNLOCK -> when (state) {
+                                Assist.Cover.UNLOCK_TO_SEND, Assist.Cover.NOT_SENT, Assist.Cover.UNSURE, Assist.Cover.ASKING ->
+                                    R.string.assist_unlock_send
+                                Assist.Cover.ANSWER -> R.string.assist_ask_joseph
+                                else -> R.string.assist_unlock
+                            }
+                            // With an answer shown there is nothing left to send.
+                            Assist.Button.DISCARD ->
+                                if (state == Assist.Cover.ANSWER) R.string.assist_done else R.string.assist_discard
+                            Assist.Button.DONE -> R.string.assist_done
+                        }
+                    )
+                    setOnClickListener { pressed(button) }
+                },
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT),
+            )
+        }
+        covering = state
+        coverDetail = detail
+        cover.visibility = View.VISIBLE
+    }
+
+    // The status bar's icons, dark or light, or as the theme has them.
+    private fun barIcons(dark: Boolean?) {
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = dark ?: !night
+    }
+
+    private fun pressed(button: Assist.Button) {
+        if (button != Assist.Button.STOP) stopAnswer()
+        when (button) {
+            Assist.Button.STOP -> tellPage(JSONObject().put("type", "assist-stop"))
+            Assist.Button.UNLOCK -> unlock()
+            Assist.Button.DISCARD -> {
+                tellPage(JSONObject().put("type", "assist-discard"))
+                moveTaskToBack(true)
+            }
+            Assist.Button.DONE -> moveTaskToBack(true)
+        }
+    }
+
+    // Whether Joseph is the phone's digital assistant, for the settings.
+    private fun tellAssistant() {
+        val held = getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_ASSISTANT)
+        tellPage(JSONObject().put("type", "assistant").put("held", held))
+    }
+
+    // An app cannot make itself the assistant: the user chooses it in
+    // Android's settings. This opens the page for that, or the default apps.
+    private fun openAssistantSettings() {
+        for (action in listOf(Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) {
+            try {
+                startActivity(Intent(action))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // The next one.
+            }
+        }
+    }
+
+    // The screen over the conversation while the phone is locked. A tap
+    // anywhere on it stops the listening, as a tap on the page's panel does.
+    // Everything is at the top: the lower part is where Android's prompt
+    // shows the fingerprint sensor.
+    private fun coverView(): View {
+        val padding = (24 * resources.displayMetrics.density).toInt()
+        // The theme's text colours are faint on the cover's colour, so the
+        // words have an ink of their own (CoverContrastTest checks it).
+        coverTitle = TextView(this).apply {
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.cover_ink))
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        coverWords = TextView(this).apply {
+            textSize = 26f
+            gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.cover_ink))
+            setPadding(0, padding / 2, 0, padding)
+        }
+        coverButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
+            setPadding(padding, padding, padding, padding)
+            ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+                val edges = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                view.setPadding(
+                    padding + edges.left,
+                    padding * 2 + edges.top,
+                    padding + edges.right,
+                    padding + edges.bottom,
+                )
+                insets
+            }
+            setBackgroundColor(getColor(R.color.surface))
+            isClickable = true
+            setOnClickListener { if (covering == Assist.Cover.LISTENING) pressed(Assist.Button.STOP) }
+            visibility = View.GONE
+            addView(coverTitle, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(coverWords, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(coverButtons, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+    }
+
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    // A short double tick when the gesture's dictation starts listening, so
+    // the user knows to speak without looking. It is a buzz, not a tone,
+    // which the microphone would hear as speech.
+    private fun buzz() {
+        val vibrator = getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
+        if (!vibrator.hasVibrator()) return
+        vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK))
+    }
 
     private companion object {
         const val CAPTURES = "captures"
 
         /** In the activity's own preferences: the battery question has been put once. */
         const val ASKED_TO_STAY_AWAKE = "asked-to-stay-awake"
+
+        /** The tag of the assistant gesture's lines in Android's log. */
+        const val ASSIST_LOG = "JosephAssist"
+
+        /** How long the unlock waits for the cover to be drawn, at most. */
+        const val DRAWN_WAIT_MS = 250L
     }
 }

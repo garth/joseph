@@ -62,6 +62,10 @@
 //                                       press of a key the app caught,
 //                                       names it (from 0.3.1)
 //
+// The phone's assistant gesture has messages of its own, listed in
+// assist.js, and so does reading replies aloud, in read_aloud.js and
+// server_voice.js.
+//
 // A file's url is an address on this server that the app answers itself,
 // so the bytes come straight from the phone and are then uploaded like
 // any other attachment.

@@ -4,8 +4,8 @@ defmodule Joseph.Phone.Location do
   request. The server keeps no record of its own of where the phone was:
   no table and no event holds a place.
 
-  That is not the same as no copy anywhere. A fix is the answer to a tool
-  call, so it is in Joseph's transcript, which the harness keeps on this
+  That is not the same as no copy anywhere. A fix Joseph asked for is the
+  answer to a tool call, so it is in Joseph's transcript, which the harness keeps on this
   machine, and it reaches the model's provider. Whatever Joseph then
   writes from it is kept like the rest of what it writes: a message is in
   the conversation's log, its masked copy and the search, and may go out
@@ -45,6 +45,28 @@ defmodule Joseph.Phone.Location do
   answer in the phone's place. A fix is still the word of whoever holds
   that app's connection, and is passed on as that (`Joseph.Phone`): the
   server cannot check a place.
+
+  ## For the weather
+
+  `nearby/2` is the other way a place is asked for: by the quick lane,
+  when the user has just asked a locked phone about the weather and named
+  no place (`Joseph.QuickAnswers.Weather`). It has the same switch, and
+  otherwise rules of its own:
+
+    * It asks the phone that was spoken to, over that phone's own
+      connection, with a request of its own kind (`weather`). An app that
+      does not know the kind does not answer.
+    * The app answers only just after the assistant gesture, so the server
+      cannot use it to follow the phone. It shows no notification for it.
+    * The app rounds the place to two decimal places, about a kilometre,
+      before it answers, and `nearby/2` rounds it again. It sends no
+      accuracy and no provider.
+    * A place found more than fifteen minutes ago is refused.
+    * It goes to the weather service. It reaches no model, no transcript,
+      no event and no log.
+    * It does not count towards the limits above, which are for Joseph's
+      reads. The quick lane has its own (`Joseph.QuickAnswers.Limiter`),
+      and so does the app.
   """
 
   import Ecto.Query
@@ -62,6 +84,11 @@ defmodule Joseph.Phone.Location do
   @every 60_000
   @hourly 6
   @hour 3_600_000
+
+  # The oldest place the weather is asked for, in seconds, and how far
+  # ahead of the server's the phone's clock may be.
+  @oldest 15 * 60
+  @ahead 2 * 60
 
   # What the app says when it has no fix to give.
   @reasons ~w(off permission background notifications too_often disabled timeout unavailable)
@@ -142,6 +169,58 @@ defmodule Joseph.Phone.Location do
     end
   end
 
+  @doc """
+  About where the phone `device_id` is, for the weather: `{:ok,
+  %{latitude:, longitude:}}` to two decimal places, or `{:error,
+  reason}`, with `fix/1`'s reasons and `:old` for a place found too long
+  ago. It waits `:location_timeout` ms of the quick lane's settings, or
+  `opts[:timeout]`. `opts[:now]` is the instant a place's age is counted
+  to.
+  """
+  def nearby(device_id, opts \\ [])
+  def nearby(nil, _opts), do: {:error, :no_phone}
+
+  def nearby(device_id, opts) do
+    key =
+      Repo.one(
+        from k in Key,
+          join: d in Device,
+          on: d.id == k.device_id,
+          where: k.device_id == ^device_id and is_nil(d.revoked_at)
+      )
+
+    cond do
+      is_nil(key) ->
+        {:error, :no_phone}
+
+      not key.location ->
+        {:error, :off}
+
+      not Phone.connected?(device_id) ->
+        {:error, {:not_connected, key.disconnected_at || key.connected_at}}
+
+      true ->
+        timeout = opts[:timeout] || Joseph.QuickAnswers.config()[:location_timeout]
+
+        with {:ok, fix} <- request(device_id, "weather", timeout),
+             do: recent(fix, opts[:now] || DateTime.utc_now())
+    end
+  end
+
+  defp recent(%{time: %DateTime{} = time} = fix, now) do
+    if DateTime.diff(now, time) in -@ahead..@oldest//1,
+      do:
+        {:ok,
+         %{
+           latitude: Float.round(fix.latitude * 1.0, 2),
+           longitude: Float.round(fix.longitude * 1.0, 2)
+         }},
+      else: {:error, :old}
+  end
+
+  # With no time there is no telling how old it is.
+  defp recent(_fix, _now), do: {:error, :old}
+
   # One caller asks a phone at a time, and each is held to the limits. The
   # request is counted before it is made, so that nothing that goes wrong
   # after lets another through sooner. One the phone answered with no
@@ -151,9 +230,9 @@ defmodule Joseph.Phone.Location do
       now = System.system_time(:millisecond)
 
       with :ok <- reserve(device_id, now) do
-        answer = request(device_id, device, timeout)
+        answer = request(device_id, "location", timeout)
         if match?({:error, {:phone, _reason}}, answer), do: release(device_id, now)
-        answer
+        with {:ok, fix} <- answer, do: {:ok, Map.put(fix, :device, device.name)}
       end
     end)
   end
@@ -214,18 +293,18 @@ defmodule Joseph.Phone.Location do
 
   defp seconds(ms), do: max(1, ceil(ms / 1000))
 
-  defp request(device_id, device, timeout) do
+  defp request(device_id, what, timeout) do
     id = Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
     Phoenix.PubSub.subscribe(@pubsub, topic(device_id))
 
     Phoenix.PubSub.broadcast(
       @pubsub,
       Phone.device_topic(device_id),
-      {:phone, :ask, "location", id}
+      {:phone, :ask, what, id}
     )
 
     receive do
-      {:phone_location, ^id, {:ok, fix}} -> {:ok, Map.put(fix, :device, device.name)}
+      {:phone_location, ^id, {:ok, fix}} -> {:ok, fix}
       {:phone_location, ^id, {:error, reason}} -> {:error, {:phone, reason}}
       # The user turned it off on the phone while the request waited.
       :phone_location_off -> {:error, {:phone, "off"}}

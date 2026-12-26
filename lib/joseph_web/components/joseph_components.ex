@@ -383,6 +383,40 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  The thin bar of the message box, which fills from the left: how far a
+  file has been uploaded, and how much of the time before the assistant
+  gesture's words are sent has gone. Both are drawn here, so that they stay
+  alike. It is as wide as the room it stands in: the line of a flex row that
+  is left over, or the whole width of a block.
+
+  With a `label` it is a progress bar to a screen reader. Without one it is
+  hidden from it, for a place that says the same in words.
+  """
+  attr :value, :integer, default: 0, doc: "how full it is, from 0 to 100"
+  attr :label, :string, default: nil
+  attr :rest, :global
+
+  def progress_bar(assigns) do
+    ~H"""
+    <span
+      role={@label && "progressbar"}
+      aria-label={@label}
+      aria-valuemin={@label && "0"}
+      aria-valuemax={@label && "100"}
+      aria-valuenow={@label && @value}
+      aria-hidden={!@label && "true"}
+      class="block h-1 min-w-14 flex-1 overflow-hidden rounded-full bg-(--glass-line)"
+      {@rest}
+    >
+      <span
+        class="block h-full rounded-full bg-primary transition-[width] duration-200 motion-reduce:transition-none"
+        style={"width: #{@value}%"}
+      ></span>
+    </span>
+    """
+  end
+
+  @doc """
   A request from an agent to do something, with buttons to allow or refuse
   it. `event` is the `permission_requested` event.
   """
@@ -799,7 +833,7 @@ defmodule JosephWeb.JosephComponents do
 
   def jump_to_end(assigns) do
     ~H"""
-    <div id={@id} phx-update="ignore" class="relative z-10 h-0">
+    <div id={@id} phx-update="ignore" data-underlay-lift class="relative z-10 h-0">
       <button
         type="button"
         id={"#{@id}-button"}

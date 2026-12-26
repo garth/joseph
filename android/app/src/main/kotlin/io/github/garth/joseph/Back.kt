@@ -13,12 +13,20 @@ package io.github.garth.joseph
  * anything is still open. Then Back goes back a page, and from the first
  * page it leaves the app, as Android does when the app does not take Back
  * at all.
+ *
+ * Over the lock screen the page is covered (Assist), and Back goes back to
+ * the lock screen, never to the page behind the cover.
  */
 object Back {
-    enum class Step { CLOSE_LAYER, PREVIOUS_PAGE, LEAVE }
+    enum class Step { CLOSE_LAYER, PREVIOUS_PAGE, LEAVE, LEAVE_COVER }
 
-    /** The step for Back, with something open over a page the app can speak to, and history behind it. */
-    fun step(layerOpen: Boolean, canGoBack: Boolean): Step = when {
+    /**
+     * The step for Back, with something open over a page the app can speak
+     * to, history behind it, and whether the page is covered over the lock
+     * screen.
+     */
+    fun step(layerOpen: Boolean, canGoBack: Boolean, covered: Boolean = false): Step = when {
+        covered -> Step.LEAVE_COVER
         layerOpen -> Step.CLOSE_LAYER
         canGoBack -> Step.PREVIOUS_PAGE
         else -> Step.LEAVE
@@ -32,5 +40,6 @@ object Back {
     fun afterUnhandled(canGoBack: Boolean): Step = step(layerOpen = false, canGoBack = canGoBack)
 
     /** Whether the app takes Back itself. When it does not, Android leaves the app. */
-    fun taken(layerOpen: Boolean, canGoBack: Boolean): Boolean = step(layerOpen, canGoBack) != Step.LEAVE
+    fun taken(layerOpen: Boolean, canGoBack: Boolean, covered: Boolean = false): Boolean =
+        step(layerOpen, canGoBack, covered) != Step.LEAVE
 }

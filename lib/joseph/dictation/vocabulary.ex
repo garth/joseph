@@ -52,11 +52,19 @@ defmodule Joseph.Dictation.Vocabulary do
   [alias]}`, without one that holds a secret. A missing file is an empty
   glossary.
   """
-  def glossary do
+  def glossary, do: checked(known())
+
+  @doc """
+  Every entry of the glossary's file, one that holds a secret too. It is
+  for the quick lane, which refuses a request that says one of these
+  names (`Joseph.QuickAnswers.Names`) and so must not lose any. It is
+  only ever compared with: `glossary/0` is what may go to a model.
+  """
+  def known do
     path = Path.join(Vault.location(:dictation), "glossary.md")
 
     case File.read(path) do
-      {:ok, text} -> text |> parse() |> checked()
+      {:ok, text} -> parse(text)
       {:error, _reason} -> []
     end
   end
