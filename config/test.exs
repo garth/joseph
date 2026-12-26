@@ -55,6 +55,8 @@ config :joseph, :paths,
   vault: Path.join(System.tmp_dir!(), "joseph-test/vault")
 
 # Tests call the sweep and the check on an agent themselves.
+# Most tests run git without a sandbox; those that need one set it.
+config :joseph, :warn_without_git_jail, false
 config :joseph, :agent_check_interval, nil
 config :joseph, :coordinator, autostart: false
 config :joseph, :push_notifier, false

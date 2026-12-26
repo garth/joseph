@@ -4,13 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 24 December 2026: replies read aloud in a voice made on the server
+## 26 December 2026: replies read aloud in a voice made on the server
 
 - Joseph's replies and the quick answers at the lock screen are now read in a voice made on the server, the same on every device, and the words no longer go to the phone's or the browser's speech service. It is off until you set `services.joseph.speech.enable = true;`, which adds the unit `joseph-speech` (Piper on the CPU, on `127.0.0.1:8785`). It takes about 1 GB of disk and up to 600 MB of memory. See [Reading aloud](setup.md#reading-aloud).
 - Until you turn it on, a device with read-aloud on reads nothing and says why. To go on hearing the device's own voice, tick **Use this device's own voice when the server's cannot be used** in that device's settings.
 - The Android app must be built and installed again, at version 0.6.0. An older app reads nothing in the server's voice and says that it needs an update. Over the lock screen it shows a quick answer without a word about the voice, while 0.6.0 says there when no voice is set up.
 
-## 24 December 2026: smarter push-to-talk
+## 26 December 2026: smarter push-to-talk
 
 - A turn model can judge the end of speech in a dictation started with the phone's assistant gesture, so that a finished sentence is sent sooner and a pause in the middle of one does not cut it off. It is off until you set `services.joseph.dictation.turn.enable = true;`, which adds the unit `joseph-voice` (Smart Turn v3.2 on the CPU, 8.7 MB, on `127.0.0.1:8784`). Its mode is `shadow` at first: the server logs each verdict and what you did next, and dictations end as they did before. A sentence that stops where another word has to follow ("remind me to buy") is held for three seconds whatever the model says. Set `services.joseph.dictation.turn.mode = "on";` once the log lines read well. See [The end of speech](dictation.md#the-end-of-speech).
 - A short request spoken at the locked phone can be answered on the lock screen, with no unlock and without Joseph: a sum, a conversion, the time, the date, the weather or a question of general knowledge. Anything else waits for the unlock as before. It is off until you set `services.joseph.dictation.quick.enable = true;`. The weather is asked of Open-Meteo, for a town the request names or for where the phone is. A town is looked up in a list on the server, so its name is not sent; the list adds about 3.3 MB to the package. For the weather where the phone is, connect the phone under **This phone** in the app's settings and turn on **Let Joseph ask**. `quick.place` (a name and coordinates) is optional, for when the phone cannot say where it is. General questions are answered by the local model, or by Anthropic's with `quick.answers = "anthropic"` and `quick.keyFile`, a file holding an API key that you make for this, with a spending limit. It needs the app built and installed again, at version 0.5.0; with an older app every locked request goes to the unlock. See [Quick answers at the lock screen](dictation.md#quick-answers-at-the-lock-screen).
@@ -18,12 +18,25 @@ The notes are kept as they were written, so an older one can name a page that ha
 - The server now checks that the phone is unlocked before words spoken with the power button go to Joseph. It needs the app at version 0.5.0, Android 15 or later, and the phone connected under **This phone** in the settings, where a new line says whether the phone does this. Open the app once after installing it, so that it hands its unlock key to the server. A phone that cannot do it sends as before. If the check fails, the words stay in the message box with "Not sent"; disconnecting and connecting the phone again under **This phone** makes a new key. See [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant).
 - A lock screen that asks for nothing, one a swipe dismisses or that a trusted place or watch holds open, now counts as an unlocked phone: the gesture's words are sent after the three-second countdown, and no quick answer is given there.
 
-## 24 December 2026: Joseph as the phone's assistant, and replies read aloud
+## 26 December 2026: Joseph as the phone's assistant, and replies read aloud
 
 - Each device can have Joseph's replies read aloud. It is off until you turn on "Read replies aloud on this device" in the settings; see [Reading replies aloud](using.md#reading-replies-aloud). Nothing needs doing on the server.
 - The Android app can be the phone's digital assistant, so that holding the power button starts a dictation in the conversation. It needs the app built and installed again, at version 0.4.1, and then Joseph chosen as the assistant on the phone: see [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant). An older app reads replies with the WebView's own speech, if it has any, and is not offered as an assistant. With the phone locked, your words show as you speak, and are sent three seconds after you unlock unless you stop them. The app reads nothing aloud while the phone is locked, except the reply to words just sent with the power button.
 - After a dictation, sending a message now clears the strip of corrections and learns from words you retyped just before sending. A slip in the page had stopped both, so the strip stayed after sending, and a word retyped less than two seconds before sending was not learnt.
 - A debug build of the app is now called "Joseph debug" on the phone (or "Joseph dev", after its `joseph.debug.suffix`), and a release is still "Joseph", so the copies can be told apart.
+
+## 25 December 2026: the server's own git
+
+- The git commands the server runs no longer use anything a repository's own configuration names: hooks, filters, credential helpers, an SSH command. Those on local files run in a sandbox (bubblewrap, which the NixOS module brings). Git run by you or by an agent works as before. Without the NixOS module, set `JOSEPH_GIT_JAIL` to the path of `bwrap`; the server logs a warning at start when it is not set. [How the server uses git](setup.md#how-the-server-uses-git) has the rest.
+- The server fetches only from github.com, gitlab.com, codeberg.org, bitbucket.org and local paths. Before you update, add every other host that a listed repository's remotes use (`git -C <checkout> remote -v` shows them) to `services.joseph.gitHosts`. Otherwise the server does not fetch for those repositories: a new task branch starts from what was last fetched, and `start_task` and the task's brief say why.
+- A fetch by the server reads, of the global configuration, only the credential helpers and `core.sshCommand`. If it needs another setting from there, such as `http.proxy` or `http.sslCAInfo`, set it in `services.joseph.environment` as `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`. A setting that was only in a repository's own configuration goes there too.
+- A fetch by the server now updates `refs/remotes/<remote>/*` and nothing else, whatever fetch refspec the repository has.
+- In a repository with Git LFS, run `git lfs pull` in a new worktree. A repository with git-crypt needs the direct lane, as [How the server uses git](setup.md#how-the-server-uses-git) explains.
+- The server no longer runs git's automatic maintenance when it fetches. Git still does it when you or an agent commit, fetch or merge.
+- An `ssh`, `git` or `user@host:path` remote must be in a plain form, which [How the server uses git](setup.md#how-the-server-uses-git) describes. Others, an IPv6 address for one, are refused: use the host's name or an alias from `~/.ssh/config`.
+- A branch-lane task is refused when the server cannot tell the remote's default branch. Run `git remote set-head <remote> --auto` in such a checkout.
+- With the sandbox on, run `git lfs pull` in a direct-lane checkout that uses Git LFS after each sync: the server's fast-forward writes the pointers there.
+- Without the NixOS module, the `sh` on the server's path must have `set -o pipefail` (bash, or dash 0.5.12 or later), or no git command of the server works.
 
 ## 24 December 2026: what happens to messages on a slow machine
 

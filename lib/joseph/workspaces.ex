@@ -320,6 +320,11 @@ defmodule Joseph.Workspaces do
   to ask or no answer comes: no `gh`, `gh` not logged in, no pull request,
   or no reply within a few seconds.
 
+  `gh` runs away from the worktree, since it would run git there, and is
+  told the repository by name instead. The name comes from the address of
+  the remote `upstream`, `github` or the one pushed to, in the order `gh`
+  itself prefers them.
+
   `config :joseph, :gh` names the command, and `false` turns the lookup
   off.
   """
@@ -331,8 +336,9 @@ defmodule Joseph.Workspaces do
          gh when is_binary(gh) <- System.find_executable(command),
          true <- File.dir?(path),
          # A branch that was never pushed has no pull request to find.
-         true <- Git.pushed?(path, branch) do
-      case gh_pr_url(gh, path, branch) do
+         true <- Git.pushed?(path, branch),
+         repo when is_binary(repo) <- github_repo(path) do
+      case gh_pr_url(gh, repo, branch) do
         {output, 0} -> web_address(String.trim(output))
         _ -> nil
       end
@@ -343,9 +349,52 @@ defmodule Joseph.Workspaces do
 
   def pull_request(_workspace), do: nil
 
-  defp gh_pr_url(gh, path, branch) do
-    Joseph.Command.run(gh, ["pr", "view", branch, "--json", "url", "--jq", ".url"],
-      cd: path,
+  defp github_repo(path) do
+    ["upstream", "github", Git.remote(path)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.find_value(fn remote ->
+      with url when is_binary(url) <- Git.remote_url(path, remote), do: repo_name(url)
+    end)
+  end
+
+  @doc """
+  The repository a remote's address names, as `gh --repo` takes it:
+  `owner/name`, with the host before it when that is not `github.com`.
+  `nil` for an address that names none, and for another host while the
+  server has a GitHub token in its environment, which `gh` would send
+  there. `GH_HOST` names a host it may be sent to.
+  """
+  def repo_name(url) when is_binary(url) do
+    part = "[A-Za-z0-9_][A-Za-z0-9._-]*"
+
+    with [_, host, owner, name] <-
+           Regex.run(
+             ~r{\A(?:(?:https?|ssh|git)://(?:[^/@\s]+@)?|[^/@:\s]+@)([A-Za-z0-9.-]+)(?::\d+/|[:/])/?(#{part})/(#{part}?)(?:\.git)?/?\z},
+             url
+           ) do
+      host = String.downcase(host)
+
+      cond do
+        host in ["github.com", "ssh.github.com"] -> "#{owner}/#{name}"
+        gh_host?(host) -> "#{host}/#{owner}/#{name}"
+        true -> nil
+      end
+    end
+  end
+
+  defp gh_host?(host) do
+    System.get_env("GH_HOST") == host or
+      Enum.all?(
+        ~w(GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN),
+        &(System.get_env(&1) in [nil, ""])
+      )
+  end
+
+  defp gh_pr_url(gh, repo, branch) do
+    Joseph.Command.run(
+      gh,
+      ["pr", "view", branch, "--repo", repo, "--json", "url", "--jq", ".url"],
+      cd: "/",
       stderr_to_stdout: true,
       env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
       timeout: Application.get_env(:joseph, :gh_timeout, 10_000)
@@ -743,18 +792,20 @@ defmodule Joseph.Workspaces do
     name = String.replace(branch, "/", "-") <> "-" <> String.slice(id, 0, 8)
     path = Path.join(worktrees_dir(repo), name)
 
-    {base, default} = base(source)
+    {base, default, refused} = base(source)
 
     with :ok <- not_default(repo, branch, default),
          :ok <- make_dir(Path.dirname(path)),
-         :ok <- Git.add_worktree(source, path, branch, base) do
-      insert_worktree(source, %Workspace{
-        id: id,
-        type: "repo",
-        path: path,
-        repo: repo,
-        branch: branch
-      })
+         :ok <- Git.add_worktree(source, path, branch, base),
+         {:ok, workspace} <-
+           insert_worktree(source, %Workspace{
+             id: id,
+             type: "repo",
+             path: path,
+             repo: repo,
+             branch: branch
+           }) do
+      {:ok, %{workspace | fetch_refused: refused}}
     end
   end
 
@@ -767,7 +818,7 @@ defmodule Joseph.Workspaces do
         add_worktree(source, repo, branch)
 
       workspace ->
-        with :ok <- not_default(repo, branch, default_branch(source)) do
+        with :ok <- not_default(repo, branch, lane_default(source)) do
           case reuse_worktree(source, workspace, branch) do
             :again when tries > 1 -> branch_worktree(source, repo, branch, tries - 1)
             :again -> {:error, {:workspace_exists, repo, branch}}
@@ -803,9 +854,11 @@ defmodule Joseph.Workspaces do
               error
 
             {:error, {:worktree_branch, path, _branch, current}} ->
-              if current == default_branch(source),
-                do: {:error, {:worktree_default, path, branch, current}},
-                else: relabel(workspace, current)
+              case lane_default(source) do
+                :unknown -> {:error, {:default_unknown, workspace.repo}}
+                ^current -> {:error, {:worktree_default, path, branch, current}}
+                _other -> relabel(workspace, current)
+              end
           end
 
         _changed ->
@@ -855,12 +908,15 @@ defmodule Joseph.Workspaces do
 
   def worktree_branch(_workspace, _branch), do: :ok
 
-  # What a new task branch is cut from, and the remote's default branch:
-  # `{ref, default}`. The ref is the remote's default branch as a fetch has
-  # just left it. The listed checkout's own copy of the branch can be far
+  # What a new task branch is cut from, the remote's default branch, and
+  # why the server would not fetch, if it would not: `{ref, default,
+  # refused}`. The ref is the remote's default branch as a fetch has just
+  # left it. The listed checkout's own copy of the branch can be far
   # behind, and a task that starts from it works on old files. A fetch that
   # fails is not an error, since the machine may be offline: the branch is
-  # then cut from what was last seen of the remote. The ref is `nil` for a
+  # then cut from what was last seen of the remote. A fetch the server
+  # refused is not an error either, but its reason goes to `start_task`'s
+  # result and the task's brief, since it will not pass by itself. The ref is `nil` for a
   # repository with no remote, one whose default branch cannot be found,
   # and one whose fetch does not bring that branch (a clone of a single
   # other branch), where the checkout's current commit has to do. The
@@ -868,20 +924,48 @@ defmodule Joseph.Workspaces do
   # that no task branch can be it; `nil` only with no remote, or none that
   # says.
   defp base(source) do
-    with remote when is_binary(remote) <- Git.remote(source),
-         _ = Git.fetch(source, remote),
-         branch when is_binary(branch) <- Git.default_branch(source, remote) do
-      ref = "refs/remotes/#{remote}/#{branch}"
-      if Git.ref_exists?(source, ref), do: {ref, branch}, else: {nil, branch}
-    else
-      _ -> {nil, nil}
+    case Git.remote(source) do
+      remote when is_binary(remote) ->
+        refused =
+          case Git.fetch_or_refused(source, remote) do
+            {:refused, reason} -> reason
+            _fetched_or_failed -> nil
+          end
+
+        case Git.default_branch(source, remote) do
+          branch when is_binary(branch) ->
+            ref = "refs/remotes/#{remote}/#{branch}"
+            {if(Git.ref_exists?(source, ref), do: ref), branch, refused}
+
+          nil ->
+            {nil, :unknown, refused}
+        end
+
+      nil ->
+        {nil, nil, nil}
     end
   end
 
   # The default branch is the direct lane's. A worktree on it would let a
   # task push to it under the branch lane's rules.
+  #
+  # A repository with a remote whose default branch cannot be found, as
+  # when the server would not fetch from it and the checkout has no
+  # `refs/remotes/<remote>/HEAD`, gets no task branch at all: the branch
+  # asked for might be the default.
+  defp not_default(repo, _branch, :unknown), do: {:error, {:default_unknown, repo}}
   defp not_default(repo, branch, branch), do: {:error, {:default_branch, repo, branch}}
   defp not_default(_repo, _branch, _default), do: :ok
+
+  # The remote's default branch for the branch lane's check: `nil` for a
+  # repository with no remote, and `:unknown` when there is a remote and
+  # its default cannot be found.
+  defp lane_default(source) do
+    case Git.remote(source) do
+      nil -> nil
+      remote -> Git.default_branch(source, remote) || :unknown
+    end
+  end
 
   # The remote's default branch, with no fetch: as the listed checkout
   # knows it, or as the remote says when the checkout does not know. `nil`
@@ -1224,6 +1308,13 @@ defmodule Joseph.Workspaces do
 
   def explain({:no_default_branch, repo}),
     do: "the remote of the repository #{repo} does not say which branch is its default"
+
+  def explain({:default_unknown, repo}),
+    do:
+      "the server cannot tell which branch is the default of #{repo}'s remote, so it gives " <>
+        "no task a branch there, since the branch might be that one. Running " <>
+        "git remote set-head <remote> --auto in the listed checkout records it, or the " <>
+        "remote's host may need adding to the server's git hosts"
 
   def explain({:default_branch, repo, branch}),
     do:

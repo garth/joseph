@@ -185,7 +185,7 @@ defmodule Joseph.Workspaces.Layout do
 
   # Whether git's list for the repository has a live worktree at `path`.
   defp registered?(source, path) do
-    path = Path.expand(path)
+    path = Joseph.Workspaces.Git.Dirs.real(path)
 
     case Git.worktrees(source) do
       {:ok, worktrees} -> Enum.any?(worktrees, &(&1.path == path and not &1.prunable))

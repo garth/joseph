@@ -14,7 +14,8 @@ defmodule Joseph.Command do
   `--kill-after` `KILL` never reaches a grandchild that ignores `TERM`.
   After a timeout `run/3` therefore sends `KILL` to the group itself. The
   group's ID is the process ID of `timeout`, which a small `sh` wrapper
-  records in a file for the purpose.
+  writes as the first line of the output, down the pipe that only the
+  server reads, and which is taken off before the output is given back.
 
   What this ends is the program and whatever is still in its process
   group: a wrapper shell's children, or the `ssh` behind a `git fetch`. A
@@ -35,6 +36,11 @@ defmodule Joseph.Command do
   server's children running across a restart. The final `KILL` of the
   group is the server's, and is not sent then.
 
+  The output kept is bounded as well, at 16 MB or `:max_output` bytes. A
+  program that writes more is stopped as at a timeout, and the server's
+  memory is not spent on what it wrote: a filter or a hook that a task
+  planted can write without end.
+
   Where there is no GNU `timeout` (it is in coreutils, which the NixOS
   module puts on the service's path; busybox's does not take
   `--kill-after`), the wait still ends at the limit but the program is
@@ -44,6 +50,7 @@ defmodule Joseph.Command do
   require Logger
 
   @kill_after_ms 5_000
+  @max_output 16_000_000
   @output_grace_ms 1_000
 
   @typedoc "What `run/3` gives back."
@@ -62,9 +69,12 @@ defmodule Joseph.Command do
   Options are `:timeout` (milliseconds, required), `:kill_after` (how many
   milliseconds after the `TERM` the `KILL` comes, 5,000 by default; less
   for a program that has nothing to tidy up and a caller that cannot
-  wait), `:guard` (`false` skips `timeout` and takes the fallback, which
-  the tests of that path use) and any option `System.cmd/3` takes, such
-  as `:cd`, `:env` and `:stderr_to_stdout`.
+  wait), `:max_output` (the most bytes of output kept, 16,000,000 by
+  default: past it the program is stopped and the result is
+  `{output, 1}`, with the output cut at the limit), `:guard` (`false`
+  skips `timeout` and takes the fallback, which the tests of that path
+  use) and any option `System.cmd/3` takes but `:into`, such as `:cd`,
+  `:env` and `:stderr_to_stdout`.
 
   The program runs without the server's own environment variables
   (`Joseph.ServerEnv`), except any that `:env` names.
@@ -74,31 +84,34 @@ defmodule Joseph.Command do
     {timeout, opts} = Keyword.pop!(opts, :timeout)
     {kill_after, opts} = Keyword.pop(opts, :kill_after, @kill_after_ms)
     {guard?, opts} = Keyword.pop(opts, :guard, true)
-    # Not the server's secrets or settings: a repository's git hooks run
-    # under these commands.
+    {max_output, opts} = Keyword.pop(opts, :max_output, @max_output)
+    # Not the server's secrets or settings: these commands have no use for
+    # them, and some work on files that a task can write to.
     opts = Keyword.update(opts, :env, Joseph.ServerEnv.child(), &Joseph.ServerEnv.child/1)
 
     case if(guard?, do: timeout_program()) do
-      nil -> run_unguarded(program, args, timeout, opts)
-      guard -> run_guarded(guard, program, args, {timeout, kill_after}, opts)
+      nil ->
+        opts = Keyword.put(opts, :into, Joseph.Command.Output.new(max_output))
+        run_unguarded(program, args, timeout, opts)
+
+      guard ->
+        ref = make_ref()
+        output = Joseph.Command.Output.new(max_output, header: {self(), ref})
+        run_guarded(guard, program, args, {timeout, kill_after}, ref, [into: output] ++ opts)
     end
   end
 
-  defp run_guarded(guard, program, args, {timeout, kill_after}, opts) do
+  defp run_guarded(guard, program, args, {timeout, kill_after}, ref, opts) do
     # `timeout` is given the path System.cmd/3 would use, and the same
     # error when there is none.
     path = System.find_executable(program) || raise ErlangError, original: :enoent
-
-    pid_file =
-      Path.join(System.tmp_dir!(), "joseph-command-#{System.unique_integer([:positive])}")
 
     # `exec` keeps the shell's process ID for `timeout`, and `timeout`
     # makes itself the leader of a group of that ID.
     limit = [
       "-c",
-      ~s(echo $$ > "$1"; shift; exec "$@"),
+      ~s(echo $$; exec "$@"),
       "sh",
-      pid_file,
       guard,
       "--kill-after=#{seconds(kill_after)}",
       seconds(timeout),
@@ -114,22 +127,38 @@ defmodule Joseph.Command do
         # exit with either code by itself, so the clock decides.
         {output, status} when status in [124, 137] ->
           if System.monotonic_time(:millisecond) - started >= timeout do
-            kill_group(pid_file)
+            kill_group(ref)
             :timeout
           else
             {output, status}
           end
 
         :timeout ->
-          kill_group(pid_file)
+          kill_group(ref)
           :timeout
+
+        {:too_large, kept} ->
+          kill_group(ref)
+          too_large(program, kept)
 
         result ->
           result
       end
     after
-      File.rm(pid_file)
+      receive do
+        {^ref, _} -> :ok
+      after
+        0 -> :ok
+      end
     end
+  end
+
+  defp too_large(program, kept) do
+    Logger.warning(
+      "#{Path.basename(program)} wrote more than #{byte_size(kept)} bytes, so it was stopped"
+    )
+
+    {kept, 1}
   end
 
   # `System.cmd/3` in a task, given up after `wait` milliseconds. Killing
@@ -143,11 +172,14 @@ defmodule Joseph.Command do
           {:done, System.cmd(program, args, opts)}
         rescue
           error in ErlangError -> {:raised, error}
+        catch
+          {Joseph.Command.Output, kept} -> {:too_large, kept}
         end
       end)
 
     case Task.yield(task, wait) || Task.shutdown(task, :brutal_kill) do
       {:ok, {:done, result}} -> result
+      {:ok, {:too_large, kept}} -> {:too_large, kept}
       {:ok, {:raised, error}} -> raise error
       {:exit, reason} -> exit(reason)
       nil -> :timeout
@@ -157,14 +189,16 @@ defmodule Joseph.Command do
   # `timeout` has gone, but something that ignored TERM may be left in its
   # group. A group with a member left cannot have its ID given to another,
   # and one with none is simply not found.
-  defp kill_group(pid_file) do
-    with {:ok, text} <- File.read(pid_file),
-         {pgid, _} when pgid > 1 <- Integer.parse(text) do
-      # The shell's own `kill`, which takes a negative ID for a group.
-      System.cmd("sh", ["-c", ~s(kill -KILL -- "-$1"), "sh", Integer.to_string(pgid)],
-        stderr_to_stdout: true,
-        env: Joseph.ServerEnv.child()
-      )
+  defp kill_group(ref) do
+    receive do
+      {^ref, pgid} ->
+        # The shell's own `kill`, which takes a negative ID for a group.
+        System.cmd("sh", ["-c", ~s(kill -KILL -- "-$1"), "sh", Integer.to_string(pgid)],
+          stderr_to_stdout: true,
+          env: Joseph.ServerEnv.child()
+        )
+    after
+      0 -> :ok
     end
 
     :ok
@@ -173,8 +207,12 @@ defmodule Joseph.Command do
   # No `timeout`: the wait ends at the limit, the program may not. The
   # program is started inside the task, so a missing one is raised where
   # the caller can rescue it, not in the task that is linked to the caller.
-  defp run_unguarded(program, args, timeout, opts),
-    do: cmd_within(program, args, opts, timeout)
+  defp run_unguarded(program, args, timeout, opts) do
+    case cmd_within(program, args, opts, timeout) do
+      {:too_large, kept} -> too_large(program, kept)
+      result -> result
+    end
+  end
 
   # Seconds, as `timeout` reads them: it takes fractions.
   defp seconds(ms) when is_integer(ms) and ms > 0,
