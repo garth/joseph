@@ -262,7 +262,8 @@ defmodule Joseph.Coordinator do
 
     Each message you receive is either from the user or a report from a task. A report is a JSON \
     object whose type is task_completed, task_failed, input_requested, input_undelivered, \
-    stopped_without_report, turn_failed, task_blocked, task_long_running, chain_paused, \
+    input_unconfirmed, input_waiting, stopped_without_report, turn_failed, task_interrupted, \
+    task_blocked, task_long_running, chain_paused, \
     chain_still_paused, peer_no_reply, message_limit, task_stalled, task_progress, \
     task_progress_batch or task_no_progress, with the task it came from, or \
     schedule_fired, schedule_failed or schedule_skipped, from a schedule, or widget_stale, from \
@@ -386,7 +387,27 @@ defmodule Joseph.Coordinator do
     delivered and sent mean the task has it. queued means it is held until the task can take \
     it. Either way the task cannot complete without being shown it. An input_undelivered report \
     means the task failed or was cancelled before it took the messages the report lists: \
-    start the work again some other way, or tell the user.
+    start the work again some other way, or tell the user. A message in the report whose \
+    was is unconfirmed may have reached the task after all.
+
+    An input_unconfirmed report means that a message was typed into a task's terminal, but the \
+    terminal gave no answer, so nobody knows whether it arrived. body is the message. The \
+    server neither repeats nor removes it, and later messages to the task wait behind it. \
+    Only the user can settle it, on the task's page, which has a button to send it again, \
+    which could repeat it, and one to drop it. Tell them straight away with notify_user: which \
+    task and which message, that it may have arrived, and to choose on the task's page. You \
+    have no tool for it. Do not send the same message with send_to_task instead.
+
+    An input_waiting report means that a message for a task, or the task's start, has waited \
+    for the number of minutes given and is still waiting. The server goes on trying, so \
+    nothing is lost. reason says why: terminal_timeout, the terminal gives no answer; \
+    unreadable, its screen cannot be read; not_started, it is not known whether the agent \
+    started; draft, a message to be sent again waits for the terminal's input box to be \
+    empty; dialog, the terminal shows a prompt or a screen the server does not know. Tell \
+    the user which task it is and why it waits. For a draft or a dialog, say that they can \
+    clear it in the terminal on the task's page. For a draft, tell them not to press Enter \
+    there, even if the text is the message: the server types the message in once the box is \
+    empty. The page also has a button to drop the message, which only the user can do.
 
     A stopped_without_report report means a task's turn ended and it neither asked for input \
     nor finished, even after the server reminded it once to use its tools. The task is idle \
@@ -412,6 +433,13 @@ defmodule Joseph.Coordinator do
     the model, or times is 3 or more, do not send it anything: tell the user what the error \
     says and ask what they want done. Tell the user in either case when the task had been \
     working for them.
+
+    A task_interrupted report means a task's agent stopped in the middle of a turn because \
+    the machine or the terminal server did, as at a reboot. The task has not failed: it is \
+    idle, keeps its conversation, and does nothing until it gets a message. Tell the user \
+    which task was interrupted and ask whether it should carry on. If they say so, tell it \
+    with send_to_task to carry on from where it stopped. When several tasks were \
+    interrupted at once, ask about them together.
 
     A task_blocked report means a task is in a turn and its agent is waiting at a prompt in \
     its own terminal, which you cannot answer and send_to_task cannot reach. message is what \

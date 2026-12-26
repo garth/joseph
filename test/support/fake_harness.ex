@@ -3,7 +3,8 @@ defmodule Joseph.Harness.Fake do
   A harness adapter for tests. It launches nothing.
 
   `observe/0` makes the adapter send each call to the test process as
-  `{:harness, operation, session_id, argument}`. `fail/1` makes the named
+  `{:harness, operation, session_id, argument}`, where a `send/3` that
+  checks the prompt first is the operation `:send_checked`. `fail/1` makes the named
   operations return an error, and `exited/1` sets what `status/1` reports
   (`true` for `:exited`, `:unknown` for a check that failed).
   """
@@ -20,17 +21,26 @@ defmodule Joseph.Harness.Fake do
   def fail(operations), do: put(:fail, operations)
   def exited(exited?), do: put(:exited, exited?)
 
+  @doc "Makes the named operations return `{:error, :timeout}`, as a terminal that hangs does."
+  def times_out(operations), do: put(:times_out, operations)
+
   @doc "Makes a launch take `ms` milliseconds."
   def slow_start(ms), do: put(:slow_start, ms)
+
+  @doc "Makes each `send` take `ms` milliseconds."
+  def slow_send(ms), do: put(:slow_send, ms)
 
   @doc "Makes the adapter one that takes a message in the middle of a turn."
   def mid_turn(mid_turn?), do: put(:mid_turn, mid_turn?)
 
-  @doc "Makes `interject/2` answer `{:hold, reason}`, or stops that with `nil`."
+  @doc "Makes `interject/3` answer `{:hold, reason}`, or stops that with `nil`."
   def hold(reason), do: put(:hold, reason)
 
-  @doc "Makes `send/2` answer `{:hold, reason}`, or stops that with `nil`."
+  @doc "Makes `send/3` answer `{:hold, reason}`, or stops that with `nil`."
   def hold_send(reason), do: put(:hold_send, reason)
+
+  @doc "Makes `send/3` and `interject/3` answer that nobody knows whether it arrived."
+  def unsure(unsure?), do: put(:unsure, unsure?)
 
   @doc """
   Sets what `transcript/2` reads: a list of entries, as an adapter gives
@@ -53,18 +63,39 @@ defmodule Joseph.Harness.Fake do
   def resume(session, input, _context), do: record(:resume, session, input)
 
   @impl true
-  def send(session, input) do
-    with :ok <- record(:send, session, input) do
-      if reason = config()[:hold_send], do: {:hold, reason}, else: :ok
-    end
+  def send(session, input, opts) do
+    Process.sleep(config()[:slow_send] || 0)
+    give(if(opts[:check], do: :send_checked, else: :send), :hold_send, session, input, opts)
   end
 
   @impl true
-  def interject(session, input) do
-    with :ok <- record(:interject, session, input) do
-      if reason = config()[:hold], do: {:hold, reason}, else: :ok
+  def interject(session, input, opts), do: give(:interject, :hold, session, input, opts)
+
+  defp give(operation, hold, session, input, opts) do
+    with :ok <- record(operation, session, input) do
+      if reason = config()[hold] do
+        {:hold, reason}
+      else
+        opts[:typing].()
+        if config()[:unsure], do: :unsure, else: :ok
+      end
     end
   end
+
+  @doc "Sets what `last_launch/1` answers, such as `{:ran, note}`."
+  def launched(answer), do: put(:last_launch, answer)
+
+  @impl true
+  def last_launch(_session), do: config()[:last_launch] || :none
+
+  @doc """
+  Sets what `terminal_since/1` answers: `:none` for a terminal server that
+  has gone, or the time it started. Without it, it has been up all along.
+  """
+  def terminal_since_is(answer), do: put(:terminal_since, answer)
+
+  @impl true
+  def terminal_since(_session), do: config()[:terminal_since] || {:ok, ~U[2000-01-01 00:00:00Z]}
 
   @impl true
   def interrupt(session), do: record(:interrupt, session, nil)
@@ -213,7 +244,11 @@ defmodule Joseph.Harness.Fake do
       Kernel.send(observer, {:harness, operation, session.id, argument})
     end
 
-    if operation in (config()[:fail] || []), do: {:error, :fake_failure}, else: :ok
+    cond do
+      operation in (config()[:times_out] || []) -> {:error, :timeout}
+      operation in (config()[:fail] || []) -> {:error, :fake_failure}
+      true -> :ok
+    end
   end
 
   defp config, do: Application.get_env(:joseph, __MODULE__, [])

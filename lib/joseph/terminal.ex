@@ -466,7 +466,7 @@ defmodule Joseph.Terminal do
   ## Copies
 
   # A paste buffer is new or has changed. The buffers Joseph makes itself
-  # to type a message into a session (`Joseph.Harness.Tmux.submit/3`) are
+  # to type a message into a session (`Joseph.Harness.Tmux.submit/4`) are
   # not copies.
   defp copied(state, "joseph-" <> _), do: state
 

@@ -22,9 +22,9 @@ defmodule Joseph.Command do
   is out of reach and is not stopped.
 
   The wait for the output is bounded too, at the limit plus the time
-  `--kill-after` allows and a second more. Ending the program is not
-  always enough to end the output: something else can hold the write
-  end of its pipe. A daemon it started may keep it, and a tmux client
+  `--kill-after` allows (five seconds, or `:kill_after`) and a second
+  more. Ending the program is not always enough to end the output:
+  something else can hold the write end of its pipe. A daemon it started may keep it, and a tmux client
   hands its own to the tmux server, which keeps it unread when the
   server is stopped. Past that bound the wait is given up, the group is
   killed and `run/3` gives `:timeout`.
@@ -43,7 +43,7 @@ defmodule Joseph.Command do
 
   require Logger
 
-  @kill_after_seconds 5
+  @kill_after_ms 5_000
   @output_grace_ms 1_000
 
   @typedoc "What `run/3` gives back."
@@ -59,10 +59,12 @@ defmodule Joseph.Command do
   `System.cmd/3`, it raises `ErlangError` in the caller when the program
   cannot be started.
 
-  Options are `:timeout` (milliseconds, required), `:guard` (`false` skips
-  `timeout` and takes the fallback, which the tests of that path use) and
-  any option `System.cmd/3` takes, such as `:cd`, `:env` and
-  `:stderr_to_stdout`.
+  Options are `:timeout` (milliseconds, required), `:kill_after` (how many
+  milliseconds after the `TERM` the `KILL` comes, 5,000 by default; less
+  for a program that has nothing to tidy up and a caller that cannot
+  wait), `:guard` (`false` skips `timeout` and takes the fallback, which
+  the tests of that path use) and any option `System.cmd/3` takes, such
+  as `:cd`, `:env` and `:stderr_to_stdout`.
 
   The program runs without the server's own environment variables
   (`Joseph.ServerEnv`), except any that `:env` names.
@@ -70,6 +72,7 @@ defmodule Joseph.Command do
   @spec run(String.t(), [String.t()], keyword()) :: result()
   def run(program, args, opts) when is_binary(program) and is_list(args) do
     {timeout, opts} = Keyword.pop!(opts, :timeout)
+    {kill_after, opts} = Keyword.pop(opts, :kill_after, @kill_after_ms)
     {guard?, opts} = Keyword.pop(opts, :guard, true)
     # Not the server's secrets or settings: a repository's git hooks run
     # under these commands.
@@ -77,11 +80,11 @@ defmodule Joseph.Command do
 
     case if(guard?, do: timeout_program()) do
       nil -> run_unguarded(program, args, timeout, opts)
-      guard -> run_guarded(guard, program, args, timeout, opts)
+      guard -> run_guarded(guard, program, args, {timeout, kill_after}, opts)
     end
   end
 
-  defp run_guarded(guard, program, args, timeout, opts) do
+  defp run_guarded(guard, program, args, {timeout, kill_after}, opts) do
     # `timeout` is given the path System.cmd/3 would use, and the same
     # error when there is none.
     path = System.find_executable(program) || raise ErlangError, original: :enoent
@@ -97,7 +100,7 @@ defmodule Joseph.Command do
       "sh",
       pid_file,
       guard,
-      "--kill-after=#{@kill_after_seconds}s",
+      "--kill-after=#{seconds(kill_after)}",
       seconds(timeout),
       path | args
     ]
@@ -105,7 +108,7 @@ defmodule Joseph.Command do
     started = System.monotonic_time(:millisecond)
 
     try do
-      case cmd_within("sh", limit, opts, timeout + @kill_after_seconds * 1000 + @output_grace_ms) do
+      case cmd_within("sh", limit, opts, timeout + kill_after + @output_grace_ms) do
         # `timeout` exits with 124 when it stopped the program with TERM,
         # and the program's own 128 + 9 when KILL was needed. A program can
         # exit with either code by itself, so the clock decides.

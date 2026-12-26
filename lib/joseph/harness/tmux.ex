@@ -5,7 +5,18 @@ defmodule Joseph.Harness.Tmux do
   which ends when the agent's process exits.
 
   Configuration, under `config :joseph, Joseph.Harness.Tmux`: `:command`
-  (the tmux binary) and `:socket` (the tmux server's socket name).
+  (the tmux binary), `:socket` (the tmux server's socket name),
+  `:timeout` (how many milliseconds a command may take, 2,000 by default),
+  `:start_timeout` (the same for the command that starts an agent, 10,000
+  by default) and `:launch_wait` (how long an agent's launcher then has to
+  show that it ran, 10,000 by default).
+
+  Every command has a time limit, since most of them run inside a
+  session's process, and a tmux server that does not answer must not hold
+  that up. One that took too long gives `{:error, :timeout}`, which says
+  nothing about whether tmux did what was asked: a tmux server that was
+  only slow still does it, after the client has gone. `start/3` finds out
+  before it goes on. `submit/4` cannot, and says so.
   """
 
   require Logger
@@ -15,6 +26,12 @@ defmodule Joseph.Harness.Tmux do
   # Long enough for an agent's terminal UI to finish taking in a paste
   # before the Enter that submits it.
   @paste_settle_ms 300
+
+  # The limits on a tmux command. The client has nothing to tidy up, so it
+  # is killed soon after it was asked to end.
+  @timeout_ms 2_000
+  @start_timeout_ms 10_000
+  @kill_after_ms 250
 
   @launcher "launch.sh"
 
@@ -30,25 +47,71 @@ defmodule Joseph.Harness.Tmux do
   tmux's command line can be read by anyone on the machine while it runs,
   and tmux keeps a session's variables for anyone who can reach its
   server. An agent's environment goes in its launcher (`launcher/3`).
+
+  A slow tmux may start the agent after its time has run out, or may have
+  started it already. That is settled before this returns, by who takes
+  the launcher's claim first (`launcher/3`):
+
+    * the launcher has it, so the agent runs, with everything it was
+      given: that is `:ok`, the same as a start that answered in time;
+    * this function has it, so no agent runs and none can start from this
+      launcher any more: that is `{:error, :timeout}`, and the caller may
+      start another. What tmux may still make for the first one is a
+      shell that ends at once.
+
+  A session of that name that is there already is settled in the same way,
+  and is never killed: it is the shell of an earlier start that is about
+  to end, or this launcher's own agent.
   """
   def start(%Session{} = session, argv, cwd) do
     args =
       ["new-session", "-d", "-s", name(session), "-x", "200", "-y", "50", "-c", cwd] ++ argv
 
-    case tmux(args) do
+    launcher =
+      with [_sh, path] <- argv, @launcher <- Path.basename(path), do: path, else: (_ -> nil)
+
+    case tmux(args, Keyword.get(config(), :start_timeout, @start_timeout_ms)) do
+      {:ok, _} when launcher == nil ->
+        :ok
+
       {:ok, _} ->
-        with [_sh, path] <- argv, @launcher <- Path.basename(path) do
-          launched(session, path)
-        else
-          _ -> :ok
-        end
+        launched(session, launcher)
+
+      {:error, reason} when launcher == nil ->
+        {:error, reason}
+
+      {:error, :timeout} ->
+        settle_start(session, launcher)
+
+      {:error, {:tmux, "duplicate session" <> _}} ->
+        settle_start(session, launcher)
 
       error ->
+        void(Path.dirname(launcher))
         # A launcher that never ran still holds the environment.
-        with [_sh, path] <- argv, @launcher <- Path.basename(path), do: discard(path)
+        discard(launcher)
         error
     end
     |> without_message_log()
+  end
+
+  # What became of a start that tmux did not answer, or refused because
+  # the session was there.
+  defp settle_start(session, path) do
+    case void(Path.dirname(path)) do
+      {:ran, _note} ->
+        launched(session, path)
+
+      :void ->
+        discard(path)
+        {:error, :timeout}
+
+      # The claim could be neither taken nor found. The launcher cannot
+      # take it either, and runs nothing without it.
+      _ ->
+        discard(path)
+        {:error, :launcher_left}
+    end
   end
 
   # How long a launcher has to remove itself once tmux has started it.
@@ -56,23 +119,129 @@ defmodule Joseph.Harness.Tmux do
   @launch_poll_ms 10
   @no_file [{:error, :enoent}, {:error, :enotdir}]
 
-  # The launcher removes itself as it starts. One still there after
-  # `@launch_wait_ms` never ran, or could not remove itself and ran
-  # nothing (`launcher/3`), and it holds the session's token: the
-  # session is ended and the file removed, and the start has failed. A
-  # file that cannot be looked for is not taken to be gone.
+  # The launcher removes itself as it starts. One still there after the
+  # wait has taken its claim or not. If it has, and its shell is there, it
+  # is only slow to remove itself and the agent is about to run, or runs:
+  # it is left alone. If the claim is still free, nothing has run and the
+  # shell is ended, and the caller may try again when there was one. Any
+  # other launcher could not remove itself and ran nothing (`launcher/3`),
+  # or never could run, and the start has failed; it holds the session's
+  # token and is removed. A file that cannot be looked for is not taken to
+  # be gone.
   defp launched(session, path) do
-    if within?(fn -> File.lstat(path) in @no_file end, @launch_wait_ms, @launch_poll_ms) do
-      :ok
+    wait = Keyword.get(config(), :launch_wait, @launch_wait_ms)
+
+    gone? = within?(fn -> File.lstat(path) in @no_file end, wait, @launch_poll_ms)
+    claim = if gone?, do: :gone, else: void(Path.dirname(path))
+
+    case if(gone?, do: :gone, else: {claim, presence(session)}) do
+      :gone ->
+        :ok
+
+      {{:ran, _note}, presence} when presence != :gone ->
+        :ok
+
+      {claim, presence} ->
+        kill_session(session, 2)
+        give_up(Path.dirname(path))
+        discard(path)
+
+        if claim == :void and presence != :gone do
+          {:error, :timeout}
+        else
+          Logger.error(
+            "The launcher of #{name(session)} did not remove itself, so the agent was not started"
+          )
+
+          {:error, :launcher_left}
+        end
+    end
+  end
+
+  # A launcher's claim is a file `launch-<id>.waiting`. Whoever renames it
+  # has it, and a rename is done by one of them only: the launcher, to
+  # `.ran`, before it runs the agent, or the server, to `.void`, when it
+  # gives the start up. The ID is each launcher's own, so a shell that is
+  # still reading an old launcher cannot take a new one's claim.
+  @claim ~r/\Alaunch-[0-9a-f]+\.(waiting|ran|void)\z/
+
+  defp claims(runtime_dir) do
+    case File.ls(runtime_dir) do
+      {:ok, names} ->
+        for name <- names, [_, state] <- [Regex.run(@claim, name)], do: {state, name}
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  # Takes the claim of the last launcher written in `runtime_dir`, unless
+  # it has been taken: `:void` when no agent runs from it and none will,
+  # `{:ran, note}` when one was started, and `:none` when there is none.
+  defp void(runtime_dir) do
+    case claims(runtime_dir) do
+      [{"waiting", name} | _] ->
+        path = Path.join(runtime_dir, name)
+
+        case File.rename(path, String.replace_suffix(path, ".waiting", ".void")) do
+          :ok -> :void
+          {:error, :enoent} -> void(runtime_dir)
+          {:error, reason} -> {:error, reason}
+        end
+
+      [{"void", _name} | _] ->
+        :void
+
+      [{"ran", name} | _] ->
+        {:ran, read_note(Path.join(runtime_dir, name))}
+
+      [] ->
+        :none
+    end
+  end
+
+  # A launcher that took its claim and then ran nothing, since it could not
+  # remove itself, started no agent.
+  defp give_up(runtime_dir) do
+    for {"ran", name} <- claims(runtime_dir) do
+      path = Path.join(runtime_dir, name)
+      File.rename(path, String.replace_suffix(path, ".ran", ".void"))
+    end
+  end
+
+  defp read_note(path) do
+    with {:ok, data} <- File.read(path), {:ok, %{} = note} <- Jason.decode(data) do
+      %{native_session_id: note["native_session_id"], input_seq: note["input_seq"]}
     else
-      kill_session(session, 2)
-      discard(path)
+      _ -> %{native_session_id: nil, input_seq: nil}
+    end
+  end
 
-      Logger.error(
-        "The launcher of #{name(session)} did not remove itself, so the agent was not started"
-      )
+  @doc """
+  What became of the last launcher written for the session: `{:ran, note}`
+  when it started the agent, with the note it was written with, or `:none`
+  when no agent runs from it. One that has not run by now never will, so
+  the caller may start another. This is how a server that stopped in the
+  middle of a start finds out whether the agent got its brief.
 
-      {:error, :launcher_left}
+  A session with an agent and no claim at all was started by a server that
+  wrote none. That agent is healthy, so it is `{:ran, note}` too, with
+  nothing in the note.
+  """
+  def last_launch(%Session{id: id} = session) do
+    case void(Path.join(Joseph.Paths.get(:runtime), id)) do
+      {:ran, note} ->
+        {:ran, note}
+
+      :none ->
+        case presence(session) do
+          :alive -> {:ran, %{native_session_id: nil, input_seq: nil}}
+          :gone -> :none
+          error -> error
+        end
+
+      _ ->
+        :none
     end
   end
 
@@ -153,12 +322,21 @@ defmodule Joseph.Harness.Tmux do
   itself it says so and runs nothing, and `start/3`, which waits for it
   to go, then fails; `remove_launcher/1` removes one that never ran.
 
+  Before that it takes its claim, a file beside it that `start/3` takes
+  instead when it gives up on a start. A launcher that finds the claim
+  gone exits and runs nothing, so a start that was given up can never
+  give the session a second agent. The claim holds `note`: the harness's
+  ID for the session (`:native_session_id`) and the number of the input
+  that goes with the launch (`:input_seq`), and never the token. Writing
+  a launcher does away with the claims of those before it.
+
   Git's numbered settings are exported afresh when the operator has made
   one of them the server's alone (`Joseph.ServerEnv.git_env/1`), unless
   `env` has a set of its own.
   """
-  def launcher(runtime_dir, argv, env) do
+  def launcher(runtime_dir, argv, env, note \\ %{}) do
     path = Path.join(runtime_dir, @launcher)
+    claim = claim!(runtime_dir, note)
     env = if env["GIT_CONFIG_COUNT"], do: env, else: Map.merge(Joseph.ServerEnv.git_env(), env)
 
     exports =
@@ -169,6 +347,8 @@ defmodule Joseph.Harness.Tmux do
 
     Joseph.PrivateFile.write!(path, [
       Joseph.ServerEnv.strip_script(),
+      ["mv -f -- ", shell_quote(claim <> ".waiting"), " ", shell_quote(claim <> ".ran")],
+      ~s( || { echo "joseph: this start was given up" >&2; exit 70; }\n),
       ~s(rm -f -- "$0" && ! [ -e "$0" ] || ),
       ~s({ echo "joseph: the launcher could not remove itself" >&2; exit 70; }\n),
       exports,
@@ -180,8 +360,19 @@ defmodule Joseph.Harness.Tmux do
     [System.find_executable("sh") || "/bin/sh", path]
   end
 
+  defp claim!(runtime_dir, note) do
+    for {_state, name} <- claims(runtime_dir), do: File.rm(Path.join(runtime_dir, name))
+
+    id = 8 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
+    claim = Path.join(runtime_dir, "launch-" <> id)
+    note = Map.take(note, [:native_session_id, :input_seq])
+    File.write!(claim <> ".waiting", Jason.encode!(note))
+    claim
+  end
+
   @doc "Removes the launcher in `runtime_dir` if it is still there."
   def remove_launcher(runtime_dir) do
+    void(runtime_dir)
     discard(Path.join(runtime_dir, @launcher))
   end
 
@@ -210,7 +401,7 @@ defmodule Joseph.Harness.Tmux do
   """
   def scrub(timeout \\ 5_000) do
     with {:ok, global} <- scrub_table(["-g"], timeout),
-         {:ok, output} <- tmux_within(["list-sessions", "-F", "\#{session_name}"], timeout) do
+         {:ok, output} <- tmux(["list-sessions", "-F", "\#{session_name}"], timeout) do
       output
       |> String.split("\n", trim: true)
       |> Enum.reduce_while({:ok, global}, fn session, {:ok, names} ->
@@ -229,14 +420,14 @@ defmodule Joseph.Harness.Tmux do
   end
 
   defp scrub_table(table, timeout) do
-    with {:ok, output} <- tmux_within(["show-environment" | table], timeout),
+    with {:ok, output} <- tmux(["show-environment" | table], timeout),
          [_ | _] = names <- own_names(output),
          {:ok, _} <-
            names
            |> Enum.map(&(["set-environment"] ++ table ++ ["-u", &1]))
            |> Enum.intersperse([";"])
            |> List.flatten()
-           |> tmux_within(timeout) do
+           |> tmux(timeout) do
       {:ok, names}
     else
       [] -> {:ok, []}
@@ -308,7 +499,7 @@ defmodule Joseph.Harness.Tmux do
   # tmux's own process, or nil when it is not running. Asked for by
   # itself, since a server may have no panes.
   defp server_pid(timeout) do
-    case tmux_within(["display-message", "-p", "\#{pid}"], timeout) do
+    case tmux(["display-message", "-p", "\#{pid}"], timeout) do
       {:ok, output} -> {:ok, output |> String.trim() |> String.to_integer()}
       error -> if probe_result(error) == :gone, do: {:ok, nil}, else: error
     end
@@ -317,7 +508,7 @@ defmodule Joseph.Harness.Tmux do
   defp panes(nil, _timeout), do: {:ok, []}
 
   defp panes(_server, timeout) do
-    case tmux_within(["list-panes", "-a", "-F", "\#{pane_pid} \#{session_name}"], timeout) do
+    case tmux(["list-panes", "-a", "-F", "\#{pane_pid} \#{session_name}"], timeout) do
       {:ok, output} ->
         {:ok,
          for line <- String.split(output, "\n", trim: true) do
@@ -523,14 +714,23 @@ defmodule Joseph.Harness.Tmux do
 
   @doc """
   The session's agent as a harness's `status/1` gives it: `:running`,
-  `:exited`, or `:unknown` when tmux could not be asked.
+  `:exited`, or `:unknown` when tmux could not be asked. A session whose
+  last start was given up has no agent, whatever tmux still has under its
+  name: that is a shell about to end, and nothing may be typed into it.
   """
-  def status(%Session{} = session) do
+  def status(%Session{id: id} = session) do
     case presence(session) do
-      :alive -> :running
+      :alive -> if given_up?(id), do: :exited, else: :running
       :gone -> :exited
       {:error, _reason} -> :unknown
     end
+  end
+
+  defp given_up?(id) do
+    Joseph.Paths.get(:runtime)
+    |> Path.join(id)
+    |> claims()
+    |> Enum.any?(&match?({"void", _name}, &1))
   end
 
   # What tmux says when the session is not there: it has no such session,
@@ -549,19 +749,75 @@ defmodule Joseph.Harness.Tmux do
   def probe_result({:error, reason}), do: {:error, reason}
 
   @doc """
+  When the tmux server started, to the second, or `:none` when none runs.
+  `{:error, reason}` when tmux could not be asked.
+  """
+  def server_since do
+    with {:ok, output} <- tmux(["display-message", "-p", "\#{start_time}"]),
+         {seconds, ""} <- output |> String.trim() |> Integer.parse() do
+      DateTime.from_unix(seconds)
+    else
+      {:error, _reason} = error -> if probe_result(error) == :gone, do: :none, else: error
+      _ -> {:error, :unreadable}
+    end
+  end
+
+  @doc """
   Types `text` into the session and presses Enter. The text goes in as one
   paste, so line breaks in it do not submit it early.
+
+  `{:error, reason}` means that the agent does not have the text, which may
+  be given again. `:unsure` means that tmux did not answer when the text
+  was pasted or when Enter was pressed. The text may then be in the agent's
+  input box, may get there when tmux catches up, or may have been sent. The
+  screen cannot say which: a box is empty after a message was sent, and
+  also before a slow agent has drawn it. So nothing more is typed, and the
+  text must not be sent again unless a person chooses that.
+
+  Options:
+
+    * `:state` is the adapter's reader of the screen, which gives `:prompt`,
+      `:draft` or `:dialog` for a capture with its colours. With it nothing
+      is typed unless the screen shows an empty prompt, and the answer is
+      otherwise `{:hold, state}`. Without it the screen is not read.
+    * `:typing` is a function called just before the text is pasted.
   """
-  def submit(%Session{} = session, text, runtime_dir) do
+  def submit(%Session{} = session, text, runtime_dir, opts \\ []) do
+    with :prompt <- shown(session, opts[:state]),
+         :ok <- paste(session, text, runtime_dir, opts[:typing] || fn -> :ok end) do
+      Process.sleep(@paste_settle_ms)
+
+      case send_key(session, "Enter") do
+        :ok -> :ok
+        {:error, :timeout} -> :unsure
+        # The text is in the box, unless the agent has gone with it.
+        error -> if presence(session) == :gone, do: error, else: :unsure
+      end
+    else
+      shown when shown in [:draft, :dialog] -> {:hold, shown}
+      not_typed -> not_typed
+    end
+  end
+
+  defp shown(_session, nil), do: :prompt
+
+  defp shown(session, state) do
+    with {:ok, screen} <- capture(session, escapes: true), do: state.(screen)
+  end
+
+  defp paste(session, text, runtime_dir, typing) do
     buffer = name(session)
     file = Path.join(runtime_dir, "input")
     File.write!(file, text)
 
-    with {:ok, _} <- tmux(["load-buffer", "-b", buffer, file]),
-         {:ok, _} <- tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]),
-         :ok <- Process.sleep(@paste_settle_ms),
-         {:ok, _} <- tmux(["send-keys", "-t", pane(session), "Enter"]) do
-      :ok
+    with {:ok, _} <- tmux(["load-buffer", "-b", buffer, file]) do
+      typing.()
+
+      case tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]) do
+        {:ok, _} -> :ok
+        {:error, :timeout} -> :unsure
+        error -> error
+      end
     end
   after
     File.rm(Path.join(runtime_dir, "input"))
@@ -584,7 +840,11 @@ defmodule Joseph.Harness.Tmux do
   def kill(%Session{} = session) do
     pid = pane_pid(session)
 
-    with :ok <- kill_session(session, 2), do: reap(pid)
+    # A tmux that did not say which process it was leaves nothing to look
+    # for, so the agent cannot be said to have gone.
+    with :ok <- kill_session(session, 2),
+         {:ok, pid} <- pid,
+         do: reap(pid)
   end
 
   defp kill_session(session, tries) do
@@ -605,9 +865,10 @@ defmodule Joseph.Harness.Tmux do
     with {:ok, output} <-
            tmux(["display-message", "-p", "-t", pane(session), "\#{pane_pid}"]),
          {pid, ""} when pid > 1 <- Integer.parse(String.trim(output)) do
-      pid
+      {:ok, pid}
     else
-      _ -> nil
+      {:error, :timeout} -> {:error, :timeout}
+      _ -> {:ok, nil}
     end
   end
 
@@ -667,6 +928,7 @@ defmodule Joseph.Harness.Tmux do
 
     try do
       runtime = Path.join(Joseph.Paths.get(:runtime), id)
+      void(runtime)
       Enum.each([@launcher | names], &discard(Path.join(runtime, &1)))
     rescue
       _ -> :ok
@@ -785,38 +1047,22 @@ defmodule Joseph.Harness.Tmux do
   # The trailing colon makes it a pane target: the session's active pane.
   defp pane(session), do: target(session) <> ":"
 
-  # A tmux command with a time limit that ends the client, not only the
-  # wait (`Joseph.Command`), which also keeps the server's variables from
-  # it.
-  defp tmux_within(args, timeout) do
+  # The time limit ends the client, not only the wait (`Joseph.Command`).
+  # That also keeps the server's own variables from it: a tmux client that
+  # finds no server starts one, which keeps the client's environment for
+  # every session after.
+  defp tmux(args, timeout \\ nil) do
     command = Keyword.get(config(), :command, "tmux")
-    socket = Keyword.get(config(), :socket, "joseph")
+    timeout = timeout || Keyword.get(config(), :timeout, @timeout_ms)
 
-    case Joseph.Command.run(command, ["-L", socket | args],
+    case Joseph.Command.run(command, ["-L", socket() | args],
            timeout: timeout,
+           kill_after: @kill_after_ms,
            stderr_to_stdout: true
          ) do
       {output, 0} -> {:ok, output}
       {output, _status} -> {:error, {:tmux, String.trim(output)}}
       :timeout -> {:error, :timeout}
-    end
-  rescue
-    error in ErlangError -> {:error, {:tmux, error.original}}
-  end
-
-  defp tmux(args) do
-    command = Keyword.get(config(), :command, "tmux")
-    socket = Keyword.get(config(), :socket, "joseph")
-
-    # Without the server's own variables: a tmux client that finds no
-    # server starts one, which keeps the client's environment for every
-    # session after.
-    case System.cmd(command, ["-L", socket | args],
-           stderr_to_stdout: true,
-           env: Joseph.ServerEnv.child()
-         ) do
-      {output, 0} -> {:ok, output}
-      {output, _status} -> {:error, {:tmux, String.trim(output)}}
     end
   rescue
     error in ErlangError -> {:error, {:tmux, error.original}}

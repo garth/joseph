@@ -392,6 +392,8 @@ Every log line from a session's process, or from the process that drives its ter
 
 The unit has `KillMode=process`, so a restart of `joseph.service` stops the server alone. The tmux server and the agents in it keep running, and so does each agent's `joseph mcp` bridge, which connects again when the socket is back. Joseph, and any worker that was open before the restart, carries on in the same conversation. `GET /health` answers again once the server is back (see [Health check](#health-check)).
 
+The agents and the programs they run count towards the memory of `joseph.service`. With `OOMPolicy=continue`, the server stays up when the kernel kills one of them because the machine is out of memory. If the kernel kills the server itself, systemd starts it again.
+
 - A tool call made while the server is down waits for it for up to a minute. After that the agent gets an error that says the call was not made, and it can call again later.
 - A call that was in the middle of being handled when the server was killed gets an error that says nobody knows whether it took effect. On an ordinary stop the server finishes and answers such a call first.
 - A hook that fires while the server is down (`joseph signal`, `joseph permission`) waits for up to thirty seconds. If the server stays down longer, a turn that ended in that time is not recorded as ended, and the session shows as running until its next message or until the report on a quiet task comes.

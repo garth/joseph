@@ -117,7 +117,7 @@ defmodule Joseph.Tasks do
           with :ok <- check_peers(caller, peers, occupant, attrs[:peer_purpose]),
                {lines, refused} = link_peers(caller, occupant, peers, attrs[:peer_purpose]),
                {:ok, input} <-
-                 Sessions.send_input(occupant.id, %{
+                 send_brief(occupant.id, %{
                    body: brief <> lines,
                    sender: sender(caller),
                    attachments: attachments
@@ -147,7 +147,7 @@ defmodule Joseph.Tasks do
           with {:ok, task} <- create_in(workspace, session_attrs),
                {lines, refused} = link_peers(caller, task, peers, attrs[:peer_purpose]),
                {:ok, _input} <-
-                 Sessions.send_input(task.id, %{
+                 send_brief(task.id, %{
                    body: brief <> lines,
                    sender: sender(caller),
                    attachments: attachments
@@ -159,6 +159,17 @@ defmodule Joseph.Tasks do
                  do: {:ok, refused_peers(result, refused)}
           end
       end
+    end
+  end
+
+  # A brief has a key, so that one a slow session gave no answer to can be
+  # sent again and is still queued once.
+  defp send_brief(session_id, attrs, tries \\ 3) do
+    attrs = Map.put_new_lazy(attrs, :idempotency_key, fn -> "brief:" <> Ecto.UUID.generate() end)
+
+    case Sessions.send_input(session_id, attrs) do
+      {:error, :unanswered} when tries > 1 -> send_brief(session_id, attrs, tries - 1)
+      result -> result
     end
   end
 
@@ -554,6 +565,9 @@ defmodule Joseph.Tasks do
   Sends `body` to a task as input. Returns the input, whose `state` says
   how far it has got: `delivered` to an agent that was waiting, `sent` to
   one in the middle of a turn, or `queued` until the agent can take it.
+  `unconfirmed` means that the terminal gave no answer when it was typed,
+  so nobody knows whether the agent has it. The user settles that on the
+  task's page.
 
   Whatever the state, the input is not dropped: the task cannot complete
   without its agent being shown it, and if the task fails or is cancelled
@@ -1182,6 +1196,47 @@ defmodule Joseph.Tasks do
   end
 
   @doc """
+  Tells the session upstream of `session` that a message was typed into the
+  task's terminal and that nobody knows whether it arrived. The task gets
+  nothing more until the user chooses on its page
+  (`Joseph.Sessions.resolve_input/4`). `seq` is the number of the event
+  that said so.
+  """
+  def report_unconfirmed(%Session{} = session, input, seq) do
+    payload = told_input(session, input)
+    notify_upstream(session, "input_unconfirmed", payload, "unconfirmed:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that a message, or the start of
+  the task, has been held back for a while and is still tried. `payload`
+  has `:reason` and `:minutes`. It is told once for each message.
+  """
+  def report_waiting(%Session{} = session, input, payload) do
+    payload = Map.merge(payload, told_input(session, input))
+    key = "waiting:#{session.id}:#{payload.input_seq}"
+    notify_upstream(session, "input_waiting", payload, key)
+    :ok
+  end
+
+  # What the session upstream is told of an input: its text as it is when
+  # that session sent it, and masked otherwise.
+  defp told_input(_session, nil), do: %{}
+
+  defp told_input(session, input) do
+    target = upstream(session)
+    fields = %{sender: input.sender, body: input.body}
+
+    fields =
+      if target && input.sender == sender(target),
+        do: fields,
+        else: Secrets.masked_strings(fields)
+
+    Map.put(fields, :input_seq, input.seq)
+  end
+
+  @doc """
   Tells the session upstream of `session` that the task is busy in a long
   turn and has written no progress note, even after the server reminded
   it to. `payload` has `:quiet_since`, when the last note was written or
@@ -1222,6 +1277,24 @@ defmodule Joseph.Tasks do
   """
   def report_turn_failed(%Session{} = session, payload, seq) do
     notify_upstream(session, "turn_failed", payload, "turn_failed:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that its agent stopped in the
+  middle of a turn because the machine or the terminal server did, and that
+  the task is idle and waits for a message. `turn` is the number of the
+  event that began the turn, so it is told once for each turn.
+  """
+  def report_interrupted(%Session{} = session, turn) do
+    payload = %{
+      message:
+        "The task was interrupted: its agent stopped in the middle of a turn, as happens " <>
+          "when the machine restarts. The task has not failed. It is idle, keeps its " <>
+          "conversation, and does nothing more until it gets a message."
+    }
+
+    notify_upstream(session, "task_interrupted", payload, "interrupted:#{session.id}:#{turn}")
     :ok
   end
 
@@ -1290,7 +1363,7 @@ defmodule Joseph.Tasks do
                   do: fields,
                   else: Secrets.masked_strings(fields)
 
-              # `sent` inputs were typed into the session and may have been read.
+              # `sent` and `unconfirmed` inputs may have been read.
               Map.merge(fields, %{seq: input.seq, was: input.state})
             end
         }

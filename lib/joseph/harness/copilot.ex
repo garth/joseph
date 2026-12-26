@@ -229,6 +229,7 @@ defmodule Joseph.Harness.Copilot do
   @impl true
   def start(session, brief, context) do
     native_id = Ecto.UUID.generate()
+    context = Map.put(context, :native_session_id, native_id)
     brief = if context[:role] == :worker, do: brief(brief), else: brief
 
     with :ok <- launch(session, ["--session-id", native_id], brief, context) do
@@ -248,26 +249,17 @@ defmodule Joseph.Harness.Copilot do
   def resume(_session, _input, _context), do: {:error, :no_native_session_id}
 
   @impl true
-  def send(session, input) do
-    Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+  def send(session, input, opts \\ []) do
+    state = if opts[:check], do: &Screen.state/1
+    dir = Paths.session_dir(:runtime, session.id)
+    Tmux.submit(session, input, dir, state: state, typing: opts[:typing])
   end
 
   # Copilot queues a message typed while it works and gives it to the
   # agent. It is typed only when the prompt is on the screen and empty;
   # in a dialog the Enter that sends it would answer the dialog.
   @impl true
-  def interject(session, input) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} ->
-        case Screen.state(screen) do
-          :prompt -> send(session, input)
-          other -> {:hold, other}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
+  def interject(session, input, opts \\ []), do: send(session, input, [check: true] ++ opts)
 
   @impl true
   def interrupt(session), do: Tmux.send_key(session, "Escape")
@@ -772,7 +764,7 @@ defmodule Joseph.Harness.Copilot do
     env = launch_env(context, instructions_dir, config)
 
     with :ok <- trust(config, context, session) do
-      Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env), context.cwd)
+      Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
     end
   end
 

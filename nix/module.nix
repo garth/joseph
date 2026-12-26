@@ -2015,6 +2015,10 @@ in
             # Stopping the server leaves the agents running in tmux; the server
             # finds them again when it starts.
             KillMode = "process";
+            # The agents and what they run are in this unit's cgroup. When
+            # the kernel kills one of them for want of memory, systemd's
+            # default is to stop the unit, which would be the server.
+            OOMPolicy = "continue";
           };
         };
       }

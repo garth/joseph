@@ -8,6 +8,8 @@ defmodule JosephWeb.JosephComponents do
 
   import JosephWeb.CoreComponents, only: [icon: 1]
 
+  alias Phoenix.LiveView.JS
+
   @doc """
   A session's status as a small coloured label.
 
@@ -39,6 +41,8 @@ defmodule JosephWeb.JosephComponents do
   defp attention_label("blocked"), do: "waiting at a prompt"
   defp attention_label("awaiting_peer"), do: "waiting for a peer"
   defp attention_label("peer_no_reply"), do: "no reply from its peer"
+  defp attention_label("message_unconfirmed"), do: "did a message arrive?"
+  defp attention_label("message_waiting"), do: "cannot take a message"
   defp attention_label(_attention), do: nil
 
   defp attention_title("stopped_without_report"),
@@ -61,6 +65,13 @@ defmodule JosephWeb.JosephComponents do
   defp attention_title("peer_no_reply"),
     do:
       "The task waited for another task's reply, which did not come in time. It waits for a message."
+
+  defp attention_title("message_unconfirmed"),
+    do:
+      "It isn't known whether a message arrived. Choose on this session's page whether to send it again."
+
+  defp attention_title("message_waiting"),
+    do: "A message, or the start, has been waiting for some time. The server keeps trying."
 
   defp attention_title(_attention), do: nil
 
@@ -1063,9 +1074,240 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  A message that may or may not have arrived, with buttons to send it again
+  or drop it. `input` and `hold` are what `Joseph.Sessions.unconfirmed_input/1`
+  gives, and `who` is the agent it was for, as the text names it. With
+  `terminal?` the text links to the session's page, where the terminal is.
+  """
+  attr :input, :map, required: true
+  attr :hold, :integer, required: true
+  attr :who, :string, default: "the task"
+  attr :terminal?, :boolean, default: false
+
+  def unconfirmed_message(assigns) do
+    ~H"""
+    <section
+      id={"unconfirmed-#{@input.session_id}"}
+      aria-labelledby={"unconfirmed-#{@input.session_id}-heading"}
+      class="glass glass-card glass-warm space-y-2.5 p-3.5 text-sm"
+    >
+      <h2
+        id={"unconfirmed-#{@input.session_id}-heading"}
+        class="flex items-center gap-2 font-semibold text-warning"
+      >
+        <.icon name="hero-question-mark-circle-mini" class="size-4 shrink-0" />
+        This message may not have arrived
+      </h2>
+      <pre
+        id={"unconfirmed-#{@input.session_id}-body"}
+        tabindex="0"
+        aria-label="The message"
+        class="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
+      >{@input.body}</pre>
+      <p class="text-ink">
+        The terminal gave no answer when it was typed in, so it isn't known whether {@who} got it.
+        The text may still be in the terminal's input box. Sending it again could repeat it, and
+        waits until that box is empty. If you drop it, clear that box first, or the text goes in
+        with the next message. Later messages wait until you choose.
+      </p>
+      <.link
+        :if={@terminal?}
+        id={"unconfirmed-#{@input.session_id}-terminal"}
+        navigate={"/sessions/#{@input.session_id}"}
+        class="inline-block underline decoration-ink-faint underline-offset-2"
+      >Look at the terminal</.link>
+      <div class="flex flex-wrap gap-2">
+        <.action
+          id={"send-again-#{@input.session_id}"}
+          variant="primary"
+          phx-click={settle(@input.session_id, @hold, "send_again")}
+        >
+          <.icon name="hero-arrow-path" class="size-4" /> Send again
+        </.action>
+        <.action
+          id={"drop-#{@input.session_id}"}
+          variant="danger"
+          phx-click={settle(@input.session_id, @hold, "drop")}
+        >
+          <.icon name="hero-x-mark" class="size-4" /> Drop
+        </.action>
+      </div>
+    </section>
+    """
+  end
+
+  # The buttons go with the card, so the focus moves to `message_status/1`,
+  # and not to a box, which would open a phone's keyboard.
+  defp settle(session_id, hold, action) do
+    "resolve_message"
+    |> JS.push(value: %{session: session_id, hold: hold, action: action})
+    |> JS.focus(to: "#message-status")
+  end
+
+  @doc """
+  Says to a screen reader that a message waits for a choice, or waits. It
+  is always on the page, since a live region that appears with its text in
+  it may not be read out.
+  """
+  attr :unconfirmed?, :boolean, required: true
+  attr :waiting?, :boolean, required: true
+  attr :who, :string, default: "Joseph"
+
+  def message_status(assigns) do
+    ~H"""
+    <p id="message-status" role="status" aria-label="Held messages" tabindex="-1" class="sr-only">
+      <%= cond do %>
+        <% @unconfirmed? -> %>
+          A message may not have arrived. Choose whether to send it again or drop it.
+        <% @waiting? -> %>
+          {upcase_first(@who)} has not been able to take a message.
+        <% true -> %>
+      <% end %>
+    </p>
+    """
+  end
+
+  defp upcase_first(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
+
+  @doc """
+  A message that has waited a long time, or one sent again that waits, and
+  why, with a button to drop it. `waiting` is what
+  `Joseph.Sessions.waiting_message/1` gives. A start that waits has no
+  message to drop. `who` and `terminal?` are as in `unconfirmed_message/1`.
+  """
+  attr :session, :map, required: true
+  attr :waiting, :map, required: true
+  attr :who, :string, default: "the task"
+  attr :terminal?, :boolean, default: false
+
+  def waiting_message(assigns) do
+    ~H"""
+    <section
+      id={"waiting-#{@session.id}"}
+      aria-labelledby={"waiting-#{@session.id}-heading"}
+      class="glass glass-card glass-warm space-y-2.5 p-3.5 text-sm"
+    >
+      <h2
+        id={"waiting-#{@session.id}-heading"}
+        class="flex items-center gap-2 font-semibold text-warning"
+      >
+        <.icon name="hero-exclamation-triangle-mini" class="size-4 shrink-0" />
+        {upcase_first(@who)} has not been able to {if @session.status == "starting",
+          do: "start",
+          else: "take a message"}
+      </h2>
+      <pre
+        :if={@waiting.input}
+        id={"waiting-#{@session.id}-body"}
+        tabindex="0"
+        aria-label="The message"
+        class="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
+      >{@waiting.input.body}</pre>
+      <p id={"waiting-#{@session.id}-reason"} class="text-ink">
+        {waiting_reason(@waiting.reason)} Nothing is lost, and the server keeps trying.
+        <%= if @waiting.input do %>
+          If you drop the message, the server never types it in, and later messages go on.
+        <% end %>
+      </p>
+      <.link
+        :if={@terminal?}
+        id={"waiting-#{@session.id}-terminal"}
+        navigate={"/sessions/#{@session.id}"}
+        class="inline-block underline decoration-ink-faint underline-offset-2"
+      >Look at the terminal</.link>
+      <div :if={@waiting.input} class="flex flex-wrap gap-2">
+        <.action
+          id={"drop-waiting-#{@session.id}"}
+          variant="danger"
+          phx-click={
+            "drop_waiting"
+            |> JS.push(value: %{session: @session.id, input: @waiting.input.seq})
+            |> JS.focus(to: "#message-status")
+          }
+        >
+          <.icon name="hero-x-mark" class="size-4" /> Drop
+        </.action>
+      </div>
+    </section>
+    """
+  end
+
+  @doc "Why a message waits, from the reason `Joseph.Sessions.waiting_message/1` gives."
+  def waiting_reason("not_started"),
+    do: "It isn't known whether the agent started, because the terminal gave no answer."
+
+  def waiting_reason(reason) when reason in ["terminal_timeout", "unreadable"],
+    do: "The terminal gives no answer."
+
+  def waiting_reason("draft"),
+    do:
+      "A message to be sent again waits until the terminal's input box is empty. Clear the " <>
+        "box there and don't send what is in it, even if it is the message: the server then " <>
+        "types the message in once. A prompt the agent suggests can't be cleared: type " <>
+        "something else there and send it, and the message goes in after it."
+
+  def waiting_reason("dialog"),
+    do:
+      "The terminal shows a prompt, or a screen the server does not know. Answer or close it there."
+
+  def waiting_reason(_reason), do: nil
+
+  @doc """
+  Settles a message from the buttons of `unconfirmed_message/1`, on behalf
+  of the logged-in `device`. Returns `{:ok, message}` or `{:error, message}`.
+  """
+  def resolve_message(%{"session" => id, "hold" => hold, "action" => action}, device)
+      when action in ["send_again", "drop"] do
+    meta = %{sender: "user", device: device.id}
+
+    case Joseph.Sessions.answered(fn ->
+           Joseph.Sessions.resolve_input(id, hold, action, meta)
+         end) do
+      {:ok, _input} when action == "send_again" ->
+        {:ok, "The message goes in again once the terminal's input box is empty."}
+
+      {:ok, _input} ->
+        {:ok, "Dropped. Nothing was taken out of the terminal's input box."}
+
+      {:error, :settled} ->
+        {:error, "That message has already been settled."}
+
+      {:error, :unanswered} ->
+        {:error,
+         "The session did not answer in time. If the message is still here in a moment, choose again."}
+
+      {:error, _} ->
+        {:error, "The message could not be settled."}
+    end
+  end
+
+  @doc """
+  Drops a message from the button of `waiting_message/1`, on behalf of the
+  logged-in `device`. Returns `{:ok, message}` or `{:error, message}`.
+  """
+  def drop_waiting(%{"session" => id, "input" => seq}, device) when is_integer(seq) do
+    meta = %{sender: "user", device: device.id, reason: "dropped_by_user"}
+
+    case Joseph.Sessions.answered(fn -> Joseph.Sessions.drop_waiting(id, seq, meta) end) do
+      {:ok, _input} ->
+        {:ok, "Dropped. Nothing was taken out of the terminal's input box."}
+
+      {:error, :settled} ->
+        {:error, "Too late to drop: that message has already gone in or been settled."}
+
+      {:error, :unanswered} ->
+        {:error,
+         "The session did not answer in time. If the message is still here in a moment, choose again."}
+
+      {:error, _} ->
+        {:error, "The message could not be dropped."}
+    end
+  end
+
+  @doc """
   Answers a permission request from the `allow` and `deny` buttons of
   `permission/1`, on behalf of the logged-in `device`. Returns `:ok` or
-  `{:error, message}`.
+  `{:error, message}`, also when the session gives no answer in time.
   """
   def answer_permission(decision, %{"session" => session_id, "request" => request}, device)
       when decision in ["allow", "deny"] do
@@ -1074,9 +1316,17 @@ defmodule JosephWeb.JosephComponents do
 
     meta = %{sender: "user", device: device.id}
 
-    case Joseph.Sessions.answer_permission(session_id, String.to_integer(request), answer, meta) do
+    request = String.to_integer(request)
+
+    case Joseph.Sessions.answered(fn ->
+           Joseph.Sessions.answer_permission(session_id, request, answer, meta)
+         end) do
       :ok ->
         :ok
+
+      {:error, :unanswered} ->
+        {:error,
+         "The task did not answer in time, so your answer may or may not have gone in. If the request is still here in a moment, answer it again."}
 
       {:error, :not_pending} ->
         {:error, "That request has already been settled."}

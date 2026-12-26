@@ -176,10 +176,12 @@ defmodule Joseph.Harness.Codex do
 
   @impl true
   def start(session, brief, context) do
+    native_id = @pending <> Ecto.UUID.generate()
+    context = Map.put(context, :native_session_id, native_id)
     brief = if context[:role] == :worker, do: brief(brief), else: brief
 
     with :ok <- launch(session, [], brief, context) do
-      {:ok, @pending <> Ecto.UUID.generate()}
+      {:ok, native_id}
     end
   end
 
@@ -195,23 +197,14 @@ defmodule Joseph.Harness.Codex do
   def resume(_session, _input, _context), do: {:error, :no_native_session_id}
 
   @impl true
-  def send(session, input) do
-    Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+  def send(session, input, opts \\ []) do
+    state = if opts[:check], do: &Screen.state/1
+    dir = Paths.session_dir(:runtime, session.id)
+    Tmux.submit(session, input, dir, state: state, typing: opts[:typing])
   end
 
   @impl true
-  def interject(session, input) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} ->
-        case Screen.state(screen) do
-          :prompt -> send(session, input)
-          other -> {:hold, other}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
+  def interject(session, input, opts \\ []), do: send(session, input, [check: true] ++ opts)
 
   @impl true
   def interrupt(session), do: Tmux.send_key(session, "Escape")
@@ -433,7 +426,11 @@ defmodule Joseph.Harness.Codex do
         Keyword.get(config, :args, []) ++
         if(prompt, do: ["--", prompt], else: [])
 
-    Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, context.env), context.cwd)
+    Tmux.start(
+      session,
+      Tmux.launcher(context.runtime_dir, argv, context.env, context),
+      context.cwd
+    )
   end
 
   defp effort(nil), do: []
