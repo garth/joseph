@@ -61,9 +61,15 @@ defmodule JosephWeb.Endpoint do
   plug :parse
 
   plug Plug.MethodOverride
+  plug :note_head
   plug Plug.Head
   plug :session
   plug JosephWeb.Router
+
+  # `Plug.Head` makes a GET of a HEAD, and a file is not read for one
+  # (`JosephWeb.SendFile`).
+  defp note_head(%{method: "HEAD"} = conn, _opts), do: put_private(conn, :joseph_head, true)
+  defp note_head(conn, _opts), do: conn
 
   @doc """
   The level a request is logged at, or `false` to leave it out of the log. A

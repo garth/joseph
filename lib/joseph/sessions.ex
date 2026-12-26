@@ -543,9 +543,31 @@ defmodule Joseph.Sessions do
   def artefacts_stored(session_id, %{owed: _, rows: _, given_up: _, left: _} = outcome),
     do: call(session_id, {:artefacts_stored, outcome}, 15_000)
 
-  @doc "Whether `sender` has ever queued an input under `key`, in any session."
-  def sent?(sender, key),
-    do: Repo.exists?(from i in Input, where: i.sender == ^sender and i.idempotency_key == ^key)
+  @doc """
+  Has Joseph's conversation in use take over the reports that ended
+  conversations never read (`Joseph.Tasks.Handover`): each is queued once,
+  in order. Returns `:ok`; `{:error, :nobody_upstream}` when `session_id`
+  cannot take them, since it has ended or is not the one in use; or
+  `{:error, problem}`, in words for the log, when they could
+  not be queued. Whatever was not taken is still owed.
+  """
+  def take_over_reports(session_id), do: call(session_id, :take_over_reports, 15_000)
+
+  @doc """
+  Whether `sender` has ever queued an input under `key`, in any session, or
+  in any of the kind given as `:kind`.
+  """
+  def sent?(sender, key, opts \\ []) do
+    query = from i in Input, where: i.sender == ^sender and i.idempotency_key == ^key
+
+    query =
+      if kind = opts[:kind],
+        do:
+          from(i in query, join: s in Session, on: s.id == i.session_id, where: s.kind == ^kind),
+        else: query
+
+    Repo.exists?(query)
+  end
 
   @doc """
   Records `url` as the session's pull request, with a `pr_recorded` event.
@@ -1096,6 +1118,19 @@ defmodule Joseph.Sessions do
     query = from i in Input, where: i.session_id == ^session_id, order_by: i.seq
     query = if state = opts[:state], do: where(query, [i], i.state == ^state), else: query
     Repo.all(query)
+  end
+
+  @doc """
+  The inputs of a session numbered `seqs`, in arrival order. The numbers go
+  to the database as one value, so there can be any number of them.
+  """
+  def inputs_at(session_id, seqs) do
+    Repo.all(
+      from i in Input,
+        where: i.session_id == ^session_id,
+        where: fragment("? IN (SELECT value FROM json_each(?))", i.seq, ^Jason.encode!(seqs)),
+        order_by: i.seq
+    )
   end
 
   @doc """

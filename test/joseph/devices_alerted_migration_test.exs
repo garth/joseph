@@ -106,12 +106,14 @@ defmodule Joseph.DevicesAlertedMigrationTest do
              @place,
              @numbered,
              20_270_117_090_000,
-             20_270_118_090_000
+             20_270_118_090_000,
+             20_270_120_090_000
            ]
 
     assert rows() == [{"a", 1, 2, 1}, {"b", 2, nil, 1}, {"c", 3, nil, 1}, {"d", 4, nil, 0}]
 
     assert migrate(repo, :down, to: @alerted) == [
+             20_270_120_090_000,
              20_270_118_090_000,
              20_270_117_090_000,
              @numbered,

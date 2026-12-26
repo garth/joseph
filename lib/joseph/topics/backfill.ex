@@ -176,6 +176,10 @@ defmodule Joseph.Topics.Backfill do
     end
   end
 
+  @doc "Whether `input` is a request of the backfill's, about the conversation it was sent to."
+  def request?(%Input{sender: "server", idempotency_key: @key_prefix <> _}), do: true
+  def request?(%Input{}), do: false
+
   defp waiting?(id) do
     states = Input.outstanding_states()
     Repo.exists?(from i in Input, where: i.session_id == ^id and i.state in ^states)

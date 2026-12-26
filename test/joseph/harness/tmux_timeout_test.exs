@@ -142,6 +142,62 @@ defmodule Joseph.Harness.TmuxTimeoutTest do
     end
   end
 
+  describe "the text of a message that was not pasted" do
+    defp buffers(ctx) do
+      {names, 0} =
+        System.cmd(ctx.real, ["-L", ctx.socket, "list-buffers", "-F", "\#{buffer_name}"])
+
+      String.split(names, "\n", trim: true)
+    end
+
+    test "is not left in tmux when the paste fails", ctx do
+      # The pane goes once the text is loaded.
+      gone = fn ->
+        assert [_] = buffers(ctx)
+        other = ["new-session", "-d", "-s", "other", "sleep 60"]
+        {_, 0} = System.cmd(ctx.real, ["-L", ctx.socket | other])
+        :ok = Tmux.kill(ctx.session)
+      end
+
+      assert {:error, {:tmux, _}} = Tmux.submit(ctx.session, "hello", ctx.dir, typing: gone)
+      assert wait_for(fn -> buffers(ctx) == [] end)
+    end
+
+    for {command, at} <- [{"load-buffer", "after"}, {"paste-buffer", "before"}] do
+      test "is not left in tmux when #{command} hangs (#{at} it is done)", ctx do
+        slow(ctx, unquote(command), unquote(at))
+        ctx.set.(timeout: 1_000, command: ctx.wrapper)
+        refute submit(ctx, "hello") == :ok
+        assert wait_for(fn -> buffers(ctx) == [] end)
+      end
+    end
+
+    test "is taken out at the second try when the first fails", ctx do
+      slow(ctx, "paste-buffer", "before")
+      slow(ctx, "delete-buffer", "before")
+
+      ctx.set.(
+        timeout: 1_000,
+        delete_buffer_timeout: 500,
+        delete_buffer_retry: 100,
+        command: ctx.wrapper
+      )
+
+      refute submit(ctx, "hello") == :ok
+      assert wait_for(fn -> buffers(ctx) == [] end)
+      assert SlowTmux.asked?(ctx.dir, "delete-buffer")
+    end
+
+    test "has a name that no other paste has had, before a restart either", ctx do
+      seen = fn -> send(self(), {:buffers, buffers(ctx)}) end
+      assert :ok = Tmux.submit(ctx.session, "hello", ctx.dir, typing: seen)
+      assert_received {:buffers, [buffer]}
+      name = Tmux.name(ctx.session) <> "-"
+      assert String.starts_with?(buffer, name)
+      assert {:ok, _} = buffer |> String.replace_prefix(name, "") |> Ecto.UUID.cast()
+    end
+  end
+
   test "a message is held when there is text in the box, or a dialog", ctx do
     slow(ctx, "send-keys", "before")
     ctx.set.(timeout: 1_000, command: ctx.wrapper)
