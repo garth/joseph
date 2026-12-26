@@ -28,7 +28,7 @@ The first use is the scale. When openScale on the Pixel sends a new weigh-in, a 
 
 `/etc/nixos/home-ingest.nix` (set up on 14/12/2026) runs:
 
-- **Mosquitto**, with two listeners on port 1883. `100.64.0.1` (tailnet) is for the phone and future devices, and `127.0.0.1` is for services on joseph. Anonymous access is off, and each client has its own user, password and topic tree. `openscale` may only write `openScaleSync/pixel/#`, and `ingest` may only read it. There is no TLS, since the tailnet encrypts the link. Passwords are files in `~/.secrets`, given to the broker as `passwordFile`. Persistence is on.
+- **Mosquitto**, with two listeners on port 1883. `100.99.0.1` (tailnet) is for the phone and future devices, and `127.0.0.1` is for services on joseph. Anonymous access is off, and each client has its own user, password and topic tree. `openscale` may only write `openScaleSync/pixel/#`, and `ingest` may only read it. There is no TLS, since the tailnet encrypts the link. Passwords are files in `~/.secrets`, given to the broker as `passwordFile`. Persistence is on.
 - **openscale-ingest**: `mosquitto_sub` as `garth`, with a persistent session (client id `joseph-ingest`, QoS 1), appending each `insert`, `update`, `delete` and `last` message as a JSON line to `/var/lib/home-ingest/openscale/spool.jsonl`. `last` is retained and has the same shape as `insert`. The fitness repo's `fitness.py import phone` reads the spool and de-duplicates by `openscale|<UTC epoch minute>`.
 
 ### How Joseph fits beside it
