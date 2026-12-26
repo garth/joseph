@@ -45,7 +45,12 @@ defmodule Joseph.Workspaces.Git.Call do
   writes: a configuration that holds the format version, the extensions
   the repository needs and the one remote with its URL and refspec, and
   links to the repository's objects and refs. Fetch is given the refspec
-  itself. The remote's host must be one in `Joseph.Workspaces.Git.Hosts`.
+  itself. The remote's host must be one in `Joseph.Workspaces.Git.Hosts`,
+  and git is given the address as `Hosts.check/1` writes it out again,
+  never the text the repository holds. None of the folders and files a
+  fetch writes in the repository's git folder may be a link.
+  A refusal is in the server's own words, since the repository's text can
+  end up in a task's brief; what exactly was wrong goes to the log.
   The global configuration is not read, apart from the user's credential
   helpers and SSH command; settings an operator needs, such as a proxy or
   a certificate, come from `GIT_CONFIG_*` variables in the server's
@@ -161,9 +166,11 @@ defmodule Joseph.Workspaces.Git.Call do
       {:error, :none} ->
         {:refused, "not a git repository: #{dir}"}
 
+      # The reason can hold a path a task wrote, so it goes to the log, and
+      # the refusal is in the server's words alone.
       {:error, reason} ->
         Logger.warning("Git was not run in #{dir}: #{reason}")
-        {:refused, reason}
+        {:refused, "the files that join the checkout to its repository do not agree"}
     end
   end
 
@@ -224,9 +231,12 @@ defmodule Joseph.Workspaces.Git.Call do
         {_output, 0} ->
           :ok
 
+        # Git's words can quote the repository's configuration, so they go
+        # to the log alone.
         {output, _status} ->
-          why = output |> String.replace(~r/\A(fatal|error): /, "") |> String.split()
-          {:refused, "git does not read the repository: " <> Enum.join(Enum.take(why, 40), " ")}
+          why = output |> String.split() |> Enum.take(40) |> Enum.join(" ")
+          Logger.warning("Git does not read the repository at #{top(dirs)}: #{why}")
+          {:refused, "git does not read the repository's configuration"}
 
         :timeout ->
           :timeout
@@ -399,7 +409,8 @@ defmodule Joseph.Workspaces.Git.Call do
 
     with {:ok, options, remote, rest} <- remote_args(args),
          {:ok, url} <- remote_url(config, remote, dirs),
-         :ok <- Hosts.check(url),
+         {:ok, url} <- Hosts.check(url),
+         :ok <- unlinked(dirs.common_dir),
          {:ok, text} <- private_config(own, config, remote, url) do
       args =
         case command do
@@ -424,6 +435,81 @@ defmodule Joseph.Workspaces.Git.Call do
 
   defp refspec(remote), do: "+refs/heads/*:refs/remotes/#{remote}/*"
 
+  # A fetch writes the repository's objects, its remote-tracking refs and
+  # their logs, through the links above, and git follows a link it finds
+  # on the way, out of the repository and anywhere the server can write.
+  # So each folder and file it writes to, or reads to write the next, must
+  # not be a link: the folders it writes in, what is in them one level
+  # down, and every name under `refs/remotes` and `logs/refs/remotes`.
+  #
+  # The check is made just before git runs, and a task that swaps a folder
+  # for a link in the moment between the two still gets past it.
+  @written ~w(objects objects/pack objects/info refs refs/remotes logs logs/refs logs/refs/remotes
+              packed-refs reftable shallow)
+  @listed ~w(objects objects/pack objects/info reftable)
+  @walked ~w(refs/remotes logs/refs/remotes)
+  @most_walked 100_000
+
+  defp unlinked(common_dir) do
+    paths =
+      Enum.map(@written, &Path.join(common_dir, &1)) ++
+        Enum.flat_map(@listed, &listing(Path.join(common_dir, &1)))
+
+    with :ok <- no_link(paths),
+         {:ok, _left} <-
+           Enum.reduce_while(@walked, {:ok, @most_walked}, fn name, {:ok, left} ->
+             case walk(Path.join(common_dir, name), left) do
+               {:ok, left} -> {:cont, {:ok, left}}
+               refused -> {:halt, refused}
+             end
+           end) do
+      :ok
+    end
+  end
+
+  defp listing(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> Enum.map(names, &Path.join(dir, &1))
+      {:error, _} -> []
+    end
+  end
+
+  defp no_link(paths) do
+    case Enum.find(paths, &link?/1) do
+      nil -> :ok
+      path -> linked(path)
+    end
+  end
+
+  # Every name under `dir`, which is looked at and never followed.
+  defp walk(_dir, left) when left <= 0,
+    do: {:refused, "the repository has more remote refs than the server looks through"}
+
+  defp walk(dir, left) do
+    case File.lstat(dir) do
+      {:ok, %File.Stat{type: :symlink}} ->
+        linked(dir)
+
+      {:ok, %File.Stat{type: :directory}} ->
+        Enum.reduce_while(listing(dir), {:ok, left - 1}, fn path, {:ok, left} ->
+          case walk(path, left) do
+            {:ok, left} -> {:cont, {:ok, left}}
+            refused -> {:halt, refused}
+          end
+        end)
+
+      _file_or_none ->
+        {:ok, left - 1}
+    end
+  end
+
+  defp link?(path), do: match?({:ok, %File.Stat{type: :symlink}}, File.lstat(path))
+
+  defp linked(path) do
+    Logger.warning("The server's git did not talk to a remote, because #{path} is a link")
+    {:refused, "the repository's git folder has a link where a fetch would write"}
+  end
+
   # The options, the remote's name and what follows it. A fetch takes the
   # remote's name alone.
   defp remote_args([command | args]) do
@@ -432,7 +518,7 @@ defmodule Joseph.Workspaces.Git.Call do
         if remote =~ ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\z/ and
              not String.contains?(remote, ".."),
            do: {:ok, options, remote, rest},
-           else: {:refused, "the server does not fetch from a remote named #{inspect(remote)}"}
+           else: {:refused, "the server does not fetch from a remote with such a name"}
 
       _ ->
         raise ArgumentError, "git #{command} takes the remote after --"
@@ -457,7 +543,7 @@ defmodule Joseph.Workspaces.Git.Call do
         {:refused, "the remote is reached through a helper, which the server does not use"}
 
       urls == [] ->
-        {:refused, "there is no remote named #{remote}"}
+        {:refused, "the remote has no address"}
 
       true ->
         url = hd(urls)
@@ -536,9 +622,19 @@ defmodule Joseph.Workspaces.Git.Call do
     |> Enum.uniq_by(&elem(&1, 0))
     |> Enum.reduce_while({:ok, []}, fn {name, value}, {:ok, kept} ->
       case extension(name, value, version) do
-        :keep -> {:cont, {:ok, [{name, value} | kept]}}
-        :skip -> {:cont, {:ok, kept}}
-        {:refused, _reason} = refused -> {:halt, refused}
+        :keep ->
+          {:cont, {:ok, [{name, value} | kept]}}
+
+        :skip ->
+          {:cont, {:ok, kept}}
+
+        {:refused, _reason} = refused ->
+          # The name is the repository's, so it goes to the log alone.
+          Logger.warning(
+            "The server's git did not fetch for a repository with extensions.#{name}"
+          )
+
+          {:halt, refused}
       end
     end)
   end
@@ -546,14 +642,13 @@ defmodule Joseph.Workspaces.Git.Call do
   defp extension(name, value, version) do
     cond do
       version == "0" and name in @v1_extensions and name not in @v0_extensions ->
-        {:refused,
-         "the repository is of version 0 and uses extensions.#{name}, which git refuses there"}
+        {:refused, "the repository is of version 0 and uses an extension git refuses there"}
 
       version == "0" and name not in @v0_extensions ->
         :skip
 
       name not in @v1_extensions ->
-        {:refused, "the repository uses extensions.#{name}, which the server does not know"}
+        {:refused, "the repository uses an extension the server does not know"}
 
       name in @skipped_extensions ->
         :skip
@@ -562,7 +657,7 @@ defmodule Joseph.Workspaces.Git.Call do
         :keep
 
       true ->
-        {:refused, "the repository's extensions.#{name} has a value the server does not know"}
+        {:refused, "the repository has an extension with a value the server does not know"}
     end
   end
 

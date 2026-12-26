@@ -202,6 +202,29 @@ defmodule Joseph.Workspaces.Git.CallTest do
         assert Git.uncommitted(context.tree) == {:ok, [".gitmodules", "sub"]}
       end
 
+      # A link in the shared git folder would have the fetch write where it
+      # leads: the objects, or a ref file named after each remote branch.
+      for name <- ~w(objects objects/pack refs/remotes/origin logs/refs/remotes/origin) do
+        test "a fetch does not follow #{name} when it is a link", context do
+          path = Path.join(context.main, ".git/" <> unquote(name))
+          outside = Path.join(context.tmp, "outside")
+          File.mkdir_p!(path)
+          File.rename!(path, outside)
+          File.ln_s!(outside, path)
+          advance(context)
+          before = files(outside)
+
+          log =
+            capture_log(fn ->
+              assert {:error, {:git, reason}} = Git.fetch(context.main, "origin")
+              assert reason == "the repository's git folder has a link where a fetch would write"
+            end)
+
+          assert log =~ path
+          assert files(outside) == before
+        end
+      end
+
       test "a repository with SHA-256 objects and refs in a table is fetched into", context do
         new = ~w(init --quiet --object-format=sha256 --ref-format=reftable -b main)
         git!(context.tmp, new ++ ["--bare", "remote256.git"])
@@ -253,9 +276,14 @@ defmodule Joseph.Workspaces.Git.CallTest do
         git!(context.main, ["config", "core.repositoryformatversion", "1"])
         git!(context.main, ["config", "extensions.madeup", "true"])
 
-        assert Git.fetch_or_refused(context.main, "origin") ==
-                 {:refused,
-                  "git does not read the repository: unknown repository extension found: madeup"}
+        log =
+          capture_log(fn ->
+            assert Git.fetch_or_refused(context.main, "origin") ==
+                     {:refused, "git does not read the repository's configuration"}
+          end)
+
+        # Git's words, which quote the repository, go to the log alone.
+        assert log =~ "unknown repository extension found: madeup"
 
         assert {:error, {:git, _reason}} = Git.fetch(context.main, "origin")
       end
@@ -317,7 +345,7 @@ defmodule Joseph.Workspaces.Git.CallTest do
       name = "--upload-pack=#{context.program}"
       git!(context.main, ["config", "remote.#{name}.url", Path.join(context.tmp, "remote.git")])
       assert {:error, {:git, message}} = Git.fetch(context.main, name)
-      assert message =~ "remote named"
+      assert message == "the server does not fetch from a remote with such a name"
       assert Git.remote_url(context.main, name) == Path.join(context.tmp, "remote.git")
       refute File.exists?(context.marks), marks(context)
     end
@@ -329,8 +357,14 @@ defmodule Joseph.Workspaces.Git.CallTest do
       put_env("GIT_CONFIG_GLOBAL", global)
       put_env("GIT_SSH_COMMAND", nil)
 
-      assert {:error, {:git, message}} = Git.fetch(context.main, "origin")
-      assert message =~ "example.invalid"
+      log =
+        capture_log(fn ->
+          assert {:error, {:git, message}} = Git.fetch(context.main, "origin")
+          assert message =~ "not one the server fetches from"
+          refute message =~ "example.invalid"
+        end)
+
+      assert log =~ "example.invalid"
       assert Git.default_branch(context.main, "origin") == nil
       refute File.exists?(context.marks), marks(context)
 
@@ -480,17 +514,18 @@ defmodule Joseph.Workspaces.Git.CallTest do
       assert {:ok, ["mine"]} = Git.uncommitted(context.main)
     end
 
+    # What is wrong goes to the log, since it can hold a path a task
+    # wrote, and the refusal is in the server's words alone.
     defp refused(dir) do
       log =
         capture_log(fn ->
           refute Git.repository?(dir)
           assert {:error, {:git, reason}} = Git.uncommitted(dir)
-          send(self(), {:reason, reason})
+          assert reason == "the files that join the checkout to its repository do not agree"
         end)
 
       assert log =~ "Git was not run in #{dir}"
-      assert_received {:reason, reason}
-      reason
+      log
     end
   end
 
@@ -756,6 +791,13 @@ defmodule Joseph.Workspaces.Git.CallTest do
     end)
 
     Application.put_env(:joseph, :git_hosts, hosts)
+  end
+
+  # Every file under `dir`, with what it holds.
+  defp files(dir) do
+    for path <- Path.wildcard(Path.join(dir, "**"), match_dot: true), File.regular?(path) do
+      {path, File.read!(path)}
+    end
   end
 
   defp put_jail(nil), do: Application.delete_env(:joseph, :git_jail)

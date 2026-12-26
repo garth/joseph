@@ -307,7 +307,7 @@ defmodule Joseph.GitModesTest do
          %{coordinator: coordinator, source: source} = context do
       push_from_elsewhere(context, "new.txt")
       git!(source, ["remote", "set-url", "origin", "https://host.invalid/app.git"])
-      refused = "the remote's host host.invalid is not one the server fetches from"
+      refused = "the remote's host is not one the server fetches from (gitHosts)"
 
       assert {:ok, %{task: task, fetch_refused: ^refused}} = start(coordinator)
 
@@ -325,6 +325,29 @@ defmodule Joseph.GitModesTest do
                  "brief" => "a",
                  "workspace" => %{"type" => "repo", "repo" => "app", "branch" => "two"}
                })
+    end
+
+    # A task can write the repository's configuration, so what it wrote
+    # must not come back in the server's words.
+    test "a refusal for the remote's name holds nothing of the repository's",
+         %{coordinator: coordinator, source: source} do
+      git!(source, ["remote", "rename", "origin", "x,made-up-words"])
+
+      assert {:ok, %{task: task, fetch_refused: refused}} = start(coordinator)
+      assert refused == "the server does not fetch from a remote with such a name"
+      assert [brief] = Enum.map(Sessions.list_inputs(task.id), & &1.body)
+      assert brief =~ "because #{refused}."
+      refute brief =~ "made-up-words"
+    end
+
+    test "a repository git does not read is refused in the server's words",
+         %{coordinator: coordinator, source: source} do
+      git!(source, ["config", "core.repositoryformatversion", "1"])
+      git!(source, ["config", "extensions.made-up-words.x", "1"])
+
+      {result, _log} = ExUnit.CaptureLog.with_log(fn -> start(coordinator) end)
+      assert {:error, {:git, reason}} = result
+      assert reason == "git does not read the repository's configuration"
     end
 
     test "a fetch that fails, as offline, is no refusal", %{coordinator: coordinator} = context do

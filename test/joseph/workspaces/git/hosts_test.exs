@@ -54,7 +54,11 @@ defmodule Joseph.Workspaces.Git.HostsTest do
     "a@evil.example@github.com:o/r",
     "[github.com]:o/r",
     "u@[github.com]:o/r",
-    "evil.example%2f@github.com:o/r"
+    "evil.example%2f@github.com:o/r",
+    "ssh://git@github.com/o/r@[evil.example]/x.git",
+    "ssh://github.com/a%40%5Bevil.example%5D/c",
+    "ssh://git@github.com/a@[evil.example]:2222/c",
+    "[github.com]:o@[evil.example]:r.git"
   ]
 
   @moduletag :tmp_dir
