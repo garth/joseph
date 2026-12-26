@@ -81,7 +81,6 @@ let
     && unit.Environment == [ ]
     && unit.PrivateUsers
     && unit.ProtectProc == "invisible"
-    && unit.ProcSubset == "pid"
     && unit.UMask == "0077"
     && unit.RestrictAddressFamilies == [ "AF_INET" ]
     && unit.MemoryDenyWriteExecute
@@ -148,7 +147,7 @@ let
       print(machine.succeed("systemd-analyze security --no-pager joseph-speech.service"))
       journal = machine.succeed("journalctl -o cat --no-pager _SYSTEMD_UNIT=joseph-speech.service").splitlines()
       assert len(journal) == 1 and "listening on 127.0.0.1:8785" in journal[0], journal
-      denied = machine.succeed("journalctl -k -o cat --no-pager | grep -i seccomp || true")
+      denied = machine.succeed("journalctl -k -o cat --no-pager | grep 'type=1326' || true")
       assert denied.strip() == "", denied
       assert machine.succeed("systemctl show -p NRestarts --value joseph-speech.service").strip() == "0"
       machine.fail("test -e /var/cache/private/joseph-speech")

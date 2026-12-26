@@ -2345,8 +2345,9 @@ in
             CacheDirectory = [ ];
             Environment = [ ];
             PrivateUsers = true;
+            # Not `ProcSubset = "pid"` with it: that hides /proc/cpuinfo, and
+            # the engine then does not know what the CPU can do.
             ProtectProc = "invisible";
-            ProcSubset = "pid";
             UMask = "0077";
             RestrictAddressFamilies = [ "AF_INET" ];
             MemoryDenyWriteExecute = true;
