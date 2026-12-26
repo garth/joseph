@@ -83,7 +83,7 @@ defmodule Joseph.Sessions.Server do
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Session}
-  alias Joseph.Tasks.Endings
+  alias Joseph.Tasks.{Endings, Handover}
   alias Joseph.Workspaces
 
   # Statuses in which the agent is waiting and the next input can be delivered.
@@ -536,7 +536,11 @@ defmodule Joseph.Sessions.Server do
     reply(marked?, state)
   end
 
+  # A report that an ended conversation left goes in ahead of whatever is
+  # sent now. If it cannot, this input is taken all the same, and
+  # `Joseph.Tasks.Endings.Watch` tries again.
   def handle_call({:send_input, attrs}, _from, state) do
+    {_taken, state} = take_over_reports(state)
     session = state.session
     changeset = Input.changeset(session.id, state.next_input_seq, attrs)
     key = Ecto.Changeset.get_field(changeset, :idempotency_key)
@@ -566,6 +570,11 @@ defmodule Joseph.Sessions.Server do
         state = maybe_deliver(state)
         reply({:ok, Repo.get_by!(Input, session_id: input.session_id, seq: input.seq)}, state)
     end
+  end
+
+  def handle_call(:take_over_reports, _from, state) do
+    {taken, state} = take_over_reports(state)
+    reply(taken, maybe_deliver(state))
   end
 
   def handle_call({:cancel_input, input_seq, meta}, _from, state) do
@@ -1150,6 +1159,58 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp hold_peer_message(state), do: state
+
+  # One that has yet to start takes nothing: its first input would stand in
+  # for the server's opening message.
+  defp take_over_reports(%{session: %Session{kind: "coordinator", status: status}} = state)
+       when status != "queued" do
+    if Session.closed?(state.session) or not in_use?(state.session) do
+      {{:error, :nobody_upstream}, state}
+    else
+      Enum.reduce_while(Handover.waiting(), {:ok, state}, fn ending, {:ok, state} ->
+        case take_over(state, ending) do
+          {:ok, state} -> {:cont, {:ok, state}}
+          error -> {:halt, {error, state}}
+        end
+      end)
+    end
+  catch
+    kind, reason -> {{:error, Joseph.Failure.describe(kind, reason, __STACKTRACE__)}, state}
+  end
+
+  defp take_over_reports(state), do: {{:error, :nobody_upstream}, state}
+
+  # Queues the reports of one ended conversation and crosses them off, all
+  # or none. A failure must not take Joseph's process down with it.
+  defp take_over(state, ending) do
+    inputs = Handover.inputs(ending)
+
+    transact(state, fn state ->
+      if Handover.current?(ending) do
+        state = Enum.reduce(inputs, state, &take_report!/2)
+        Endings.cross_off!(ending.session_id, "handover")
+        {:ok, state}
+      else
+        {:ok, state}
+      end
+    end)
+  catch
+    kind, reason -> {:error, Joseph.Failure.describe(kind, reason, __STACKTRACE__)}
+  end
+
+  # One this conversation was sent already is not sent again.
+  defp take_report!(%{sender: sender, idempotency_key: key} = attrs, state) do
+    id = state.session.id
+
+    if key && Repo.get_by(Input, session_id: id, sender: sender, idempotency_key: key) do
+      state
+    else
+      {_input, state} =
+        queue_input!(state, Input.changeset(id, state.next_input_seq, attrs), attrs)
+
+      state
+    end
+  end
 
   defp queue_input(state, changeset, attrs) do
     transact(state, &queue_input!(&1, changeset, attrs))

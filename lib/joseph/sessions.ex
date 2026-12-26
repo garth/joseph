@@ -543,6 +543,16 @@ defmodule Joseph.Sessions do
   def artefacts_stored(session_id, %{owed: _, rows: _, given_up: _, left: _} = outcome),
     do: call(session_id, {:artefacts_stored, outcome}, 15_000)
 
+  @doc """
+  Has Joseph's conversation in use take over the reports that ended
+  conversations never read (`Joseph.Tasks.Handover`): each is queued once,
+  in order. Returns `:ok`; `{:error, :nobody_upstream}` when `session_id`
+  cannot take them, since it has ended, is not the one in use or has yet
+  to start; or `{:error, problem}`, in words for the log, when they could
+  not be queued. Whatever was not taken is still owed.
+  """
+  def take_over_reports(session_id), do: call(session_id, :take_over_reports, 15_000)
+
   @doc "Whether `sender` has ever queued an input under `key`, in any session."
   def sent?(sender, key),
     do: Repo.exists?(from i in Input, where: i.sender == ^sender and i.idempotency_key == ^key)

@@ -504,6 +504,24 @@ defmodule Joseph.MCP.WidgetRequestsTest do
   end
 
   describe "widget_requests in complete_task" do
+    test "they go to the next conversation when the report was not read, which decides them",
+         %{worker: w, coordinator: old} do
+      args = %{"outcome" => "Figures gathered", "widget_requests" => [on_calories()]}
+      assert {:ok, %{"task" => _}} = call(w, "complete_task", args)
+
+      {:ok, _} = Sessions.cancel(old.id, %{reason: "new conversation"})
+      next = running_session(%{kind: "coordinator", name: "coordinator"})
+      Joseph.Tasks.Endings.check()
+
+      assert [%{"payload" => %{"widget_requests" => [%{"request" => id}]}}] = reports(next)
+      decision = %{"request" => id, "decision" => "apply"}
+      assert {:ok, _} = call(next, "apply_widget_request", decision)
+      assert {:ok, %{values: values}} = Widgets.get("calories")
+      assert values != %{}
+    end
+
+    defp on_calories, do: Map.put(@append, "widget", "calories")
+
     test "they go to Joseph with the report, never the data", %{worker: w, coordinator: c} do
       assert {:ok, %{"status" => "completed"}} =
                call(w, "complete_task", %{
