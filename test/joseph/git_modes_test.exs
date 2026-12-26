@@ -327,6 +327,24 @@ defmodule Joseph.GitModesTest do
                })
     end
 
+    # With the fetch refused and nothing in the checkout naming the
+    # remote's default branch, a task asking for that branch would get it.
+    test "no task gets a branch when the remote's default cannot be found",
+         %{coordinator: coordinator, source: source} do
+      git!(source, ["remote", "set-url", "origin", "https://host.invalid/app.git"])
+      git!(source, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"])
+      # So that git itself would let a worktree have the default branch.
+      git!(source, ["checkout", "--quiet", "-b", "elsewhere"])
+
+      for branch <- ["main", "two"] do
+        assert {:error, {:default_unknown, "app"}} =
+                 start(coordinator, %{lane: "branch", branch: branch})
+      end
+
+      assert Workspaces.explain({:default_unknown, "app"}) =~
+               "git remote set-head <remote> --auto"
+    end
+
     # A task can write the repository's configuration, so what it wrote
     # must not come back in the server's words.
     test "a refusal for the remote's name holds nothing of the repository's",

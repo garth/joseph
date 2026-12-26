@@ -818,7 +818,7 @@ defmodule Joseph.Workspaces do
         add_worktree(source, repo, branch)
 
       workspace ->
-        with :ok <- not_default(repo, branch, default_branch(source)) do
+        with :ok <- not_default(repo, branch, lane_default(source)) do
           case reuse_worktree(source, workspace, branch) do
             :again when tries > 1 -> branch_worktree(source, repo, branch, tries - 1)
             :again -> {:error, {:workspace_exists, repo, branch}}
@@ -854,9 +854,11 @@ defmodule Joseph.Workspaces do
               error
 
             {:error, {:worktree_branch, path, _branch, current}} ->
-              if current == default_branch(source),
-                do: {:error, {:worktree_default, path, branch, current}},
-                else: relabel(workspace, current)
+              case lane_default(source) do
+                :unknown -> {:error, {:default_unknown, workspace.repo}}
+                ^current -> {:error, {:worktree_default, path, branch, current}}
+                _other -> relabel(workspace, current)
+              end
           end
 
         _changed ->
@@ -936,7 +938,7 @@ defmodule Joseph.Workspaces do
             {if(Git.ref_exists?(source, ref), do: ref), branch, refused}
 
           nil ->
-            {nil, nil, refused}
+            {nil, :unknown, refused}
         end
 
       nil ->
@@ -946,8 +948,24 @@ defmodule Joseph.Workspaces do
 
   # The default branch is the direct lane's. A worktree on it would let a
   # task push to it under the branch lane's rules.
+  #
+  # A repository with a remote whose default branch cannot be found, as
+  # when the server would not fetch from it and the checkout has no
+  # `refs/remotes/<remote>/HEAD`, gets no task branch at all: the branch
+  # asked for might be the default.
+  defp not_default(repo, _branch, :unknown), do: {:error, {:default_unknown, repo}}
   defp not_default(repo, branch, branch), do: {:error, {:default_branch, repo, branch}}
   defp not_default(_repo, _branch, _default), do: :ok
+
+  # The remote's default branch for the branch lane's check: `nil` for a
+  # repository with no remote, and `:unknown` when there is a remote and
+  # its default cannot be found.
+  defp lane_default(source) do
+    case Git.remote(source) do
+      nil -> nil
+      remote -> Git.default_branch(source, remote) || :unknown
+    end
+  end
 
   # The remote's default branch, with no fetch: as the listed checkout
   # knows it, or as the remote says when the checkout does not know. `nil`
@@ -1290,6 +1308,13 @@ defmodule Joseph.Workspaces do
 
   def explain({:no_default_branch, repo}),
     do: "the remote of the repository #{repo} does not say which branch is its default"
+
+  def explain({:default_unknown, repo}),
+    do:
+      "the server cannot tell which branch is the default of #{repo}'s remote, so it gives " <>
+        "no task a branch there, since the branch might be that one. Running " <>
+        "git remote set-head <remote> --auto in the listed checkout records it, or the " <>
+        "remote's host may need adding to the server's git hosts"
 
   def explain({:default_branch, repo, branch}),
     do:
