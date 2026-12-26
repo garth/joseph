@@ -599,7 +599,7 @@ id: weekly-deps
 when: "0 7 * * MON"        # or: every: 6h / at: 2026-12-20T09:00
 tz: America/Toronto
 action: new-session        # new-session | send-to-session
-workspace: { type: repo, repo: albaticket }
+workspace: { type: repo, repo: shop }
 harness: claude-code
 model: opus                # or default; leave out for the configured default
 effort: high
@@ -903,7 +903,7 @@ The `container_id` column of `sessions` is unused, since workers do not run in c
 
 This section is the one place that says what is built. The README and `CLAUDE.md` point here, and each phase below has a *Status* line. [Built so far](#built-so-far), after the phases, lists what was built outside them.
 
-The MVP proves one loop end to end: "Fix AlbaTicket ticket X and run the e2e tests" is delegated, tracked and reported back, with the session reachable from two clients at once.
+The MVP proves one loop end to end: "Fix ticket X in the shop and run the e2e tests" is delegated, tracked and reported back, with the session reachable from two clients at once.
 
 1. **Phase 1: core loop (MVP)**
    - Phoenix app with session GenServers, event log and input queue in SQLite
@@ -929,7 +929,7 @@ The MVP proves one loop end to end: "Fix AlbaTicket ticket X and run the e2e tes
    - *Status:* not started.
 4. **Phase 4: breadth**
    - Second harness (Codex or Gemini CLI) to prove agent-agnosticism; another harness for Joseph itself
-   - Email, calendar and AlbaTicket event sources; voice (push-to-talk) and presence signals
+   - Email, calendar and ticket event sources; voice (push-to-talk) and presence signals
    - Server-side libghostty-vt snapshots; a native mobile app
    - *Status:* the second harness is built: OpenAI's Codex CLI (`codex`) was added on 2026-12-11, for workers and for Joseph itself, and GitHub Copilot CLI (`copilot`) on the same day as a third, and OpenCode (`opencode`) on 2026-12-16 as a fourth, with any model provider OpenCode is signed in to (see [Harness adapters](#harness-adapters)). The Android app was started ahead of the rest on 2026-12-09 (see [Android app](#android-app)): its wrapper, its own connection to the server, its notifications (#51), its report of the adb address (#55) and "where am I now" (#53, without the location track) are built, and voice with push-to-talk, the location track and Health Connect are planned in issues #52 to #56. Dictation in the message box was started ahead of the rest on 2026-12-10 ([#70](https://github.com/garth/joseph/issues/70), [dictation.md](dictation.md)): speech to text on the server, with a correction pass and live text, which push-to-talk in #52 is to share. Nothing else here is started.
 

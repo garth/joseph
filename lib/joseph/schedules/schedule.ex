@@ -10,7 +10,7 @@ defmodule Joseph.Schedules.Schedule do
       when: "0 7 * * MON"        # or: every: 6h / at: 2026-12-20T09:00
       tz: America/Toronto
       action: new-session        # new-session | send-to-session
-      workspace: { type: repo, repo: albaticket }
+      workspace: { type: repo, repo: shop }
       harness: claude-code
       model: opus                # or default; leave out for the configured default
       effort: high

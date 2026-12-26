@@ -96,8 +96,8 @@ defmodule JosephWeb.PermissionViewTest do
     end
 
     test "an MCP tool names the tool and its server, with its arguments as fields" do
-      name = "mcp__claude_ai_AlbaTicket__get_ticket"
-      assert %{tool: "get_ticket", via: "claude_ai_AlbaTicket"} = PermissionView.build(name, %{})
+      name = "mcp__claude_ai_TicketDesk__get_ticket"
+      assert %{tool: "get_ticket", via: "claude_ai_TicketDesk"} = PermissionView.build(name, %{})
 
       input = %{"key" => "WEB-12", "include" => ["comments", "history"], "limit" => 3}
 
