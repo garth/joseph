@@ -441,7 +441,7 @@ defmodule Joseph.Workspaces.Git.Call do
   # A host that is down can take the connection and never answer it, and a
   # task's start waits for the fetch. So connecting has a limit of its own,
   # shorter than the command's: SSH is given one unless its configuration
-  # has one, and for the protocols git has no such setting for the server
+  # has one or goes through a proxy, and for the protocols git has no such setting for the server
   # connects once itself first. Also gives the files of SSH's configuration
   # that the sandbox needs a copy of (`Joseph.Workspaces.Git.Ssh`).
   defp connection(url, theirs, variables) do

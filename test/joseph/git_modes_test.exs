@@ -348,6 +348,61 @@ defmodule Joseph.GitModesTest do
                "git remote set-head <remote> --auto"
     end
 
+    # The checkout does not record the default branch, and a ref of its own
+    # is in the way of the remote's, so the fetch fails on this side.
+    test "a remote that answers is asked for its default branch after a failed fetch",
+         %{coordinator: coordinator, source: source} do
+      git!(source, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"])
+      git!(source, ["update-ref", "-d", "refs/remotes/origin/main"])
+      git!(source, ["update-ref", "refs/remotes/origin/main/x", "HEAD"])
+
+      {result, _log} = ExUnit.CaptureLog.with_log(fn -> start(coordinator) end)
+      assert {:ok, %{fetch_failed: "of a problem the server does not recognise"}} = result
+
+      {result, _log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          start(coordinator, %{lane: "branch", branch: "main"})
+        end)
+
+      assert {:error, {:default_branch, "app", "main"}} = result
+    end
+
+    test "a remote that could not be reached is not asked again",
+         %{coordinator: coordinator, source: source, base: base} do
+      asked = Path.join(base, "asked")
+      ssh = Path.join(base, "ssh")
+
+      File.write!(ssh, """
+      #!/bin/sh
+      case "$*" in *-G*) exit 0 ;; esac
+      echo connect >> '#{asked}'
+      echo 'ssh: connect to host h.example port 22: Connection refused' >&2
+      exit 255
+      """)
+
+      File.chmod!(ssh, 0o755)
+      old = {System.get_env("GIT_SSH_COMMAND"), Application.get_env(:joseph, :git_hosts)}
+
+      on_exit(fn ->
+        {command, hosts} = old
+        if command, do: System.put_env("GIT_SSH_COMMAND", command)
+        unless command, do: System.delete_env("GIT_SSH_COMMAND")
+        if hosts, do: Application.put_env(:joseph, :git_hosts, hosts)
+        unless hosts, do: Application.delete_env(:joseph, :git_hosts)
+      end)
+
+      System.put_env("GIT_SSH_COMMAND", ssh)
+      Application.put_env(:joseph, :git_hosts, ["h.example"])
+      git!(source, ["remote", "set-url", "origin", "h.example:app.git"])
+      git!(source, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"])
+
+      {result, _log} = ExUnit.CaptureLog.with_log(fn -> start(coordinator) end)
+
+      assert {:error, {:default_unknown, "app", reason}} = result
+      assert reason == "the remote could not be reached, or did not answer in time"
+      assert File.read!(asked) == "connect\n"
+    end
+
     # A task can write the repository's configuration, so what it wrote
     # must not come back in the server's words.
     test "a refusal for the remote's name holds nothing of the repository's",

@@ -133,6 +133,30 @@ defmodule Joseph.Workspaces.Git.SshTest do
     end
   end
 
+  test "a proxy slower than the connection's limit is waited for", context do
+    put_app(:git_connect_timeout, 1_000)
+    script = Path.join(context.tmp, "proxy")
+    # One process, so that nothing is left holding the connection when SSH
+    # ends the proxy.
+    serve = "exec #{@sshd} -i -E /dev/null -f #{Path.join(context.tmp, "sshd_config")}"
+    File.write!(script, "#!/bin/sh\nsleep 3\n#{serve}\n")
+    File.chmod!(script, 0o755)
+    configure(context, before: "ProxyCommand #{script}\n")
+
+    assert Git.fetch_or_refused(context.main, "origin") == :ok
+    assert latest(context) == "second"
+  end
+
+  test "a proxy that never connects ends with the fetch's own limit", context do
+    timeout = app(:git_timeout)
+    on_exit(fn -> put_app(:git_timeout, timeout) end)
+    put_app(:git_timeout, 2_000)
+    configure(context, before: "ProxyCommand sleep 60\n")
+
+    assert {took, @unreachable} = timed(fn -> failure(context) end)
+    assert took < 20_000
+  end
+
   test "a port nothing listens on cannot be reached", context do
     {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
     {:ok, port} = :inet.port(socket)
@@ -153,6 +177,31 @@ defmodule Joseph.Workspaces.Git.SshTest do
     test "leaves a time limit of the configuration's own", context do
       configure(context, before: "ConnectTimeout 7\n")
       refute Ssh.look(ssh(context), "ssh://me@remote-alias:22/a/b.git", []).connect_timeout?
+    end
+
+    test "gives no time limit to a proxy command or a jump host", context do
+      for proxy <- ["ProxyCommand nc %h %p", "ProxyJump jump.example"] do
+        configure(context, before: proxy <> "\n")
+        refute Ssh.look(ssh(context), "remote-alias:a/b.git", []).connect_timeout?
+      end
+
+      configure(context, before: "ProxyCommand none\n")
+      assert Ssh.look(ssh(context), "remote-alias:a/b.git", []).connect_timeout?
+    end
+
+    test "says in the log that a path was too long for SSH to report", context do
+      dir = Path.join([context.tmp, String.duplicate("a", 120), String.duplicate("b", 120)])
+      File.mkdir_p!(dir)
+      link = Path.join(dir, "root.conf")
+      File.ln_s!(@roots_file, link)
+      look = fn -> Ssh.look(ssh(context), "remote-alias:a/b.git", []) end
+
+      assert {%{files: [_ | _]}, log} = with_log(look)
+      refute log =~ "longer than"
+
+      configure(context, before: "Include #{link}\n")
+      assert {_found, log} = with_log(look)
+      assert log =~ "a configuration file whose path is longer than the 200 bytes"
     end
 
     test "asks about the user, host and port git connects to", context do

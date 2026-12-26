@@ -186,6 +186,14 @@ defmodule Joseph.Workspaces.Git do
     end
   end
 
+  @unreachable "the remote could not be reached, or did not answer in time"
+
+  @doc """
+  Whether a fetch, by what `fetch_or_refused/2` gave for it, failed because
+  the remote could not be reached or did not answer in time.
+  """
+  def unreachable?(fetched), do: fetched == {:failed, @unreachable}
+
   # What git and SSH print, in the C locale `Call` runs them in, for each
   # kind of failure, in the order they are looked for: SSH says that a host
   # closed the connection after it refused a sign-in too.
@@ -196,7 +204,7 @@ defmodule Joseph.Workspaces.Git do
     {~r/Permission denied \(|Authentication failed|could not read (Username|Password)|terminal prompts disabled|Too many authentication failures|returned error: 40[13]/i,
      "the remote did not accept the server's sign-in"},
     {~r/Could not resolve|Connection (refused|timed out|reset|closed)|Operation timed out|Network is unreachable|No route to host|Failed to connect|Could(n't| not) connect|unable to connect|gave no answer/i,
-     "the remote could not be reached, or did not answer in time"}
+     @unreachable}
   ]
 
   # Lines the remote wrote are left out, though all it could do with one
@@ -221,8 +229,8 @@ defmodule Joseph.Workspaces.Git do
   The name of the default branch of `remote`, or `nil` when it cannot be
   found. The repository's own record of it (`refs/remotes/<remote>/HEAD`)
   is used when there is one, and the remote is asked otherwise, unless
-  `ask: false` is given, as after a fetch that failed: a host that is down
-  would have to be waited for twice.
+  `ask: false` is given, as after a fetch that could not reach the remote: a
+  host that is down would have to be waited for twice.
   """
   def default_branch(dir, remote, opts \\ []) do
     prefix = "refs/remotes/#{remote}/"

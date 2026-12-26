@@ -23,8 +23,11 @@ defmodule Joseph.Workspaces.Git.Ssh do
   read, at the same paths and in the same order, with its own checks on,
   host keys included.
 
-  A file that fails the check is left as it is, so SSH refuses it in the
-  sandbox as it does outside. A command that is not OpenSSH, or that does
+  A file that fails the check is left as it is, and SSH refuses it in the
+  sandbox. The check is stricter than OpenSSH's, which looks at the file
+  alone: `sound?/1` also looks at every folder above it. So a sound file of
+  root's in a folder that others can write to is accepted outside the
+  sandbox and refused in it. A command that is not OpenSSH, or that does
   not answer in time, gives no files, and git runs without any.
   """
 
@@ -37,6 +40,9 @@ defmodule Joseph.Workspaces.Git.Ssh do
 
   @probe_timeout 5_000
 
+  # OpenSSH cuts the path to this many bytes in the line that names a file.
+  @longest_path 200
+
   @type found :: %{files: [String.t()], connect_timeout?: boolean()}
 
   @doc """
@@ -45,8 +51,10 @@ defmodule Joseph.Workspaces.Git.Ssh do
   wrote out. `variables` is the environment git will have.
 
   `:files` are the real paths of the files that belong to root and pass
-  OpenSSH's check. `:connect_timeout?` says that the configuration was
-  read and has no `ConnectTimeout`, so that the caller may give one.
+  the check. `:connect_timeout?` says that the configuration was read, has
+  no `ConnectTimeout` and connects with no proxy command or jump host, so
+  that the caller may give a limit. SSH counts the time a proxy takes to
+  connect against its limit, and only the operator knows how long that is.
   """
   @spec look(String.t(), String.t(), [{String.t(), String.t() | nil}]) :: found()
   def look(command, url, variables) do
@@ -86,15 +94,23 @@ defmodule Joseph.Workspaces.Git.Ssh do
   end
 
   defp found(lines) do
-    files =
-      for "debug1: Reading configuration data /" <> path <- lines,
-          file = Dirs.real("/" <> path),
-          sound?(file),
-          uniq: true,
-          do: file
+    paths = for "debug1: Reading configuration data /" <> path <- lines, do: "/" <> path
 
-    %{files: files, connect_timeout?: "connecttimeout none" in lines}
+    if Enum.any?(paths, &cut?/1) do
+      Logger.warning(
+        "SSH reads a configuration file whose path is longer than the #{@longest_path} bytes " <>
+          "it reports, so the server's git could not copy the file for its sandbox"
+      )
+    end
+
+    files = for path <- paths, file = Dirs.real(path), sound?(file), uniq: true, do: file
+    proxy? = Enum.any?(lines, &String.starts_with?(&1, ["proxycommand ", "proxyjump "]))
+
+    %{files: files, connect_timeout?: "connecttimeout none" in lines and not proxy?}
   end
+
+  # A path of just this length can also be whole, and then the file is there.
+  defp cut?(path), do: byte_size(path) == @longest_path and not File.regular?(path)
 
   @doc """
   Whether `path`, a real path, is a file of root's that OpenSSH takes for

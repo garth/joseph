@@ -920,20 +920,19 @@ defmodule Joseph.Workspaces do
   # fails or that the server refuses is not an error, since the machine may
   # be offline: the branch is then cut from what was last seen of the
   # remote, and the reason goes to `start_task`'s result and the task's
-  # brief. The remote is not asked for its default branch after that. The
-  # ref is `nil` for a
-  # repository with no remote, one whose default branch cannot be found,
-  # and one whose fetch does not bring that branch (a clone of a single
-  # other branch), where the checkout's current commit has to do. The
-  # default branch is known even then, from the checkout or the remote, so
-  # that no task branch can be it; `nil` only with no remote, or none that
-  # says.
+  # brief. A remote that could not be reached is not asked for its
+  # default branch either. The ref is `nil` for a repository with no
+  # remote, one whose default branch cannot be found, and one whose
+  # fetch does not bring that branch (a clone of a single other branch),
+  # where the checkout's current commit has to do. The default branch is
+  # known even then, from the checkout or the remote, so that no task
+  # branch can be it; `nil` only with no remote, or none that says.
   defp base(source) do
     case Git.remote(source) do
       remote when is_binary(remote) ->
         fetched = Git.fetch_or_refused(source, remote)
 
-        case Git.default_branch(source, remote, ask: fetched == :ok) do
+        case Git.default_branch(source, remote, ask: not Git.unreachable?(fetched)) do
           branch when is_binary(branch) ->
             ref = "refs/remotes/#{remote}/#{branch}"
             {if(Git.ref_exists?(source, ref), do: ref), branch, fetched}

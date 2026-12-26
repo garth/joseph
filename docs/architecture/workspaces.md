@@ -91,9 +91,10 @@ Agents and people who use git in the repository themselves keep its hooks and fi
 
 A sandbox made without privileges maps one user, the server's, so root's files seem to belong to nobody in it, and OpenSSH refuses an included configuration file that is neither root's nor its own user's.
 NixOS's `/etc/ssh/ssh_config` includes one.
-`Joseph.Workspaces.Git.Ssh.look/3` therefore asks SSH outside the sandbox which files it reads (`ssh -G -v`, which connects to nothing), keeps those of root's that pass OpenSSH's own check, and `run_remote/7` mounts a read-only copy of each at the file's own path with bubblewrap's `--ro-bind-data`.
+`Joseph.Workspaces.Git.Ssh.look/3` therefore asks SSH outside the sandbox which files it reads (`ssh -G -v`, which connects to nothing), keeps those of root's that pass OpenSSH's own check and are in folders only root and the server's user can change, and `run_remote/7` mounts a read-only copy of each at the file's own path with bubblewrap's `--ro-bind-data`.
 SSH then reads the same configuration at the same paths, with its checks and the host keys' on.
-A file that fails the check is not copied, so SSH refuses it in the sandbox too.
+A file that fails the check is not copied, so SSH refuses it in the sandbox.
+SSH cuts a path to 200 bytes when it reports it, so a file with a longer one is not copied either, and the log says so.
 Three other ways were looked at.
 Mapping root as well needs privileges.
 A configuration of the server's own, given with `-F`, loses the operator's aliases, keys and jump hosts.
@@ -110,11 +111,12 @@ The workspaces overlay shows the direct lane on the repository's own entry (`:re
 `list_repos` gives Joseph the modes.
 Every git command has a time limit, run by `Joseph.Command.run/3`: those that talk to a remote (`fetch`, `clone`, `ls-remote`, `push`, `pull`) give up after `config :joseph, :git_timeout` (a minute), and local ones, which can take long on a big tree, after `:git_local_timeout` (ten minutes), so that only a hang ends them.
 Connecting has a shorter limit, `:git_connect_timeout` (ten seconds), because a task's start waits for the fetch.
-SSH gets it as `ConnectTimeout`, unless its configuration sets one.
+SSH gets it as `ConnectTimeout`, unless its configuration sets one or connects through a `ProxyCommand` or a `ProxyJump`, whose own time SSH would count against it.
 Git has no such setting for `http`, `https` and `git`, so `Call` first opens one connection itself and gives up when that times out; it does not when a proxy is set, since the proxy is what connects.
 A host with several addresses can take the limit for each.
 A host that connects and then says nothing over `http`, `https` or `git` still takes the whole minute.
-After a fetch that failed or was refused, `base/1` calls `Git.default_branch/3` with `ask: false`, so that the remote is not waited for twice.
+After a fetch that could not reach the remote (`Git.unreachable?/1`), `base/1` calls `Git.default_branch/3` with `ask: false`, so that the remote is not waited for twice.
+After any other failure the remote is asked, since a checkout that does not record the default branch could not start a task otherwise.
 `gh pr view` gives up after `:gh_timeout`.
 `Joseph.Command.run/3` runs the program under GNU `timeout` and sends `KILL` to its process group afterwards, so a grandchild that ignores `TERM` goes too; one that left the group with `setsid` does not.
 The wait for the output ends as well, at the limit plus `--kill-after` and a second, even when something outside the group still holds the pipe: a daemon the program started, or a stopped tmux server holding a client's (the tmux client passes its stdout to the server).
