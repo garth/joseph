@@ -1684,8 +1684,11 @@ in
           after = [ "network.target" ];
 
           # jq is for the status line command that saves Claude Code's
-          # plan usage (Joseph.Usage.ClaudeCode).
+          # plan usage (Joseph.Usage.ClaudeCode). bash is for the server's
+          # git: with another sh it can give its sandbox only six of SSH's
+          # configuration files (Joseph.Workspaces.Git.Call).
           path = [
+            pkgs.bashInteractive
             pkgs.tmux
             pkgs.git
             pkgs.coreutils

@@ -1,5 +1,5 @@
 # Evaluation check for what services.joseph puts around the server: the
-# harness packages and gh on the PATH of the service and, with
+# harness packages, bash and gh on the PATH of the service and, with
 # installHarnesses, of the system; JOSEPH_CLAUDE_COMMAND; the nginx front,
 # with its warnings and assertion, whose configuration `nginx -t` reads;
 # and the unit's OOMPolicy.
@@ -183,6 +183,10 @@ let
     {
       name = "claude.package is on the service's PATH";
       ok = onPath withClaude claude;
+    }
+    {
+      name = "bash is on the service's PATH";
+      ok = onPath { } pkgs.bashInteractive;
     }
     {
       name = "gh is on the service's PATH by default";
