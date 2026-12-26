@@ -2341,6 +2341,22 @@ in
             SupplementaryGroups = [ ];
             PrivateDevices = true;
             DeviceAllow = [ ];
+            # It compiles nothing, so it has nothing to keep.
+            CacheDirectory = [ ];
+            Environment = [ ];
+            PrivateUsers = true;
+            ProtectProc = "invisible";
+            ProcSubset = "pid";
+            UMask = "0077";
+            RestrictAddressFamilies = [ "AF_INET" ];
+            MemoryDenyWriteExecute = true;
+            # What is left out answers with an error, so that a library that
+            # tries it goes on without.
+            SystemCallFilter = [
+              "@system-service"
+              "~@privileged @resources"
+            ];
+            SystemCallErrorNumber = "EPERM";
             ExecStart = utils.escapeSystemdExecArgs (
               [
                 "${speechPython}/bin/python3"

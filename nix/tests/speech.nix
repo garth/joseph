@@ -5,8 +5,9 @@
 # for a piece of text, reads long lists of numbers within a small part of
 # the memory the unit allows, refuses text that is too long and a voice it
 # does not have, lets go of callers that never finish a request, and writes
-# nothing of a request.
-# Run with `nix build .#checks.<system>.speech`.
+# nothing of a request. The unit: on a machine of its own it speaks with
+# all that it is not allowed.
+# Run with `nix build .#checks.<system>.speech` (it needs KVM).
 { nixpkgs, pkgs }:
 let
   evaluate =
@@ -75,7 +76,16 @@ let
     && unit.ProtectSystem == "strict"
     && unit.ProtectHome
     && unit.CapabilityBoundingSet == ""
-    && unit.SupplementaryGroups == [ ];
+    && unit.SupplementaryGroups == [ ]
+    && unit.CacheDirectory == [ ]
+    && unit.Environment == [ ]
+    && unit.PrivateUsers
+    && unit.ProtectProc == "invisible"
+    && unit.ProcSubset == "pid"
+    && unit.UMask == "0077"
+    && unit.RestrictAddressFamilies == [ "AF_INET" ]
+    && unit.MemoryDenyWriteExecute
+    && nixpkgs.lib.elem "~@privileged @resources" unit.SystemCallFilter;
 
   failures = nixpkgs.lib.filter (c: !c.ok) [
     {
@@ -112,6 +122,39 @@ let
     }
   ];
 
+  # The unit itself, with all it is not allowed, on a machine of its own.
+  # The server is left out: only the speech service is started.
+  confined = pkgs.testers.runNixOSTest {
+    name = "joseph-speech-unit";
+    nodes.machine = {
+      imports = [ ../module.nix ];
+      services.joseph = {
+        enable = true;
+        package = pkgs.hello;
+        speech.enable = true;
+      };
+      systemd.services.joseph.wantedBy = pkgs.lib.mkForce [ ];
+      environment.systemPackages = [ pkgs.curl ];
+      virtualisation.memorySize = 2048;
+      virtualisation.cores = 4;
+    };
+    testScript = ''
+      machine.wait_for_unit("joseph-speech.service")
+      speak = "curl -sf --data-binary 'The build passed, and nothing needs doing.' -o /tmp/spoken.wav 'http://127.0.0.1:8785/speak?voice=northern_english_male'"
+      machine.succeed(speak, speak)
+      # More than a second of sound, at 44,100 bytes a second.
+      assert int(machine.succeed("stat -c %s /tmp/spoken.wav")) > 44100
+
+      print(machine.succeed("systemd-analyze security --no-pager joseph-speech.service"))
+      journal = machine.succeed("journalctl -o cat --no-pager _SYSTEMD_UNIT=joseph-speech.service").splitlines()
+      assert len(journal) == 1 and "listening on 127.0.0.1:8785" in journal[0], journal
+      denied = machine.succeed("journalctl -k -o cat --no-pager | grep -i seccomp || true")
+      assert denied.strip() == "", denied
+      assert machine.succeed("systemctl show -p NRestarts --value joseph-speech.service").strip() == "0"
+      machine.fail("test -e /var/cache/private/joseph-speech")
+    '';
+  };
+
   python = import ../speech/python.nix { inherit pkgs; };
   voice = on.services.joseph.speech.voices.northern_english_male;
 in
@@ -132,6 +175,7 @@ pkgs.runCommand "joseph-speech-check"
         } >&2; exit 1"
     }
     set -eu
+    echo "the unit works as it is shut in: ${confined}"
     python3 -I ${../speech/joseph_speech.py} --self-test 2> self-test.log
     test ! -s self-test.log
 
