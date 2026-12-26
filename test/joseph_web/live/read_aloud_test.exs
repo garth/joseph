@@ -43,7 +43,12 @@ defmodule JosephWeb.ReadAloudLiveTest do
     assert has_element?(view, ~s(#message-assist[data-shown="false"][inert]))
     refute has_element?(view, "#message-form #message-assist")
     assert has_element?(view, "#message-assist[role=group][aria-labelledby=message-assist-title]")
-    assert has_element?(view, "#message-assist [aria-hidden=true] > [data-assist-bar]")
+
+    assert has_element?(
+             view,
+             "#message-assist [data-assist-bar][aria-hidden=true]:not([role]) > span"
+           )
+
     assert has_element?(view, "#message-assist-send[type=button][data-assist-send]")
     assert has_element?(view, "#message-assist-cancel[type=button][data-assist-cancel]")
   end

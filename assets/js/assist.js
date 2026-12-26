@@ -7,7 +7,7 @@
 // do, and if the box was empty they are sent:
 //
 //   * With the phone unlocked, after a short countdown above the box,
-//     which shows the words and a bar that runs down, and which "Don't
+//     which shows the words and a bar that fills up, and which "Don't
 //     send", a touch on the box or a key stops, leaving the words there to
 //     edit. So does anything that means the user is no longer watching it
 //     or has moved on: the page going out of sight (the phone locking),
@@ -757,7 +757,7 @@ function forget(hook) {
 }
 
 // The countdown above the box, which shows the words that will go, all of
-// them, and sends when its bar has run out. The box floats over the end of
+// them, and sends when its bar is full. The box floats over the end of
 // the conversation as the "Working" line does (underlay.js): `data-shown`
 // says whether it shows, and app.css brings it in and takes it away.
 //
@@ -772,7 +772,7 @@ function countdown(hook) {
   if (leaving) leaving()
   const box = hook.box()
   const words = panel.querySelector("[data-assist-words]")
-  const bar = panel.querySelector("[data-assist-bar]")
+  const bar = panel.querySelector("[data-assist-bar] > *")
   const showWords = () => words && (words.textContent = box ? box.value.trim() : "")
   showWords()
   for (const run of bar?.getAnimations?.() ?? []) run.cancel()
@@ -822,7 +822,7 @@ function countdown(hook) {
   let timer = window.setTimeout(() => keep(hook), lasts)
   const frame = window.requestAnimationFrame(() => {
     window.clearTimeout(timer)
-    running.run = runDown(bar, lasts)
+    running.run = fill(bar, lasts)
     timer = window.setTimeout(() => send(hook), lasts)
   })
   const running = {
@@ -843,11 +843,11 @@ function countdown(hook) {
   hook.countdown = running
 }
 
-// Runs the bar down from full to nothing in `ms`. It moves with reduced
-// motion too, since it is what says how long is left.
-function runDown(bar, ms) {
+// Fills the bar in `ms`, from the left as a file's upload does. It moves
+// with reduced motion too, since it is what says how long is left.
+function fill(bar, ms) {
   if (!bar || typeof bar.animate !== "function") return null
-  const run = bar.animate([{transform: "scaleX(1)"}, {transform: "scaleX(0)"}], {duration: ms, fill: "forwards"})
+  const run = bar.animate([{width: "0%"}, {width: "100%"}], {duration: ms, fill: "forwards"})
   run.startTime = document.timeline.currentTime
   return run
 }

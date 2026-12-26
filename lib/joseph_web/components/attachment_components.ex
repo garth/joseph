@@ -22,6 +22,7 @@ defmodule JosephWeb.AttachmentComponents do
   use Phoenix.Component
 
   import JosephWeb.CoreComponents, only: [icon: 1]
+  import JosephWeb.JosephComponents, only: [progress_bar: 1]
 
   alias Joseph.Attachments
   alias JosephWeb.AttachmentUploads
@@ -185,20 +186,11 @@ defmodule JosephWeb.AttachmentComponents do
               class="flex items-center gap-1.5 text-[11px] tabular-nums text-ink-muted"
             >
               {Attachments.size_label(entry.client_size)}
-              <span
+              <.progress_bar
                 :if={not entry.done?}
-                role="progressbar"
-                aria-label={"Uploading #{entry.client_name}"}
-                aria-valuemin="0"
-                aria-valuemax="100"
-                aria-valuenow={entry.progress}
-                class="h-1 w-14 overflow-hidden rounded-full bg-(--glass-line)"
-              >
-                <span
-                  class="block h-full rounded-full bg-primary transition-[width] duration-200 motion-reduce:transition-none"
-                  style={"width: #{entry.progress}%"}
-                ></span>
-              </span>
+                value={entry.progress}
+                label={"Uploading #{entry.client_name}"}
+              />
               <span :if={not entry.done?}>{entry.progress}%</span>
             </span>
           </span>

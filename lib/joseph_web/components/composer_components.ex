@@ -32,7 +32,7 @@ defmodule JosephWeb.ComposerComponents do
 
   import JosephWeb.CoreComponents, only: [icon: 1]
   import JosephWeb.AttachmentComponents, only: [attach_button: 1, pending_attachments: 1]
-  import JosephWeb.JosephComponents, only: [action: 1]
+  import JosephWeb.JosephComponents, only: [action: 1, progress_bar: 1]
 
   @doc """
   The form with the message box. `upload` is the attachments' upload and
@@ -305,9 +305,10 @@ defmodule JosephWeb.ComposerComponents do
   @doc """
   The countdown before the words of the phone's assistant gesture are sent
   (`assets/js/assist.js`): the words, all of them, a button that stops it
-  and leaves the words in the box, one that sends at once, and a bar along
-  the bottom that runs down as the time goes. Long words scroll. A touch on
-  the box, or a key, stops it too.
+  and leaves the words in the box, one that sends at once, and the bar of a
+  file's upload (`progress_bar/1`), which fills as the time goes: the words
+  are sent when it is full. Long words scroll. A touch on the box, or a
+  key, stops it too.
 
   It is a part of the conversation's lower stack that floats over the end
   of the list, as the "Working" line does (`assets/js/underlay.js`), so
@@ -328,7 +329,7 @@ defmodule JosephWeb.ComposerComponents do
       inert
       role="group"
       aria-labelledby={"#{@id}-assist-title"}
-      class="under-float glass glass-solid inset-x-0 origin-bottom pt-2 pr-2 pb-4 pl-4"
+      class="under-float glass glass-solid inset-x-0 origin-bottom py-2 pr-2 pl-4"
     >
       <p
         id={"#{@id}-assist-words"}
@@ -340,9 +341,12 @@ defmodule JosephWeb.ComposerComponents do
       >
       </p>
       <div class="flex items-center gap-2">
-        <p id={"#{@id}-assist-title"} class="min-w-0 flex-1 text-sm font-semibold text-ink">
-          Sending to Joseph
-        </p>
+        <div class="flex min-w-0 flex-1 flex-col gap-1.5">
+          <p id={"#{@id}-assist-title"} class="text-sm font-semibold text-ink">
+            Sending to Joseph
+          </p>
+          <.progress_bar data-assist-bar />
+        </div>
         <.action
           id={"#{@id}-assist-cancel"}
           type="button"
@@ -360,12 +364,6 @@ defmodule JosephWeb.ComposerComponents do
         >
           Send now
         </.action>
-      </div>
-      <div
-        aria-hidden="true"
-        class="absolute inset-x-5 bottom-1.5 h-1 overflow-hidden rounded-full bg-ink/20"
-      >
-        <div data-assist-bar class="h-full origin-left rounded-full bg-primary"></div>
       </div>
     </div>
     """

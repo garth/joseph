@@ -59,7 +59,8 @@ const PAGE = `<!doctype html>
   #coordinator-busy { height: ${LINE}px; }
   #message-assist { height: ${BOX}px; right: 0; left: 0; }
   #message-assist button { height: 44px; }
-  [data-assist-bar] { height: 4px; transform-origin: left; }
+  [data-assist-bar] { display: block; height: 4px; width: 56px; }
+  [data-assist-bar] > * { display: block; height: 100%; width: 0%; }
   #message-form { height: 60px; }
 </style></head><body>
 <section id="conversation" class="under">
@@ -73,7 +74,7 @@ const PAGE = `<!doctype html>
       <p data-assist-words></p>
       <button type="button" data-assist-cancel>Don't send</button>
       <button type="button" data-assist-send>Send now</button>
-      <div data-assist-bar></div>
+      <span data-assist-bar><span></span></span>
     </div>
     <form id="message-form"><textarea id="message-body"></textarea></form>
   </div>
@@ -86,7 +87,7 @@ const PAGE = `<!doctype html>
   const list = document.getElementById("messages")
   const line = document.getElementById("coordinator-busy")
   const panel = document.getElementById("message-assist")
-  const bar = panel.querySelector("[data-assist-bar]")
+  const bar = panel.querySelector("[data-assist-bar] > *")
   const box = document.getElementById("message-body")
 
   window.said = []
@@ -271,17 +272,28 @@ test("a reader scrolled back sees it, and is left where they are", {skip}, async
   assert.equal(now.panel.bottom, now.form.top - GAP)
 })
 
-test("the bar runs down with the clock that sends", {skip}, async t => {
+test("the bar fills with the clock that sends", {skip}, async t => {
   const page = await open(t)
   await page.evaluate(() => window.count())
   await page.evaluate(() => window.frame())
   const [bar] = await page.evaluate(() => window.bar())
   assert.equal(bar.lasts, 3_000)
   assert.equal(bar.state, "running")
+  // From the left, as a file's upload does.
+  const full = () => page.evaluate(() => {
+    const bar = document.querySelector("[data-assist-bar] > *")
+    const [fill, track] = [bar, bar.parentElement].map(el => el.getBoundingClientRect())
+    return {left: fill.left - track.left, share: fill.width / track.width}
+  })
+  const early = await full()
+  await page.waitForTimeout(500)
+  const later = await full()
+  assert.equal(later.left, 0)
+  assert.ok(early.share < 0.5 && later.share > early.share, JSON.stringify({early, later}))
   await page.waitForFunction(() => window.sentAt !== null)
   const {took, at, shown} = await page.evaluate(() => ({took: window.sentAt - window.countedAt, at: window.barAtSend, shown: window.shownAtSend}))
   assert.ok(took >= 3_000, `sent after ${took} ms`)
-  // The bar had run out, or all but.
+  // The bar was full, or all but.
   assert.ok(at >= 2_900, `the bar was at ${at} ms`)
   assert.equal(shown, "true")
   // Told once, with how to stop it.
@@ -335,7 +347,7 @@ test("once sent it gives way to the message", {skip}, async t => {
 
   await t.test("and goes by itself when none comes", async () => {
     await count(page)
-    // The bar is whole again for the next words.
+    // The bar starts again for the next words.
     assert.equal((await page.evaluate(() => window.bar())).length, 1)
     await page.click("[data-assist-send]")
     assert.equal((await look(page)).shown, "true")
