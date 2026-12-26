@@ -32,6 +32,7 @@ defmodule Joseph.Harness.Tmux do
   @timeout_ms 2_000
   @start_timeout_ms 10_000
   @kill_after_ms 250
+  @delete_buffer_timeout_ms 30_000
 
   @launcher "launch.sh"
 
@@ -805,23 +806,46 @@ defmodule Joseph.Harness.Tmux do
     with {:ok, screen} <- capture(session, escapes: true), do: state.(screen)
   end
 
+  # tmux deletes the buffer as it pastes it (`-d`), and only then. The
+  # agents of every task share the tmux server, so a text that was not
+  # pasted is taken out of it here. The buffer's name is this paste's
+  # own, so that taking it out late cannot touch the next message.
   defp paste(session, text, runtime_dir, typing) do
-    buffer = name(session)
+    buffer = "#{name(session)}-#{System.unique_integer([:positive])}"
     file = Path.join(runtime_dir, "input")
     File.write!(file, text)
 
-    with {:ok, _} <- tmux(["load-buffer", "-b", buffer, file]) do
-      typing.()
+    try do
+      with {:ok, _} <- tmux(["load-buffer", "-b", buffer, file]) do
+        typing.()
 
-      case tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]) do
-        {:ok, _} -> :ok
-        {:error, :timeout} -> :unsure
-        error -> error
+        case tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(session)]) do
+          {:ok, _} -> :ok
+          {:error, :timeout} -> :unsure
+          error -> error
+        end
       end
+    catch
+      kind, reason ->
+        delete_buffer(buffer)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    else
+      :ok ->
+        :ok
+
+      not_pasted ->
+        delete_buffer(buffer)
+        not_pasted
     end
   after
     File.rm(Path.join(runtime_dir, "input"))
   end
+
+  # In a process of its own: a tmux that did not answer may not answer
+  # this either, and the caller has waited long enough. tmux takes its
+  # commands in turn, so a paste it is still to do comes first.
+  defp delete_buffer(buffer),
+    do: Task.start(fn -> tmux(["delete-buffer", "-b", buffer], @delete_buffer_timeout_ms) end)
 
   def send_key(%Session{} = session, key) do
     with {:ok, _} <- tmux(["send-keys", "-t", pane(session), key]), do: :ok
