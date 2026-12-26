@@ -792,9 +792,9 @@ defmodule Joseph.Workspaces do
     name = String.replace(branch, "/", "-") <> "-" <> String.slice(id, 0, 8)
     path = Path.join(worktrees_dir(repo), name)
 
-    {base, default, refused} = base(source)
+    {base, default, fetched} = base(source)
 
-    with :ok <- not_default(repo, branch, default),
+    with :ok <- not_default(repo, branch, default, fetched),
          :ok <- make_dir(Path.dirname(path)),
          :ok <- Git.add_worktree(source, path, branch, base),
          {:ok, workspace} <-
@@ -805,7 +805,11 @@ defmodule Joseph.Workspaces do
              repo: repo,
              branch: branch
            }) do
-      {:ok, %{workspace | fetch_refused: refused}}
+      case fetched do
+        :ok -> {:ok, workspace}
+        {:refused, reason} -> {:ok, %{workspace | fetch_refused: reason}}
+        {:failed, reason} -> {:ok, %{workspace | fetch_failed: reason}}
+      end
     end
   end
 
@@ -909,14 +913,15 @@ defmodule Joseph.Workspaces do
   def worktree_branch(_workspace, _branch), do: :ok
 
   # What a new task branch is cut from, the remote's default branch, and
-  # why the server would not fetch, if it would not: `{ref, default,
-  # refused}`. The ref is the remote's default branch as a fetch has just
+  # how the fetch went, as `Git.fetch_or_refused/2` gives it: `{ref,
+  # default, fetched}`. The ref is the remote's default branch as a fetch has just
   # left it. The listed checkout's own copy of the branch can be far
   # behind, and a task that starts from it works on old files. A fetch that
-  # fails is not an error, since the machine may be offline: the branch is
-  # then cut from what was last seen of the remote. A fetch the server
-  # refused is not an error either, but its reason goes to `start_task`'s
-  # result and the task's brief, since it will not pass by itself. The ref is `nil` for a
+  # fails or that the server refuses is not an error, since the machine may
+  # be offline: the branch is then cut from what was last seen of the
+  # remote, and the reason goes to `start_task`'s result and the task's
+  # brief. The remote is not asked for its default branch after that. The
+  # ref is `nil` for a
   # repository with no remote, one whose default branch cannot be found,
   # and one whose fetch does not bring that branch (a clone of a single
   # other branch), where the checkout's current commit has to do. The
@@ -926,23 +931,19 @@ defmodule Joseph.Workspaces do
   defp base(source) do
     case Git.remote(source) do
       remote when is_binary(remote) ->
-        refused =
-          case Git.fetch_or_refused(source, remote) do
-            {:refused, reason} -> reason
-            _fetched_or_failed -> nil
-          end
+        fetched = Git.fetch_or_refused(source, remote)
 
-        case Git.default_branch(source, remote) do
+        case Git.default_branch(source, remote, ask: fetched == :ok) do
           branch when is_binary(branch) ->
             ref = "refs/remotes/#{remote}/#{branch}"
-            {if(Git.ref_exists?(source, ref), do: ref), branch, refused}
+            {if(Git.ref_exists?(source, ref), do: ref), branch, fetched}
 
           nil ->
-            {nil, :unknown, refused}
+            {nil, :unknown, fetched}
         end
 
       nil ->
-        {nil, nil, nil}
+        {nil, nil, :ok}
     end
   end
 
@@ -952,7 +953,17 @@ defmodule Joseph.Workspaces do
   # A repository with a remote whose default branch cannot be found, as
   # when the server would not fetch from it and the checkout has no
   # `refs/remotes/<remote>/HEAD`, gets no task branch at all: the branch
-  # asked for might be the default.
+  # asked for might be the default. Why it was not fetched from is said too.
+  defp not_default(repo, branch, default, fetched) do
+    case {not_default(repo, branch, default), fetched} do
+      {{:error, {:default_unknown, repo}}, {_refused_or_failed, reason}} ->
+        {:error, {:default_unknown, repo, reason}}
+
+      {result, _fetched} ->
+        result
+    end
+  end
+
   defp not_default(repo, _branch, :unknown), do: {:error, {:default_unknown, repo}}
   defp not_default(repo, branch, branch), do: {:error, {:default_branch, repo, branch}}
   defp not_default(_repo, _branch, _default), do: :ok
@@ -1062,7 +1073,9 @@ defmodule Joseph.Workspaces do
 
   The checks come in that order: the branch and what is not committed
   before the fetch, the commits the remote lacks after it, then the
-  fast-forward. A fetch or fast-forward that fails is
+  fast-forward. A fetch that fails, or that the server refuses, is
+  `{:error, {:direct_fetch, path, reason}}`, with the reason in the
+  server's own words. A fast-forward that fails is
   `{:error, {:direct_sync, path, output}}`.
 
   A row made before the direct lane used the listed checkout points at a
@@ -1078,7 +1091,7 @@ defmodule Joseph.Workspaces do
          {:ok, path} <- direct_path(workspace),
          {:ok, branch} <- direct_branch(repo, path, remote),
          :ok <- as_left(path, branch),
-         :ok <- sync(path, Git.fetch(path, remote)),
+         :ok <- fetched(path, Git.fetch_or_refused(path, remote)),
          :ok <- nothing_unpushed(path, [branch], remote, branch),
          :ok <- sync(path, Git.fast_forward(path, "refs/remotes/#{remote}/#{branch}")) do
       {:ok, branch}
@@ -1246,6 +1259,9 @@ defmodule Joseph.Workspaces do
     end
   end
 
+  defp fetched(_path, :ok), do: :ok
+  defp fetched(path, {_refused_or_failed, reason}), do: {:error, {:direct_fetch, path, reason}}
+
   defp sync(_path, :ok), do: :ok
   defp sync(path, {:error, {:git, output}}), do: {:error, {:direct_sync, path, output}}
 
@@ -1316,6 +1332,11 @@ defmodule Joseph.Workspaces do
         "git remote set-head <remote> --auto in the listed checkout records it, or the " <>
         "remote's host may need adding to the server's git hosts"
 
+  def explain({:default_unknown, repo, reason}),
+    do:
+      explain({:default_unknown, repo}) <>
+        ". The server did not fetch from the remote just now, because #{reason}"
+
   def explain({:default_branch, repo, branch}),
     do:
       "#{branch} is the default branch of #{repo}, and a task branch cannot be that. " <>
@@ -1354,6 +1375,12 @@ defmodule Joseph.Workspaces do
     do:
       "a task's worktree has #{branch}, the default branch of #{repo}, checked out, so " <>
         "the direct lane cannot use it. Archive that task first"
+
+  def explain({:direct_fetch, path, reason}),
+    do:
+      "The server could not bring the checkout of the default branch at #{path} up to date " <>
+        "with the remote, so the task was not started and nothing was changed. " <>
+        "It did not fetch, because #{reason}"
 
   def explain({:direct_sync, path, output}),
     do:

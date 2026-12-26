@@ -5,6 +5,8 @@ defmodule Joseph.Workspaces.Git do
   programs for the server to run.
   """
 
+  require Logger
+
   alias Joseph.Workspaces.Git.{Call, Dirs}
 
   @doc "Runs git in `dir`. Returns `:ok` or `{:error, {:git, output}}`."
@@ -163,12 +165,48 @@ defmodule Joseph.Workspaces.Git do
   def fetch(dir, remote), do: run(dir, ["fetch", "--quiet", "--", remote])
 
   @doc """
-  Fetches from `remote` as `fetch/2` does, but gives a fetch that the
-  server would not run as `{:refused, reason}`, apart from one that
-  failed, which may only mean that the machine is offline.
+  Fetches from `remote` as `fetch/2` does, for a caller that passes on
+  what went wrong. A fetch the server would not run is `{:refused,
+  reason}`, and one that failed is `{:failed, reason}`, which is also
+  logged. Either reason is one of the server's own sentences and holds
+  nothing that git, the remote or the repository wrote.
   """
   def fetch_or_refused(dir, remote) do
-    with {:ok, _output} <- output_or_refused(dir, ["fetch", "--quiet", "--", remote]), do: :ok
+    case output_or_refused(dir, ["fetch", "--quiet", "--", remote]) do
+      {:ok, _output} ->
+        :ok
+
+      {:refused, reason} ->
+        {:refused, reason}
+
+      {:error, {:git, output}} ->
+        reason = why_failed(output)
+        Logger.warning("The server's git could not fetch in #{dir}, because #{reason}")
+        {:failed, reason}
+    end
+  end
+
+  # What git and SSH print, in the C locale `Call` runs them in, for each
+  # kind of failure, in the order they are looked for: SSH says that a host
+  # closed the connection after it refused a sign-in too.
+  @failures [
+    {~r/Bad owner or permissions|Bad configuration option|terminating, \d+ bad config|Host key verification failed|HOST IDENTIFICATION HAS CHANGED|No matching host key|cannot run |command not found|UNPROTECTED PRIVATE KEY/i,
+     "the server's own SSH setup did not allow it, such as its configuration files or its " <>
+       "known hosts"},
+    {~r/Permission denied \(|Authentication failed|could not read (Username|Password)|terminal prompts disabled|Too many authentication failures|returned error: 40[13]/i,
+     "the remote did not accept the server's sign-in"},
+    {~r/Could not resolve|Connection (refused|timed out|reset|closed)|Operation timed out|Network is unreachable|No route to host|Failed to connect|Could(n't| not) connect|unable to connect|gave no answer/i,
+     "the remote could not be reached, or did not answer in time"}
+  ]
+
+  # Lines the remote wrote are left out, though all it could do with one
+  # is to have another of these sentences chosen.
+  defp why_failed(output) do
+    said = output |> String.split("\n") |> Enum.reject(&(&1 =~ ~r/\A\s*remote:/))
+
+    Enum.find_value(@failures, "of a problem the server does not recognise", fn {pattern, reason} ->
+      if Enum.any?(said, &(&1 =~ pattern)), do: reason
+    end)
   end
 
   @doc "The address of `remote`, or `nil` when there is no such remote."
@@ -182,12 +220,15 @@ defmodule Joseph.Workspaces.Git do
   @doc """
   The name of the default branch of `remote`, or `nil` when it cannot be
   found. The repository's own record of it (`refs/remotes/<remote>/HEAD`)
-  is used when there is one, and the remote is asked otherwise.
+  is used when there is one, and the remote is asked otherwise, unless
+  `ask: false` is given, as after a fetch that failed: a host that is down
+  would have to be waited for twice.
   """
-  def default_branch(dir, remote) do
+  def default_branch(dir, remote, opts \\ []) do
     prefix = "refs/remotes/#{remote}/"
 
     with {:error, _} <- output(dir, ["symbolic-ref", "--quiet", prefix <> "HEAD"]),
+         true <- Keyword.get(opts, :ask, true),
          {:ok, listing} <- output(dir, ["ls-remote", "--symref", "--", remote, "HEAD"]),
          [_, branch] <- Regex.run(~r{^ref: refs/heads/(\S+)\s+HEAD$}m, listing) do
       branch

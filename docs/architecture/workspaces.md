@@ -54,7 +54,7 @@ A session's `pr_url` comes from `complete_task`, or from `gh pr view` (`Joseph.W
 
 ### The two lanes
 
-Git modes: a `repo` workspace is on the branch lane (a worktree on a task branch, as above; a new branch is cut from the remote's default branch after a fetch. `base/1` fetches with `Git.fetch_or_refused/2`: a fetch that fails is passed over, since the machine may be offline, but one the server refuses sets the workspace's virtual `fetch_refused` field, which `Joseph.Tasks` adds to the task's brief and to `start_task`'s result) or the direct lane (`lane: "direct"` on the workspace row: the default branch, in the listed checkout itself, whose path the row stores, one for each repository, never removed).
+Git modes: a `repo` workspace is on the branch lane (a worktree on a task branch, as above; a new branch is cut from the remote's default branch after a fetch. `base/1` fetches with `Git.fetch_or_refused/2`. A fetch that fails does not stop the task, since the machine may be offline, and neither does one the server refuses. The first sets the workspace's virtual `fetch_failed` field and the second `fetch_refused`, and `Joseph.Tasks` adds either to the task's brief and to `start_task`'s result) or the direct lane (`lane: "direct"` on the workspace row: the default branch, in the listed checkout itself, whose path the row stores, one for each repository, never removed).
 A repository's mode is `branch`, `direct` or `mixed`, set with it in `config :joseph, :repos` (a path, or a map with `:path` and `:mode`; `JOSEPH_REPO_MODES=name=mode:name=mode`, `services.joseph.repos.<name>.mode`), and failing that the policy's `workspaces.git_mode`, which is `mixed` by default.
 `Workspaces.create/2` enforces the mode: `start_task` takes `workspace.lane`, and a lane the mode closes is refused with nothing started.
 Before an agent starts on the direct lane, the session server runs `Workspaces.prepare/1` in a process of its own while the session stays `starting`, on the listed checkout with its own remote (`Git.remote/1`, whatever it is called; none is `{:no_remote, repo}`): on the default branch (`off_branch`), nothing uncommitted (`uncommitted`), fetch, no commit the remote lacks (`unpushed`), fast-forward, in that order.
@@ -89,11 +89,32 @@ For those commands `GIT_CONFIG_GLOBAL` is `/dev/null`. `remote_environment/1` co
 `gh pr view` is given the repository with `--repo` and runs in `/`, so that it does not run git in the worktree. The name comes from the address of a remote (`Joseph.Workspaces.repo_name/1`). A host other than github.com is used only when `GH_HOST` names it or no token is in the environment.
 Agents and people who use git in the repository themselves keep its hooks and filters.
 
+A sandbox made without privileges maps one user, the server's, so root's files seem to belong to nobody in it, and OpenSSH refuses an included configuration file that is neither root's nor its own user's.
+NixOS's `/etc/ssh/ssh_config` includes one.
+`Joseph.Workspaces.Git.Ssh.look/3` therefore asks SSH outside the sandbox which files it reads (`ssh -G -v`, which connects to nothing), keeps those of root's that pass OpenSSH's own check, and `run_remote/7` mounts a read-only copy of each at the file's own path with bubblewrap's `--ro-bind-data`.
+SSH then reads the same configuration at the same paths, with its checks and the host keys' on.
+A file that fails the check is not copied, so SSH refuses it in the sandbox too.
+Three other ways were looked at.
+Mapping root as well needs privileges.
+A configuration of the server's own, given with `-F`, loses the operator's aliases, keys and jump hosts.
+A flattened copy of the operator's changes what `Match` and `Include` mean.
+`ssh_test.exs` fetches from an sshd of its own with a configuration that includes a file of root's, and the flake's `install` check does the same on a NixOS machine with the default SSH settings.
+`Git.fetch_or_refused/2` gives `{:refused, reason}` or `{:failed, reason}`.
+`why_failed/1` picks the second's reason from four fixed sentences by looking for the phrases git and SSH print: the server's own SSH setup, the sign-in, a remote that cannot be reached, and anything else.
+The commands run with `LC_ALL=C.UTF-8` so that the phrases are in English.
+The log gets the same sentence and the checkout's path, without git's text.
+
 ### Time limits on git, and `list_repos`
 
 The workspaces overlay shows the direct lane on the repository's own entry (`:repo` with `lane`, `branch` and its tasks), so the directory is listed and measured once; only a direct row still at an old clone is a `:clone` entry.
 `list_repos` gives Joseph the modes.
 Every git command has a time limit, run by `Joseph.Command.run/3`: those that talk to a remote (`fetch`, `clone`, `ls-remote`, `push`, `pull`) give up after `config :joseph, :git_timeout` (a minute), and local ones, which can take long on a big tree, after `:git_local_timeout` (ten minutes), so that only a hang ends them.
+Connecting has a shorter limit, `:git_connect_timeout` (ten seconds), because a task's start waits for the fetch.
+SSH gets it as `ConnectTimeout`, unless its configuration sets one.
+Git has no such setting for `http`, `https` and `git`, so `Call` first opens one connection itself and gives up when that times out; it does not when a proxy is set, since the proxy is what connects.
+A host with several addresses can take the limit for each.
+A host that connects and then says nothing over `http`, `https` or `git` still takes the whole minute.
+After a fetch that failed or was refused, `base/1` calls `Git.default_branch/3` with `ask: false`, so that the remote is not waited for twice.
 `gh pr view` gives up after `:gh_timeout`.
 `Joseph.Command.run/3` runs the program under GNU `timeout` and sends `KILL` to its process group afterwards, so a grandchild that ignores `TERM` goes too; one that left the group with `setsid` does not.
 The wait for the output ends as well, at the limit plus `--kill-after` and a second, even when something outside the group still holds the pipe: a daemon the program started, or a stopped tmux server holding a client's (the tmux client passes its stdout to the server).
