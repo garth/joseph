@@ -171,6 +171,31 @@ defmodule Joseph.Harness.TmuxTimeoutTest do
         assert wait_for(fn -> buffers(ctx) == [] end)
       end
     end
+
+    test "is taken out at the second try when the first fails", ctx do
+      slow(ctx, "paste-buffer", "before")
+      slow(ctx, "delete-buffer", "before")
+
+      ctx.set.(
+        timeout: 1_000,
+        delete_buffer_timeout: 500,
+        delete_buffer_retry: 100,
+        command: ctx.wrapper
+      )
+
+      refute submit(ctx, "hello") == :ok
+      assert wait_for(fn -> buffers(ctx) == [] end)
+      assert SlowTmux.asked?(ctx.dir, "delete-buffer")
+    end
+
+    test "has a name that no other paste has had, before a restart either", ctx do
+      seen = fn -> send(self(), {:buffers, buffers(ctx)}) end
+      assert :ok = Tmux.submit(ctx.session, "hello", ctx.dir, typing: seen)
+      assert_received {:buffers, [buffer]}
+      name = Tmux.name(ctx.session) <> "-"
+      assert String.starts_with?(buffer, name)
+      assert {:ok, _} = buffer |> String.replace_prefix(name, "") |> Ecto.UUID.cast()
+    end
   end
 
   test "a message is held when there is text in the box, or a dialog", ctx do
