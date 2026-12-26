@@ -299,6 +299,57 @@ defmodule Joseph.Workspaces.Git.CallTest do
     end
   end
 
+  describe "a later git" do
+    # A git that knows an extension this one does not reads the repository
+    # without a word, so the server's own list is what refuses it. The
+    # stand-in passes every call to git and adds such an extension to the
+    # repository's settings.
+    test "with an extension the server does not know is not fetched for", context do
+      real = System.find_executable("git")
+      bin = Path.join(context.tmp, "bin")
+      File.mkdir_p!(bin)
+
+      File.write!(Path.join(bin, "git"), """
+      #!/bin/sh
+      if [ "$1 $2" = "config --list" ]; then
+        '#{real}' "$@" || exit $?
+        printf 'local\\000extensions.later\\ntrue\\000'
+        exit 0
+      fi
+      exec '#{real}' "$@"
+      """)
+
+      File.chmod!(Path.join(bin, "git"), 0o755)
+      put_env("PATH", bin <> ":" <> System.get_env("PATH"))
+      git!(context.main, ["config", "core.repositoryformatversion", "1"])
+
+      log =
+        capture_log(fn ->
+          assert Git.fetch_or_refused(context.main, "origin") ==
+                   {:refused, "the repository uses an extension the server does not know"}
+        end)
+
+      assert log =~ "extensions.later"
+    end
+  end
+
+  describe "output past the limit" do
+    # The trailer that gives the length of git's error output is cut off
+    # with the rest, and a command whose answer is cut short has failed.
+    test "counts as a failure", context do
+      for n <- 1..60, do: git!(context.main, ["branch", "--quiet", "b#{n}"])
+      format = "--format=" <> String.duplicate("%(objectname)", 7_000)
+
+      capture_log(fn ->
+        assert {output, 1} = Call.run(context.main, ["for-each-ref", format], timeout: 60_000)
+        assert byte_size(output) <= 16_000_000
+        send(self(), :ran)
+      end)
+
+      assert_received :ran
+    end
+  end
+
   describe "a remote" do
     for {name, url, settings} <- [
           {"SSH", "ssh://host.invalid/a/b", [{"core.sshCommand", :program}]},
