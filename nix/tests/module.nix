@@ -181,7 +181,11 @@ let
       ok =
         !(environment { } ? JOSEPH_TASK_SANDBOX)
         && !(environment { } ? JOSEPH_SANDBOXES_DIR)
-        && !(environment { } ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE);
+        && !(environment { } ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)
+        && !(environment { } ? JOSEPH_SANDBOX_MEMORY_MAX)
+        && !(environment { } ? JOSEPH_SANDBOX_SCOPE)
+        && !(environment { } ? JOSEPH_CODEX_LOGIN_DIR)
+        && (system { }).users.users.joseph.linger != true;
     }
     {
       name = "sandbox.enable names bubblewrap and the homes' folder";
@@ -192,7 +196,41 @@ let
         env.JOSEPH_TASK_SANDBOX == "${pkgs.bubblewrap}/bin/bwrap"
         && env.JOSEPH_SANDBOXES_DIR == "/var/lib/joseph/sandboxes"
         && !(env ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)
-        && !(env ? JOSEPH_CLAUDE_LOGIN_DIR);
+        && !(env ? JOSEPH_CLAUDE_LOGIN_DIR)
+        && !(env ? JOSEPH_CODEX_LOGIN_DIR);
+    }
+    {
+      name = "a sandbox has a memory limit, held by the user's systemd manager";
+      ok =
+        let
+          on = system { services.joseph.sandbox.enable = true; };
+          env = on.systemd.services.joseph.environment;
+        in
+        env.JOSEPH_SANDBOX_MEMORY_MAX == "50%"
+        && env.JOSEPH_SANDBOX_SCOPE == "${on.systemd.package}/bin/systemd-run"
+        && on.users.users.joseph.linger;
+    }
+    {
+      name = "the memory limit can be set, and turned off";
+      ok =
+        let
+          sized = environment {
+            services.joseph.sandbox = {
+              enable = true;
+              memoryMax = "8G";
+            };
+          };
+          off = system {
+            services.joseph.sandbox = {
+              enable = true;
+              memoryMax = null;
+            };
+          };
+        in
+        sized.JOSEPH_SANDBOX_MEMORY_MAX == "8G"
+        && !(off.systemd.services.joseph.environment ? JOSEPH_SANDBOX_MEMORY_MAX)
+        && !(off.systemd.services.joseph.environment ? JOSEPH_SANDBOX_SCOPE)
+        && off.users.users.joseph.linger != true;
     }
     {
       name = "the sandbox's settings reach the server";
@@ -204,10 +242,12 @@ let
               claudeTokenFile = "/run/keys/claude-token";
             };
             services.joseph.claude.loginDir = "/var/lib/joseph/claude-login";
+            services.joseph.codex.loginDir = "/var/lib/joseph/codex-login";
           };
         in
         env.JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE == "/run/keys/claude-token"
-        && env.JOSEPH_CLAUDE_LOGIN_DIR == "/var/lib/joseph/claude-login";
+        && env.JOSEPH_CLAUDE_LOGIN_DIR == "/var/lib/joseph/claude-login"
+        && env.JOSEPH_CODEX_LOGIN_DIR == "/var/lib/joseph/codex-login";
     }
     {
       name = "claude.package names the command";

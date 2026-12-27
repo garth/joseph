@@ -904,6 +904,24 @@ in
           runs as and nobody else.
         '';
       };
+      memoryMax = mkOption {
+        type = types.nullOr types.str;
+        default = "50%";
+        example = "8G";
+        description = ''
+          The memory one sandboxed task may hold, counted over everything
+          it runs at once: a size such as `8G`, or a share of the
+          machine's memory such as `50%` (systemd's `MemoryMax`). Each
+          sandbox is started in a systemd scope of the user the server
+          runs as, with no swap, and a program that takes the task past
+          the limit is stopped while the rest of the task carries on. The
+          limit is each task's own, so several tasks together can still
+          fill the machine. The module keeps that user's systemd manager
+          running (lingering) while this is set. When the scope cannot be
+          made, a task that must be sandboxed does not start and says
+          why. `null` sets no limit.
+        '';
+      };
     };
 
     repos = mkOption {
@@ -1138,6 +1156,24 @@ in
         description = ''
           The effort levels (`model_reasoning_effort`) a Codex session may
           ask for. Left empty, the levels the catalogue's models take.
+        '';
+      };
+
+      loginDir = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/var/lib/joseph/codex-login";
+        description = ''
+          A folder that holds the sign-in sandboxed Codex agents use
+          (`auth.json`) and nothing else. A sandboxed agent is given this
+          folder and, to read, the user's Codex instructions, settings,
+          prompts and skills: not the user's own sign-in, conversations or
+          history. Codex renews the sign-in there. The folder must exist,
+          belong to the user the server runs as and be closed to others,
+          and it is filled once with `CODEX_HOME=<the folder> codex
+          login`. docs/setup.md has the steps. Agents outside the sandbox
+          keep using the user's own sign-in. With `null`, a Codex task
+          that must be sandboxed does not start.
         '';
       };
 
@@ -2029,9 +2065,18 @@ in
             // lib.optionalAttrs (cfg.sandbox.claudeTokenFile != null) {
               JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE = cfg.sandbox.claudeTokenFile;
             }
+            // lib.optionalAttrs (cfg.sandbox.memoryMax != null) {
+              # Each sandbox starts in a scope of the user's systemd
+              # manager, which holds the limit.
+              JOSEPH_SANDBOX_MEMORY_MAX = cfg.sandbox.memoryMax;
+              JOSEPH_SANDBOX_SCOPE = "${config.systemd.package}/bin/systemd-run";
+            }
           )
           // lib.optionalAttrs (cfg.claude.loginDir != null) {
             JOSEPH_CLAUDE_LOGIN_DIR = cfg.claude.loginDir;
+          }
+          // lib.optionalAttrs (cfg.codex.loginDir != null) {
+            JOSEPH_CODEX_LOGIN_DIR = cfg.codex.loginDir;
           }
           // lib.optionalAttrs (cfg.claude.package != null) {
             JOSEPH_CLAUDE_COMMAND = lib.getExe cfg.claude.package;
@@ -2131,6 +2176,12 @@ in
         };
       }
 
+      (mkIf (cfg.sandbox.enable && cfg.sandbox.memoryMax != null) {
+        # A sandbox's memory limit is held by a scope of the user's own
+        # systemd manager, which has to be running when no one is logged in.
+        users.users.${cfg.user}.linger = lib.mkDefault true;
+      })
+
       {
         warnings =
           lib.optional
@@ -2142,6 +2193,12 @@ in
               Claude Code task that the policy says must be sandboxed will not start.
               docs/setup.md says how to give the sign-in a folder of its own.
             ''
+          ++ lib.optional (cfg.sandbox.enable && cfg.codex.enable && cfg.codex.loginDir == null) ''
+            services.joseph.sandbox.enable is on without services.joseph.codex.loginDir.
+            A sandboxed task has no view of the user's own Codex login, so a Codex
+            task that the policy says must be sandboxed will not start.
+            docs/setup.md says how to make a sign-in for sandboxed tasks.
+          ''
           ++ lib.optional (!loopback && !lib.hasPrefix "https://" (toString cfg.url)) ''
             services.joseph listens on ${cfg.listenAddress}, which is not a loopback
             address, and `url` is not an https:// address. The web app speaks plain

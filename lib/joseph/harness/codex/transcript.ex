@@ -8,7 +8,8 @@ defmodule Joseph.Harness.Codex.Transcript do
   and the server keeps as the native session ID, so no path from the agent
   or from a hook is ever followed. `<CODEX_HOME>` is `CODEX_HOME`, or
   `.codex` in the home directory, unless `:home` under
-  `config :joseph, Joseph.Harness.Codex` names it.
+  `config :joseph, Joseph.Harness.Codex` names it. For a session in the
+  sandbox it is `.codex` in the task's own home (`sessions_dir/1`).
 
   The format is not a documented interface. This is what Codex 0.177
   writes, and what is read from it. Every line has a `type` and a
@@ -66,32 +67,32 @@ defmodule Joseph.Harness.Codex.Transcript do
   Where the session's rollout is: `{:ok, path}`, `{:error, :not_started}`
   for a session that has no thread ID yet, or `{:error, :missing}`.
   """
-  def path(%Session{native_session_id: native_id}) do
+  def path(%Session{native_session_id: native_id} = session) do
     with true <- is_binary(native_id),
          {:ok, id} <- Ecto.UUID.cast(native_id) do
-      find(id)
+      find(session, id)
     else
       _ -> {:error, :not_started}
     end
   end
 
-  defp find(id) do
-    key = {__MODULE__, sessions_dir(), id}
+  defp find(session, id) do
+    key = {__MODULE__, sessions_dir(session), id}
 
     case :persistent_term.get(key, nil) do
       path when is_binary(path) ->
-        if regular?(path), do: {:ok, path}, else: search(key, id)
+        if own?(session, path), do: {:ok, path}, else: search(session, key, id)
 
       nil ->
-        search(key, id)
+        search(session, key, id)
     end
   end
 
-  defp search(key, id) do
-    [sessions_dir(), "*", "*", "*", "rollout-*-#{id}.jsonl"]
+  defp search(session, key, id) do
+    [sessions_dir(session), "*", "*", "*", "rollout-*-#{id}.jsonl"]
     |> Path.join()
     |> Path.wildcard()
-    |> Enum.filter(&regular?/1)
+    |> Enum.filter(&own?(session, &1))
     |> Enum.max(fn -> nil end)
     |> case do
       nil ->
@@ -103,8 +104,25 @@ defmodule Joseph.Harness.Codex.Transcript do
     end
   end
 
-  # A link could point anywhere, so only a plain file counts.
+  # A link could point anywhere, so only a plain file counts. A sandboxed
+  # agent can write to its home, so a folder on the way to the file may be
+  # a link it made: the file must really be inside that home.
+  defp own?(%Session{sandbox: true, id: id}, path),
+    do: regular?(path) and Joseph.Sandbox.inside_home?(id, path)
+
+  defp own?(%Session{}, path), do: regular?(path)
+
   defp regular?(path), do: match?({:ok, %File.Stat{type: :regular}}, File.lstat(path))
+
+  @doc """
+  The folder Codex keeps `session`'s rollouts under. An agent in the
+  sandbox has a home of its own (`Joseph.Sandbox.home/1`), and its
+  rollouts are there.
+  """
+  def sessions_dir(%Session{sandbox: true, id: id}),
+    do: Path.join([Joseph.Sandbox.home(id), ".codex", "sessions"])
+
+  def sessions_dir(%Session{}), do: sessions_dir()
 
   @doc "The folder Codex keeps its rollouts under."
   def sessions_dir, do: Path.join(home(), "sessions")

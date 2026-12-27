@@ -817,10 +817,19 @@ defmodule Joseph.Sessions.Server do
       {:ok, since} ->
         if began && DateTime.after?(since, began),
           do: interrupted(state),
-          else: harness_failed(state, :agent_exited)
+          else: harness_failed(state, agent_exit(state.session))
 
       {:error, _reason} ->
         state
+    end
+  end
+
+  # An agent that went when its sandbox's memory limit had struck fails
+  # with that said, in words.
+  defp agent_exit(session) do
+    case Joseph.Sandbox.memory_report(session) do
+      nil -> :agent_exited
+      text -> {:memory, text}
     end
   end
 
@@ -3105,6 +3114,7 @@ defmodule Joseph.Sessions.Server do
     {text, report} =
       case reason do
         {:sandbox, why} -> {Joseph.Sandbox.explain(why), Joseph.Sandbox.explain(why)}
+        {:memory, text} -> {text, text}
         _ -> {inspect(reason), "harness_error: #{inspect(reason)}"}
       end
 

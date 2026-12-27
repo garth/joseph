@@ -348,6 +348,10 @@ defmodule Joseph.Harness.Tmux do
   has exactly the variables that are named, and the session's token is
   on no command line, in no process outside the sandbox and in no file
   once the agent runs.
+
+  A sandbox with a memory limit (`Joseph.Sandbox.scope/0`) is started in
+  its scope, under a shell that waits for it and then leaves word of the
+  processes the limit stopped, if any.
   """
   def launcher(runtime_dir, argv, env, note \\ %{}) do
     path = Path.join(runtime_dir, @launcher)
@@ -406,16 +410,51 @@ defmodule Joseph.Harness.Tmux do
         ~s(if [ "${#{name}+x}" ]; then set -- "$@" --setenv #{name} "$#{name}"; fi\n)
       end
 
-    [
+    open = [
       ["exec 9< ", shell_quote(file)],
       ~s( || { echo "joseph: the sandbox's options could not be read" >&2; exit 70; }\n),
       ["rm -f -- ", shell_quote(file), " && ! [ -e ", shell_quote(file), " ] || "],
-      ~s({ echo "joseph: the sandbox's options could not be removed" >&2; exit 70; }\n),
-      "set --\n",
-      pass,
-      ["exec ", shell_quote(sandbox.command), ~s( --clearenv "$@" --args 9 -- )],
+      ~s({ echo "joseph: the sandbox's options could not be removed" >&2; exit 70; }\n)
+    ]
+
+    command = [
+      [shell_quote(sandbox.command), ~s( --clearenv "$@" --args 9 -- )],
       Enum.map_join(argv, " ", &shell_quote/1),
       "\n"
+    ]
+
+    case sandbox.scope do
+      [] -> [open, "set --\n", pass, "exec ", command]
+      scope -> ["set --\n", pass, scoped(runtime_dir, scope, open), command]
+    end
+  end
+
+  # Under a memory limit the sandbox runs in a scope (`Joseph.Sandbox.scope/0`),
+  # as the child of a small shell that is in the scope too. When the
+  # sandbox has ended, that shell reads from the scope's own counters how
+  # many processes the limit stopped, and leaves the number in the launch
+  # folder, which the task cannot write to, for the server to tell the
+  # user (`Joseph.Sandbox.memory_report/1`). The sandbox's options are
+  # opened by the child alone, so the shell that waits never holds them.
+  defp scoped(runtime_dir, scope, open) do
+    marker = Joseph.Sandbox.memory_marker(runtime_dir)
+    File.rm(marker)
+
+    script = [
+      "(\n",
+      open,
+      ~s(exec "$@"\n\)\nstatus=$?\n),
+      "IFS=: read -r first second group < /proc/self/cgroup\n",
+      "while read -r name count; do\n",
+      ~s(  if [ "$name" = oom_kill ] && [ "$count" -gt 0 ]; then echo "$count" > ),
+      [shell_quote(marker), "; fi\n"],
+      ~s(done < "/sys/fs/cgroup$group/memory.events"\nexit "$status"\n)
+    ]
+
+    [
+      Joseph.Sandbox.scope_setup(),
+      ["exec ", Enum.map_join(scope, " ", &shell_quote/1)],
+      [" sh -c ", shell_quote(IO.iodata_to_binary(script)), " sh "]
     ]
   end
 

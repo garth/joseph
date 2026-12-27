@@ -32,8 +32,8 @@ defmodule Joseph.Sandbox do
     * the folders the policy gives its workspace (`sandbox.folders`), to
       read, or to write to where the policy says so;
     * what its harness needs of the user's (`c:Joseph.Harness.sandbox_needs/0`):
-      for Claude Code the sign-in's folder, and the user's instructions,
-      skills and settings, to read;
+      for Claude Code and for Codex the sign-in's folder, and the user's
+      instructions and settings, to read;
     * the Nix daemon's socket, unless Nix trusts the server's user
       (`nix_socket/0`);
     * an environment that holds only what is named: the session's own
@@ -46,6 +46,17 @@ defmodule Joseph.Sandbox do
   processes outside it. It has no key or login to push with: the server
   pushes its branch for it (`Joseph.Workspaces.Push`). The network is the
   machine's own: the sandbox does not yet limit what a task connects to.
+
+  ## The memory limit
+
+  With `:memory_max` set, the agent and everything it starts run in a
+  systemd scope of the user's own manager that may hold that much memory
+  and no swap (`scope/0`). When the task outgrows it the kernel stops the
+  largest process in the scope and the rest carry on, so a build that
+  grew too large ends as "Killed" and the agent can say so. If the agent
+  itself went, the task fails and its failure names the limit
+  (`memory_report/1`). A machine where no such scope can be made starts
+  no sandboxed task (`check/2`).
 
   ## Who is sandboxed
 
@@ -73,6 +84,13 @@ defmodule Joseph.Sandbox do
     * `:nix` is the `nix` program that is asked whether the daemon trusts
       the server's user, `"nix"` by default, or `false` to leave the
       socket out.
+    * `:memory_max` is the most memory one sandbox may hold, as systemd
+      writes it (`MemoryMax=`): a share of the machine's such as `50%`,
+      or a size such as `8G` (`JOSEPH_SANDBOX_MEMORY_MAX`, which the NixOS
+      module sets from `services.joseph.sandbox.memoryMax`). Without it
+      there is no limit.
+    * `:scope` is the `systemd-run` program that makes the scope
+      (`JOSEPH_SANDBOX_SCOPE`), `"systemd-run"` by default.
 
   The homes are under `Joseph.Paths.get(:sandboxes)`.
   """
@@ -84,7 +102,7 @@ defmodule Joseph.Sandbox do
   alias Joseph.Workspaces.Workspace
 
   @enforce_keys [:command, :home, :args]
-  defstruct [:command, :home, :args, pass: [], env: %{}]
+  defstruct [:command, :home, :args, pass: [], env: %{}, scope: []]
 
   @typedoc """
   What a launcher needs to start an agent in the sandbox: bubblewrap's
@@ -93,14 +111,16 @@ defmodule Joseph.Sandbox do
   the variables the sandbox sets itself (`:env`): `HOME`, and git's
   settings as the server's environment has them, with git's own
   housekeeping off, since the repository's shared folder cannot be
-  written to.
+  written to. `:scope` is the command that runs the sandbox under the
+  memory limit (`scope/0`).
   """
   @type t :: %__MODULE__{
           command: String.t(),
           home: String.t(),
           args: [String.t()],
           pass: [String.t()],
-          env: %{String.t() => String.t()}
+          env: %{String.t() => String.t()},
+          scope: [String.t()]
         }
 
   # What a program needs to find its way: where programs are, the
@@ -172,7 +192,7 @@ defmodule Joseph.Sandbox do
         {:error, :direct_lane}
 
       true ->
-        probe(command())
+        with :ok <- probe(command()), do: probe_scope()
     end
   end
 
@@ -192,6 +212,101 @@ defmodule Joseph.Sandbox do
   end
 
   @doc """
+  The command that runs a sandbox under the memory limit, to be put
+  before bubblewrap's own, or `[]` when there is no limit
+  (`:memory_max`). It makes a scope in the user's systemd manager that
+  ends when its last process does. One process over the limit is stopped
+  and the others go on (`OOMPolicy=continue`): systemd would otherwise
+  stop the whole scope, the agent with it.
+  """
+  def scope do
+    case memory_max() do
+      nil ->
+        []
+
+      max ->
+        [Keyword.get(config(), :scope) || "systemd-run"] ++
+          ~w(--user --scope --quiet --collect -p) ++
+          ["MemoryMax=" <> max] ++ ~w(-p MemorySwapMax=0 -p OOMPolicy=continue --)
+    end
+  end
+
+  @doc """
+  The most memory a sandbox may hold, as it is set (`:memory_max`): `50%`
+  is half the machine's, `8G` eight gigabytes. `nil` when there is no
+  limit.
+  """
+  def memory_max do
+    case config()[:memory_max] do
+      max when is_binary(max) and max != "" -> max
+      _ -> nil
+    end
+  end
+
+  @doc """
+  The line of shell that lets `scope/0`'s command find the user's
+  systemd manager: the server is a system service, and neither it nor
+  the tmux server it starts agents from is told where the user's runtime
+  folder is.
+  """
+  def scope_setup,
+    do:
+      ~S|XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; export XDG_RUNTIME_DIR| <> "\n"
+
+  # A scope with the limit is made around a program that does nothing, so
+  # that a machine whose user has no systemd manager, or a limit systemd
+  # cannot read, is found before an agent is started.
+  defp probe_scope do
+    case scope() do
+      [] ->
+        :ok
+
+      scope ->
+        script = scope_setup() <> ~s(exec "$@")
+        args = ["-c", script, "sh"] ++ scope ++ ["true"]
+
+        case Command.run("sh", args, timeout: @probe_timeout, stderr_to_stdout: true, cd: "/") do
+          {_output, 0} -> :ok
+          {_output, _status} -> {:error, :no_memory_limit}
+          :timeout -> {:error, :no_memory_limit}
+        end
+    end
+  rescue
+    ErlangError -> {:error, :no_memory_limit}
+  end
+
+  @memory_marker "memory-limit"
+
+  @doc """
+  The file in a session's launch folder `runtime_dir` where the launcher
+  leaves the number of processes the memory limit stopped, once the
+  sandbox has ended (`Joseph.Harness.Tmux.launcher/4`). The task can read
+  that folder and cannot write to it.
+  """
+  def memory_marker(runtime_dir), do: Path.join(runtime_dir, @memory_marker)
+
+  @doc """
+  What to tell the user when the agent of `session` has ended by itself:
+  that the memory limit stopped processes of the task, when the launcher
+  left word of it, or `nil`.
+  """
+  def memory_report(%Session{id: id}) do
+    marker = memory_marker(Paths.session_dir(:runtime, id))
+
+    with {:ok, %File.Stat{type: :regular, size: size}} when size in 1..32 <- File.lstat(marker),
+         {:ok, text} <- File.read(marker),
+         {count, ""} when count > 0 <- Integer.parse(String.trim(text)) do
+      "The agent ended, and the sandbox's memory limit had stopped #{count} of this " <>
+        "task's processes: the task needed more memory than a sandbox may hold" <>
+        if(memory_max(), do: " (#{memory_max()})", else: "") <>
+        ". Give it less to do at once, or raise the limit " <>
+        "(services.joseph.sandbox.memoryMax, or JOSEPH_SANDBOX_MEMORY_MAX)."
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
   The sandbox for `session`, launched with `context` (`Joseph.Harness`):
   `{:ok, sandbox}`, or `{:error, reason}` for `explain/1`. Makes the
   task's home and temporary folder if they are not there.
@@ -204,7 +319,8 @@ defmodule Joseph.Sandbox do
 
   `needs` is what the harness asks for (`c:Joseph.Harness.sandbox_needs/0`):
   folders and files of the user's to read (`:read`) and to write to
-  (`:write`).
+  (`:write`), and links to make in the task's view (`:links`, as
+  `Joseph.Sandbox.Mounts` takes them).
   """
   def plan(%Session{} = session, context, needs \\ %{}) do
     workspace = Workspaces.get(session.workspace_id)
@@ -229,7 +345,8 @@ defmodule Joseph.Sandbox do
           git.read ++
             [context.runtime_dir, Path.dirname(socket)] ++
             git_files() ++ nix ++ granted.read ++ Map.get(needs, :read, []),
-        read_at: [{attachments, Joseph.Attachments.root()}] ++ git_settings(session.id)
+        read_at: [{attachments, Joseph.Attachments.root()}] ++ git_settings(session.id),
+        links: Map.get(needs, :links, [])
       }
 
       git = ServerEnv.git_settings() ++ [{"maintenance.auto", "false"}, {"gc.auto", "0"}]
@@ -241,7 +358,14 @@ defmodule Joseph.Sandbox do
         |> Map.merge(if nix == [], do: %{}, else: %{"NIX_REMOTE" => "daemon"})
 
       {:ok,
-       %__MODULE__{command: command, home: home, args: Mounts.args(spec), pass: pass(), env: env}}
+       %__MODULE__{
+         command: command,
+         home: home,
+         args: Mounts.args(spec),
+         pass: pass(),
+         env: env,
+         scope: scope()
+       }}
     end
   end
 
@@ -487,6 +611,17 @@ defmodule Joseph.Sandbox do
   def home(session_id), do: Path.join([Paths.get(:sandboxes), session_id, "home"])
 
   @doc """
+  Whether `path` is really inside the home of the sandbox of the session
+  `session_id`, with every link on the way followed. The task can write
+  to that home, so a file an adapter finds there by name may be reached
+  through a link the task made, to a file that is not its own.
+  """
+  def inside_home?(session_id, path) do
+    home = Dirs.real(home(session_id))
+    String.starts_with?(Dirs.real(path), home <> "/")
+  end
+
+  @doc """
   Removes the sandbox's folders of the session `session_id`: its home,
   its temporary folder and its attachments. `:ok`, or `{:error, reason}`
   when something is left.
@@ -519,8 +654,8 @@ defmodule Joseph.Sandbox do
 
   defp why({:harness, harness}),
     do:
-      "the harness #{harness} cannot run in it yet. Claude Code can. Start the task with " <>
-        "that, or turn the sandbox off for this kind of task in AGENTS.md"
+      "the harness #{harness} cannot run in it yet. Claude Code and Codex can. Start the " <>
+        "task with one of them, or turn the sandbox off for this kind of task in AGENTS.md"
 
   defp why(:direct_lane),
     do:
@@ -537,6 +672,19 @@ defmodule Joseph.Sandbox do
         "(services.joseph.claude.loginDir, or JOSEPH_CLAUDE_LOGIN_DIR) is not set or holds " <>
         "no sign-in, and neither does the file for a token " <>
         "(services.joseph.sandbox.claudeTokenFile, or JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)"
+
+  defp why(:no_codex_login),
+    do:
+      "Codex has no sign-in to use there: the sign-in's own folder " <>
+        "(services.joseph.codex.loginDir, or JOSEPH_CODEX_LOGIN_DIR) is not set or holds " <>
+        "no auth.json"
+
+  defp why(:no_memory_limit),
+    do:
+      "its memory limit (services.joseph.sandbox.memoryMax, or JOSEPH_SANDBOX_MEMORY_MAX) " <>
+        "could not be set: systemd made no scope with it for the server's user. The user " <>
+        "needs a systemd manager of their own that stays up (loginctl enable-linger), and " <>
+        "the limit must be one systemd reads, such as 50% or 8G"
 
   defp why({:folder, path}),
     do:
