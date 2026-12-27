@@ -115,7 +115,18 @@ const PAGE = `<!doctype html>
   window.channels = []
   window.said = []
   window.sent = []
-  window.JosephAndroid = {postMessage: text => said.push(JSON.parse(text))}
+  // Connected to the server, unless the test says not.
+  window.liveSocket = {isConnected: () => !window.offline}
+  // The app says that the phone is open when it is asked just before a send,
+  // unless the test has its screen off (asleep).
+  const answer = () => fromApp(window.asleep ? {type: "unlock-failed"} : {type: "unlocked", was: "open"})
+  window.JosephAndroid = {
+    postMessage(text) {
+      const message = JSON.parse(text)
+      said.push(message)
+      if (message.type === "unlock" && window.hook?.proving && !window.mute) queueMicrotask(answer)
+    },
+  }
   // What the form holds at the moment it is submitted, as LiveView reads it.
   document.getElementById("message-form").addEventListener("submit", e => {
     e.preventDefault()
@@ -310,13 +321,54 @@ test("an app that does not answer in time sends nothing", {skip}, async t => {
   assert.equal(await page.evaluate(() => box()), "Send the report")
 })
 
-test("with no nonce from the server the send is marked as the gesture's and asks the app nothing", {skip}, async t => {
+test("with no nonce from the server the app says that the phone is open, and the send is marked as the gesture's", {skip}, async t => {
   const page = await open(t)
+  await page.evaluate(() => (window.mute = true))
   await unlockAfter(page, "Send the report", {proof: null})
 
   assert.deepEqual(await told(page, "unlock-proof"), [])
+  assert.equal((await told(page, "unlock")).length, 2)
+  assert.deepEqual(await sent(page), [])
+  await fromApp(page, {type: "unlocked", was: "open"})
+  await tick(page)
   assert.deepEqual(await sent(page), [{body: "Send the report", assist: "1"}])
   assert.equal(await page.evaluate(() => mark()), "")
+})
+
+test("with no nonce, a phone whose screen is off sends nothing", {skip}, async t => {
+  const page = await open(t)
+  await page.evaluate(() => (window.asleep = true))
+  await unlockAfter(page, "Send the report", {proof: null})
+  await tick(page)
+
+  assert.deepEqual(await sent(page), [])
+  assert.equal((await lastState(page)).state, "kept")
+  assert.equal(await page.evaluate(() => box()), "Send the report")
+  // A later unlock for some other reason sends nothing either.
+  await fromApp(page, {type: "unlocked", was: "locked"})
+  await tick(page)
+  assert.deepEqual(await sent(page), [])
+})
+
+test("with no connection to the server the words are kept, and the app is not told that they went", {skip}, async t => {
+  for (const when of ["before the app signs", "while the app signs"]) {
+    const page = await open(t)
+    const offline = () => page.evaluate(() => (window.offline = true))
+    await dictate(page, "Send the report")
+    await fromApp(page, {type: "unlocked", was: "locked"})
+    await tick(page)
+    if (when === "before the app signs") await offline()
+    await page.click("[data-assist-send]")
+    const [asked] = await told(page, "unlock-proof")
+    if (asked) {
+      await offline()
+      await fromApp(page, {type: "unlock-proof", id: asked.id, origin: "https://joseph.example", signature: "c2ln"})
+    }
+    await tick(page)
+    assert.deepEqual(await sent(page), [], when)
+    assert.equal((await lastState(page)).state, "kept", when)
+    assert.equal(await page.evaluate(() => box()), "Send the report", when)
+  }
 })
 
 test("a correction that changes the words meanwhile has the new words signed", {skip}, async t => {

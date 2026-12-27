@@ -927,11 +927,12 @@ export const Dictation = {
     this.waitForText()
   },
 
-  // Whisper takes up to 30 s and a second for each second of audio; the
-  // page waits a little longer than the server does.
+  // Whisper takes up to 30 s and a second for each second of audio, and
+  // twice that when its first text is refused and the audio goes through
+  // once more. The page waits a little longer than that.
   waitForText() {
     const seconds = this.samples / RATE
-    this.later("final", 45000 + seconds * 1000, () => this.failed("timeout"))
+    this.later("final", 75_000 + 2 * seconds * 1000, () => this.failed("timeout"))
   },
 
   finished(dictation, {text, correcting, proof}) {

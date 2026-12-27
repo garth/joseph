@@ -108,7 +108,18 @@ const PAGE = `<!doctype html>
   }
   window.open_ = () => tracks.filter(track => track.readyState === "live").length
   window.sent = []
-  window.JosephAndroid = {postMessage: text => said.push(JSON.parse(text))}
+  // Connected to the server, unless the test says not.
+  window.liveSocket = {isConnected: () => !window.offline}
+  // The app says that the phone is open when it is asked just before a send,
+  // unless the test has its screen off (asleep).
+  const answer = () => fromApp(window.asleep ? {type: "unlock-failed"} : {type: "unlocked", was: "open"})
+  window.JosephAndroid = {
+    postMessage(text) {
+      const message = JSON.parse(text)
+      said.push(message)
+      if (message.type === "unlock" && window.hook?.proving && !window.mute) queueMicrotask(answer)
+    },
+  }
   const box = document.getElementById("message-body")
   // As the server does, the form's box is emptied once its message is in.
   document.getElementById("message-form").addEventListener("submit", e => {

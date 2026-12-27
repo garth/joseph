@@ -49,6 +49,10 @@ class PageView(context: Context, private val released: () -> Unit) : WebView(con
 
     override fun dispatchTrackballEvent(event: MotionEvent): Boolean = !covered && super.dispatchTrackballEvent(event)
 
+    // Android asks this before it brings the keyboard back for a box that
+    // had it when the phone locked.
+    override fun onCheckIsTextEditor(): Boolean = !covered && super.onCheckIsTextEditor()
+
     override fun onCreateInputConnection(attributes: EditorInfo): InputConnection? =
         if (covered) null else super.onCreateInputConnection(attributes)
 

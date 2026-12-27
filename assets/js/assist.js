@@ -135,7 +135,9 @@
 //                                       listening
 //   app -> page   {type: "assist-discard"}
 //                                       throw the kept words away
-//   page -> app   {type: "unlock"}      the words are ready to send
+//   page -> app   {type: "unlock"}      the words are ready to send. Asked
+//                                       once more as they go, if the server
+//                                       wants no proof
 //   app -> page   {type: "unlocked", was}
 //                                       the phone is unlocked: "open" if
 //                                       it already was, "locked" if the
@@ -159,7 +161,8 @@
 //                                       the app could not sign
 //   app -> page   {type: "screen-off"}  the phone's screen went off, which
 //                                       ends the gesture: nothing it heard
-//                                       is sent
+//                                       is sent. Also said when the app
+//                                       stops showing while Joseph listens
 //
 // And for the settings (AssistantSetting):
 //
@@ -319,6 +322,9 @@ function install() {
     for (const hook of hooks) unlocked(hook)
   })
   onApp("screen-off", () => {
+    // A gesture no message box has taken yet is not to start one listening
+    // now. The app has dropped it too.
+    pending = null
     for (const hook of hooks) {
       // Nobody can see that Joseph listens. The words are not ready yet:
       // assistFinished gives them up when they are.
@@ -632,16 +638,22 @@ function send(hook) {
   if (held(hook, box)) return keep(hook)
   const nonce = hook.proof
   hook.proof = null
-  // The server gave no nonce: it asks this phone, or this browser, for no
-  // proof. The send still says that the gesture made it.
-  if (!nonce || !hasApp()) return submit(hook, box, "1")
+  // A browser has no app to ask. The send still says that the gesture
+  // made it.
+  if (!hasApp()) return submit(hook, box, "1")
   prove(hook, box, nonce, 2)
 }
 
 // Files attached meanwhile would go with the words unseen, and the user
-// is not watching a page out of sight or one taking a new dictation.
+// is not watching a page out of sight or one taking a new dictation. With
+// no connection to the server nothing would go at all.
 function held(hook, box) {
-  return attached(box) || document.visibilityState !== "visible" || hook.state !== "idle"
+  return (
+    attached(box) ||
+    document.visibilityState !== "visible" ||
+    hook.state !== "idle" ||
+    !window.liveSocket?.isConnected()
+  )
 }
 
 // The words as the server will read them: it takes the white space from
@@ -672,8 +684,10 @@ function submit(hook, box, mark) {
 
 // Has the app sign `nonce` and the words, then sends them with the
 // signature. A correction that changes the words meanwhile has them
-// signed once more. The user's own typing stops it, as it stops the
-// countdown, and so does a new gesture or a discard (stopProving).
+// signed once more. Where the server gave no nonce, because it asks this
+// phone for no proof, the app only says whether the phone is still open
+// (askOpen). The user's own typing stops it, as it stops the countdown,
+// and so does a new gesture or a discard (stopProving).
 function prove(hook, box, nonce, tries) {
   const text = wording(box)
   const typed = () => {
@@ -683,7 +697,8 @@ function prove(hook, box, nonce, tries) {
   const proving = {stop: () => box.removeEventListener("input", typed)}
   hook.proving = proving
   box.addEventListener("input", typed)
-  askProof(nonce, text).then(proof => {
+  const answer = nonce ? askProof(nonce, text) : askOpen()
+  answer.then(proof => {
     if (hook.proving !== proving) return
     stopProving(hook)
     if (box.value.trim() === "") {
@@ -695,6 +710,7 @@ function prove(hook, box, nonce, tries) {
       return hook.hint("Not sent: the phone did not show that it was unlocked")
     }
     if (held(hook, box)) return keep(hook)
+    if (!nonce) return submit(hook, box, "1")
     if (wording(box) === text) return submit(hook, box, JSON.stringify({nonce, ...proof}))
     if (tries > 1) return prove(hook, box, nonce, tries - 1)
     keep(hook)
@@ -732,6 +748,25 @@ function askProof(nonce, text) {
   })
 }
 
+// Asks the app whether the phone is still unlocked with its screen on,
+// the way the unlock before the countdown was asked for: the app hears of
+// the power button some time after it was pressed, but knows at once that
+// the screen is off. Resolves to true, or to false when it is not or the
+// app did not answer in PROOF_WAIT_MS.
+function askOpen() {
+  return new Promise(resolve => {
+    let stops = []
+    const done = open => {
+      window.clearTimeout(timer)
+      stops.forEach(stop => stop())
+      resolve(open)
+    }
+    const timer = window.setTimeout(() => done(false), PROOF_WAIT_MS)
+    stops = [onApp("unlocked", () => done(true)), onApp("unlock-failed", () => done(false))]
+    tellApp({type: "unlock"})
+  })
+}
+
 // The countdown is stopped and the words stay in the box, unsent. Until
 // the form has gone it is not too late: the app may still be signing.
 function keep(hook) {
@@ -761,13 +796,16 @@ function forget(hook) {
 // the conversation as the "Working" line does (underlay.js): `data-shown`
 // says whether it shows, and app.css brings it in and takes it away.
 //
-// The bar and the send go by one clock, which starts with the first frame
-// the box is drawn in, so a page that is slow to come back after the
-// unlock still gives the user the whole time to say no. A page that draws
-// nothing for as long as the countdown lasts sends nothing.
+// The bar and the send go by one clock, which starts two frames after the
+// box is shown: the first frame draws it, and by the second it is on the
+// screen. So a page that is slow to come back after the unlock still
+// gives the user the whole time to say no. A page that has not drawn both
+// by the time the countdown would last sends nothing, and nor does one
+// with no such box, since the user could neither see the words nor stop
+// them.
 function countdown(hook) {
   const panel = document.getElementById(hook.el.dataset.assist || "")
-  if (!panel) return send(hook)
+  if (!panel) return keep(hook)
   stopCountdown(hook)
   if (leaving) leaving()
   const box = hook.box()
@@ -820,10 +858,12 @@ function countdown(hook) {
 
   const lasts = SEND_AFTER * 1000
   let timer = window.setTimeout(() => keep(hook), lasts)
-  const frame = window.requestAnimationFrame(() => {
-    window.clearTimeout(timer)
-    running.run = fill(bar, lasts)
-    timer = window.setTimeout(() => send(hook), lasts)
+  let frame = window.requestAnimationFrame(() => {
+    frame = window.requestAnimationFrame(() => {
+      window.clearTimeout(timer)
+      running.run = fill(bar, lasts)
+      timer = window.setTimeout(() => send(hook), lasts)
+    })
   })
   const running = {
     panel,

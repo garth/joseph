@@ -126,7 +126,18 @@ const PAGE = `<!doctype html>
   window.screenHeld = () => locks.filter(lock => !lock.released).length
   window.said = []
   window.submits = 0
-  window.JosephAndroid = {postMessage: text => said.push(JSON.parse(text))}
+  // Connected to the server, unless the test says not.
+  window.liveSocket = {isConnected: () => !window.offline}
+  // The app says that the phone is open when it is asked just before a send,
+  // unless the test has its screen off (asleep).
+  const answer = () => fromApp(window.asleep ? {type: "unlock-failed"} : {type: "unlocked", was: "open"})
+  window.JosephAndroid = {
+    postMessage(text) {
+      const message = JSON.parse(text)
+      said.push(message)
+      if (message.type === "unlock" && window.hook?.proving && !window.mute) queueMicrotask(answer)
+    },
+  }
   document.getElementById("message-form").addEventListener("submit", e => { e.preventDefault(); submits++ })
   const {watchAndroid} = await import("/js/android.js")
   watchAndroid()

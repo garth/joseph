@@ -13,6 +13,7 @@
 //   * A key, a password's token or anything else shaped like one is never
 //     read out: the voice says "a key, not read out" in its place, so that
 //     the sentence still makes sense. Everyone in the room can hear it.
+//     So is whatever a name such as API_KEY or password is given.
 //     The whole of a commit's hash is left out without a word.
 //   * Pictures and the boxes of a task list are left out.
 //   * Each paragraph, heading, list item and table row is a sentence of its
@@ -63,10 +64,49 @@ const MARKED = [
   /\bAGE-SECRET-KEY-1[A-Z0-9]{16,}/g,
 ]
 
+// What a name such as API_KEY, "apiKey" or password is given, after an equals
+// sign or a colon: the name, the sign with what stands around it, and the
+// value, in quotes or up to the next space.
+const NAMED = /(?<![\w-])([\w-]*(?:key|token|secret|password))(["']?\s*(?:=(?!=)|:)\s*)("[^"]+"|'[^']+'|[^\s"']+)/gi
+
+// Whether that value is a key. After an equals sign, or a name no sentence
+// has (API_KEY, apiKey), anything is, however short. "The key: press Enter"
+// is a sentence, so after a plain word the value has to look like one.
+function given(name, sign, value) {
+  if (/^(?:true|false|nil|null|none)$/i.test(value) || value.startsWith("-----BEGIN")) return false
+  const inCode = name.includes("_") || /[a-z](?:Key|Token|Secret|Password)$/.test(name)
+  if (inCode || (sign.includes("=") && (!/\s/.test(sign) || name === name.toUpperCase()))) return true
+  // Letters and digits, but no date, version or file name.
+  return (
+    /^(?=.*\d)(?=.*[a-z]).{6,}$/i.test(value) &&
+    !/^v?\d+(?:\.\d|[-/]?[a-z]+[-/]?\d*$)/i.test(value) &&
+    !/\.[a-z]{1,5}(?::\d+)?$/i.test(value)
+  )
+}
+
+function named(all, name, sign, rest) {
+  // The quote before it, and the sentence's own marks after it, are not its.
+  const from = /["']/.test(rest[0]) ? 1 : 0
+  let to = rest.length
+  while (to > from && ".,;:!?)]}\"'".includes(rest[to - 1])) to--
+  const value = rest.slice(from, to)
+  return value && given(name, sign, value) ? name + sign + rest.slice(0, from) + UNREAD + rest.slice(to) : all
+}
+
 // Anything else long and jumbled.
-const LONG = /[a-z0-9](?:[a-z0-9+/_-]{14,}[a-z0-9])={0,2}/gi
+const LONG = /[a-z0-9](?:[a-z0-9+/_-]{10,}[a-z0-9])={0,2}/gi
+
+// Twelve to fifteen letters and digits with nothing between them, that go
+// from one to the other three times or more and hold four digits, and no
+// date: 20261226T1405Z is a time.
+const mixed = part =>
+  part.length >= 12 &&
+  !/(?:19|20)\d{6}/.test(part) &&
+  (part.match(/\d/g) || []).length >= 4 &&
+  (part.match(/\d(?=[a-z])|[a-z](?=\d)/gi) || []).length >= 3
 
 function jumbled(run) {
+  if (run.split(/[^a-z0-9]+/i).some(mixed)) return true
   // Sixteen or more letters and digits with nothing between them, at least
   // four of them digits and one a letter.
   if (/(?<![a-z0-9])(?=(?:[a-z]*\d){4})(?=\d*[a-z])[a-z0-9]{16,}/i.test(run)) return true
@@ -76,7 +116,8 @@ function jumbled(run) {
 }
 
 function withoutKeys(text) {
-  const marked = MARKED.reduce((rest, shape) => rest.replace(shape, UNREAD), text.replace(COMMIT, ""))
+  const plain = text.replace(NAMED, named).replace(COMMIT, "")
+  const marked = MARKED.reduce((rest, shape) => rest.replace(shape, UNREAD), plain)
   return marked.replace(LONG, run => (jumbled(run) ? UNREAD : run))
 }
 

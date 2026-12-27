@@ -44,6 +44,14 @@ defmodule Joseph.Dictation.WhisperTest do
     end
   end
 
+  # A text that looks broken has its audio sent again, inside the same turn
+  # of the GPU's queue, which waits for as long as this.
+  test "the longest a dictation can take covers both of its passes" do
+    minute = :binary.copy(<<0, 0>>, 16_000 * 60)
+    assert Whisper.timeout(minute) == 90_000
+    assert Whisper.longest(minute) == 180_000
+  end
+
   test "the WAV header describes 16 kHz mono 16-bit audio" do
     pcm = :binary.copy(<<1, 0>>, 16_000)
 
