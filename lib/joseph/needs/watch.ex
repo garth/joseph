@@ -4,10 +4,10 @@ defmodule Joseph.Needs.Watch do
   `config :joseph, :needs_watch` milliseconds, which is a minute unless
   it is set. With `nil`, as in tests, the process does not start. Each
   look runs `Joseph.Needs.check/2`: rows come back from Later, optional
-  questions lapse and Joseph is reminded of old rows. Before it, GitHub is
-  asked about the pull requests in the list
-  (`Joseph.Needs.pull_requests/3`): those it has not answered about yet
-  every time, and all of them every fifth time.
+  questions lapse and Joseph is reminded of old rows. After it, so that a
+  slow answer holds none of that up, GitHub is asked about the pull
+  requests in the list (`Joseph.Needs.pull_requests/3`): those it has not
+  answered about yet every time, and all of them every fifth time.
   """
 
   use GenServer
@@ -32,8 +32,8 @@ defmodule Joseph.Needs.Watch do
   @impl true
   def handle_info(:check, {every, look}) do
     try do
-      Joseph.Needs.pull_requests(DateTime.utc_now(), new: rem(look, 5) != 0)
       Joseph.Needs.check()
+      Joseph.Needs.pull_requests(DateTime.utc_now(), new: rem(look, 5) != 0)
     catch
       kind, reason ->
         Logger.error(

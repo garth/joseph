@@ -109,21 +109,30 @@ defmodule Joseph.Needs do
   ## Pull requests
 
   A row of kind `pull_request` is the pull request of a task, on
-  github.com or the host `GH_HOST` names. It has the task as its
-  `session_id`, 0 as its `seq` and the address as its `title`.
+  github.com. It has the task as its `session_id`, 0 as its `seq` and the
+  address as its `title`, without what follows the number
+  (`Joseph.Workspaces.github_pull_request/1`). A pull request that
+  several tasks reported has a row for each, and they are one thing: it
+  is listed and counted once, GitHub is asked about it once, and
+  `needs_you` and the Now button change all of its rows. A task that
+  reports it afterwards lists it as new.
+
   `pull_requests/3` asks GitHub about each
   (`Joseph.Workspaces.pull_request_review/1`) and keeps the answer in
   `state`: the watch asks about a new one within a minute and about all of
   them every five. A merged or closed one is settled (`merged`, `closed`).
   No answer changes nothing.
 
-  `list/1` shows one once GitHub has answered and its task has ended, and
-  not when another row covers it: the task's own row, an open question
-  about the task or with the address in its text, or a question about the
-  task that the user answered in the last ten minutes, while Joseph acts
-  on the answer. A question that was sent straight to Later covers none,
-  as it stands for no task. A draft, and one whose checks still run, is under Later
-  with no date, and so not counted.
+  `list/1` shows one once GitHub has answered and a task that reported it
+  has ended, and not when another row covers it (`covers?/3`): the row of
+  one of its tasks, a question in the list that is about one of its tasks
+  or has the address in its text, or such a question that the user
+  answered in the last ten minutes, while Joseph acts on the answer. A
+  question the user put off to Later covers it only with the address in
+  its text, so a question about something else leaves the pull request
+  its row. A question that was sent straight to Later covers none, as it
+  stands for no task. A draft, and one whose checks still run, is under
+  Later with no date, and so not counted.
   """
 
   import Ecto.Query
@@ -334,8 +343,8 @@ defmodule Joseph.Needs do
     :ok
   end
 
-  # The task's pull request, which is the newest address it reported. One
-  # on another host has no row.
+  # The task's pull request, which is the newest address it reported,
+  # kept without what follows the number. One on another host has no row.
   def project(
         %Event{type: "pr_recorded", session_id: id, payload: %{"pr_url" => url}} = event,
         %Session{kind: kind}
@@ -344,14 +353,16 @@ defmodule Joseph.Needs do
     at = event.inserted_at || DateTime.utc_now()
     fresh = [settled_at: nil, settled_how: nil, answer: nil, state: nil, back_at: nil] ++ @in_list
 
-    if Joseph.Workspaces.github_pull_request?(url) do
-      Repo.insert!(
-        %Need{kind: "pull_request", session_id: id, seq: 0, title: url, inserted_at: at},
-        on_conflict: [set: [title: url, inserted_at: at] ++ fresh],
-        conflict_target: [:session_id, :seq]
-      )
-    else
-      settle(open(id, 0), "replaced", at)
+    case Joseph.Workspaces.github_pull_request(url) do
+      nil ->
+        settle(open(id, 0), "replaced", at)
+
+      url ->
+        Repo.insert!(
+          %Need{kind: "pull_request", session_id: id, seq: 0, title: url, inserted_at: at},
+          on_conflict: [set: [title: url, inserted_at: at] ++ fresh],
+          conflict_target: [:session_id, :seq]
+        )
     end
 
     :ok
@@ -413,6 +424,11 @@ defmodule Joseph.Needs do
   defp listed(query \\ open()), do: where(query, [n], is_nil(n.until))
   defp questions, do: where(open(), [n], n.kind == "question")
   defp pulls, do: where(open(), [n], n.kind == "pull_request")
+
+  # The open rows that are one thing with `need`. A pull request has a row
+  # for each task that reported it, and what is done to one is done to all.
+  defp same(%Need{kind: "pull_request", title: url}), do: where(pulls(), [n], n.title == ^url)
+  defp same(%Need{} = need), do: open(need)
 
   defp settle(query, how, at, answer \\ nil, chosen \\ nil) do
     Repo.update_all(query,
@@ -679,7 +695,7 @@ defmodule Joseph.Needs do
   defp alter(_need, nil, nil, _caller, _now), do: {:error, "Give settle or later with the id."}
 
   defp alter(need, settle, nil, _caller, now) when is_binary(settle) do
-    settle(open(need), "settled", now, Replies.snippet(settle))
+    settle(same(need), "settled", now, Replies.snippet(settle))
     changed([{need.session_id, need.seq}])
   end
 
@@ -691,11 +707,11 @@ defmodule Joseph.Needs do
 
   defp alter(need, nil, later, caller, now) do
     if is_binary(later) and String.downcase(String.trim(later)) == "now" do
-      bring_back(where(open(need), [n], not is_nil(n.until)), now)
+      bring_back(where(same(need), [n], not is_nil(n.until)), now)
       changed()
     else
       with {:ok, stored} <- later(later, nil, caller, now) do
-        Repo.update_all(open(need), set: in_later(stored))
+        Repo.update_all(same(need), set: in_later(stored))
         changed()
       end
     end
@@ -720,10 +736,20 @@ defmodule Joseph.Needs do
         where: is_nil(n.settled_at) or (n.settled_how == "lapsed" and n.settled_at > ^since),
         order_by: n.inserted_at
     )
+    |> newest_of_each()
     |> case do
       [] -> "The user's Needs you list holds no question of yours and no pull request."
       needs -> lines(needs, caller)
     end
+  end
+
+  # A pull request that several tasks reported is one line, with the row
+  # of the task that reported it last.
+  defp newest_of_each(needs) do
+    needs
+    |> Enum.reverse()
+    |> Enum.uniq_by(&if(&1.kind == "pull_request", do: &1.title, else: &1.id))
+    |> Enum.reverse()
   end
 
   # The rows as Joseph reads them, one to a line, with the times as the
@@ -800,7 +826,7 @@ defmodule Joseph.Needs do
   """
   def now(id, at \\ DateTime.utc_now()) do
     with %Need{default: nil} = need <- find(id),
-         [_back] <- bring_back(where(open(need), [n], not is_nil(n.until)), at) do
+         [_ | _] <- bring_back(where(same(need), [n], not is_nil(n.until)), at) do
       changed()
     else
       _ -> :error
@@ -815,7 +841,10 @@ defmodule Joseph.Needs do
     * an optional question that is due has lapsed, and Joseph is told to
       go on with its default;
     * any other row in Later that is due is back in the list, and the
-      user is notified with `notify` (`Joseph.Push.notify/2`);
+      user is notified with `notify` (`Joseph.Push.notify/2`) of each
+      that `list/1` then has outside Later, by the title it has there.
+      GitHub is asked first about a pull request that is due, so that
+      one merged meanwhile goes and is not announced;
     * an answer the user gave more than ten minutes ago, to a question a
       task waited for, no longer stands in for that task while it still
       waits: Joseph did not pass it on, so the task has a row again;
@@ -824,6 +853,7 @@ defmodule Joseph.Needs do
   """
   def check(now \\ DateTime.utc_now(), notify \\ &Joseph.Push.notify/2) do
     lapsed = lapse(now)
+    pull_requests(now, due: true)
     back = bring_back(where(due(now), [n], is_nil(n.default)), now)
 
     {unpassed, _} =
@@ -841,13 +871,16 @@ defmodule Joseph.Needs do
     if lapsed != [] or back != [] or unpassed > 0,
       do: changed(Enum.map(lapsed, &{&1.session_id, &1.seq}))
 
-    # Last, because a push waits for a service outside. A pull request
-    # that still cannot be acted on comes back unannounced.
-    for need <- back, need.state not in ["draft", "pending"] do
+    # Last, because a push waits for a service outside. A row that another
+    # covers, and a pull request that still cannot be acted on, comes back
+    # unannounced.
+    listed = if back == [], do: [], else: for(row <- list(now), row.later == nil, do: row)
+
+    for need <- back, row = Enum.find(listed, &(&1.id in ["q-" <> need.id, "p-" <> need.id])) do
       notify.(
         %{
           title: "Back in Needs you",
-          body: Joseph.Secrets.masked(need.title),
+          body: Joseph.Secrets.masked(row.title),
           url: "/",
           tag: "need-#{need.id}",
           category: "message"
@@ -935,31 +968,40 @@ defmodule Joseph.Needs do
   end
 
   @doc """
-  Asks GitHub, with `ask`, about the pull requests in the list, or with
-  `new: true` only about those it has not answered about yet. An open
-  one keeps what GitHub said, and a merged or closed one is settled. No
-  answer (`:unknown`) changes nothing.
+  Asks GitHub, with `ask`, about the pull requests in the list: with
+  `new: true` only about those it has not answered about yet, and with
+  `due: true` only about those in Later that are due. Each address is
+  asked about once, and the answer is for the row of every task that
+  reported it. An open one keeps what GitHub said, and a merged or closed
+  one is settled. No answer (`:unknown`) changes nothing.
   """
   def pull_requests(now \\ DateTime.utc_now(), opts \\ [], ask \\ nil) do
     ask = ask || (&Joseph.Workspaces.pull_request_review/1)
-    query = if opts[:new], do: where(pulls(), [n], is_nil(n.state)), else: pulls()
-    needs = Repo.all(query)
 
-    needs
-    |> Task.async_stream(&ask.(&1.title), max_concurrency: 4, timeout: :infinity)
-    |> Enum.zip(needs)
-    |> Enum.each(fn {{:ok, answer}, need} ->
-      # The task may have reported another address meanwhile.
-      row = where(open(need), [n], n.title == ^need.title)
+    query =
+      cond do
+        opts[:new] -> where(pulls(), [n], is_nil(n.state))
+        opts[:due] -> where(due(now), [n], n.kind == "pull_request")
+        true -> pulls()
+      end
+
+    urls = Repo.all(from n in query, distinct: true, select: n.title)
+
+    urls
+    |> Task.async_stream(ask, max_concurrency: 4, timeout: :infinity)
+    |> Enum.zip(urls)
+    |> Enum.each(fn {{:ok, answer}, url} ->
+      # A task that reported another address meanwhile has no row here.
+      rows = where(pulls(), [n], n.title == ^url)
 
       case answer do
-        {:open, state} -> Repo.update_all(row, set: [state: state])
-        gone when gone in [:merged, :closed] -> settle(row, to_string(gone), now)
+        {:open, state} -> Repo.update_all(rows, set: [state: state])
+        gone when gone in [:merged, :closed] -> settle(rows, to_string(gone), now)
         _unknown -> :ok
       end
     end)
 
-    if needs != [], do: changed()
+    if urls != [], do: changed()
     :ok
   end
 
@@ -1017,9 +1059,8 @@ defmodule Joseph.Needs do
       or came back from Later, or when the task last changed;
     * `:task`, the task it is about, as a session, or `nil`;
     * `:waits`, whether a task waits for it;
-    * for a question, `:stands`, whether it is the one row for its task's
-      pull request too: not while it is in Later, if it was sent there
-      straight;
+    * for a question, `:sent_later`, whether it is in Later because
+      Joseph sent it there, and not because the user put it off;
     * `:text`, the whole message, or what the task asked (`nil` for a
       task that asked nothing);
     * for a question, `:session_id` and `:seq` of the message,
@@ -1129,7 +1170,7 @@ defmodule Joseph.Needs do
         at: need.back_at || need.inserted_at,
         task: task,
         waits: need.waits,
-        stands: need.until == nil or sent_later(event.payload) == %{},
+        sent_later: need.until != nil and sent_later(event.payload) != %{},
         text: event.payload["message"],
         session_id: need.session_id,
         seq: need.seq,
@@ -1141,25 +1182,35 @@ defmodule Joseph.Needs do
     end
   end
 
-  # The pull requests that no row of `rows` covers: see the moduledoc.
+  # The pull requests that no row of `rows` covers, each once: see the
+  # moduledoc. The row is that of the task that reported it last, among
+  # those that have ended.
   defp uncovered(rows, now) do
-    needs = Repo.all(where(pulls(), [n], not is_nil(n.state)))
+    needs =
+      Repo.all(from n in pulls(), where: not is_nil(n.state), order_by: [desc: n.inserted_at])
+
     ids = Enum.flat_map(needs, &[&1.session_id, &1.until_task, &1.until_pr])
     sessions = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
+    ended? = &match?(%Session{status: status} when status in @ended, sessions[&1.session_id])
 
+    # The questions the user has just answered, while Joseph acts on the
+    # answer.
     answered =
-      Repo.all(
-        from n in Need,
-          where:
-            n.task_id in ^ids and n.settled_how in ["answered", "replied"] and
-              n.settled_at > ^DateTime.add(now, -@passing_on, :second),
-          select: n.task_id
+      rows(
+        Repo.all(
+          from n in Need,
+            where:
+              n.kind == "question" and n.settled_how in ["answered", "replied"] and
+                n.settled_at > ^DateTime.add(now, -@passing_on, :second)
+        )
       )
 
-    for need <- needs,
-        task = sessions[need.session_id],
-        task.status in @ended and task.id not in answered,
-        not Enum.any?(rows, &(stands?(&1) and (about?(&1, task) or names?(&1.text, need.title)))) do
+    for {url, same} <- Enum.group_by(needs, & &1.title),
+        need = Enum.find(same, ended?),
+        tasks = Enum.map(same, & &1.session_id),
+        not Enum.any?(rows ++ answered, &covers?(&1, tasks, url)) do
+      task = sessions[need.session_id]
+
       %{
         id: "p-" <> need.id,
         kind: :pull_request,
@@ -1169,17 +1220,28 @@ defmodule Joseph.Needs do
         task: task,
         waits: false,
         text: nil,
-        url: need.title,
+        url: url,
         state: need.state,
         later: later_of(need, sessions)
       }
     end
   end
 
-  # A question that was sent straight to Later stands for nothing, here as
-  # in `project/2`: the pull request keeps its row beside it.
-  defp stands?(row), do: Map.get(row, :stands, true)
-  defp about?(row, task), do: row.task != nil and row.task.id == task.id
+  # Whether `row` is the one row for the pull request at `url`, which
+  # `tasks` reported. A row in the list, and a question answered a moment
+  # ago, covers it when it is about one of the tasks or has the address
+  # in its text. A question the user put off covers it only with the
+  # address, since it may be about something else, and one that was sent
+  # straight to Later covers nothing, here as in `project/2`.
+  defp covers?(row, tasks, url) do
+    cond do
+      row.later == nil or row[:settled] != nil -> about?(row, tasks) or names?(row.text, url)
+      row[:sent_later] -> false
+      true -> names?(row.text, url)
+    end
+  end
+
+  defp about?(row, tasks), do: row.task != nil and row.task.id in tasks
 
   # Whether a message has the address of a pull request, and not that of
   # one whose number only starts the same.

@@ -1229,7 +1229,13 @@ defmodule Joseph.Tasks do
     end
   end
 
+  @doc """
+  Ends the calling session as failed, for `reason`. The pull request of
+  its branch is recorded first, as `complete_task/2` records it, so that
+  one a failed task left open is in the "Needs you" list.
+  """
   def fail_task(%Session{} = caller, reason) do
+    Sessions.note_pull_request(caller.id)
     payload = %{reason: reason, messages: Joseph.Messages.summary(caller.id)}
     finish(caller, "failed", "task_failed", payload, [])
   end

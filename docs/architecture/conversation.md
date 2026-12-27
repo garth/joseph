@@ -82,16 +82,26 @@ A move to Later or back, a lapse and a `settle` are written straight to the tabl
 `Joseph.History.Masks` does not project `later`.
 
 A pull request is a row of kind `pull_request`, which `project/2` writes for a task's `pr_recorded` event: the task as `session_id`, 0 as `seq` and the address as `title`, so a task has one, for the newest address it reported.
-Only an address `Joseph.Workspaces.github_pull_request?/1` allows gets one (github.com, or the host `GH_HOST` names), because `gh` would connect to any host it is given.
-`pull_requests/3` asks about each open row with `Joseph.Workspaces.pull_request_review/1`, four at a time, and keeps the answer in `state` (`draft`, `pending`, `failed`, `passed`, `open`); `:merged` and `:closed` settle the row (`settled_how` `merged`, `closed`), which makes the rows whose `until_pr` is its task due at the next `check/2`, and `:unknown` changes nothing.
-`Joseph.Needs.Watch` calls it before each `check/2`, with `new: true` (only the rows with no `state` yet) except at every fifth look, so GitHub is asked about each pull request every five minutes and there is no timer or setting of its own.
+The address is kept as `Joseph.Workspaces.github_pull_request/1` gives it, without what follows the number, and only an address on github.com gets a row, whatever `GH_HOST` says, because `gh` would connect to any host it is given.
+A pull request that several tasks reported has a row for each, and the rows with one `title` are one thing: `list/1` and Joseph's list show it once, `pull_requests/3` asks about it once, and `needs_you` and `now/2` change all of its rows (`same/1`).
+A task that reports it afterwards has a new row, in the list, so the pull request is listed again.
+`Joseph.Sessions.note_pull_request/1` looks for the pull request of a task that reported none, with `Joseph.Workspaces.pull_request/1`, before `Joseph.Tasks.fail_task/2` ends it and before `Joseph.Sessions.cancel/2` does, as `complete_task` does, because a session that has closed records no address.
+A task that the server itself fails, as when its agent cannot be started again, is not asked about and has no row unless it reported the address.
+`pull_requests/3` asks about each address with `Joseph.Workspaces.pull_request_review/1`, four at a time, and keeps the answer in `state` (`draft`, `pending`, `failed`, `passed`, `open`); `:merged` and `:closed` settle the rows (`settled_how` `merged`, `closed`), which makes the rows whose `until_pr` is one of its tasks due at the next `check/2`, and `:unknown` changes nothing.
+`pull_request_review/1` gives `gh` the repository as `github.com/owner/name`, reads the first line of the answer that begins with `{`, and logs an answer it cannot read and returns `:unknown`, so a malformed answer never stops the watch.
+A check that waits for an approval (`WAITING`) counts as neither running nor failed.
+`Joseph.Needs.Watch` calls it after each `check/2`, so that a slow answer holds up no date, lapse or reminder, with `new: true` (only the rows with no `state` yet) except at every fifth look, so GitHub is asked about each pull request every five minutes and there is no timer or setting of its own.
+A row GitHub never answers about has no `state` and is asked about every minute.
+`check/2` itself asks about the pull requests in Later that are due (`due: true`) before it brings them back, and notifies only of the rows `list/1` then has outside Later, by the title they have there: a pull request that was merged meanwhile, and one a question covers, comes back unannounced.
 One lookup is one GraphQL request that costs one point of the 5,000 an hour GitHub gives a signed-in user (measured from the response's `X-RateLimit-Used` on 27 December 2026), so an open pull request takes twelve an hour.
-`list/1` leaves a pull request out until GitHub has answered and its task has ended, and while another row covers it (`uncovered/2`): a row of the task, an open question whose `task` it is or whose text has the address (`names?/2`), or a question about the task answered in the last ten minutes (`@passing_on`).
-A question in Later that was sent straight there covers none (`:stands` in its row, from `sent_later/1`, which `project/2` reads too).
+`list/1` leaves a pull request out until GitHub has answered and a task that reported it has ended, and while another row covers it (`uncovered/2`, `covers?/3`): the row of one of its tasks, a question in the list whose `task` is one of them or whose text has the address (`names?/2`), or such a question answered in the last ten minutes (`@passing_on`).
+A question the user put off to Later covers it only when its text has the address, because a question about the task may be about something else.
+A question in Later that was sent straight there covers none (`:sent_later` in its row, from `sent_later/1`, which `project/2` reads too).
 A `draft` or `pending` row with no `until` is listed with `:later` and no date (`later.github`), and `check/2` sends no notification for a row that comes back in such a state.
 `count/0` counts the rows of `list/1` that are not in Later.
 `later/4` takes `pr`, a task with an open pull request row, kept as `until_pr`; `find/1` takes `p-` ids, so `needs_you` moves and settles a pull request's row as it does a question's, and `room/3`, the weekly reminder and `hand_over/1` read questions only.
-The migration that adds `state` and `until_pr` also inserts a row for each task that has ended, is not archived and has such an address, since no `pr_recorded` event will come for those.
+The migration that adds `state` and `until_pr` also inserts a row for each task that is not archived and has such an address, one that is still going included, since no `pr_recorded` event will come for those: a task that ends with the address it has records none.
+A task that was archived before the update and is brought back afterwards has no row.
 A test gives `pull_requests/3` a function in place of GitHub, and `config :joseph, :gh` names a stand-in script for `pull_request_review/1`.
 
 A question outlasts its conversation.

@@ -12,22 +12,31 @@ defmodule Joseph.Repo.Migrations.NeedsPullRequests do
 
     flush()
 
-    # A row for the pull request of each finished task that is not
-    # archived. The first look at GitHub settles those merged or closed
-    # since, and until it has answered none of them is listed.
-    execute("""
-    INSERT INTO needs (id, kind, session_id, seq, title, waits, inserted_at)
-    SELECT lower(
-             hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
-             substr(hex(randomblob(2)), 2) || '-a' || substr(hex(randomblob(2)), 2) ||
-             '-' || hex(randomblob(6))
-           ),
-           'pull_request', id, 0, pr_url, 0, updated_at
-    FROM sessions
-    WHERE kind != 'coordinator'
-      AND status IN ('completed', 'failed', 'cancelled')
-      AND pr_url LIKE 'https://github.com/%/pull/%'
-    """)
+    # A row for the pull request of each task that is not archived, with
+    # the address as far as its number. A task that is still going has
+    # one too: it records no event when it ends with the address it has,
+    # and the list waits for its end. The first look at GitHub settles
+    # those merged or closed since, and until it has answered none of them
+    # is listed.
+    %{rows: tasks} =
+      repo().query!("""
+      SELECT id, pr_url, updated_at FROM sessions
+      WHERE kind != 'coordinator' AND status != 'archived'
+        AND pr_url LIKE 'https://github.com/%/pull/%'
+      """)
+
+    part = "[A-Za-z0-9_][A-Za-z0-9._-]*"
+    address = ~r{\Ahttps://github\.com/#{part}/#{part}/pull/\d+(?=[/?#]|\z)}
+
+    for [id, pr_url, at] <- tasks, [url] <- [Regex.run(address, pr_url)] do
+      repo().query!(
+        """
+        INSERT INTO needs (id, kind, session_id, seq, title, waits, inserted_at)
+        VALUES (?1, 'pull_request', ?2, 0, ?3, 0, ?4)
+        """,
+        [Ecto.UUID.generate(), id, url, at]
+      )
+    end
   end
 
   def down do

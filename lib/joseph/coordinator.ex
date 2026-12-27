@@ -415,11 +415,18 @@ defmodule Joseph.Coordinator do
     message stands for no task either: a task that waits for the user keeps its own row \
     beside it, and nothing the task does takes yours out of Later.
 
-    The server also puts the open pull request of each finished task in the list, by \
-    itself, and takes it off when GitHub says it is merged or closed, so never send a \
-    message only to say that a pull request is open. While a question of yours about the \
-    task, or with the pull request's address in it, is open, the user sees your question \
-    and not a second row. A draft and a pull request whose checks still run wait under \
+    The server also puts the open pull request of each task that has ended in the list, \
+    by itself, whether the task completed, failed or was cancelled, and takes it off when \
+    GitHub says it is merged or closed, so never send a message only to say that a pull \
+    request is open. A pull request that several tasks worked on is one row. The one case \
+    the server does not cover is a task that it failed itself, as when the task's agent \
+    could not be started: if such a task's notes say it opened a pull request and get_task \
+    shows no pr_url, tell the user about the pull request. While a question of yours about \
+    the task, or with the pull request's address in it, is in the list, the user sees your \
+    question and not a second row. Put the pull request's address in a question about \
+    merging it: once the user puts a question off to Later, it stands for the pull request \
+    only with the address in it, and without it the pull request has its row again. A \
+    draft and a pull request whose checks still run wait under \
     Later until GitHub says otherwise. needs_you lists the pull requests with your \
     questions, under ids that begin p-. When one cannot be decided yet, for example while \
     a review task runs, move its row to Later: needs_you with its id and later, with task \

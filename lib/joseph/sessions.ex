@@ -634,8 +634,32 @@ defmodule Joseph.Sessions do
     end)
   end
 
-  @doc "Cancels a session and every input still in its queue."
-  def cancel(session_id, meta \\ %{}), do: call(session_id, {:cancel, meta})
+  @doc """
+  Cancels a session and every input still in its queue. A task's pull
+  request is looked for first (`note_pull_request/1`).
+  """
+  def cancel(session_id, meta \\ %{}) do
+    note_pull_request(session_id)
+    call(session_id, {:cancel, meta})
+  end
+
+  @doc """
+  Records the pull request of the branch a task works on, if `gh` knows
+  one and the task has reported none (`Joseph.Workspaces.pull_request/1`).
+  A task that fails or is cancelled is asked about before it ends, as one
+  that completes is, because nothing is recorded for a session that has
+  closed. Returns `:ok` whatever came of it.
+  """
+  def note_pull_request(session_id) do
+    with %Session{kind: kind, pr_url: nil, workspace_id: id} = session when kind != "coordinator" <-
+           get_session(session_id),
+         false <- Session.closed?(session),
+         url when is_binary(url) <- Joseph.Workspaces.pull_request(Joseph.Workspaces.get(id)) do
+      set_pr_url(session_id, url)
+    end
+
+    :ok
+  end
 
   @doc """
   Archives a completed, failed or cancelled session. Its agent is stopped

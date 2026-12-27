@@ -360,7 +360,7 @@ A commit counts as not pushed when no remote has it and no other local branch ha
 
 A task that really cannot commit or push (the remote refuses it, say) can complete by giving its reason. Its report then begins with what is left in the worktree and why, Joseph is told to put that first in its summary to you, and the session's log has a `Completion refused` entry for each attempt that was turned back.
 
-The pull request's address is kept on the task. The task gives it when it completes. If it gives none and the branch has been pushed, the server asks `gh pr view` for it, which needs `gh` installed and logged in for the user the service runs as; if `gh` is missing or has no answer within ten seconds, the task has no pull request recorded. The address is shown as a link on the task in the dashboard's list and at the top of the task's page, Joseph includes it in its summary, and `list_tasks` and `get_task` return it as `pr_url`.
+The pull request's address is kept on the task. The task gives it when it completes. If it gives none and the branch has been pushed, the server asks `gh pr view` for it, as it does before a task fails or is cancelled, which needs `gh` installed and logged in for the user the service runs as; if `gh` is missing or has no answer within ten seconds, the task has no pull request recorded. The address is shown as a link on the task in the dashboard's list and at the top of the task's page, Joseph includes it in its summary, and `list_tasks` and `get_task` return it as `pr_url`.
 
 To change the rule, set `workspaces.repo_finish` in the front matter of AGENTS.md. It applies to tasks started after the edit, and to every completion from then on:
 
