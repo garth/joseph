@@ -6,7 +6,7 @@ import Config
 # to provide built-in test partitioning in CI environment.
 # Run `mix help test` for more information.
 config :joseph, Joseph.Repo,
-  database: Path.expand("../joseph_test.db", __DIR__),
+  database: Path.expand("../joseph_test#{System.get_env("MIX_TEST_PARTITION")}.db", __DIR__),
   pool_size: 5,
   pool: Ecto.Adapters.SQL.Sandbox,
   # A test and the processes it starts share one connection and take
@@ -142,6 +142,10 @@ config :joseph, :usage,
 
 # The time limit is longer than in use, for a machine busy with the tests.
 config :joseph, Joseph.Harness.Tmux, socket: test_run, timeout: 10_000
+
+# A file is opened by a helper process, which a busy machine can take more
+# than a second (the limit in use) to start.
+config :joseph, Joseph.VerifiedFile, open_timeout: 5_000
 
 # We don't run a server during test. If one is required,
 # you can enable the server option below.

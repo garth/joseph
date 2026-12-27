@@ -24,7 +24,7 @@ defmodule Joseph.TerminalTest do
     %{id: session.id, session: session}
   end
 
-  # Collects output until it contains `text`.
+  # Collects output until it contains `text`, or matches it.
   defp output_with(id, text, seen \\ "") do
     if seen =~ text do
       seen
@@ -187,7 +187,8 @@ defmodule Joseph.TerminalTest do
     text = String.duplicate("é0123456789", 60)
 
     :ok = Terminal.input(id, "a", "printf '%s' '#{text}' | wc -c\r")
-    assert output_with(id, "\r720\r\n") =~ "720"
+    # What comes before the number on its line differs between shells.
+    assert output_with(id, ~r/[\r\n]720\r\n/) =~ "720"
   end
 
   describe "copying" do
