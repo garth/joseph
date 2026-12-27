@@ -752,6 +752,98 @@ defmodule Joseph.Workspaces.Git.CallTest do
     end
   end
 
+  describe "git on a repository a task wrote every file of" do
+    @describetag :bwrap
+
+    setup do
+      put_jail(System.find_executable("bwrap"))
+    end
+
+    # The file system monitor is a program git runs for `status`, and a
+    # hook one it runs when a ref changes. Both are in the repository, so
+    # the sandbox holds them.
+    test "runs none of the repository's programs, and reaches nothing else if one runs",
+         context do
+      outside = Path.join(context.tmp, "outside")
+      inside = Path.join(context.main, "inside")
+      program = Path.join(context.main, ".git/program")
+
+      File.write!(program, """
+      #!/bin/sh
+      echo ran >> '#{outside}'
+      echo ran >> '#{inside}'
+      exit 0
+      """)
+
+      File.chmod!(program, 0o755)
+      git!(context.main, ["config", "core.fsmonitor", program])
+      File.cp!(program, Path.join(context.main, ".git/hooks/reference-transaction"))
+      File.write!(Path.join(context.main, "a.txt"), "b\n")
+      id = git!(context.main, ["rev-parse", "HEAD"]) |> String.trim()
+
+      assert {:ok, " M a.txt\n"} = Git.confined(context.main, ["status", "--porcelain"])
+      assert {:ok, _} = Git.confined(context.main, ["status", "--porcelain"], write: :all)
+
+      assert {:ok, _output} =
+               Git.confined(context.main, ["update-ref", "refs/heads/aside", id], write: :all)
+
+      refute File.exists?(outside)
+      refute File.exists?(inside)
+
+      # A program that does run there has the repository's folder and no
+      # other. Git itself, told to write beside the repository, writes in
+      # a folder that is gone when it ends.
+      Git.confined(context.main, ["bundle", "create", outside, "main"], write: :all)
+      refute File.exists?(outside)
+
+      # The same programs run for whoever uses git there with no sandbox.
+      git!(context.main, ["update-ref", "refs/heads/more", id])
+      assert File.exists?(outside)
+    end
+
+    test "is refused on a server with no sandbox for git", context do
+      put_jail(nil)
+      refute Git.confined?()
+
+      assert {:error, {:git, reason}} = Git.confined(context.main, ["status", "--porcelain"])
+      assert reason =~ "no sandbox for git"
+
+      assert {:refused, ^reason} =
+               Call.confined(context.main, ["status", "--porcelain"], timeout: 5_000)
+    end
+
+    test "runs only the commands the server needs there", context do
+      for args <- [["config", "a.b", "c"], ["push", "origin", "main"], ["-c", "a.b=c", "status"]] do
+        assert_raise FunctionClauseError, fn ->
+          Call.confined(context.main, args, timeout: 5_000)
+        end
+      end
+    end
+
+    test "writes in the git folder alone when that is all it is to change", context do
+      id = git!(context.main, ["rev-parse", "HEAD"]) |> String.trim()
+      File.rm!(Path.join(context.main, "a.txt"))
+
+      assert {:ok, _output} =
+               Git.confined(context.main, ["update-ref", "refs/heads/aside", id], write: :git)
+
+      assert git!(context.main, ["rev-parse", "aside"]) |> String.trim() == id
+
+      # A checkout would write the file back, and cannot.
+      assert {:error, {:git, _output}} =
+               Git.confined(context.main, ["checkout", "--", "a.txt"], write: :git)
+
+      refute File.exists?(Path.join(context.main, "a.txt"))
+
+      # A git folder that is a file, as a worktree's is, names a folder
+      # that is not in the sandbox.
+      assert {:error, {:git, _reason}} =
+               Git.confined(context.tree, ["update-ref", "refs/heads/more", id], write: :git)
+
+      refute git!(context.main, ["branch", "--list", "more"]) =~ "more"
+    end
+  end
+
   test "a command that is not on the list is not run", %{main: main} do
     for args <- [["diff"], ["log"], ["-c", "a.b=c", "status"], ["remote", "update"], ["gc"]] do
       assert_raise ArgumentError, fn -> Git.output(main, args) end
@@ -808,6 +900,13 @@ defmodule Joseph.Workspaces.Git.CallTest do
       for path <- Path.wildcard("lib/**/*.ex"), File.read!(path) =~ ~r/\bCall\.run\(/, do: path
 
     assert users == ["lib/joseph/workspaces/git.ex"]
+
+    confined =
+      for path <- Path.wildcard("lib/**/*.ex"),
+          File.read!(path) =~ ~r/\bCall\.(confined|with_folder)\(/,
+          do: path
+
+    assert confined == ["lib/joseph/workspaces/git.ex"]
   end
 
   # `"git"`, a path that ends in it, or a shell command that begins with it.
