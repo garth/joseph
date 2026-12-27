@@ -432,10 +432,13 @@ defmodule Joseph.Harness.Tmux do
   # Under a memory limit the sandbox runs in a scope (`Joseph.Sandbox.scope/0`),
   # as the child of a small shell that is in the scope too. When the
   # sandbox has ended, that shell reads from the scope's own counters how
-  # many processes the limit stopped, and leaves the number in the launch
-  # folder, which the task cannot write to, for the server to tell the
-  # user (`Joseph.Sandbox.memory_report/1`). The sandbox's options are
-  # opened by the child alone, so the shell that waits never holds them.
+  # many processes a memory limit stopped (`oom_kill`), and how often the
+  # scope's own limit was reached (`oom`, which stays at nothing when it
+  # was the limit on all the tasks together that stopped them). It leaves
+  # the two numbers in the launch folder, which the task cannot write to,
+  # for the server to tell the user (`Joseph.Sandbox.memory_report/1`).
+  # The sandbox's options are opened by the child alone, so the shell
+  # that waits never holds them.
   defp scoped(runtime_dir, scope, open) do
     marker = Joseph.Sandbox.memory_marker(runtime_dir)
     File.rm(marker)
@@ -445,10 +448,13 @@ defmodule Joseph.Harness.Tmux do
       open,
       ~s(exec "$@"\n\)\nstatus=$?\n),
       "IFS=: read -r first second group < /proc/self/cgroup\n",
+      "stopped=0 own=0\n",
       "while read -r name count; do\n",
-      ~s(  if [ "$name" = oom_kill ] && [ "$count" -gt 0 ]; then echo "$count" > ),
+      ~s(  case "$name" in oom_kill\) stopped=$count ;; oom\) own=$count ;; esac\n),
+      ~s(done < "/sys/fs/cgroup$group/memory.events"\n),
+      ~s(if [ "$stopped" -gt 0 ]; then echo "$stopped $own" > ),
       [shell_quote(marker), "; fi\n"],
-      ~s(done < "/sys/fs/cgroup$group/memory.events"\nexit "$status"\n)
+      ~s(exit "$status"\n)
     ]
 
     [

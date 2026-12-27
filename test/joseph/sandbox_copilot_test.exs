@@ -60,13 +60,13 @@ defmodule Joseph.SandboxCopilotTest do
     reads = [
       Path.join(home, ".copilot/config.json"),
       Path.join(home, ".copilot/mcp-config.json"),
+      Path.join(home, ".copilot/settings.json"),
       Path.join(home, ".copilot/session-state/#{@theirs}/events.jsonl"),
       Path.join(home, ".config/gh/hosts.yml"),
       Path.join(home, ".secrets/key")
     ]
 
     writes = [
-      Path.join(home, ".copilot/settings.json"),
       Path.join(home, ".copilot/copilot-instructions.md"),
       Path.join(home, ".copilot/skills/one/SKILL.md")
     ]
@@ -83,7 +83,6 @@ defmodule Joseph.SandboxCopilotTest do
       echo "hooks=$(env | grep -c core.hooksPath)"
       echo "arguments:$*"
       echo "copilot holds:$(ls -A "$copilot" | sort | tr '\\n' ' ')"
-      echo "settings=$(cat "$copilot/settings.json")"
       echo "rules=$(cat "$copilot/copilot-instructions.md")"
       echo "skill=$(cat "$copilot/skills/one/SKILL.md")"
       for path in #{Enum.map_join(reads, " ", &quoted/1)}; do
@@ -128,10 +127,9 @@ defmodule Joseph.SandboxCopilotTest do
     # No git hooks of the adapter's take the place of the sandbox's git settings.
     assert line(lines, "hooks=") == "0"
 
-    # Its Copilot folder holds the user's settings and rules to read, and
-    # not their accounts, MCP servers or conversations.
-    assert line(lines, "copilot holds:") == "copilot-instructions.md settings.json skills "
-    assert line(lines, "settings=") == ~s({"invented":"settings"})
+    # Its Copilot folder holds the user's rules and skills to read, and
+    # not their settings, accounts, MCP servers or conversations.
+    assert line(lines, "copilot holds:") == "copilot-instructions.md skills "
     assert line(lines, "rules=") == "invented rules"
     assert line(lines, "skill=") == "an invented skill"
     refute Enum.any?(lines, &String.starts_with?(&1, ["read ", "wrote "]))
@@ -196,6 +194,23 @@ defmodule Joseph.SandboxCopilotTest do
     File.write!(token_file, "two\nlines\n")
     assert Copilot.sandbox_needs() == {:error, :no_copilot_token}
     assert Copilot.start(session, "the brief", launch) == {:error, {:sandbox, :no_copilot_token}}
+
+    # Only a fine-grained token can be one for Copilot's requests alone:
+    # the kinds that open the user's repositories too are refused.
+    for token <- ~w(gho_invented0123456789 ghp_invented0123456789 ghu_invented0123456789) do
+      File.write!(token_file, token <> "\n")
+      assert Copilot.sandbox_needs() == {:error, :copilot_token_kind}
+
+      assert Copilot.start(session, "the brief", launch) ==
+               {:error, {:sandbox, :copilot_token_kind}}
+
+      assert Harness.launch_context(session, Copilot, []) ==
+               {:error, {:sandbox, :copilot_token_kind}}
+    end
+
+    assert Sandbox.explain(:copilot_token_kind) =~ "github_pat_"
+    assert Sandbox.explain(:copilot_token_kind) =~ "Nothing was started."
+    refute Sandbox.explain(:copilot_token_kind) =~ "invented"
 
     File.rm!(token_file)
     assert Copilot.sandbox_needs() == {:error, :no_copilot_token}

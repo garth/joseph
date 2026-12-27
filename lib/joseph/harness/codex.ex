@@ -224,12 +224,14 @@ defmodule Joseph.Harness.Codex do
   def capabilities,
     do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
 
-  @user_files ~w(AGENTS.md config.toml prompts)
+  # The user's settings (`config.toml`) are not among them: they can hold
+  # keys, and name MCP servers and programs to run.
+  @user_files ~w(AGENTS.md prompts)
 
   @doc """
   What an agent needs of the user's inside the sandbox
   (`c:Joseph.Harness.sandbox_needs/0`): the sign-in, and the user's own
-  instructions and settings.
+  instructions, prompts and skills.
 
   The sign-in is `auth.json` in a folder of its own (`login_dir/0`),
   which the agent may write to, since Codex renews the sign-in there and
@@ -239,11 +241,13 @@ defmodule Joseph.Harness.Codex do
   when it renews it. Without such a folder, or with no `auth.json` in
   it, the answer is `{:error, :no_codex_login}`.
 
-  The user's instructions (`AGENTS.md`), settings (`config.toml`) and
-  prompts, and each of the user's skills, are those in `.codex` in the
-  user's home, each mounted to read at its own path. The rest of that
-  folder, the user's own sign-in and conversations among it, is not in
-  the sandbox.
+  The user's instructions (`AGENTS.md`) and prompts, and each of the
+  user's skills, are those in `.codex` in the user's home, each mounted
+  to read at its own path. The rest of that folder is not in the
+  sandbox: the user's own sign-in, their conversations, and their
+  settings (`config.toml`), which can hold keys and name MCP servers. The
+  model and the effort are the task's, which the server passes at the
+  start.
   """
   @impl true
   def sandbox_needs do

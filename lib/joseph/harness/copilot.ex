@@ -100,9 +100,14 @@ defmodule Joseph.Harness.Copilot do
   of the GitHub CLI's. The agent signs in with a token the server reads
   from a file at each start (`:copilot_token_file` under `config :joseph,
   Joseph.Sandbox`) and gives it as `COPILOT_GITHUB_TOKEN`: a token made
-  for Copilot's requests alone, never the user's GitHub login. With no
-  such token nothing is started. The user's settings, instructions,
-  agents, skills and hooks are there to read (`sandbox_needs/0`).
+  for Copilot's requests alone, never the user's GitHub login. Only a
+  fine-grained personal access token is taken (`github_pat_`), which can
+  be made with the "Copilot Requests" permission and nothing else: the
+  tokens `gh` and a classic personal access token give open the user's
+  repositories as well, and are refused (`:copilot_token_kind`). With no
+  such token nothing is started. The user's instructions, agents, skills
+  and hooks are there to read (`sandbox_needs/0`); their settings are
+  not.
 
   Nothing is written for the folder's trust, since the file Copilot
   keeps it in would be one the task can write to. With `"allow-tools"`
@@ -303,16 +308,18 @@ defmodule Joseph.Harness.Copilot do
   def capabilities,
     do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
 
-  @user_files ~w(settings.json copilot-instructions.md instructions agents skills hooks)
+  # The user's settings (`settings.json`) are not among them: they can
+  # hold keys and name MCP servers. Their hooks are, and run inside.
+  @user_files ~w(copilot-instructions.md instructions agents skills hooks)
 
   @doc """
   What an agent needs of the user's inside the sandbox
   (`c:Joseph.Harness.sandbox_needs/0`): a token to sign in with, or the
-  answer is `{:error, :no_copilot_token}`, and the user's own settings,
-  instructions, agents, skills and hooks in `~/.copilot`, each mounted
-  to read at its own path. `config.json`, which holds the user's
-  signed-in accounts, the user's MCP servers and their conversations are
-  not among them.
+  answer is `{:error, reason}`, and the user's own instructions, agents,
+  skills and hooks in `~/.copilot`, each mounted to read at its own
+  path. The user's settings, `config.json`, which holds their signed-in
+  accounts, their MCP servers and their conversations are not among
+  them. The model is the task's, which the server passes at the start.
   """
   @impl true
   def sandbox_needs do
@@ -327,8 +334,15 @@ defmodule Joseph.Harness.Copilot do
     end
   end
 
+  # The server cannot ask what a token may do without using it, so it
+  # goes by the kind: only a fine-grained token can be one for Copilot's
+  # requests alone.
   defp sandbox_token do
-    with :error <- Joseph.Sandbox.token(:copilot_token_file), do: {:error, :no_copilot_token}
+    case Joseph.Sandbox.token(:copilot_token_file) do
+      {:ok, "github_pat_" <> _ = token} -> {:ok, token}
+      {:ok, _other} -> {:error, :copilot_token_kind}
+      :error -> {:error, :no_copilot_token}
+    end
   end
 
   @impl true

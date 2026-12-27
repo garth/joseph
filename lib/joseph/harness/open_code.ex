@@ -86,11 +86,21 @@ defmodule Joseph.Harness.OpenCode do
   it to the launch in its environment, and the launch has OpenCode import
   it (`opencode auth import`) before the agent starts, inside the
   sandbox, into the task's own database. Without the file nothing is
-  started. A sign-in that OpenCode renews by replacing it, as some
-  account logins are, goes stale in the copies, so this suits API keys
-  and tokens that stay as they are. The user's instructions, settings,
-  agents, commands and skills in `~/.config/opencode` are there to read
-  (`sandbox_needs/0`).
+  started.
+
+  The file may hold only sign-ins that stay as they are when copied: API
+  keys, and GitHub Copilot's, which in OpenCode is one token that is
+  never renewed (read in OpenCode 2.3.0's own code: a device sign-in
+  with the `read:user` scope, kept with no expiry and no way to renew
+  it). Every other account sign-in (ChatGPT, OpenCode Console, GitLab,
+  xAI and the like) is renewed by replacing its refresh token, so a
+  task that renewed its copy would sign the user's own OpenCode and
+  every other task out. A file that holds one starts nothing
+  (`:opencode_login_kind`).
+
+  The user's instructions, agents, commands and skills in
+  `~/.config/opencode` are there to read (`sandbox_needs/0`). Their
+  settings are not.
 
   The task can write its database, its settings and its plugins, so the
   server never runs OpenCode over them outside: a sandboxed session's
@@ -258,7 +268,9 @@ defmodule Joseph.Harness.OpenCode do
   def capabilities,
     do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
 
-  @user_files ~w(AGENTS.md opencode.json opencode.jsonc agents commands skills)
+  # The user's settings (`opencode.json`, `opencode.jsonc`) are not among
+  # them: they can hold keys, and name MCP servers and plugins.
+  @user_files ~w(AGENTS.md agents commands skills)
 
   # The most a sign-in file may hold: it goes in one environment variable.
   @sign_in_max 64_000
@@ -266,10 +278,12 @@ defmodule Joseph.Harness.OpenCode do
   @doc """
   What an agent needs of the user's inside the sandbox
   (`c:Joseph.Harness.sandbox_needs/0`): a sign-in to import, or the
-  answer is `{:error, :no_opencode_login}`, and the user's own
-  instructions, settings, agents, commands and skills in
-  `~/.config/opencode`, each mounted to read at its own path. The user's
-  database, with their conversations and sign-ins, is not among them.
+  answer is `{:error, reason}`, and the user's own instructions, agents,
+  commands and skills in `~/.config/opencode`, each mounted to read at
+  its own path. The user's settings and their database, with their
+  conversations and sign-ins, are not among them. The model is the
+  task's, which the server passes at the start, so a provider that only
+  the user's settings define is not there.
   """
   @impl true
   def sandbox_needs do
@@ -286,7 +300,7 @@ defmodule Joseph.Harness.OpenCode do
 
   # What `opencode auth export` printed: a list of sign-ins. An empty one
   # is the operator's word that the task needs none, as with models the
-  # user hosts.
+  # user hosts. One that would not stay good in a copy refuses the lot.
   defp sandbox_sign_in do
     file = Application.get_env(:joseph, Joseph.Sandbox, [])[:opencode_auth_file]
 
@@ -294,12 +308,35 @@ defmodule Joseph.Harness.OpenCode do
          {:ok, %File.Stat{type: :regular, size: size}} when size in 1..@sign_in_max <-
            File.stat(file),
          {:ok, text} <- File.read(file),
-         {:ok, list} when is_list(list) <- Jason.decode(text) do
+         {:ok, list} when is_list(list) <- Jason.decode(text),
+         [] <- Enum.reject(list, &lasting?/1) do
       {:ok, text}
     else
+      [_ | _] = others -> {:error, {:opencode_login_kind, Enum.map(others, &provider/1)}}
       _ -> {:error, :no_opencode_login}
     end
   end
+
+  # A sign-in that is the same in every copy for as long as it is good:
+  # an API key, or GitHub Copilot's, which OpenCode keeps as one token
+  # with no expiry and never renews.
+  defp lasting?(%{"value" => %{"type" => "key"}}), do: true
+
+  defp lasting?(%{
+         "integrationID" => "github-copilot",
+         "value" => %{"type" => "oauth", "expires" => 0}
+       }),
+       do: true
+
+  defp lasting?(_other), do: false
+
+  # The provider's name as the file has it, if it is a plain one: the
+  # text goes in a message to the user.
+  defp provider(%{"integrationID" => name}) when is_binary(name) do
+    if name =~ ~r/\A[A-Za-z0-9._-]{1,40}\z/, do: name, else: "one with no plain name"
+  end
+
+  defp provider(_other), do: "one with no plain name"
 
   # Run in the sandbox before the agent: OpenCode imports the sign-in
   # into the task's own database, and the agent starts without the

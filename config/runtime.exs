@@ -269,13 +269,14 @@ if config_env() != :test do
   # when its sign-in has no folder of its own (JOSEPH_CLAUDE_LOGIN_DIR).
   # JOSEPH_SANDBOX_COPILOT_TOKEN_FILE names the file that holds the token a
   # sandboxed Copilot signs in with: a fine-grained personal access token
-  # with the Copilot Requests permission and nothing else.
+  # (github_pat_) with the Copilot Requests permission and nothing else.
   # JOSEPH_SANDBOX_OPENCODE_AUTH_FILE names the file that holds the sign-in
   # a sandboxed OpenCode imports at each start: what `opencode auth export`
-  # printed.
+  # printed, with API keys and GitHub Copilot's sign-in only.
   #
   # JOSEPH_SANDBOX_MEMORY_MAX is the most memory one sandbox may hold, as
-  # systemd writes it (50%, 8G). Without it there is no limit.
+  # systemd writes it (25%, 8G). Without it there is no limit. The total
+  # for all sandboxes is the MemoryMax of the user's joseph-tasks.slice.
   # JOSEPH_SANDBOX_SCOPE is the systemd-run that makes the scope the limit
   # is set on, when it is not the one on the PATH.
   config :joseph, Joseph.Sandbox,

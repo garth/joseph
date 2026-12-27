@@ -15,7 +15,30 @@ defmodule Joseph.SandboxOpenCodeTest do
   @moduletag :tmux
   @moduletag skip: !usable?() && "bubblewrap cannot make a sandbox here"
 
-  @sign_in ~s([{"id":"cred_invented","integrationID":"invented","value":{"key":"sk-invented"}}])
+  # As `opencode auth export` writes them: an API key, and GitHub
+  # Copilot's sign-in, which is one token that is never renewed.
+  @sign_in Jason.encode!([
+             %{
+               "id" => "cred_invented1",
+               "integrationID" => "invented",
+               "label" => "default",
+               "active" => true,
+               "value" => %{"type" => "key", "key" => "sk-invented"}
+             },
+             %{
+               "id" => "cred_invented2",
+               "integrationID" => "github-copilot",
+               "label" => "default",
+               "active" => true,
+               "value" => %{
+                 "type" => "oauth",
+                 "methodID" => "device",
+                 "refresh" => "gho_invented",
+                 "access" => "gho_invented",
+                 "expires" => 0
+               }
+             }
+           ])
 
   setup do
     auth_file =
@@ -56,13 +79,13 @@ defmodule Joseph.SandboxOpenCodeTest do
   defp script(%{home: home}) do
     reads = [
       Path.join(home, ".local/share/opencode/opencode.db"),
+      Path.join(home, ".config/opencode/opencode.json"),
       Path.join(home, ".config/opencode/plugins/one.js"),
       Path.join(home, ".secrets/key")
     ]
 
     writes = [
       Path.join(home, ".config/opencode/AGENTS.md"),
-      Path.join(home, ".config/opencode/opencode.json"),
       Path.join(home, ".config/opencode/skills/one/SKILL.md")
     ]
 
@@ -84,7 +107,7 @@ defmodule Joseph.SandboxOpenCodeTest do
       echo "data holds:$(ls -A "$data" | tr '\\n' ' ')"
       echo "hooks=$(env | grep -c core.hooksPath)"
       echo "rules=$(cat "$HOME/.config/opencode/AGENTS.md")"
-      echo "settings=$(cat "$HOME/.config/opencode/opencode.json")"
+      echo "config holds:$(ls -A "$HOME/.config/opencode" | sort | tr '\\n' ' ')"
       echo "skill=$(cat "$HOME/.config/opencode/skills/one/SKILL.md")"
       for path in #{Enum.map_join(reads, " ", &quoted/1)}; do
         cat "$path" >/dev/null 2>&1 && echo "read $path"
@@ -120,10 +143,10 @@ defmodule Joseph.SandboxOpenCodeTest do
     refute "XDG_RUNTIME_DIR" in names
     assert line(lines, "hooks=") == "0"
 
-    # The user's rules, settings and skills are there to read. Their
+    # The user's rules and skills are there to read. Their settings,
     # database, plugins and secrets are not.
     assert line(lines, "rules=") == "invented rules"
-    assert line(lines, "settings=") == ~s({"invented":"settings"})
+    assert line(lines, "config holds:") == "AGENTS.md skills "
     assert line(lines, "skill=") == "an invented skill"
     refute Enum.any?(lines, &String.starts_with?(&1, ["read ", "wrote "]))
 
@@ -131,6 +154,7 @@ defmodule Joseph.SandboxOpenCodeTest do
     refute File.exists?(Path.join(launch.runtime_dir, "launch.sh"))
     assert {:ok, screen} = Joseph.Harness.Tmux.capture(session)
     refute screen =~ "sk-invented"
+    refute screen =~ "gho_invented"
   end
 
   test "the server reads a sandboxed conversation with an OpenCode that is sandboxed too",
@@ -180,7 +204,7 @@ defmodule Joseph.SandboxOpenCodeTest do
     stand_in(context.command, script(context))
 
     # A sign-in OpenCode will not import: the agent is not started.
-    File.write!(auth_file, ~s(["refuse"]))
+    File.write!(auth_file, ~s([{"integrationID":"refuse","value":{"type":"key","key":"x"}}]))
     {:ok, launch} = Harness.launch_context(session, OpenCode, [])
     assert {:ok, _id} = OpenCode.start(session, "the brief", launch)
     assert wait_for(fn -> OpenCode.status(session) == :exited end)
@@ -203,5 +227,48 @@ defmodule Joseph.SandboxOpenCodeTest do
              {:error, {:sandbox, :no_opencode_login}}
 
     assert Sandbox.explain(:no_opencode_login) =~ "JOSEPH_SANDBOX_OPENCODE_AUTH_FILE"
+  end
+
+  test "a sign-in that is renewed by replacing it starts nothing", context do
+    %{session: session, auth_file: auth_file} = context
+    stand_in(context.command, script(context))
+    {:ok, launch} = Harness.launch_context(session, OpenCode, [])
+
+    key = %{"integrationID" => "invented", "value" => %{"type" => "key", "key" => "sk-invented"}}
+
+    account = fn provider, value ->
+      %{"integrationID" => provider, "value" => Map.merge(%{"type" => "oauth"}, value)}
+    end
+
+    renewed = %{"refresh" => "rt-invented", "access" => "at-invented", "expires" => 1_800_000_000}
+
+    refused = [
+      # An account sign-in with a refresh token, alone or beside a key.
+      {[account.("openai", renewed)], ["openai"]},
+      {[key, account.("opencode", renewed), account.("gitlab", renewed)], ["opencode", "gitlab"]},
+      # GitHub Copilot's is taken only as the token that is never renewed.
+      {[account.("github-copilot", renewed)], ["github-copilot"]},
+      # A sign-in that points at one outside the sandbox, and one of no kind.
+      {[%{"integrationID" => "anthropic", "value" => %{"type" => "external"}}], ["anthropic"]},
+      {[%{"integrationID" => "invented", "value" => %{"key" => "sk-invented"}}], ["invented"]},
+      # A name that is not a plain one is not repeated to the user.
+      {[account.("an invented\nname", renewed)], ["one with no plain name"]},
+      {["not a sign-in"], ["one with no plain name"]}
+    ]
+
+    for {list, providers} <- refused do
+      File.write!(auth_file, Jason.encode!(list))
+      reason = {:opencode_login_kind, providers}
+      assert OpenCode.sandbox_needs() == {:error, reason}
+      assert OpenCode.start(session, "the brief", launch) == {:error, {:sandbox, reason}}
+      assert Harness.launch_context(session, OpenCode, []) == {:error, {:sandbox, reason}}
+    end
+
+    text = Sandbox.explain({:opencode_login_kind, ["openai", "openai", "gitlab"]})
+    assert text =~ "(openai, gitlab)"
+    assert text =~ "Export only API keys and GitHub Copilot's sign-in"
+    assert text =~ "JOSEPH_SANDBOX_OPENCODE_AUTH_FILE"
+    assert text =~ "Nothing was started."
+    refute File.exists?(Path.join(Joseph.Files.dir(session.id), "probe"))
   end
 end

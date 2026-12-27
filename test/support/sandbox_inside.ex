@@ -85,6 +85,30 @@ defmodule Joseph.SandboxInside do
       match?({_output, 0}, System.cmd("sh", ["-c", script, "sh" | args], stderr_to_stdout: true))
   end
 
+  @doc """
+  What systemd says of each scope the user has that is described as a
+  sandboxed task is: a map with its `"Description"`, `"Slice"` and
+  `"TasksMax"`, and `:line`, the line it has in the list of units, which
+  is where a description shows.
+  """
+  def scopes do
+    for line <- systemctl(~w(list-units --type=scope --no-legend --plain --full)),
+        line =~ "Joseph sandboxed task" do
+      [unit | _rest] = String.split(line)
+
+      ["show", unit, "-p", "Description", "-p", "Slice", "-p", "TasksMax"]
+      |> systemctl()
+      |> Map.new(fn property -> property |> String.split("=", parts: 2) |> List.to_tuple() end)
+      |> Map.put(:line, line)
+    end
+  end
+
+  defp systemctl(args) do
+    script = Joseph.Sandbox.scope_setup() <> ~s(exec "$@")
+    {output, 0} = System.cmd("sh", ["-c", script, "sh", "systemctl", "--user" | args])
+    String.split(output, "\n", trim: true)
+  end
+
   @doc "Writes the stand-in `script` as the command `path`."
   def stand_in(path, script) do
     File.write!(path, script)

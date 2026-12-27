@@ -967,10 +967,12 @@ defmodule Joseph.Harness do
       _scope ->
         """
         The sandbox has a memory limit of #{Joseph.Sandbox.memory_max()} (a percentage is a \
-        share of this machine's memory), counted over everything you run at once. A program that takes it past that is stopped by the \
-        system: it ends as "Killed", with exit status 137, and the rest carries on. When \
-        that happens, run less at once (fewer jobs in a build or a test run), and if the \
-        work still does not fit, say in your report that the memory limit stopped it.
+        share of this machine's memory), counted over everything you run at once, and the \
+        sandboxed tasks on this machine share a larger limit between them. A program that \
+        takes either past its limit is stopped by the system: it ends as "Killed", with exit \
+        status 137, and the rest carries on. When that happens, run less at once (fewer jobs \
+        in a build or a test run), and if the work still does not fit, say in your report \
+        that the memory limit stopped it.
         """
     end
   end

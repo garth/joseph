@@ -912,10 +912,13 @@ in
           A file holding the token a sandboxed GitHub Copilot CLI signs in
           with: a fine-grained personal access token of the user's GitHub
           account whose only permission is Copilot Requests, so it can
-          ask Copilot and can do nothing to a repository. A sandboxed task
-          has no view of the user's own Copilot or GitHub login, so
-          without the file a Copilot task that must be sandboxed does not
-          start. docs/setup.md says how to make the token. Give a path as
+          ask Copilot and can do nothing to a repository. Only a token of
+          that kind is taken (it begins `github_pat_`): the tokens `gh`
+          and a classic personal access token give can open the user's
+          repositories as well. A sandboxed task has no view of the user's
+          own Copilot or GitHub login, so without the file a Copilot task
+          that must be sandboxed does not start. docs/setup.md says how to
+          make the token. Give a path as
           a string, so that the file is not copied into the Nix store, and
           make it readable by the user the server runs as and nobody else.
         '';
@@ -930,29 +933,47 @@ in
           in the database that holds its conversations, and a sandboxed
           task has a database of its own, so each start imports the file
           into it. Without the file an OpenCode task that must be
-          sandboxed does not start. This suits API keys and tokens that
-          stay as they are: a sign-in that OpenCode renews by replacing it
-          goes stale in the copies. Give a path as a string, so that the
-          file is not copied into the Nix store, and make it readable by
-          the user the server runs as and nobody else.
+          sandboxed does not start. The file may hold API keys and GitHub
+          Copilot's sign-in, which stay as they are. Any other account
+          sign-in (ChatGPT, OpenCode Console, GitLab and the like) is
+          renewed by replacing it, which would sign the user's own
+          OpenCode out, so a file that holds one starts nothing.
+          docs/setup.md says how to export the right ones. Give a path as
+          a string, so that the file is not copied into the Nix store, and
+          make it readable by the user the server runs as and nobody else.
         '';
       };
       memoryMax = mkOption {
         type = types.nullOr types.str;
-        default = "50%";
+        default = "25%";
         example = "8G";
         description = ''
           The memory one sandboxed task may hold, counted over everything
           it runs at once: a size such as `8G`, or a share of the
-          machine's memory such as `50%` (systemd's `MemoryMax`). Each
+          machine's memory such as `25%` (systemd's `MemoryMax`). Each
           sandbox is started in a systemd scope of the user the server
-          runs as, with no swap, and a program that takes the task past
-          the limit is stopped while the rest of the task carries on. The
-          limit is each task's own, so several tasks together can still
-          fill the machine. The module keeps that user's systemd manager
-          running (lingering) while this is set. When the scope cannot be
-          made, a task that must be sandboxed does not start and says
-          why. `null` sets no limit.
+          runs as, with no swap and room for 8192 processes and threads,
+          and a program that takes the task past the limit is stopped
+          while the rest of the task carries on. `memoryTotal` is the
+          limit on all the tasks together. The module keeps that user's
+          systemd manager running (lingering) while this is set. When the
+          scope cannot be made, a task that must be sandboxed does not
+          start and says why. `null` sets no limit, on one task or on all.
+        '';
+      };
+      memoryTotal = mkOption {
+        type = types.nullOr types.str;
+        default = "60%";
+        example = "24G";
+        description = ''
+          The memory all the sandboxed tasks may hold together, as
+          `memoryMax` is written. Every sandbox's scope is in one slice of
+          the user's systemd manager, `joseph-tasks.slice`, and this is
+          that slice's `MemoryMax`. When the tasks reach it the kernel
+          stops the program that holds the most among them, which may
+          belong to another task than the one that asked for more. The
+          tasks carry on, and the server and everything outside the
+          sandboxes is left alone. `null` sets no limit on the total.
         '';
       };
     };
@@ -2219,6 +2240,13 @@ in
         # A sandbox's memory limit is held by a scope of the user's own
         # systemd manager, which has to be running when no one is logged in.
         users.users.${cfg.user}.linger = lib.mkDefault true;
+
+        # Every sandbox's scope is in this slice (`Joseph.Sandbox.slice/0`),
+        # so its limit is the one on all the sandboxed tasks together.
+        systemd.user.slices.joseph-tasks = mkIf (cfg.sandbox.memoryTotal != null) {
+          description = "Joseph's sandboxed tasks";
+          sliceConfig.MemoryMax = cfg.sandbox.memoryTotal;
+        };
       })
 
       {

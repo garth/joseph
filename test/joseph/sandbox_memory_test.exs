@@ -57,19 +57,50 @@ defmodule Joseph.SandboxMemoryTest do
       exec cat
       """)
 
+      brief = "the brief #{System.unique_integer([:positive])}"
       assert {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
       assert launch.instructions =~ "memory limit of 64M"
-      assert {:ok, _id} = ClaudeCode.start(session, "the brief", launch)
+      assert {:ok, _id} = ClaudeCode.start(session, brief, launch)
 
       lines = probe(session)
       assert line(lines, "status=") == "137"
       assert ClaudeCode.status(session) == :running
+
+      # systemd writes a scope's description in the user's journal. It is
+      # a plain one, and not the command line, which holds the brief.
+      assert [_ | _] = scopes = scopes()
+
+      for scope <- scopes do
+        assert scope["Description"] == "Joseph sandboxed task"
+        refute scope.line =~ brief
+        refute scope.line =~ context.command
+        # Every sandbox is in the one slice, and may hold many processes.
+        assert scope["Slice"] == "joseph-tasks.slice"
+        assert scope["TasksMax"] == "8192"
+      end
+
       # What finds the user's systemd manager stays outside.
       refute "XDG_RUNTIME_DIR" in String.split(line(lines, "names:"))
       refute "the options file is still open" in lines
       refute File.exists?(Path.join(launch.runtime_dir, "sandbox.args"))
       # The agent has not ended, so there is nothing to report yet.
       assert Sandbox.memory_report(session) == nil
+    end
+
+    test "a program the server runs in the task's home is under the limit too", context do
+      %{session: session} = context
+
+      # It reads 200 MB into memory, which a sandbox of 64 MB may not hold.
+      script = "head -c 200000000 /dev/zero 2>/dev/null | tail > /dev/null; echo status=$?"
+
+      assert {"status=137\n", 0} =
+               Sandbox.run_in_home(session, "/bin/sh", ["-c", script], timeout: 20_000)
+
+      # With no limit set it runs as it is.
+      set_up(Keyword.delete(context.settings, :memory_max))
+
+      assert {"fine\n", 0} =
+               Sandbox.run_in_home(session, "/bin/sh", ["-c", "echo fine"], timeout: 20_000)
     end
 
     test "an agent the limit stops leaves word of it for the user", context do
@@ -88,11 +119,13 @@ defmodule Joseph.SandboxMemoryTest do
 
       report = wait_for(fn -> Sandbox.memory_report(session) end)
       assert report =~ "the sandbox's memory limit had stopped 1 of this task's processes"
-      assert report =~ "(64M)"
+      # It was the task's own limit, and not the one on all the tasks.
+      assert report =~ "than a sandbox may hold (64M)"
+      assert report =~ "services.joseph.sandbox.memoryMax"
       assert wait_for(fn -> ClaudeCode.status(session) == :exited end)
 
       # The task could read the folder the word is left in, and not write to it.
-      assert File.read!(Sandbox.memory_marker(launch.runtime_dir)) == "1\n"
+      assert File.read!(Sandbox.memory_marker(launch.runtime_dir)) =~ ~r/\A1 [1-9]\d*\n\z/
     end
   end
 
@@ -104,8 +137,10 @@ defmodule Joseph.SandboxMemoryTest do
 
     test "is a scope that stops one process and lets the rest carry on" do
       assert Sandbox.scope() ==
-               ~w(/somewhere/systemd-run --user --scope --quiet --collect -p MemoryMax=50%
-                  -p MemorySwapMax=0 -p OOMPolicy=continue --)
+               ~w(/somewhere/systemd-run --user --scope --quiet --collect
+                  --slice=joseph-tasks.slice) ++
+                 ["--description=Joseph sandboxed task"] ++
+                 ~w(-p MemoryMax=50% -p MemorySwapMax=0 -p TasksMax=8192 -p OOMPolicy=continue --)
 
       set_up([])
       assert Sandbox.scope() == []
@@ -116,7 +151,7 @@ defmodule Joseph.SandboxMemoryTest do
       dir = Path.join(System.tmp_dir!(), "joseph-test/sbm-#{System.unique_integer([:positive])}")
       File.mkdir_p!(dir)
       on_exit(fn -> File.rm_rf!(dir) end)
-      File.write!(Sandbox.memory_marker(dir), "3\n")
+      File.write!(Sandbox.memory_marker(dir), "3 1\n")
 
       sandbox = %Sandbox{
         command: "/somewhere/bwrap",
@@ -137,6 +172,7 @@ defmodule Joseph.SandboxMemoryTest do
       assert script =~ Sandbox.scope_setup()
       assert script =~ "exec '/somewhere/systemd-run' '--user' '--scope'"
       assert script =~ "'MemoryMax=50%'"
+      assert script =~ "'--slice=joseph-tasks.slice' '--description=Joseph sandboxed task'"
       assert script =~ ~S|'/somewhere/bwrap' --clearenv "$@" --args 9 -- 'claude' 'it'\''s'|
       # The launcher's own shell does not open the options: the child does.
       [before, _after] = String.split(script, "exec '/somewhere/systemd-run'", parts: 2)
@@ -175,14 +211,23 @@ defmodule Joseph.SandboxMemoryTest do
       dir = Joseph.Paths.session_dir(:runtime, session.id)
       File.mkdir_p!(dir)
       on_exit(fn -> File.rm_rf!(dir) end)
-      # Word that is not a number, or is a link, counts for nothing.
-      File.write!(Sandbox.memory_marker(dir), "many\n")
-      assert Sandbox.memory_report(session) == nil
+      # Word that is not two numbers, or is a link, counts for nothing.
+      for word <- ["many\n", "2\n", "0 0\n"] do
+        File.write!(Sandbox.memory_marker(dir), word)
+        assert Sandbox.memory_report(session) == nil
+      end
+
       File.rm!(Sandbox.memory_marker(dir))
       File.ln_s!("/etc/hostname", Sandbox.memory_marker(dir))
       assert Sandbox.memory_report(session) == nil
       File.rm!(Sandbox.memory_marker(dir))
-      File.write!(Sandbox.memory_marker(dir), "2\n")
+      # Only the limit on all the sandboxed tasks together was reached.
+      File.write!(Sandbox.memory_marker(dir), "1 0\n")
+      assert Sandbox.memory_report(session) =~ "the sandboxed tasks together needed more memory"
+      assert Sandbox.memory_report(session) =~ "services.joseph.sandbox.memoryTotal"
+      refute Sandbox.memory_report(session) =~ "memoryMax"
+      File.write!(Sandbox.memory_marker(dir), "2 2\n")
+      assert Sandbox.memory_report(session) =~ "services.joseph.sandbox.memoryMax"
 
       Fake.exited(true)
       pid = GenServer.whereis(Server.via(session.id))

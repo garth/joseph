@@ -51,12 +51,16 @@ defmodule Joseph.Sandbox do
 
   With `:memory_max` set, the agent and everything it starts run in a
   systemd scope of the user's own manager that may hold that much memory
-  and no swap (`scope/0`). When the task outgrows it the kernel stops the
-  largest process in the scope and the rest carry on, so a build that
-  grew too large ends as "Killed" and the agent can say so. If the agent
-  itself went, the task fails and its failure names the limit
-  (`memory_report/1`). A machine where no such scope can be made starts
-  no sandboxed task (`check/2`).
+  and no swap, and a fixed number of processes (`scope/0`). When the task
+  outgrows it the kernel stops the largest process in the scope and the
+  rest carry on, so a build that grew too large ends as "Killed" and the
+  agent can say so. If the agent itself went, the task fails and its
+  failure names the limit (`memory_report/1`). A machine where no such
+  scope can be made starts no sandboxed task (`check/2`).
+
+  Every scope is in one slice (`slice/0`), where a limit on all the
+  sandboxed tasks together is set. At that total the kernel stops the
+  largest process among all of them, which can be another task's.
 
   ## Who is sandboxed
 
@@ -89,7 +93,7 @@ defmodule Joseph.Sandbox do
       the server's user, `"nix"` by default, or `false` to leave the
       socket out.
     * `:memory_max` is the most memory one sandbox may hold, as systemd
-      writes it (`MemoryMax=`): a share of the machine's such as `50%`,
+      writes it (`MemoryMax=`): a share of the machine's such as `25%`,
       or a size such as `8G` (`JOSEPH_SANDBOX_MEMORY_MAX`, which the NixOS
       module sets from `services.joseph.sandbox.memoryMax`). Without it
       there is no limit.
@@ -136,6 +140,10 @@ defmodule Joseph.Sandbox do
            XDG_DATA_DIRS XDG_CONFIG_DIRS EDITOR PAGER CLAUDE_CODE_AUTO_COMPACT_WINDOW)
 
   @probe_timeout 5_000
+
+  @slice "joseph-tasks.slice"
+  @tasks_max 8192
+  @description "Joseph sandboxed task"
 
   @doc "The path of bubblewrap, or `nil` when no sandbox is set up."
   def command do
@@ -222,6 +230,12 @@ defmodule Joseph.Sandbox do
   ends when its last process does. One process over the limit is stopped
   and the others go on (`OOMPolicy=continue`): systemd would otherwise
   stop the whole scope, the agent with it.
+
+  Every scope is in one slice (`slice/0`), where the memory of all the
+  sandboxed tasks is counted together, and may hold `tasks_max/0`
+  processes and threads. The scope is given a description, because
+  systemd would otherwise describe it by its command line, which holds
+  the task's brief, and write that in the user's journal.
   """
   def scope do
     case memory_max() do
@@ -230,14 +244,31 @@ defmodule Joseph.Sandbox do
 
       max ->
         [Keyword.get(config(), :scope) || "systemd-run"] ++
-          ~w(--user --scope --quiet --collect -p) ++
-          ["MemoryMax=" <> max] ++ ~w(-p MemorySwapMax=0 -p OOMPolicy=continue --)
+          ~w(--user --scope --quiet --collect) ++
+          ["--slice=" <> slice(), "--description=" <> @description] ++
+          ["-p", "MemoryMax=" <> max, "-p", "MemorySwapMax=0", "-p", "TasksMax=#{tasks_max()}"] ++
+          ~w(-p OOMPolicy=continue --)
     end
   end
 
   @doc """
-  The most memory a sandbox may hold, as it is set (`:memory_max`): `50%`
-  is half the machine's, `8G` eight gigabytes. `nil` when there is no
+  The systemd slice of the user's manager that holds every sandbox's
+  scope. A memory limit on it (`MemoryMax=`, which the NixOS module sets
+  from `services.joseph.sandbox.memoryTotal`) is the most that all the
+  sandboxed tasks may hold together.
+  """
+  def slice, do: @slice
+
+  @doc """
+  The most processes and threads one sandbox may have at once. It is far
+  more than a build or a test run starts, and far fewer than a program
+  that starts copies of itself without end would make.
+  """
+  def tasks_max, do: @tasks_max
+
+  @doc """
+  The most memory a sandbox may hold, as it is set (`:memory_max`): `25%`
+  is a quarter of the machine's, `8G` eight gigabytes. `nil` when there is no
   limit.
   """
   def memory_max do
@@ -291,24 +322,38 @@ defmodule Joseph.Sandbox do
 
   @doc """
   What to tell the user when the agent of `session` has ended by itself:
-  that the memory limit stopped processes of the task, when the launcher
-  left word of it, or `nil`.
+  that a memory limit stopped processes of the task, when the launcher
+  left word of it, or `nil`. The word is two numbers: how many processes
+  were stopped, and how often the sandbox's own limit was reached. When
+  that was never, it was the limit on all the sandboxed tasks together
+  (`slice/0`), which stops the largest process any of them has.
   """
   def memory_report(%Session{id: id}) do
     marker = memory_marker(Paths.session_dir(:runtime, id))
 
     with {:ok, %File.Stat{type: :regular, size: size}} when size in 1..32 <- File.lstat(marker),
          {:ok, text} <- File.read(marker),
-         {count, ""} when count > 0 <- Integer.parse(String.trim(text)) do
-      "The agent ended, and the sandbox's memory limit had stopped #{count} of this " <>
-        "task's processes: the task needed more memory than a sandbox may hold" <>
-        if(memory_max(), do: " (#{memory_max()})", else: "") <>
-        ". Give it less to do at once, or raise the limit " <>
-        "(services.joseph.sandbox.memoryMax, or JOSEPH_SANDBOX_MEMORY_MAX)."
+         [stopped, own] <- String.split(text),
+         {stopped, ""} when stopped > 0 <- Integer.parse(stopped),
+         {own, ""} <- Integer.parse(own) do
+      "The agent ended, and the sandbox's memory limit had stopped #{stopped} of this " <>
+        "task's processes: " <> memory_cause(own) <> "."
     else
       _ -> nil
     end
   end
+
+  defp memory_cause(0),
+    do:
+      "the sandboxed tasks together needed more memory than they may hold. Run fewer of " <>
+        "them at once, or raise the limit on all of them (services.joseph.sandbox.memoryTotal)"
+
+  defp memory_cause(_own),
+    do:
+      "the task needed more memory than a sandbox may hold" <>
+        if(memory_max(), do: " (#{memory_max()})", else: "") <>
+        ". Give it less to do at once, or raise the limit " <>
+        "(services.joseph.sandbox.memoryMax, or JOSEPH_SANDBOX_MEMORY_MAX)"
 
   @doc """
   The sandbox for `session`, launched with `context` (`Joseph.Harness`):
@@ -361,17 +406,53 @@ defmodule Joseph.Sandbox do
         |> Map.put("HOME", user_home())
         |> Map.merge(if nix == [], do: %{}, else: %{"NIX_REMOTE" => "daemon"})
 
-      {:ok,
-       %__MODULE__{
-         command: command,
-         home: home,
-         args: Mounts.args(spec),
-         pass: pass(),
-         env: env,
-         scope: scope()
-       }}
+      sandbox = %__MODULE__{
+        command: command,
+        home: home,
+        args: Mounts.args(spec),
+        pass: pass(),
+        env: env,
+        scope: scope()
+      }
+
+      with :ok <- home_fits(spec), do: {:ok, sandbox}
     end
   end
+
+  # The task's home is the task's to write, and what it left where one
+  # of the user's files is to go (a link, or a file for a folder) would
+  # stop bubblewrap before the agent starts, with nothing said to the
+  # user. So each place in the home is looked at first: what leads to it
+  # must be folders, and what is there must be what bubblewrap made at an
+  # earlier launch.
+  defp home_fits(%{home: {home, at}} = spec) do
+    places =
+      for(path <- Map.get(spec, :write, []) ++ Map.get(spec, :read, []), do: {path, path}) ++
+        Map.get(spec, :read_at, []) ++
+        for({target, place} <- Map.get(spec, :links, []), do: {{:link, target}, place})
+
+    fits? =
+      Enum.all?(places, fn {from, place} ->
+        place == at or not within?(place, at) or
+          fits?(from, home, Path.split(Path.relative_to(place, at)))
+      end)
+
+    if fits?, do: :ok, else: {:error, :home_changed}
+  end
+
+  defp fits?(from, dir, [name | rest]) do
+    path = Path.join(dir, name)
+
+    case {File.lstat(path), rest, from} do
+      {{:error, :enoent}, _rest, _from} -> true
+      {{:ok, %File.Stat{type: :directory}}, [_ | _], _from} -> fits?(from, path, rest)
+      {{:ok, %File.Stat{type: :symlink}}, [], {:link, to}} -> File.read_link(path) == {:ok, to}
+      {{:ok, %File.Stat{type: type}}, [], from} when is_binary(from) -> type == kind(from)
+      _other -> false
+    end
+  end
+
+  defp kind(from), do: if(File.dir?(from), do: :directory, else: :regular)
 
   # The folders the policy gives the task's workspace. One that is not
   # there, or that would bring in the user's home or the server's own
@@ -670,7 +751,9 @@ defmodule Joseph.Sandbox do
   programs run and never outside: it sees the task's home and temporary
   folder and the system's programs, and nothing else of the task's, the
   user's or the server's. It has no network, and of the server's
-  environment only the names in `pass/0`.
+  environment only the names in `pass/0`. Where sandboxes have a memory
+  limit it runs in a scope of its own with the same limits as a task
+  (`scope/0`), and not in the server's.
   """
   def run_in_home(%Session{sandbox: true, id: id}, program, args, opts \\ []) do
     with command when is_binary(command) <- command() || {:error, :not_set_up},
@@ -679,14 +762,23 @@ defmodule Joseph.Sandbox do
 
       env = [{"HOME", at} | for(name <- pass(), value = System.get_env(name), do: {name, value})]
 
-      Joseph.Command.run(
-        command,
-        Mounts.args(%{home: {home, at}, tmp: tmp, cwd: at}) ++
+      sandbox =
+        [command | Mounts.args(%{home: {home, at}, tmp: tmp, cwd: at})] ++
           ["--unshare-net", "--clearenv"] ++
           Enum.flat_map(env, fn {name, value} -> ["--setenv", name, value] end) ++
-          ["--", program | args],
-        opts
-      )
+          ["--", program | args]
+
+      case scope() do
+        [] ->
+          Command.run(hd(sandbox), tl(sandbox), opts)
+
+        scope ->
+          Command.run(
+            "sh",
+            ["-c", scope_setup() <> ~s(exec "$@"), "sh"] ++ scope ++ sandbox,
+            opts
+          )
+      end
     end
   end
 
@@ -738,17 +830,31 @@ defmodule Joseph.Sandbox do
       "a sandboxed Copilot has nothing to sign in with: no file holds a token for it " <>
         "(services.joseph.sandbox.copilotTokenFile, or JOSEPH_SANDBOX_COPILOT_TOKEN_FILE)"
 
+  defp why(:copilot_token_kind),
+    do:
+      "the token for a sandboxed Copilot (services.joseph.sandbox.copilotTokenFile, or " <>
+        "JOSEPH_SANDBOX_COPILOT_TOKEN_FILE) is not a fine-grained personal access token, " <>
+        "which begins github_pat_. Any other kind can open your repositories as well, so " <>
+        "make one with the \"Copilot Requests\" permission and nothing else"
+
   defp why(:no_opencode_login),
     do:
       "a sandboxed OpenCode has nothing to sign in with: no file holds a sign-in exported " <>
         "for it (services.joseph.sandbox.opencodeAuthFile, or JOSEPH_SANDBOX_OPENCODE_AUTH_FILE)"
+
+  defp why({:opencode_login_kind, providers}),
+    do:
+      "the sign-in file for a sandboxed OpenCode (services.joseph.sandbox.opencodeAuthFile, " <>
+        "or JOSEPH_SANDBOX_OPENCODE_AUTH_FILE) holds a sign-in that does not stay good in a " <>
+        "copy (#{providers |> Enum.uniq() |> Enum.join(", ")}): a task that renewed it would " <>
+        "sign your own OpenCode out. Export only API keys and GitHub Copilot's sign-in"
 
   defp why(:no_memory_limit),
     do:
       "its memory limit (services.joseph.sandbox.memoryMax, or JOSEPH_SANDBOX_MEMORY_MAX) " <>
         "could not be set: systemd made no scope with it for the server's user. The user " <>
         "needs a systemd manager of their own that stays up (loginctl enable-linger), and " <>
-        "the limit must be one systemd reads, such as 50% or 8G"
+        "the limit must be one systemd reads, such as 25% or 8G"
 
   defp why({:folder, path}),
     do:
@@ -758,6 +864,12 @@ defmodule Joseph.Sandbox do
 
   defp why(:no_socket),
     do: "the server's socket for tasks is off, so the task could not report"
+
+  defp why(:home_changed),
+    do:
+      "something in the task's own home folder is in the way of a file of yours that the " <>
+        "agent is given: the task put a link or a file where a folder was, or the other " <>
+        "way round. The sandbox cannot be made over it, so start a new task"
 
   defp why({:home, _reason}),
     do: "the server could not make the task's own home folder: its log says why"
