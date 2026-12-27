@@ -29,4 +29,11 @@ class BackTest {
         assertEquals(Back.Step.PREVIOUS_PAGE, Back.afterUnhandled(canGoBack = true))
         assertEquals(Back.Step.LEAVE, Back.afterUnhandled(canGoBack = false))
     }
+
+    @Test
+    fun `over the lock screen Back goes back to it, and never reaches the page`() {
+        assertEquals(Back.Step.LEAVE_COVER, Back.step(layerOpen = true, canGoBack = true, covered = true))
+        assertEquals(Back.Step.LEAVE_COVER, Back.step(layerOpen = false, canGoBack = false, covered = true))
+        assertTrue(Back.taken(layerOpen = false, canGoBack = false, covered = true))
+    }
 }

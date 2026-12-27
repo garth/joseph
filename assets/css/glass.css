@@ -97,6 +97,8 @@
     --glass-line:     light-dark(rgb(40 40 70 / 0.14), rgb(255 255 255 / 0.12));
     /* The fill of a surface that does not blur what is behind it. */
     --glass-solid:    light-dark(rgb(255 255 255 / 0.84), rgb(22 22 34 / 0.80));
+    /* The same where it lies over other text. */
+    --glass-solid-firm: light-dark(rgb(255 255 255 / 0.94), rgb(22 22 34 / 0.94));
 
     /* Shadows: a tight contact shadow and a wide soft one. */
     --glass-shadow-colour: light-dark(rgb(40 30 90 / 0.20), rgb(0 0 0 / 0.45));
@@ -629,6 +631,7 @@
     --glass-tint-thick: light-dark(#ffffff, #181825);
     --glass-tint-bar: light-dark(#f6f6fa, #1e1e2e);
     --glass-solid: light-dark(#f6f6fa, #1e1e2e);
+    --glass-solid-firm: light-dark(#f6f6fa, #1e1e2e);
     --glass-well: light-dark(#e9eaf1, #11111b);
     /* The accent goes flat, with no glow round a focused field. */
     --glass-accent-image: none;
@@ -659,6 +662,7 @@
     --glass-tint-thick: light-dark(#ffffff, #11111b);
     --glass-tint-bar: light-dark(#ffffff, #11111b);
     --glass-solid: light-dark(#ffffff, #11111b);
+    --glass-solid-firm: light-dark(#ffffff, #11111b);
     --glass-line: light-dark(#24263a, #f0f2fc);
     --glass-well: light-dark(#ffffff, #000000);
     --glass-fill: light-dark(#ffffff, #1e1e2e);

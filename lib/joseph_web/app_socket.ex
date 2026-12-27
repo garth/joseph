@@ -62,6 +62,23 @@ defmodule JosephWeb.AppSocket do
                        "time": <milliseconds>, "provider": "fused"}
                       or {"type": "location", "id": "...", "error": "off"}
 
+  For the weather, asked of the locked phone, the server asks for a rougher
+  answer. The app gives it only just after the assistant gesture, to two
+  decimal places, and with no accuracy or provider:
+
+      server -> app   {"type": "ask", "what": "weather", "id": "..."}
+      app -> server   {"type": "location", "id": "...", "latitude": 51.5,
+                       "longitude": -0.13, "time": <milliseconds>}
+
+  The app says how the phone's screen lock stands when it connects: the
+  public half of a key that Android lets it sign with only while the
+  phone is unlocked, in Base64 as the connection's key is, and whether
+  the phone has a lock that asks for a PIN, a pattern or a password
+  (`Joseph.Phone.set_lock/3`, `Joseph.Phone.Unlock`). An app that has no
+  such key leaves `key` out:
+
+      app -> server   {"type": "lock", "key": "<Base64>", "secure": true}
+
   After `ready` the server sends a websocket ping every `ping` seconds.
   The phone's processor sleeps between them and an arriving packet wakes
   it, so the keep-alive is the server's, and the app runs no timer to stay
@@ -117,6 +134,8 @@ defmodule JosephWeb.AppSocket do
   @max_waiting 32
   # The least time between two reports of where adb is that are looked at.
   @adb_every 1_000
+  # The least time between two changes of the screen lock that are recorded.
+  @lock_every 1_000
   # Nothing the app sends is large.
   @max_message 64 * 1024
   # In words: 8 MB on a 64-bit machine, far more than a connection needs.
@@ -149,7 +168,12 @@ defmodule JosephWeb.AppSocket do
       # The numbers of what this connection has sent from the outbox.
       sent: MapSet.new(),
       # When this connection's last report of where adb is was looked at.
-      adb_at: nil
+      adb_at: nil,
+      # What the app last said of the screen lock on this connection, when
+      # that was recorded, and what it has said since and is still to be.
+      lock: nil,
+      lock_at: nil,
+      lock_waiting: nil
     }
 
     case Phone.waiting(setting(:max_waiting, @max_waiting)) do
@@ -198,6 +222,14 @@ defmodule JosephWeb.AppSocket do
         Joseph.Phone.Location.answered(state.key.device_id, answer)
         {:ok, state}
 
+      # What the app says of the phone's screen lock: the key it can sign
+      # with only while the phone is unlocked, and whether there is a
+      # secure lock at all. The same said again changes nothing, and what
+      # comes too soon after the last change waits, since the app says a
+      # change once.
+      {:ok, %{"type" => "lock"} = lock} ->
+        {:ok, lock({lock["key"], lock["secure"]}, state)}
+
       # Where adb is reached on the phone. A report that is not taken is
       # dropped without a word to the app, which can do nothing about it,
       # and with one in the log, since it may be an attempt to point adb
@@ -230,6 +262,43 @@ defmodule JosephWeb.AppSocket do
   end
 
   def handle_in(_frame, state), do: {:stop, :normal, {1008, "text expected"}, state}
+
+  defp lock(said, %{lock_waiting: {key, secure}} = state) do
+    {new_key, new_secure} = said
+    said = {new_key || key, if(is_nil(new_secure), do: secure, else: new_secure)}
+    %{state | lock_waiting: said}
+  end
+
+  defp lock(said, %{lock: said} = state), do: state
+
+  defp lock(said, state) do
+    every = setting(:lock_every, @lock_every)
+    since = state.lock_at && System.monotonic_time(:millisecond) - state.lock_at
+
+    if since == nil or since >= every do
+      set_lock(said, state)
+    else
+      Process.send_after(self(), :lock, every - since)
+      %{state | lock_waiting: said}
+    end
+  end
+
+  defp set_lock(said, %{lock: said} = state), do: state
+
+  defp set_lock({key, secure} = said, state) do
+    case Phone.set_lock(state.key.device_id, key, secure) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "App socket: the unlock key of device #{state.key.device_id} was not taken " <>
+            "(#{reason})"
+        )
+    end
+
+    %{state | lock: said, lock_at: System.monotonic_time(:millisecond)}
+  end
 
   defp authenticate(public_key, origin, signature, app_version, state) do
     with {:ok, key} <- Phone.authenticate(public_key, origin, state.nonce, signature),
@@ -275,6 +344,9 @@ defmodule JosephWeb.AppSocket do
     Process.send_after(self(), :ping, setting(:ping, @ping))
     {:push, {:ping, ""}, state}
   end
+
+  def handle_info(:lock, %{phase: :ready, lock_waiting: {_key, _secure} = said} = state),
+    do: {:ok, set_lock(said, %{state | lock_waiting: nil})}
 
   # The device was logged out.
   def handle_info(%Phoenix.Socket.Broadcast{event: "disconnect"}, state),

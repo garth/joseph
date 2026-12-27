@@ -4,8 +4,7 @@
 // room and back down after it. The page has the app's own style sheet,
 // read as it is (the browser passes over Tailwind's own at-rules), the
 // `Underlay` hook on the lower stack and `ScrollBottom` on the list, and
-// stands in for LiveView by changing the line's `data-shown` and, as the
-// server does beside it, the list's `data-float-shown`.
+// stands in for LiveView by changing the line's `data-shown`.
 //
 // Nothing here goes by the clock, since a busy machine may draw a frame
 // only every few hundred milliseconds: the slides are held still and put
@@ -99,10 +98,7 @@ const PAGE = `<!doctype html>
     window.underlay = Object.assign(Object.create(Underlay), {el: document.getElementById("conversation-bottom")})
     window.underlay.mounted()
   }
-  window.show = shown => {
-    line.dataset.shown = String(shown)
-    list.dataset.floatShown = String(shown)
-  }
+  window.show = shown => (line.dataset.shown = String(shown))
   window.moving = () =>
     document
       .getAnimations()

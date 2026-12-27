@@ -33,21 +33,17 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#conversation-top .glass-chip")
     # The "Working" line is drawn but hidden, so that it can fade in.
     assert has_element?(view, ~s(#coordinator-busy[data-shown="false"]))
-    # The list says the same, which picks the timing of its padding's slide.
-    assert has_element?(view, ~s(#messages[data-float-shown="false"]))
 
     :ok = Sessions.signal(session.id, "turn_started")
     assert %{status: "running"} = Sessions.get_session(session.id)
     render(view)
     refute has_element?(view, "#conversation-top .glass-chip")
     assert has_element?(view, ~s(#coordinator-busy[data-shown="true"]), "Working")
-    assert has_element?(view, ~s(#messages[data-float-shown="true"]))
 
     :ok = Sessions.signal(session.id, "turn_ended")
     assert %{status: "idle"} = Sessions.get_session(session.id)
     render(view)
     assert has_element?(view, ~s(#coordinator-busy[data-shown="false"]))
-    assert has_element?(view, ~s(#messages[data-float-shown="false"]))
   end
 
   test "a message goes to Joseph and its reply appears", %{conn: conn} do

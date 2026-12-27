@@ -9,4 +9,12 @@
     <color name="surface">#b9a6ee</color>
     <!-- Behind the launcher icon, the colour of the icon's own square. -->
     <color name="icon_background">#1e1e2e</color>
+    <!-- The words on the assistant's screen over the lock screen, on
+         surface: 7.6:1, past WCAG's AA (CoverContrastTest). -->
+    <color name="cover_ink">#1e1e2e</color>
+    <!-- The same screen while Android's prompt to unlock is over it, in
+         both themes. Android dims what is under the prompt, so they are as
+         far apart as they can be: 19.0:1. -->
+    <color name="cover_prompt">#0f0d18</color>
+    <color name="cover_prompt_ink">#ffffff</color>
 </resources>

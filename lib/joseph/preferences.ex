@@ -304,6 +304,17 @@ defmodule Joseph.Preferences do
 
   def put_progress(_level), do: {:error, :invalid}
 
+  @doc "The voice chosen to read replies aloud, or `nil`. See `Joseph.Speech.voice/0`."
+  def speech_voice do
+    with %Preference{value: value} <- Repo.get(Preference, "speech.voice"), do: value
+  end
+
+  @doc "Saves the voice that reads replies aloud, or forgets it with `nil`."
+  def put_speech_voice(name) when is_binary(name) or is_nil(name) do
+    store("speech.voice", name)
+    :ok
+  end
+
   @max_archive_days 365
 
   @doc """

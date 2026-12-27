@@ -7,6 +7,10 @@ defmodule JosephWeb.AssetsTest do
 
   @moduletag :node
 
+  # Node runs the files side by side and the tests of one file in turn. The
+  # longest, quick_dom.test.mjs, waits out real countdowns and starts a
+  # Chromium for each test, which takes over a minute; ExUnit allows one.
+  @tag timeout: :timer.minutes(5)
   test "the JavaScript tests pass" do
     assets = Path.expand("../../assets", __DIR__)
 

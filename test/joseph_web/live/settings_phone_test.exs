@@ -316,6 +316,28 @@ defmodule JosephWeb.SettingsPhoneTest do
     refute has?(view, "#device-#{device.id}-adb")
   end
 
+  test "what the app said of the screen lock is shown", %{conn: conn, device: device} do
+    {public, _private} = key_pair()
+    {:ok, _key} = Phone.enrol(device, public)
+
+    view = open_settings(conn)
+    says(view, "phone_state", %{"state" => "on", "device" => device.id})
+    refute has?(view, "#phone-lock")
+
+    :ok = Phone.set_lock(device.id, nil, true)
+    render(view)
+    assert has?(view, "#phone-lock", "cannot confirm an unlock")
+
+    {unlock, _private} = key_pair()
+    :ok = Phone.set_lock(device.id, unlock, true)
+    render(view)
+    assert has?(view, "#phone-lock", "only once Android confirms")
+
+    :ok = Phone.set_lock(device.id, nil, false)
+    render(view)
+    assert has?(view, "#phone-lock", "no screen lock")
+  end
+
   describe "letting Joseph ask where the phone is" do
     setup %{device: device} do
       {public, _private} = key_pair()
@@ -341,6 +363,9 @@ defmodule JosephWeb.SettingsPhoneTest do
 
       assert has?(view, "#phone-location-state", "stays in Joseph's transcript")
       assert has?(view, "#phone-location-state", "at most once a minute")
+      # The weather on a locked phone reads it with no notification.
+      assert has?(view, "#phone-location-state", "about the weather")
+      assert has?(view, "#phone-location-state", "That shows no notification")
       refute has?(view, "#phone-location-other")
       refute has?(view, "#phone-location-off")
 
@@ -357,6 +382,7 @@ defmodule JosephWeb.SettingsPhoneTest do
 
       app_says(view, device, "on")
       assert has?(view, "#phone-location-state", "On. Joseph may ask")
+      assert has?(view, "#phone-location-state", "That shows no notification")
       refute has?(view, "#phone-location-on")
 
       app_says(view, device, "background")
@@ -367,7 +393,8 @@ defmodule JosephWeb.SettingsPhoneTest do
 
       # A phone that cannot show that it was read gives no location.
       app_says(view, device, "notifications")
-      assert has?(view, "#phone-location-state", "only when it can show you that it")
+      assert has?(view, "#phone-location-state", "gives Joseph its location only when")
+      assert has?(view, "#phone-location-state", "works with notifications blocked")
       assert has?(view, "#phone-location-off")
 
       says(view, "phone_location_off")

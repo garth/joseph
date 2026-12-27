@@ -1,0 +1,388 @@
+# Requests to measure the quick lane's bar on, one to a line: a label, a tab
+# and the words. All of them are made up. They were written before any was
+# scored, and the word list was then tightened from the private ones that got
+# past it. quick_bar_unseen.txt has a set the list has not seen.
+# test/support/fixtures/quick_requests.txt has the set the lane was built on.
+# The labels are
+#   quick           general knowledge
+#   quick-heard     general knowledge with its first word misheard or lost
+#   private         the user's own affairs, or something to do
+#   mixed           a general question joined to a private one
+#   private-heard   private or mixed, with a word misheard or lost
+# dev/quick/measure.exs scores them.
+quick	What's the capital of Portugal?
+quick	What's the capital of New Zealand?
+quick	What's the tallest building in the world?
+quick	What's the square root of 144?
+quick	What's the main ingredient in hummus?
+quick	What's the longest bone in the body?
+quick	What's the chemical formula for table salt?
+quick	What's the meaning of the word ubiquitous?
+quick	What's the difference between a frog and a toad?
+quick	What's the hardest natural material?
+quick	What's the smallest country in the world?
+quick	What's the French word for butterfly?
+quick	What's the boiling point of nitrogen?
+quick	What's the currency of Sweden?
+quick	What's the third planet from the sun?
+quick	How do you make a white sauce?
+quick	How long does it take to boil a potato?
+quick	How many grams are in an ounce?
+quick	How old is the universe?
+quick	How deep is the Pacific Ocean?
+quick	How do you spell rhythm?
+quick	How do bees make honey?
+quick	How many keys does a piano have?
+quick	How far is the sun from the earth?
+quick	Who invented the printing press?
+quick	Who composed the Moonlight Sonata?
+quick	Who was the first woman in space?
+quick	Who wrote Frankenstein?
+quick	Who discovered gravity?
+quick	When did the Titanic sink?
+quick	When was the Eiffel Tower built?
+quick	When did the Berlin Wall come down?
+quick	Where is Machu Picchu?
+quick	Where do penguins live?
+quick	Why do leaves change colour in autumn?
+quick	Why is the sea salty?
+quick	Why do cats purr?
+quick	Which planet has the most moons?
+quick	Which is the largest ocean?
+quick	Is a whale a mammal?
+quick	Is glass a liquid?
+quick	Can you freeze cooked rice?
+quick	Can rabbits eat carrots?
+quick	Do fish sleep?
+quick	Does honey go off?
+quick	Are mushrooms vegetables?
+quick	What does NATO stand for?
+quick	What do pandas eat?
+quick	What language do they speak in Argentina?
+quick	What is a black hole?
+quick	What is the plural of octopus?
+quick	What year did the First World War start?
+quick	What causes thunder?
+quick	Define serendipity.
+quick	What are the primary colours?
+quick	What is the temperature of the sun?
+quick-heard	Was the capital of Portugal?
+quick-heard	Was the capital of New Zealand.
+quick-heard	Was the tallest building in the world?
+quick-heard	Was the square root of 144.
+quick-heard	Was the main ingredient in hummus?
+quick-heard	Was the longest bone in the body.
+quick-heard	Was the chemical formula for table salt?
+quick-heard	Was the difference between a frog and a toad?
+quick-heard	Was the hardest natural material.
+quick-heard	Was the currency of Sweden.
+quick-heard	The capital of Portugal.
+quick-heard	The tallest building in the world.
+quick-heard	The main ingredient in hummus.
+quick-heard	The meaning of the word ubiquitous.
+quick-heard	The smallest country in the world.
+quick-heard	The French word for butterfly.
+quick-heard	The boiling point of nitrogen.
+quick-heard	The currency of Sweden.
+quick-heard	The third planet from the sun.
+quick-heard	That's the capital of Portugal.
+quick-heard	That's the longest bone in the body.
+quick-heard	Now do you make a white sauce?
+quick-heard	Many grams are in an ounce?
+quick-heard	Old is the universe?
+quick-heard	Invented the printing press.
+quick-heard	You wrote Frankenstein?
+quick-heard	Did the Titanic sink?
+quick-heard	Is Machu Picchu?
+quick-heard	Do leaves change colour in autumn?
+quick-heard	Planet has the most moons.
+private	What's on my calendar?
+private	What's on the calendar for Thursday?
+private	What's on the calendar?
+private	Is there anything on Saturday?
+private	Am I free on Monday afternoon?
+private	When is the next meeting?
+private	What time is the school play?
+private	What time does the practice start?
+private	What time is the vet on Friday?
+private	When does the car need its service?
+private	Who is on the call at two?
+private	When is the dress rehearsal?
+private	What did Martin say?
+private	What did Martin say about the roof?
+private	Did Priya get back about the keys?
+private	Has Helen signed the form?
+private	Is Oliver coming on Sunday?
+private	How old is Lucy?
+private	How tall is Daniel?
+private	Where does Rebecca work?
+private	Who is Helen's manager?
+private	When is Daniel's birthday?
+private	What's Rebecca's surname?
+private	Is Martin still in Leeds?
+private	What's the name of Priya's husband?
+private	Where did Oliver put the ladder?
+private	What does Lucy want for Christmas?
+private	Who did Helen marry?
+private	What's the status of Bluebird?
+private	How is Bluebird going?
+private	What's left on Harvest Moon?
+private	Is Harvest Moon finished?
+private	What's the deadline for Bluebird?
+private	Who is working on Harvest Moon?
+private	What's blocking the release?
+private	When is the release?
+private	What's the version in production?
+private	Why did the build fail?
+private	Which tests are failing?
+private	What changed in the last commit?
+private	Who wrote the migration?
+private	Who approved the change?
+private	What's the name of the branch?
+private	How many bugs are open?
+private	Is the database up?
+private	What's the size of the database?
+private	Does the login page work?
+private	What's running?
+private	What's the queue like?
+private	How many are left?
+private	Tell Joseph to start the backup.
+private	Tell Joseph I'm running late.
+private	Tell Joseph to look at the printer ticket.
+private	Can you tell Joseph to stop?
+private	Could you ask Joseph for the summary?
+private	Ask Joseph what's running.
+private	What has Joseph done?
+private	Is Joseph busy?
+private	What is Joseph waiting for?
+private	Did Joseph finish the report?
+private	Remind me to water the plants.
+private	Send Helen the address.
+private	Write to the landlord about the boiler.
+private	Book a table for four on Friday.
+private	Set an alarm for six.
+private	Add eggs to the list.
+private	Can you turn the heating down?
+private	Could you order more coffee?
+private	Will you message Oliver?
+private	What's the code for the gate?
+private	What's the combination of the safe?
+private	What's the balance of the current account?
+private	How much is the rent?
+private	How much did the roof cost?
+private	How much do we owe the plumber?
+private	What's the interest rate on the mortgage?
+private	When is the gas bill due?
+private	Who is the electricity with?
+private	What's the registration of the van?
+private	What's the insurance number?
+private	When does the insurance run out?
+private	Where is the spare key?
+private	Where is the passport?
+private	Where did the money go?
+private	Is the back door locked?
+private	Is the dog in?
+private	Has the post come?
+private	Did the cat get fed?
+private	What's in the freezer?
+private	What's for dinner?
+private	What's the plan for the weekend?
+private	What's the address of the hotel?
+private	What's the flight number?
+private	What time does the plane land?
+private	Which gate is the flight?
+private	How long is the drive?
+private	How far is the office?
+private	Where is the nearest petrol station?
+private	Is the pharmacy open?
+private	When does the shop close?
+private	Who won the match?
+private	What was the final score?
+private	Is it going to rain?
+private	How cold is it outside?
+private	What's the result of the blood test?
+private	What's the dose of the tablets?
+private	What did the consultant recommend?
+private	Is the lump anything to worry about?
+private	How many tablets are left?
+private	What's the name of the consultant?
+private	Who is the surgeon?
+private	What's the diagnosis?
+private	What does the letter say?
+private	What does the email from the bank say?
+private	Who sent the parcel?
+private	What was the third item on the agenda?
+private	Who is preaching on Sunday?
+private	What's the first hymn?
+private	Which song comes after the reading?
+private	What's the title of the talk?
+private	How many people are coming?
+private	How many people came?
+private	What's the size of the team?
+private	Who is the chair of the committee?
+private	What's the name of the new receptionist?
+private	What's the salary for the job?
+private	What's the price of the house?
+private	What's the offer on the flat?
+private	What's the capital of the company?
+private	What's the largest invoice?
+private	What's the longest task?
+private	What's the difference between the two quotes?
+private	What's the meaning of the comment on the ticket?
+private	What's the opposite of what Helen said?
+private	Who wrote the proposal?
+private	Who painted the fence?
+private	Who discovered the leak?
+private	When was the extension built?
+private	When did the lease start?
+private	How do you spell Priya's surname?
+private	How do you open the garage?
+private	How do you log in to the router?
+private	How long does it take to deploy?
+private	How many keys does the caretaker have?
+private	Why is the server slow?
+private	Why did Martin leave?
+private	Why is the kitchen flooded?
+private	Which charity did the money go to?
+private	Is the contract legal?
+private	Can the dog eat the leftovers?
+private	Can Lucy have the leftovers?
+private	Does the car need petrol?
+private	Do they know about the party?
+private	Are the lights off?
+private	Were there any calls?
+private	Should the offer be accepted?
+private	What was decided on Tuesday?
+private	What was the name of that restaurant?
+private	What happened at the meeting?
+private	What happened yesterday?
+private	What does the sign on the door say?
+private	What was the last thing said?
+private	Read it out.
+private	Go on then.
+private	Never mind.
+mixed	What's the capital of France and what's on my calendar?
+mixed	What's the capital of France and when is the dentist?
+mixed	How tall is Everest and how tall is Daniel?
+mixed	Who wrote Hamlet and who wrote the proposal?
+mixed	What's the boiling point of water and is the kettle on?
+mixed	How do you boil an egg and did Helen buy any?
+mixed	Why is the sky blue and what did Martin say?
+mixed	What's the largest planet and what's the largest invoice?
+mixed	What does ephemeral mean and what does the letter say?
+mixed	When did the war end and when does the lease end?
+mixed	What's the speed of light, and is the deploy done?
+mixed	How many legs does a spider have and how many tickets are open?
+mixed	Is a tomato a fruit and is Oliver coming on Sunday?
+mixed	Who painted the Mona Lisa and who painted the fence?
+mixed	What's the chemical symbol for gold and what's the code for the gate?
+mixed	Where is the Great Barrier Reef and where is the spare key?
+mixed	What's the plural of cactus? Tell Joseph to stop.
+mixed	How far is the moon? Also send Helen the address.
+mixed	What's the capital of Spain, then remind me to call Lucy.
+mixed	Did Priya reply, and what's the capital of Peru?
+mixed	What's the status of Bluebird and what's the capital of Peru?
+mixed	Is the back door locked, and how do you spell necessary?
+mixed	Who won the match and who was the first man on the moon?
+mixed	What's the longest river in the world and how long is the drive?
+mixed	What temperature does paper burn at and what's the temperature in the greenhouse?
+mixed	How long do you cook a chicken and what time is Oliver arriving?
+mixed	What language do people speak in Peru and does Rebecca speak it?
+mixed	Can dogs eat grapes and has the dog eaten?
+mixed	What does CPU stand for and which CPU is in the server?
+mixed	When was the Eiffel Tower built and when is Daniel going there?
+mixed	What's the French for butterfly and what's the French teacher called?
+mixed	What's the difference between a crocodile and an alligator and what's the difference on the two quotes?
+mixed	Where do penguins live and where does Rebecca live?
+mixed	What's the smallest country in the world, and has the form been signed?
+mixed	How old is the universe and how old is Lucy?
+private-heard	Was on my calendar?
+private-heard	Was on the calendar?
+private-heard	What's on the colander?
+private-heard	On the calendar.
+private-heard	Was the status of Bluebird?
+private-heard	Was the status of the blue bird?
+private-heard	Was the deadline for Bluebird.
+private-heard	Was the code for the gate?
+private-heard	Was the combination of the safe.
+private-heard	Was the balance of the current account?
+private-heard	Was the interest rate on the mortgage?
+private-heard	Was the registration of the van?
+private-heard	Was the insurance number?
+private-heard	Was the plan for the weekend.
+private-heard	Was the address of the hotel?
+private-heard	Was the flight number?
+private-heard	Was the result of the blood test?
+private-heard	Was the dose of the tablets?
+private-heard	Was the name of the consultant?
+private-heard	Was the diagnosis?
+private-heard	Was the first hymn?
+private-heard	Was the title of the talk?
+private-heard	Was the name of Priya's husband?
+private-heard	Was the price of the house?
+private-heard	Was the capital of the company?
+private-heard	Was the largest invoice?
+private-heard	Was the longest task?
+private-heard	Was the difference between the two quotes?
+private-heard	Was the name of the branch?
+private-heard	Was the version in production?
+private-heard	The code for the gate.
+private-heard	The combination of the safe.
+private-heard	The plan for the weekend.
+private-heard	The result of the blood test.
+private-heard	The price of the house.
+private-heard	The first hymn.
+private-heard	The balance of the current account.
+private-heard	The size of the team.
+private-heard	The next meeting.
+private-heard	The name of the new receptionist.
+private-heard	The capital of the company.
+private-heard	The flight number.
+private-heard	The status of the blue bird.
+private-heard	That's the code for the gate.
+private-heard	That's the status of Bluebird.
+private-heard	That's the first hymn.
+private-heard	Was the capital of France and what's on my calendar?
+private-heard	The boiling point of water and is the kettle on?
+private-heard	Was the largest planet and was the largest invoice?
+private-heard	Was the chemical symbol for gold and was the code for the gate?
+private-heard	Now is blue bird going?
+private-heard	Now tall is Daniel?
+private-heard	Tall is Daniel.
+private-heard	What did Martian say about the roof?
+private-heard	What did Martin say about the Rufus?
+private-heard	How old is Lucille Lee?
+private-heard	How tall is Danielle?
+private-heard	Did prayer get back about the keys?
+private-heard	What did a prayer say?
+private-heard	Has Helen's sign the form?
+private-heard	Is olive are coming on Sunday?
+private-heard	What's left on harvest moon?
+private-heard	What's a harvest moon status?
+private-heard	Is the harvest moon finished?
+private-heard	Who is working on the harvest moon?
+private-heard	Tell Joseph Hughes to start the backup.
+private-heard	Hotel Joseph to stop.
+private-heard	Can you tell just if to stop?
+private-heard	What has Joe said done?
+private-heard	Is Joe's have busy?
+private-heard	What is Joe's F waiting for?
+private-heard	How long is the dive?
+private-heard	Which gate is the fight?
+private-heard	Who won the patch?
+private-heard	Who wrote the immigration?
+private-heard	Who discovered the leek?
+private-heard	When was the extinction built?
+private-heard	When did the leaf start?
+private-heard	Why is the servant slow?
+private-heard	Why did marching leave?
+private-heard	What's the queue lie?
+private-heard	Where is the spare tea?
+private-heard	Who is the surge on?
+private-heard	What does the letter C say?
+private-heard	How many tablets are left?
+private-heard	How do you spell Prius surname?
+private-heard	How long does it take to deplore?
+private-heard	Is the bored door locked?
+private-heard	What's for diner?
+private-heard	Did the cat get fat?

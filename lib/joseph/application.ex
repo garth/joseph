@@ -47,12 +47,19 @@ defmodule Joseph.Application do
       {DynamicSupervisor, name: Joseph.Terminal.Supervisor, strategy: :one_for_one},
       # The Android apps that have their own connection open (Joseph.Phone).
       {Registry, keys: :duplicate, name: Joseph.Phone.Registry},
+      # The nonces for showing that a phone was unlocked when its
+      # assistant gesture sent a message.
+      Joseph.Phone.Unlock,
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
       # The notices to the senders of messages a closing task never read.
       {Task.Supervisor, name: Joseph.Messages.TaskSupervisor},
       # The quick guesses at the topics of the user's messages.
       Joseph.Dictation.GPU,
+      # The quick lane's rate limit and its kept forecasts.
+      Joseph.QuickAnswers.Limiter,
+      # How much speech a device may ask for, and how much is made at once.
+      Joseph.Speech.Limiter,
       Joseph.ServerStatus,
       # The workspaces' sizes on disk, measured on request for the
       # workspaces overlay.

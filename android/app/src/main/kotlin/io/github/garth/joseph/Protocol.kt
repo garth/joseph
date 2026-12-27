@@ -72,8 +72,9 @@ object Protocol {
 
         /**
          * The server wants something of the app now: [what] is `adb` for
-         * where adb is reached, or `location` for where the phone is,
-         * which comes with an [id] that the answer repeats.
+         * where adb is reached, `location` for where the phone is, or
+         * `weather` for about where it is, for a question about the
+         * weather. The last two come with an [id] that the answer repeats.
          */
         data class Ask(val what: String, val id: String? = null) : Message
 
@@ -140,6 +141,18 @@ object Protocol {
         }
     }
 
+    /**
+     * How the phone's screen lock stands: whether it has one that asks
+     * for a PIN, a pattern or a password ([secure]), and the public half
+     * of the key that works only while the phone is unlocked ([key],
+     * from [UnlockKey]), left out when the app has none.
+     */
+    fun lock(key: ByteArray?, secure: Boolean): String {
+        val message = JSONObject().put("type", "lock").put("secure", secure)
+        if (key != null) message.put("key", Base64.getEncoder().encodeToString(key))
+        return message.toString()
+    }
+
     /** Whether the user has let Joseph ask where the phone is. */
     fun state(location: Boolean): String =
         JSONObject().put("type", "state").put("location", location).toString()
@@ -158,6 +171,20 @@ object Protocol {
             .put("accuracy", accuracy?.toDouble() ?: JSONObject.NULL)
             .put("time", time)
             .put("provider", provider ?: JSONObject.NULL)
+            .toString()
+
+    /**
+     * About where the phone is ([Nearby]), in answer to the request for
+     * the weather numbered [id]: degrees, already rounded, and when it was
+     * there in milliseconds.
+     */
+    fun nearby(id: String, latitude: Double, longitude: Double, time: Long): String =
+        JSONObject()
+            .put("type", "location")
+            .put("id", id)
+            .put("latitude", latitude)
+            .put("longitude", longitude)
+            .put("time", time)
             .toString()
 
     /** That the phone has no fix to give for the request numbered [id], and why ([Where.Problem]). */

@@ -1,6 +1,6 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {createHold, usable, HOLD_MS} from "../js/mic_hold.js"
+import {createHold, micHeld, usable, HOLD_MS} from "../js/mic_hold.js"
 
 function track(over = {}) {
   const listeners = {}
@@ -106,4 +106,16 @@ test("usable needs live audio tracks", () => {
   assert.equal(usable(null), false)
   assert.equal(usable(streamOf()), false)
   assert.equal(usable(streamOf(track())), true)
+})
+
+test("a stream is stopped at once where none is to be held", () => {
+  const t = timers()
+  const hold = createHold({ms: 0, setTimer: t.setTimer, clearTimer: t.clearTimer})
+  const a = track()
+  hold.keep(streamOf(a))
+  assert.equal(a.stopped, true)
+  assert.equal(hold.holding(), false)
+  assert.equal(micHeld(), false)
+  assert.equal(hold.take(), null)
+  assert.equal(t.pending.length, 0)
 })
