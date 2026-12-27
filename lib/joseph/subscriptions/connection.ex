@@ -40,7 +40,9 @@ defmodule Joseph.Subscriptions.Connection do
   `joseph`); `:keep_alive`, in seconds (default 60); `:backoff`,
   `tortoise311`'s `min_interval` and `max_interval` in milliseconds;
   `:restart_after` and `:max_restart_after`, in milliseconds (default
-  5 s and 60 s).
+  5 s and 60 s); `:subscribe_window`, for how many milliseconds after
+  a subscribe a message may be the broker's retained copy
+  (`Joseph.Subscriptions.Handler`, default 5 s).
   """
 
   use GenServer
@@ -70,6 +72,7 @@ defmodule Joseph.Subscriptions.Connection do
       password_file: opts[:password_file],
       client_id: Keyword.get(opts, :client_id, "joseph"),
       keep_alive: Keyword.get(opts, :keep_alive, 60),
+      subscribe_window: Keyword.get(opts, :subscribe_window, 5_000),
       backoff: Keyword.get(opts, :backoff, min_interval: 1_000, max_interval: 60_000),
       restart_after: Keyword.get(opts, :restart_after, 5_000),
       max_restart_after: Keyword.get(opts, :max_restart_after, 60_000),
@@ -229,7 +232,11 @@ defmodule Joseph.Subscriptions.Connection do
              keep_alive: state.keep_alive,
              backoff: state.backoff,
              subscriptions: Enum.map(state.filters, &{&1, 0}),
-             handler: {Handler, owner: self(), dispatcher: state.dispatcher}
+             handler:
+               {Handler,
+                owner: self(),
+                dispatcher: state.dispatcher,
+                subscribe_window: state.subscribe_window}
            ) do
       %{state | pid: pid, status: :connecting}
     else

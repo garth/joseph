@@ -827,13 +827,15 @@ defmodule Joseph.MCP.Tools do
   @widget_tools Joseph.MCP.WidgetTools.names()
   @workspace_icon_tools Joseph.MCP.WorkspaceIconTools.names()
   @message_tools Joseph.MCP.MessageTools.names()
+  @subscription_tools Joseph.MCP.SubscriptionTools.names()
   @tools @tools ++
            Joseph.MCP.ScheduleTools.definitions() ++
            Joseph.MCP.HistoryTools.definitions() ++
            MemoryTools.definitions() ++
            Joseph.MCP.WidgetTools.definitions() ++
            Joseph.MCP.WorkspaceIconTools.definitions() ++
-           Joseph.MCP.MessageTools.definitions()
+           Joseph.MCP.MessageTools.definitions() ++
+           Joseph.MCP.SubscriptionTools.definitions()
 
   @doc """
   The names of every tool `role` may be given, whether or not a tool that
@@ -1121,6 +1123,11 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, name, args) when name in @schedule_tools do
     with {:ok, result} <- Joseph.MCP.ScheduleTools.run(caller, name, args),
+         do: {:ok, {:schedules, result}}
+  end
+
+  defp run(caller, name, args) when name in @subscription_tools do
+    with {:ok, result} <- Joseph.MCP.SubscriptionTools.run(caller, name, args),
          do: {:ok, {:schedules, result}}
   end
 

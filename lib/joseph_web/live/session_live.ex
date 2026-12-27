@@ -680,8 +680,10 @@ defmodule JosephWeb.SessionLive do
   end
 
   @impl true
-  def handle_info({:workspace_icon, _kind, _name}, socket),
-    do: {:noreply, assign_workspace(socket, socket.assigns.workspace)}
+  def handle_info({:workspace_icon, _kind, _name}, socket) do
+    send_update(JosephWeb.WorkspacesComponent, id: "workspaces-menu", icon_changed: true)
+    {:noreply, assign_workspace(socket, socket.assigns.workspace)}
+  end
 
   def handle_info({:session_event, %{seq: seq} = event}, socket) do
     # An event written while the page was subscribing can arrive twice.
