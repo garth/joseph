@@ -26,7 +26,7 @@ export JOSEPH_CONFIG_DIR=$R/config
 export JOSEPH_VAULT_DIR=$R/data/vault
 
 # The repositories only have to exist: nothing is cloned from them.
-export JOSEPH_REPOS=website=$R/repos/website:notes=$R/repos/notes:fitness=$R/repos/fitness
+export JOSEPH_REPOS=website=$R/repos/website:notes=$R/repos/notes:training=$R/repos/training
 export JOSEPH_REPO_MODES=notes=direct
 export JOSEPH_DEFAULT_TIME_ZONE=Europe/London
 
@@ -36,5 +36,5 @@ export TMUX_TMPDIR=$R/tmux
 export XDG_RUNTIME_DIR=$R/xdg-runtime XDG_DATA_HOME=$R/xdg-data XDG_CONFIG_HOME=$R/xdg-config
 
 mkdir -p "$R"/run/sessions "$R"/data "$R"/config "$R"/tmux "$R"/xdg-runtime \
-  "$R"/repos/website "$R"/repos/notes "$R"/repos/fitness
+  "$R"/repos/website "$R"/repos/notes "$R"/repos/training
 chmod 700 "$R"/xdg-runtime "$R"/tmux

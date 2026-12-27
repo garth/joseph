@@ -500,7 +500,9 @@ defmodule Joseph.HarnessTest do
         create_session(%{kind: "coordinator", name: "coordinator", harness: "claude-code"})
 
       {:ok, _} = Sessions.send_input(joseph.id, %{body: "hello", sender: "user"})
-      {:ok, %Session{status: "running"}} = Sessions.start(joseph.id)
+      {:ok, %Session{status: "starting"}} = Sessions.start(joseph.id)
+      :ok = Sessions.signal(joseph.id, "ready")
+      assert status(joseph) == "running"
 
       Fake.exited(true)
       restart(joseph)
@@ -707,7 +709,9 @@ defmodule Joseph.HarnessTest do
 
       id = joseph.id
       {:ok, _} = Sessions.send_input(id, %{body: "hello", sender: "user"})
-      {:ok, %Session{status: "running"}} = Sessions.start(id)
+      {:ok, %Session{status: "starting"}} = Sessions.start(id)
+      :ok = Sessions.signal(id, "ready")
+      assert status(joseph) == "running"
 
       Fake.exited(true)
       Fake.terminal_since_is(:none)

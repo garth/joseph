@@ -28,6 +28,7 @@ A report, nudge or reminder typed in mid-turn does not begin a turn: it once did
 ### One open conversation
 
 `Joseph.Coordinator.restart/1` starts a new conversation.
+The reports the old one had not read go to it ([sessions.md](sessions.md#reports-a-conversation-had-not-read-josephtaskshandover)); the user's unread messages do not.
 There is one open session of kind `coordinator` at most: `Joseph.Sessions.create_session/1` refuses another in its immediate transaction (`{:error, {:coordinator_in_use, session}}`), and `ensure_started/0` then uses that one.
 The one in use (`Joseph.Sessions.coordinator/0`) is the newest conversation by number while it is open, never an older one, so a conversation left open beside a newer one can never pass for the one in use.
 An older release could leave two open, so `ensure_started/0` cancels every open one but the newest, three tries each (`end_retry_ms` under `config :joseph, Joseph.Coordinator`), logs one it cannot end, and creates no conversation while one is open (`{:error, {:conversations_open, ids}}`); `restart/1` cancels them all, oldest first, so the one in use goes last, and returns the error and starts nothing when one cannot be cancelled.

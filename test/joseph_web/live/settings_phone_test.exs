@@ -296,19 +296,19 @@ defmodule JosephWeb.SettingsPhoneTest do
     refute has?(view, "#phone-adb")
 
     :ok =
-      Phone.Adb.report(device.id, %{"address" => "100.64.0.5", "port" => 38_605, "kind" => "tls"})
+      Phone.Adb.report(device.id, %{"address" => "100.99.0.5", "port" => 38_605, "kind" => "tls"})
 
     render(view)
-    assert has?(view, "#phone-adb", "100.64.0.5:38605, by Wireless debugging")
+    assert has?(view, "#phone-adb", "100.99.0.5:38605, by Wireless debugging")
     assert has?(view, "#phone-adb-time")
     # The list of devices says which one adb's address comes from.
     assert has?(view, "#device-#{device.id}-adb", "says where adb is on pixel")
 
     :ok =
-      Phone.Adb.report(device.id, %{"address" => "100.64.0.5", "port" => 5555, "kind" => "tcp"})
+      Phone.Adb.report(device.id, %{"address" => "100.99.0.5", "port" => 5555, "kind" => "tcp"})
 
     render(view)
-    assert has?(view, "#phone-adb", "100.64.0.5:5555, a fixed port")
+    assert has?(view, "#phone-adb", "100.99.0.5:5555, a fixed port")
 
     :ok = Phone.Adb.report(device.id, %{"port" => nil})
     render(view)

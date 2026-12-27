@@ -161,6 +161,15 @@ class UnlockProofTest {
         assertEquals(null to listOf("sign", "pause"), proving(listOf(false, true), listOf(null)))
     }
 
+    // After the power button Android can call the phone unlocked for a good while yet.
+    @Test
+    fun aPhoneWithItsScreenOffIsNotInUseThoughAndroidCallsItUnlocked() {
+        assertTrue(UnlockProof.inUse(locked = false, interactive = true))
+        assertFalse(UnlockProof.inUse(locked = false, interactive = false))
+        assertFalse(UnlockProof.inUse(locked = true, interactive = true))
+        assertFalse(UnlockProof.inUse(locked = true, interactive = false))
+    }
+
     // Only a phone that asked the user to authenticate was locked.
     @Test
     fun aLockScreenThatAsksForNothingWasOpen() {

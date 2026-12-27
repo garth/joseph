@@ -25,6 +25,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
   alias Joseph.Tasks.Endings
+  alias Joseph.Tasks.Handover
   alias Joseph.Widgets.Requests
 
   require Logger
@@ -148,7 +149,7 @@ defmodule Joseph.Tasks do
                {lines, refused} = link_peers(caller, task, peers, attrs[:peer_purpose]),
                {:ok, _input} <-
                  send_brief(task.id, %{
-                   body: brief <> fetch_refused_line(workspace) <> lines,
+                   body: brief <> not_fetched_line(workspace) <> lines,
                    sender: sender(caller),
                    attachments: attachments
                  }) do
@@ -156,7 +157,7 @@ defmodule Joseph.Tasks do
 
             with {:ok, result} <-
                    started_or_queued(caller, Sessions.get_session(task.id), policy, rule),
-                 do: {:ok, result |> refused_peers(refused) |> fetch_refused(workspace)}
+                 do: {:ok, result |> refused_peers(refused) |> not_fetched(workspace)}
           end
       end
     end
@@ -229,19 +230,29 @@ defmodule Joseph.Tasks do
   end
 
   # A new worktree whose branch was cut from what was last fetched, because
-  # the server would not fetch, says so to the task and to Joseph.
-  defp fetch_refused_line(%Workspace{fetch_refused: reason}) when is_binary(reason),
+  # the server would not fetch or could not, says so to the task and to
+  # Joseph.
+  defp not_fetched_line(%Workspace{fetch_refused: reason}) when is_binary(reason),
+    do: not_fetched_line("did not fetch", reason)
+
+  defp not_fetched_line(%Workspace{fetch_failed: reason}) when is_binary(reason),
+    do: not_fetched_line("tried to fetch and could not", reason)
+
+  defp not_fetched_line(_workspace), do: ""
+
+  defp not_fetched_line(what, reason),
     do:
-      "\n\nThe server did not fetch from the repository's remote before making this " <>
-        "worktree, because #{reason}. The branch starts from what was last fetched, " <>
+      "\n\nBefore making this worktree the server #{what} from the repository's remote, " <>
+        "because #{reason}. The branch starts from what was last fetched, " <>
         "which may be out of date."
 
-  defp fetch_refused_line(_workspace), do: ""
-
-  defp fetch_refused(result, %Workspace{fetch_refused: reason}) when is_binary(reason),
+  defp not_fetched(result, %Workspace{fetch_refused: reason}) when is_binary(reason),
     do: Map.put(result, :fetch_refused, reason)
 
-  defp fetch_refused(result, _workspace), do: result
+  defp not_fetched(result, %Workspace{fetch_failed: reason}) when is_binary(reason),
+    do: Map.put(result, :fetch_failed, reason)
+
+  defp not_fetched(result, _workspace), do: result
 
   defp refused_peers(result, []), do: result
   defp refused_peers(result, refused), do: Map.put(result, :peers_refused, refused)
@@ -818,12 +829,11 @@ defmodule Joseph.Tasks do
 
   # A stored payload read back for a new context, masked as data, so
   # that a member's name says what its value is (`{"password": ...}`);
-  # one that cannot be checked that way has each string masked alone,
-  # which withholds a string it cannot check.
+  # one that cannot be checked that way is withheld whole.
   defp masked_payload(payload) do
     case Secrets.mask_data(payload) do
       {:ok, masked} -> masked
-      _ -> Secrets.masked_strings(payload)
+      _ -> %{"withheld" => Handover.withheld()}
     end
   end
 
@@ -1452,6 +1462,8 @@ defmodule Joseph.Tasks do
   `task_completed` or `task_failed`. When the session upstream is not
   Joseph, the widget requests and feeder writes in the report go to Joseph
   as well, in a report of their own, since nobody else can decide them.
+  With no conversation of Joseph's to take that one, it stays owed, also
+  when the session upstream has had its report.
 
   A report that any session was sent already is not sent again. Returns
   `:ok`, `{:error, :nobody_upstream}`, or `{:error, reason}` when a report
@@ -1466,7 +1478,15 @@ defmodule Joseph.Tasks do
     sent = deliver_once(upstream, session, key, &notify(&1, session, type, payload, key))
     widgets = Map.take(payload, ~w(widget_requests widgets_applied widgets_applied_more))
 
-    if widgets != %{} and joseph != nil and (upstream == nil or upstream.id != joseph.id) do
+    # Nothing more is due when the report itself brought them to Joseph, in
+    # whichever conversation, or is still to. The session that had it is not
+    # always the one upstream now, which can have closed since.
+    to_joseph? = upstream != nil and joseph != nil and upstream.id == joseph.id
+
+    with_report? =
+      (to_joseph? and sent != :ok) or Sessions.sent?(sender(session), key, kind: "coordinator")
+
+    if widgets != %{} and not with_report? do
       key = "widget_requests:#{session.id}"
 
       told =

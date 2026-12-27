@@ -47,11 +47,21 @@ object UnlockProof {
     }
 
     /**
+     * Whether the phone is open in the user's hand: not [locked], and with
+     * its screen on ([interactive]). After the power button Android goes on
+     * calling the phone unlocked for a while, seconds or minutes by the
+     * user's settings, and the app hears of the screen late, so words
+     * about to go ask this of Android itself.
+     */
+    fun inUse(locked: Boolean, interactive: Boolean): Boolean = !locked && interactive
+
+    /**
      * A signature from [sign], which is only asked for while [locked]
      * says the phone is not, or null. The page asks the moment the lock
      * screen goes, when Android may still call the phone locked, so a
      * locked phone and a refusal by the key are both looked at once
-     * more, after [pause].
+     * more, after [pause]. A phone with its screen off counts as locked
+     * ([inUse]).
      */
     fun prove(locked: () -> Boolean, sign: () -> ByteArray?, pause: () -> Unit): ByteArray? {
         if (!locked()) sign()?.let { return it }

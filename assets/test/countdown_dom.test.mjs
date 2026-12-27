@@ -91,6 +91,8 @@ const PAGE = `<!doctype html>
   const box = document.getElementById("message-body")
 
   window.said = []
+  // Connected to the server, unless the test says not.
+  window.liveSocket = {isConnected: () => !window.offline}
   window.sentAt = null
   const hook = {
     el: document.getElementById("message-dictation"),
@@ -276,6 +278,8 @@ test("the bar fills with the clock that sends", {skip}, async t => {
   const page = await open(t)
   await page.evaluate(() => window.count())
   await page.evaluate(() => window.frame())
+  // The first frame draws the box; the clock starts with the second.
+  await page.evaluate(() => window.frame())
   const [bar] = await page.evaluate(() => window.bar())
   assert.equal(bar.lasts, 3_000)
   assert.equal(bar.state, "running")
@@ -300,7 +304,7 @@ test("the bar fills with the clock that sends", {skip}, async t => {
   assert.deepEqual(await page.evaluate(() => window.said), ["This will be sent in 3 seconds. Press Don't send to stop it."])
 })
 
-test("a page slow to draw gives the whole time from its first frame", {skip}, async t => {
+test("a page slow to draw gives the whole time from the frame after its first", {skip}, async t => {
   const page = await open(t)
   await page.evaluate(() => {
     const frame = window.requestAnimationFrame.bind(window)
@@ -311,8 +315,51 @@ test("a page slow to draw gives the whole time from its first frame", {skip}, as
   assert.deepEqual(await page.evaluate(() => window.bar()), [], "the bar ran before it was drawn")
   await page.waitForFunction(() => window.sentAt !== null)
   const took = await page.evaluate(() => window.sentAt - window.countedAt)
-  assert.ok(took >= 4_000, `sent after ${took} ms`)
+  assert.ok(took >= 5_000, `sent after ${took} ms`)
   assert.ok((await page.evaluate(() => window.barAtSend)) >= 2_900)
+})
+
+test("the clock waits for the frame after the one that draws the box", {skip}, async t => {
+  const page = await open(t)
+  const bars = await page.evaluate(() => {
+    const frames = []
+    window.requestAnimationFrame = fun => frames.push(fun)
+    window.count()
+    const now = () => window.bar().length
+    const before = now()
+    frames.shift()(performance.now())
+    const drawn = now()
+    frames.shift()(performance.now())
+    return {before, drawn, after: now()}
+  })
+  assert.deepEqual(bars, {before: 0, drawn: 0, after: 1})
+})
+
+test("a page that draws only once sends nothing, and nor does a countdown stopped between its frames", {skip}, async t => {
+  const page = await open(t)
+  await page.evaluate(() => {
+    window.frames_ = []
+    window.requestAnimationFrame = fun => frames_.push(fun)
+    window.cancelAnimationFrame = id => (frames_[id - 1] = null)
+    window.count()
+    frames_[0](performance.now())
+  })
+  await page.waitForFunction(() => window.look().shown === "false")
+  assert.equal(await page.evaluate(() => window.sentAt), null)
+  // The second frame was called off with the countdown.
+  assert.equal(await page.evaluate(() => frames_[1]), null)
+})
+
+test("with no box to show the words in, they are kept", {skip}, async t => {
+  const page = await open(t)
+  await page.evaluate(() => {
+    document.getElementById("message-assist").remove()
+    window.count()
+  })
+  await page.waitForTimeout(100)
+  assert.equal(await page.evaluate(() => window.sentAt), null)
+  assert.equal(await page.evaluate(() => document.getElementById("message-body").value), "Book a table")
+  assert.ok((await page.evaluate(() => window.said)).includes("Not sent"))
 })
 
 test("a page that draws nothing sends nothing", {skip}, async t => {
@@ -364,6 +411,7 @@ test("with reduced motion nothing slides and the bar still runs", {skip}, async 
     return window.slides()
   })
   assert.deepEqual(slides, [])
+  await page.evaluate(() => window.frame())
   await page.evaluate(() => window.frame())
   assert.equal((await page.evaluate(() => window.bar()))[0].state, "running")
   await page.evaluate(() => window.finish())

@@ -120,6 +120,42 @@ test("a key or a token is never read out, and the voice says that one is there",
   assert.equal(tidy("It uses postgres://joseph:hunter2@db.example.com/joseph now"), "It uses now.")
 })
 
+test("what a key's name is given is never read out, however short", () => {
+  for (const [written, said] of [
+    ["API_KEY=fqbmxiteX9fqbmxi", "API_KEY=a key, not read out."],
+    ["Set DB_PASSWORD=hunter, then restart.", "Set DB_PASSWORD=a key, not read out, then restart."],
+    ["client_secret: abcdefgh.", "client_secret: a key, not read out."],
+    ['It has "apiKey": "correct horse" in it', 'It has "apiKey": "a key, not read out" in it.'],
+    ["TOKEN = abcdefgh", "TOKEN = a key, not read out."],
+    ["password=swordfish", "password=a key, not read out."],
+    ["The password: hunter2!", "The password: a key, not read out!"],
+    // The whole of a hash that is a key is not a commit's.
+    ["SECRET=6a13ef8c2d4b5a6978f0e1d2c3b4a5968778695a", "SECRET=a key, not read out."],
+  ])
+    assert.equal(tidy(written), said)
+})
+
+test("a mixed run of twelve letters and digits is a key", () => {
+  assert.equal(tidy("Use a1B2c3D4e5F6 for it"), "Use a key, not read out for it.")
+  assert.equal(tidy("Use kT7pQ2xV9mL4rZ8 for it"), "Use a key, not read out for it.")
+})
+
+test("a word for a key in a sentence silences nothing after it", () => {
+  for (const words of [
+    "The key: press Enter.",
+    "The secret: patience.",
+    "Password: at least 12 characters.",
+    "Next token: 2026-12-26.",
+    "The key: 14-Dec-2026.",
+    "The token: v0.6.0-rc1 and up.",
+    "The key: assist2.js:93.",
+    "A key:value pair, and primary_key: true.",
+    "It used 1200 tokens: 800 in and 400 out.",
+    "The key is under the mat = the usual place.",
+  ])
+    assert.equal(tidy(words), words)
+})
+
 test("a commit's whole hash is left out", () => {
   assert.deepEqual(sentences(el("p", "Commit 6a13ef8c2d4b5a6978f0e1d2c3b4a5968778695a is on master")), ["Commit is on master."])
 })
@@ -138,6 +174,11 @@ test("numbers, names, dates and file names are read", () => {
     "The file is Screenshot_2026-12-26-at-14-05-Pixel-8-Pro.png.",
     "Counterrevolutionaries and internationalisation.",
     "Version 0.6.0, GPT-4 and Pixel-8-Pro.",
+    "Version 2026.12.26-build20261226 is out.",
+    "It ran at 20261226T1405Z and took 1234567890ns.",
+    "See report20261226.pdf and IMG_20261226_140500.jpg.",
+    "The ISO8601format and base64encoded columns.",
+    "Internationalisation, 20270119090000_app_keys_unlock.exs and joseph-0.6.0-x86_64-linux.tar.gz.",
   ])
     assert.equal(tidy(words), words)
 })

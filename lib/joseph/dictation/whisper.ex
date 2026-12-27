@@ -164,6 +164,12 @@ defmodule Joseph.Dictation.Whisper do
   def timeout(pcm), do: 30_000 + div(byte_size(pcm) * 1000, Dictation.bytes_per_second())
 
   @doc """
+  The longest `transcribe/2` can take over `pcm`: the time of two passes,
+  since text that looks broken has the same audio sent once more.
+  """
+  def longest(pcm), do: 2 * timeout(pcm)
+
+  @doc """
   Whisper's text as one line: its line breaks and leading spaces go, and
   so do the markers it writes for what is not speech, such as
   `[BLANK_AUDIO]` and `(music)`.

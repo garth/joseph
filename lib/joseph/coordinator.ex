@@ -121,6 +121,7 @@ defmodule Joseph.Coordinator do
       |> case do
         {:ok, session} ->
           with {:ok, started} <- Sessions.start(session.id) do
+            take_over_reports(started)
             report_open_questions(started)
             {:ok, started}
           end
@@ -133,6 +134,21 @@ defmodule Joseph.Coordinator do
           {:error, reason}
       end
     end
+  end
+
+  # The reports the last conversation had not read come first. One that
+  # cannot be queued now stays owed, and `Joseph.Tasks.Endings.Watch` tries
+  # again. A failure here must not stop the conversation.
+  defp take_over_reports(session) do
+    with {:error, problem} when is_binary(problem) <- Sessions.take_over_reports(session.id) do
+      Logger.warning("Reports of the last conversation not handed over yet: #{problem}")
+    end
+  catch
+    kind, reason ->
+      Logger.warning(
+        "Reports of the last conversation not handed over yet: " <>
+          Joseph.Failure.describe(kind, reason, __STACKTRACE__)
+      )
   end
 
   # A new conversation has none of the questions tasks asked the last
@@ -158,7 +174,10 @@ defmodule Joseph.Coordinator do
   said before in its context, but the old conversation is kept
   (`Joseph.History`): the new one's instructions name it, with when and
   how it ended, and Joseph reads what was said in it with its history
-  tools. Tasks carry on, and report to it. A task that waits for an
+  tools. Tasks carry on, and report to it. The reports the old
+  conversation had not read go to the new one, once
+  (`Joseph.Tasks.Handover`). What the user had sent that it had not read
+  does not: that stays in the old conversation. A task that waits for an
   answer to a question is reported to it again as it starts
   (`Joseph.Tasks.report_open_questions/1`).
 
@@ -284,7 +303,11 @@ defmodule Joseph.Coordinator do
     what changed, what needs attention). When a task asks for input you cannot give, ask the \
     user with notify_user and pass their answer on with send_to_task. An input_requested \
     report with replaces_open_question true is a new question from a task that had not yet \
-    had an answer to its last one: tell the user it replaces the earlier question.
+    had an answer to its last one: tell the user it replaces the earlier question. A report \
+    with carried_over was sent to your last conversation, which ended before it was known to \
+    have read it. reported_at is when it was first sent, so look at the task as it is now \
+    before you act on it. may_have_been_read true means your last conversation may have acted \
+    on it or told the user already: check its history first.
 
     The conversation has emoji reactions, as a chat app has, so that a short exchange stays \
     short. react_to_user puts one emoji on the user's latest message, and that is then your \

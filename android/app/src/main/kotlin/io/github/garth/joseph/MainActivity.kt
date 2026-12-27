@@ -30,6 +30,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -267,6 +268,8 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             if (lockedReading.stopOnLock()) stopReading()
             unlockGivenUp()
+            // With no page to say that nothing is going on, the cover goes by itself.
+            if (assist.givenUp()) showCover(Assist.Cover.CLOSE, null)
             tellPage(JSONObject().put("type", "screen-off"))
         }
     }
@@ -432,7 +435,14 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (unlockGivenUp()) tellPage(JSONObject().put("type", "unlock-failed"))
-        if (overLock) leaveLock()
+        if (!overLock) return
+        // A stop that Android sends late can come after a new gesture. The
+        // page then gives it up as it does when the screen goes off.
+        if (Assist.listens(covering)) {
+            assist.givenUp()
+            tellPage(JSONObject().put("type", "screen-off"))
+        }
+        leaveLock()
     }
 
     override fun onPause() {
@@ -1327,9 +1337,11 @@ class MainActivity : ComponentActivity() {
     // that goes without the user authenticating (a swipe, or a trusted
     // place or watch holding the phone open) counts as "open": Android
     // dismisses it at once, and that shows nothing of who holds the phone.
+    // The page asks once more before it sends, if the server wants no proof.
     private fun unlock() {
         val keyguard = getSystemService(KeyguardManager::class.java)
-        if (!keyguard.isKeyguardLocked) {
+        val awake = getSystemService(PowerManager::class.java).isInteractive
+        if (UnlockProof.inUse(keyguard.isKeyguardLocked, awake)) {
             leaveLock()
             tellPage(UnlockProof.open(keyguardLocked = false))
             return
@@ -1337,7 +1349,7 @@ class MainActivity : ComponentActivity() {
         // The app is not over the lock screen, or the screen is off, so nobody
         // is looking at it. A prompt put up now would wait for the next
         // unlock, whatever that was for.
-        if (!overLock || !getSystemService(PowerManager::class.java).isInteractive) return tellPage(UnlockProof.cancelled())
+        if (!overLock || !awake) return tellPage(UnlockProof.cancelled())
         // The prompt is already up for these words: the user pressed
         // "Unlock and send" while the server still looked at them.
         if (unlocks.asking) return
@@ -1404,16 +1416,17 @@ class MainActivity : ComponentActivity() {
     // A page is about to send words the gesture heard, and asks for the
     // signature that shows the server the phone is unlocked. Android lets
     // the key sign only while it is, and the app does not ask it to while
-    // Android says the phone is locked (UnlockProof.prove). The signing
-    // can take a moment in the phone's secure chip, so it has a thread of
-    // its own.
+    // Android says the phone is locked or its screen is off
+    // (UnlockProof.prove). The signing can take a moment in the phone's
+    // secure chip, so it has a thread of its own.
     private fun proveUnlock(message: JSONObject) {
         val asked = UnlockProof.asked(message) ?: return
         val keyguard = getSystemService(KeyguardManager::class.java)
+        val power = getSystemService(PowerManager::class.java)
         val bytes = UnlockProof.signed(server.origin, asked.nonce, asked.text)
         Thread {
             val signature = UnlockProof.prove(
-                locked = { keyguard.isDeviceLocked },
+                locked = { !UnlockProof.inUse(keyguard.isDeviceLocked, power.isInteractive) },
                 sign = { unlockKey.sign(bytes) },
                 pause = { Thread.sleep(UnlockProof.RETRY_MS) },
             )
@@ -1459,6 +1472,9 @@ class MainActivity : ComponentActivity() {
     private fun coverPage(covered: Boolean) {
         if (covered && !web.covered) pageFocused = web.hasFocus()
         web.covered = covered
+        // A box that had the keyboard when the phone locked gets it back with
+        // the window, over the cover, unless the app says to hide it.
+        if (covered) window.insetsController?.hide(WindowInsets.Type.ime())
         unreachable.importantForAccessibility =
             if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         unreachable.descendantFocusability =

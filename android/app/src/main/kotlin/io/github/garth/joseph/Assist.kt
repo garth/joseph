@@ -153,6 +153,17 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         since = null
     }
 
+    /**
+     * The screen went off, or the app went out of sight: a request the page
+     * has not taken is dropped, so that no page starts listening later with
+     * nobody there. Answers whether there was one.
+     */
+    fun givenUp(): Boolean {
+        val was = waiting()
+        since = null
+        return was
+    }
+
     /** What the cover shows for the page's `assist-state`, which also keeps the words for it. */
     fun cover(state: String, text: String?): Cover {
         unansweredSince = null
@@ -244,6 +255,13 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
 
         /** The most it shows at all, about what is said in the longest dictation. */
         const val MOST_CHARS = 500
+
+        /**
+         * Whether the microphone is open, or about to be, with this cover
+         * up. If the app stops showing over the lock screen then, the page
+         * has to be told, or it would go on listening with nothing to say so.
+         */
+        fun listens(cover: Cover?): Boolean = cover == Cover.STARTING || cover == Cover.LISTENING
 
         /** The buttons the cover has: none while Android's prompt is over it ([asking]). */
         fun buttons(cover: Cover, asking: Boolean): List<Button> = if (asking) emptyList() else cover.buttons

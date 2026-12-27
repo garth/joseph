@@ -9,7 +9,7 @@ defmodule Joseph.Schedules.ScheduleTest do
   when: "0 7 * * MON"        # or: every: 6h / at: 2026-12-20T09:00
   tz: America/Toronto
   action: new-session        # new-session | send-to-session
-  workspace: { type: repo, repo: albaticket }
+  workspace: { type: repo, repo: shop }
   harness: claude-code
   overlap: skip              # skip | queue | parallel
   missed: run-once           # skip | run-once | run-all
@@ -36,7 +36,7 @@ defmodule Joseph.Schedules.ScheduleTest do
       assert schedule.trigger == {:cron, "0 7 * * MON"}
       assert schedule.tz == "America/Toronto"
       assert schedule.action == "new-session"
-      assert schedule.workspace == %{type: "repo", repo: "albaticket"}
+      assert schedule.workspace == %{type: "repo", repo: "shop"}
       assert schedule.harness == "claude-code"
       assert schedule.overlap == "skip"
       assert schedule.missed == "run-once"

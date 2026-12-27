@@ -116,7 +116,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_USAGE_ACTIVE_WITHIN`, `JOSEPH_USAGE_CLAUDE_EVERY`, `JOSEPH_USAGE_CLAUDE_FLOOR`, `JOSEPH_USAGE_CODEX_EVERY`, `JOSEPH_USAGE_CODEX_FLOOR`, `JOSEPH_USAGE_CODEX_IDLE`, `JOSEPH_USAGE_COPILOT_EVERY`, `JOSEPH_USAGE_COPILOT_FLOOR` | How often plan usage is read, in minutes. See [Plan usage](using.md#plan-usage). |
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. A whole number above 0; anything else stops the server at boot with an error that names the variable. `120` by default. |
 | `JOSEPH_TAILNET` | The ranges the tailnet gives addresses from, separated by commas, when they are not Tailscale's own (`100.64.0.0/10,fd7a:115c:a1e0::/48`). An address the Android app reports for adb is taken only inside them. |
-| `JOSEPH_PHONE_ADDRESSES` | The phone's own addresses on the tailnet, separated by commas, such as `100.64.0.5`. With it, an address the Android app reports for adb is taken only when it is one of these, and the tailnet is not asked. |
+| `JOSEPH_PHONE_ADDRESSES` | The phone's own addresses on the tailnet, separated by commas, such as `100.99.0.5`. With it, an address the Android app reports for adb is taken only when it is one of these, and the tailnet is not asked. |
 | `JOSEPH_TAILSCALE` | The `tailscale` program the server asks which node is the phone, when it is not the `tailscale` on the `PATH`. |
 | `JOSEPH_ADB` | The `adb` program `joseph phone adb-connect` runs, when it is not the `adb` on the `PATH`. Set it for the server, which hands it to the command with the address, since a task's shell is not given the server's variables. The same variable set in the shell the command runs in comes first. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
@@ -298,7 +298,7 @@ So the mode chooses the lane, and `repo_finish` chooses how strict the ending is
 
 A task works on a repository in one of two ways, called lanes:
 
-- On the branch lane the task gets a git worktree of the listed checkout, on a branch of its own. A new branch is cut from the remote's default branch as it is after a fetch, so a stale checkout does not give a task old files. If the fetch fails, the branch is cut from what the machine last saw of the remote, and in a repository with no remote from the checkout's current commit. When the server would not fetch at all, for a host that is not in `gitHosts` for example, the branch is cut the same way, and `start_task`'s result (`fetch_refused`) and the task's brief say why. The task ends by pushing its branch and opening a pull request.
+- On the branch lane the task gets a git worktree of the listed checkout, on a branch of its own. A new branch is cut from the remote's default branch as it is after a fetch, so a stale checkout does not give a task old files. If the fetch fails, the branch is cut from what the machine last saw of the remote, and `start_task`'s result (`fetch_failed`) and the task's brief say why. The same happens when the server would not fetch at all, for a host that is not in `gitHosts` for example, with the reason in `fetch_refused`. In a repository with no remote the branch is cut from the checkout's current commit. The task ends by pushing its branch and opening a pull request.
 - On the direct lane the task works on the repository's default branch itself and ends by pushing to it, with no pull request. One task works there at a time.
 
 Each repository has a git mode that says which lanes are open:
@@ -313,13 +313,13 @@ Set the mode with the repository, in the NixOS configuration:
 
 ```nix
 services.joseph.repos = {
-  albaticket = "/home/garth/src/albaticket";   # no mode of its own
+  shop = "/home/garth/src/shop";   # no mode of its own
   joseph = {
     path = "/home/garth/src/joseph";
     mode = "branch";
   };
-  fitness = {
-    path = "/home/garth/src/fitness";
+  notes = {
+    path = "/home/garth/src/notes";
     mode = "direct";
   };
 };

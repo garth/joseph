@@ -45,6 +45,29 @@ class AssistTest {
         assertFalse(assist.waiting())
     }
 
+    // The power button, before the page was ready: nothing listens afterwards.
+    @Test
+    fun aRequestThePageHasNotTakenIsGivenUpWithTheScreen() {
+        assertFalse(assist.givenUp())
+        assist.requested()
+        assertTrue(assist.givenUp())
+        assertFalse(assist.waiting())
+        assertFalse(assist.givenUp())
+        // One the page has taken is the page's to give up.
+        assist.requested()
+        assist.taken()
+        assertFalse(assist.givenUp())
+        // The next gesture counts as ever.
+        assist.requested()
+        assertTrue(assist.waiting())
+    }
+
+    @Test
+    fun onlyTheStartAndTheListeningHaveTheMicrophoneOpen() {
+        assertEquals(setOf(Cover.STARTING, Cover.LISTENING), Cover.entries.filter { Assist.listens(it) }.toSet())
+        assertFalse(Assist.listens(null))
+    }
+
     @Test
     fun theCoverFollowsTheDictation() {
         assertEquals(Cover.LISTENING, assist.cover("listening", null))

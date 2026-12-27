@@ -180,7 +180,7 @@ defmodule Joseph.Dictation do
       true ->
         prompt = Vocabulary.prompt(context)
         # The wait in the queue counts too: a minute more than Whisper's own.
-        GPU.run(:final, fn -> Whisper.transcribe(pcm, prompt) end, Whisper.timeout(pcm) + 60_000)
+        GPU.run(:final, fn -> Whisper.transcribe(pcm, prompt) end, Whisper.longest(pcm) + 60_000)
     end
   end
 

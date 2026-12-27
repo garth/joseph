@@ -74,13 +74,24 @@ const PAGE = `<!doctype html>
 </section>
 <script type="module">
   window.said = []
+  // Connected to the server, unless the test says not.
+  window.liveSocket = {isConnected: () => !window.offline}
+  // The app says that the phone is open when it is asked just before a send,
+  // unless the test has its screen off (asleep).
+  const answer = () => fromApp(window.asleep ? {type: "unlock-failed"} : {type: "unlocked", was: "open"})
   window.submits = 0
   window.calls = []
   // These tests are about the device's own voice, which reads only where
   // the user lets it. server_voice_dom.test.mjs has the server's.
   localStorage.setItem("joseph:read-aloud-device-voice", "on")
   if (location.search.includes("app")) {
-    window.JosephAndroid = {postMessage: text => said.push(JSON.parse(text))}
+    window.JosephAndroid = {
+      postMessage(text) {
+        const message = JSON.parse(text)
+        said.push(message)
+        if (message.type === "unlock" && window.hook?.proving && !window.mute) queueMicrotask(answer)
+      },
+    }
   }
   // A voice that records what it is given and finishes when told to.
   const spoken = []
@@ -770,6 +781,17 @@ test("a gesture the page cannot take at once", {skip}, async t => {
     await page.evaluate(() => window.fromApp({type: "assist"}))
     await page.clock.runFor(5_000)
     await page.evaluate(() => window.mountLate())
+    assert.deepEqual((await page.evaluate(() => window.state())).calls, ["assist"])
+  })
+
+  await t.test("is dropped when the screen goes off before the box is drawn", async t => {
+    const page = await open(t, {app: true, clock: true, query: "late"})
+    await page.evaluate(() => window.fromApp({type: "assist", locked: true}))
+    await page.evaluate(() => window.fromApp({type: "screen-off"}))
+    await page.evaluate(() => window.mountLate())
+    assert.deepEqual((await page.evaluate(() => window.state())).calls, [])
+    // The next gesture counts as ever.
+    await page.evaluate(() => window.fromApp({type: "assist"}))
     assert.deepEqual((await page.evaluate(() => window.state())).calls, ["assist"])
   })
 
