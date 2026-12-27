@@ -17,6 +17,7 @@ defmodule JosephWeb.SessionLive do
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
   alias JosephWeb.TerminalChannel
+  alias JosephWeb.TerminalComponents
 
   # Statuses in which the agent has a terminal to attach to.
   @live ~w(starting running waiting_input idle)
@@ -351,7 +352,8 @@ defmodule JosephWeb.SessionLive do
               phx-update="ignore"
               data-topic={"terminal:#{@session.id}"}
               data-token={@terminal_token}
-              class="glass glass-thick glass-smoked overflow-hidden"
+              data-terminal
+              class="glass glass-thick glass-smoked overflow-clip"
             >
               <div class="flex items-center gap-2 border-b border-white/10 py-1.5 pl-4 pr-2 text-xs text-[#a6adc8]">
                 <span data-terminal-state class="flex items-center gap-1.5">Connecting</span>
@@ -398,6 +400,7 @@ defmodule JosephWeb.SessionLive do
                 </div>
               </div>
               <div data-terminal-screen class="h-[32rem] overflow-auto p-2"></div>
+              <TerminalComponents.terminal_keys />
             </div>
             <div
               :if={not @terminal?}

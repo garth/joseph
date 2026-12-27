@@ -450,11 +450,11 @@ test("a session page leaves a field the browser already showed where it is", () 
   assert.deepEqual(win.scrolls, [])
 })
 
-test("the terminal shows the bottom of its screen, not its hidden field", () => {
+test("the terminal shows its bottom edge, where the prompt and the keys are, not its hidden field", () => {
   const win = browser({fills: false})
   watchViewport(win)
-  const screen = {getBoundingClientRect: () => ({bottom: 700})}
-  const hidden = {...field(100), closest: selector => (selector === "[data-terminal-screen]" ? screen : null)}
+  const terminal = {getBoundingClientRect: () => ({bottom: 700})}
+  const hidden = {...field(100), closest: selector => (selector === "[data-terminal]" ? terminal : null)}
   win.focus(hidden)
   win.visualViewport.height = 328
   win.visualViewport.fire("resize")
