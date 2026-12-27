@@ -608,7 +608,7 @@ It uses about 150 MB when idle and a few hundred with a window open. Without `ed
 
 What you set in the editor holds in every project, task folder and browser, and after a restart or an update:
 
-- Your user settings with the theme and the font, your keyboard shortcuts, your user tasks and your snippets are kept on the server. A change in one browser reaches another when you next open or return to the editor there. If two browsers have changed the same setting in the meantime, the server's value is used, and the other browser's file is kept in `preferences/kept` in the editor's data folder.
+- Your user settings with the theme and the font, your keyboard shortcuts, your user tasks and your snippets are kept on the server. A change in one browser reaches another when you next open or return to the editor there. If you changed the same file in two browsers before they met, the change that reached the server first stands, and the other browser's whole file is put in `preferences/kept` in the editor's data folder. Nothing is combined for you: open the kept file and copy across what you want. A file you delete is kept there too.
 - Extensions are installed on the server, once for all browsers.
 
 A project's own settings stay with it, in its `.vscode` folder, and so do its open files and the layout of its side bar and panels.

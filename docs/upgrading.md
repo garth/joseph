@@ -7,7 +7,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 27 December 2026: the editor's preferences are the same in every browser
 
 - Your settings (the theme among them), shortcuts, tasks and snippets in the editor used to be kept in each browser. The server now keeps them too, in `preferences` in `services.joseph.editor.dataDir`, and every browser you log in with gets them, in every project and task folder.
-- The update needs no step. What a browser already has goes to the server the first time you open the editor in it, so open it first in the browser whose preferences you like best. A browser that comes later adds the settings and shortcuts the server lacks. Where both have a value for the same setting, the server's is used, and that browser's own file is kept in `preferences/kept`.
+- The update needs no step. What a browser already has goes to the server the first time you open the editor in it, so open it first in the browser whose preferences you like best. A browser that comes later takes the server's files in place of its own. Its own are not combined with them: each is kept whole in `preferences/kept`, for you to copy from.
 - Reload an editor tab that was open during the update.
 - Whether you trust a folder is still remembered by each browser. A theme from an extension that contains code still waits until the folder is trusted: see [Preferences](using.md#preferences) for the ways round that.
 - If you run the editor without the NixOS module, set `JOSEPH_EDITOR_PREFERENCES_DIR` to have this. Without it, each browser keeps its own.

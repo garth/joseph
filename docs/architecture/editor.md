@@ -30,18 +30,28 @@ The websocket has the page's path, so the folder rule leaves an upgrade alone.
 
 The workbench keeps the user's files in IndexedDB, for each origin: database `vscode-web-db`, store `vscode-userdata-store`, keys such as `/User/settings.json`, `/User/keybindings.json` and `/User/snippets/<file>`, values as bytes or text (openvscode-server 1.109.5).
 Its other state is in `vscode-web-state-db-global` (trusted folders, side bar width, extension state) and one `vscode-web-state-db-<hash>` for each folder, and none of that is touched.
-`Joseph.Editor.Preferences` is the server's copy: an allow-list of names, plain files only, a `rev` (SHA-256) that a write must name, and `kept/` for a browser's file that lost to the server's.
-`JosephWeb.EditorProxy.Preferences` answers `/vscode/joseph-preferences` after every rule of the proxy, and its `page/1` replaces the page's `workbench.js` tag with `assets/js/editor_page.js`, a bundle of its own.
+`Joseph.Editor.Preferences` is the server's copy, and `exchange/3` the one way to change it: a browser sends all its files with their `base` versions (SHA-256), and the server decides about each under one `:global` lock (`choose/3`), so no rule about who wins is in the browser.
+Its moduledoc has the rules.
+Files are never merged: a merge by top-level key would bring back settings the user had deleted and drop comments.
+`store.json` in the folder holds an ID and a count of changes, by which a file missing from a lost or restored store is told from one that was deleted.
+The folder, `snippets` and `kept` are checked at every use with `Joseph.Paths.own_dir/1`, which is `private_dir/1` without closing the parent.
+The limits are module attributes at the top: a file, all files together, snippet files, a name in bytes, and `kept` in files and bytes.
+A folder with more in it than that is an error, not a shorter answer, because a browser would take the rest as deleted.
+`JosephWeb.EditorProxy.Preferences` answers a `POST` to `/vscode/joseph-preferences` after every rule of the proxy, asks `Upstream.stop/1` again in the lock, before each change and with each piece of the answer, and its `page/1` replaces the page's `workbench.js` tag with `assets/js/editor_page.js`, a bundle of its own.
 `JosephWeb.EditorProxy.Upstream` asks for that one page without `accept-encoding` and reads it whole; with no preferences folder the page is streamed as before.
 A page without exactly one such tag is passed on unchanged with a warning in the log, so look for that warning when openvscode-server is updated, and check the names above.
 `editor_page.js` syncs, waits 4 seconds at most, and then imports the workbench itself, because the workbench reads the files as it starts.
 It opens the database for each use and closes it, so as not to block the workbench's own upgrade of it, and creates the three stores the workbench expects when it is first.
 It hears the workbench's saves on the BroadcastChannel `vscode.indexedDB.vscode-userdata.changes` and posts there what it wrote, so an open editor takes the change; a file that is new to an open editor shows after a reload.
-`assets/js/editor_preferences.js` has the rules, with no browser in them (`reconcile`, `merge`, `createSync`; `assets/test/editor_preferences.test.mjs`): the text both sides last agreed on is in localStorage, one side's change is taken, and two changes are merged with the server's value winning.
-Settings are merged by top-level key into the server's text, whose comments stay.
-Only a snippet file is ever deleted because the other side has none, and never when the browser's store is empty, since that is a browser that was cleared.
+`assets/js/editor_preferences.js` is the browser's half, with no browser in it (`createSync`; `assets/test/editor_preferences.test.mjs`).
+Its note of what was agreed is under the key `/joseph-preferences` in the same IndexedDB store as the files, outside `/User`, and is read and written in one transaction with them: a second tab cannot see one without the other, and a browser that is emptied loses both, so it is not taken to have deleted anything.
+The note also has the versions sent without an answer (`sent`), so that an edit made after an answer was lost is not refused as old.
+Tabs take turns through the Web Lock `joseph.editor.preferences`, every step has a time limit, and an exchange that fails is tried again after 5 seconds and then less often, down to every 5 minutes.
+Web Locks and `crypto.subtle` need HTTPS or localhost; without them it still works, and a file can lose its turn and be kept.
+One case is left: a file created in one browser whose answer is lost, and deleted in another browser before the first asks again, comes back.
 An extension with a `main` and no `capabilities.untrustedWorkspaces` is off in a folder that is not trusted, its themes included, which looks like a forgotten theme in each new project; [using.md](../using.md#preferences) gives the user's choices, and trust is left alone on purpose.
-Checked by hand on 27 December 2026 with two and three separate Chromium profiles: carrying over two browsers' own settings, a new browser, a change reaching an open editor, a shortcut, an editor restart, a project's `.vscode` settings staying in it, the exception for one extension and trusting a parent folder.
+Checked by hand on 27 December 2026 with openvscode-server 1.109.5 and separate Chromium profiles: a first browser's files going up, a second taking them with its own file kept, a save typed in the editor reaching another that was open, a deletion, two tabs saving at once, the folder taken away and filled again, the editor starting and later syncing by itself with a server and with an IndexedDB that hung, and a page from a files area refused with 401 because its request carries no cookie.
+Checked the same day, before the server decided who wins: an editor restart, a project's `.vscode` settings staying in it, the exception for one extension and trusting a parent folder.
 
 ### The guard: restarting the editor at a logout
 

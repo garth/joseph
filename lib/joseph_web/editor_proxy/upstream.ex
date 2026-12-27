@@ -132,9 +132,12 @@ defmodule JosephWeb.EditorProxy.Upstream do
         do: {name, value}
   end
 
-  # Why nothing more of this request may pass, if that is so: since the
-  # proxy let it through, the editor was shut or its device logged out.
-  defp stop(conn) do
+  @doc """
+  Why nothing more of this request may pass, if that is so: since the
+  proxy let it through, the editor was shut (`:held`) or its device
+  logged out (`:logged_out`). `nil` when it may.
+  """
+  def stop(conn) do
     device = conn.assigns[:current_device]
 
     cond do
