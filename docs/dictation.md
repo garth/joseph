@@ -40,7 +40,7 @@ In the Android app, from version 0.4.1, holding the phone's power button can sta
 
 A Flic button in the Android app is planned and will drive dictation the same way; [push-to-talk-plan.md](push-to-talk-plan.md) has the plan.
 
-Not built yet: picking up again after a dropped connection, and stopping by itself after a silence (the rest of phase C of #70). The opt-in pass through Claude is off and not built; it waits on the choice between an API key and `claude -p`.
+A dictation started with the microphone button does not pick up again after a dropped connection, and does not stop by itself after a silence.
 
 ### How well it corrects
 
@@ -266,7 +266,7 @@ All three run as a user of their own (`DynamicUser`), see no device but the GPU'
 | `services.joseph.dictation.quick.keyFile` | none | A file holding an Anthropic API key, outside the Nix store and readable by the server's user. The server reads it at each request and never logs it. Agents run as the same user and can read it too, so use a key made for this, with a spending limit. |
 | `services.joseph.dictation.quick.place.name`, `latitude`, `longitude` | none | Optional. The place the weather is for when the phone cannot say where it is: its name as the answer says it, and its coordinates. Give all three or none. With none, such a request is told why there is no forecast. The name is sent nowhere. |
 | `services.joseph.dictation.correction.backend` | `"local"` | `"off"`, `"matcher"` (the glossary matcher alone, no model) or `"local"` (the matcher and the local model; adds `joseph-llm` and `joseph-llm-restart.path`). Without the module, `local` with no `JOSEPH_LLM_URL` counts as `off`. |
-| `services.joseph.dictation.correction.claude` | `false` | The opt-in pass through Claude. Not built: it changes nothing yet. |
+| `services.joseph.dictation.correction.claude` | `false` | Does nothing: the pass through Claude it was for was never built. |
 | `services.joseph.dictation.correction.local.package` | `llama-cpp-vulkan`, `llama-cpp-rocm` with `gpu` and `rocm`, or `llama-cpp` with `gpu = false` | The llama.cpp build with `llama-server`. |
 | `services.joseph.dictation.correction.local.model` | Qwen3.5-4B Q4_K_M | Any GGUF instruction model. |
 | `services.joseph.dictation.correction.local.rocm` | `false` | Run the local model with llama.cpp's ROCm build rather than Vulkan, on an AMD GPU; it adds about 2 GB to the store and gives `joseph-llm` `/dev/kfd`. It needs `dictation.gpu`; with `gpu = false` it is ignored and the module warns. Recommended on AMD, because of the NaN fault under [Known issues](#known-issues). It is not the default because it is for AMD alone, and the module cannot tell which GPU a host has. |

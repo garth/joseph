@@ -137,7 +137,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_LLM_RESTART_FILE` | A file the server writes when the local model needs a restart; the module watches it with a systemd path unit. |
 | `JOSEPH_WHISPER_RESTART_FILE` | The same for `whisper-server`, written when its text looks like a broken GPU's output. |
 | `JOSEPH_DICTATION_CORRECTION` | `off`, `matcher` or `local` (the default): how a dictation is corrected. `local` with no `JOSEPH_LLM_URL` is `off`. |
-| `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
+| `JOSEPH_DICTATION_CLAUDE` | Does nothing: the pass through Claude it was for was never built. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
 | `JOSEPH_SUBSCRIPTION_TOPICS` | The MQTT topic filters a subscription may listen to, separated by commas. |
 | `JOSEPH_SUBSCRIPTION_MAX_RATE`, `JOSEPH_SUBSCRIPTION_TOTAL_RATE` | The most notifications one subscription, and all of them together, may send in an hour. 12 and 30 by default. |

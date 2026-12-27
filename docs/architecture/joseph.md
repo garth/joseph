@@ -9,7 +9,7 @@ These are build notes for people and agents changing the code: what each part do
 `Joseph.Policy`: reads Joseph's `AGENTS.md` from the config location (`JOSEPH_CONFIG_DIR`), falling back to `priv/templates/AGENTS.md`.
 It enforces `delegation.default_harness`, `default_model`, `default_effort`, `reuse`, `when_busy` and `max_concurrent`, the `coordinator` section (`harness`, `model`, `effort`), and `workspaces.default`, `scratch_ttl`, `repo_finish` and `git_mode`.
 `per-topic` is enforced as `per-workspace`.
-Any other key is accepted and ignored, which covers the spec's planned `harnesses`, `interrupts` and `limits`.
+Any other key is accepted and ignored.
 `Joseph.Tasks.Dispatcher` starts tasks that had to wait.
 Every decision is a `policy_decision` event.
 
