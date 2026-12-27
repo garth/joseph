@@ -417,15 +417,41 @@ defmodule JosephWeb.MarkdownTest do
                )
     end
 
-    test "stops a render that takes too long" do
-      # Two thousand links in one paragraph take the parser seconds.
+    test "stops a render at its time limit" do
+      # A render that waits works nothing, so the time it is given is all
+      # that its end can wait for, on a busy machine too.
+      test = self()
+
+      {time, result} =
+        :timer.tc(fn ->
+          Markdown.within(1_000, 100, fn ->
+            send(test, {:render, self()})
+            Process.sleep(:infinity)
+          end)
+        end)
+
+      assert result == :too_large
+      assert_received {:render, render}
+      refute Process.alive?(render)
+      assert time >= 100_000 and time < 1_000_000
+
+      # One that ends within its time is left to.
+      assert Markdown.within(1_000, 5_000, fn -> Process.sleep(50) && :done end) == {:ok, :done}
+    end
+
+    test "gives a document's render the time limit it was asked for" do
+      # Two thousand links in one paragraph take a fast machine's parser
+      # about six seconds, which is over the five a document has unless
+      # told otherwise. The parser's heap is large by then and takes a
+      # slow machine a moment to give back, so this shows only that the
+      # limit asked for was the one used; the test above times the stop.
       text = String.duplicate("[b][r] ", 2_000) <> "\n\n[r]: https://example.com/x\n"
 
       {time, result} =
         :timer.tc(fn -> Markdown.document(text, "/files/#{@id}/a.md", timeout: 100) end)
 
       assert result == {:error, :too_large}
-      assert time < 1_000_000
+      assert time < 4_000_000
     end
 
     test "shows a message as it was written when its HTML would be too large" do

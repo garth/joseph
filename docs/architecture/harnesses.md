@@ -218,5 +218,5 @@ There is no usage source for OpenCode, so the usage panel has no figures for it.
 `test/joseph/harness/open_code_test.exs` (tagged `:tmux`) runs a stand-in for `opencode` in tmux and checks the command line, `OPENCODE_CONFIG_CONTENT`, the environment and the messages; `test/joseph/harness/open_code/` has the tests of the screen, the transcript, the catalogue and the plugin.
 Checked by hand on 2026-12-16 against an isolated dev server with OpenCode 2.3.0, with a local fake OpenAI-compatible model and once with `github-copilot/claude-haiku-5.5`: a worker started, reported progress, asked through `request_input`, got its answer and completed through `complete_task`, `read_task_log` showed its transcript, and `start_task` refused an unknown model and an unknown effort.
 Joseph on OpenCode was checked only for its tool list (all but `skill` hidden), not run as Joseph.
-Not built: usage figures, and an effort without a model.
+There are no usage figures for it, and an effort needs a model.
 None of OpenCode's events, plugin interface, export, `/api/model` answer or screen is a stable interface, so check these modules when OpenCode is updated.

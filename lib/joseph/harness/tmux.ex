@@ -938,13 +938,14 @@ defmodule Joseph.Harness.Tmux do
   end
 
   # The shell's own `kill`, since no `kill` program need be on the path.
-  # The process itself is asked too, in case it left its group.
+  # The process itself is asked too, in case it left its group. The signal
+  # goes after `-s`, since dash refuses a `--` that follows `-TERM`.
   defp group_alive?(pid) do
-    match?({_, 0}, shell(~s(kill -0 -- "-$1" 2>/dev/null || kill -0 "$1" 2>/dev/null), pid))
+    match?({_, 0}, shell(~s(kill -s 0 -- "-$1" 2>/dev/null || kill -s 0 "$1" 2>/dev/null), pid))
   end
 
   defp signal_group(pid, signal) do
-    shell(~s(kill -#{signal} -- "-$1" 2>/dev/null; kill -#{signal} "$1" 2>/dev/null), pid)
+    shell(~s(kill -s #{signal} -- "-$1" 2>/dev/null; kill -s #{signal} "$1" 2>/dev/null), pid)
   end
 
   defp shell(script, pid) do

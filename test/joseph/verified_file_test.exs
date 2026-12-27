@@ -13,11 +13,12 @@ defmodule Joseph.VerifiedFileTest do
   end
 
   # Whether anything has the FIFO at `path` open for reading: opening its
-  # write end without waiting works only then.
+  # write end without waiting works only then. It has to be GNU's `dd`, which
+  # Ubuntu calls `gnudd`: Ubuntu's `dd` opens it with no reader there too.
   defp reader?(path) do
     {_out, status} =
       System.cmd(
-        "dd",
+        System.find_executable("gnudd") || "dd",
         [
           "if=/dev/null",
           "of=" <> path,
