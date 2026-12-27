@@ -470,10 +470,93 @@ defmodule Joseph.MCP.Tools do
                 "an object with emoji and a short label that says what it means, such " <>
                 "as 👍 with the label Yes. The user can choose one, once, and only from " <>
                 "these. Their choice arrives as a message of type user_reaction. Leave " <>
-                "it out for an open question and for a message that asks nothing."
+                "it out for an open question and for a message that asks nothing. A " <>
+                "message with reactions stays in the user's Needs you list until they " <>
+                "answer it."
+          },
+          title: %{
+            type: "string",
+            description:
+              "For a message with reactions: a few words that name the question in the " <>
+                "user's Needs you list, such as Which upload limit should stay?, " <>
+                "#{Joseph.Needs.title_length()} characters at most. Left out, the list " <>
+                "shows how the message begins."
+          },
+          replaces: %{
+            type: "integer",
+            description:
+              "The seq of an earlier message of yours in this conversation whose " <>
+                "question is over: this message takes its place in the Needs you list, " <>
+                "or with no reactions takes it off. Use it when you ask again in other " <>
+                "words, and when the reason for a question has gone, and say in the " <>
+                "message why."
+          },
+          later: %{
+            type: "object",
+            properties: %{at: @string, task: @string, pr: @string, when: @string},
+            description:
+              "For a message with reactions that the user cannot act on yet, and for " <>
+                "anything they ask to be reminded of: it waits under Later in their Needs " <>
+                "you list, outside the count, and comes back by itself. Give what brings " <>
+                "it back: at, a date and time on the user's clock such as " <>
+                "2027-01-04T09:00; task, the task_id of a task to wait for until it ends; " <>
+                "pr, the task_id of a task whose pull request is in the list, to wait " <>
+                "until that is merged or closed; when, a condition only the user can " <>
+                "see, in 200 characters at most, such as you have headphones, which " <>
+                "gives the row a Now button. " <>
+                "Without at it comes back after 14 days. The user's phone is not " <>
+                "notified of a message sent with later until its row comes back."
+          },
+          default: %{
+            type: "string",
+            description:
+              "For a question the user need not answer: what you will do without an " <>
+                "answer, in words that follow \"then\" and are 200 characters at most, " <>
+                "such as it stays blue. The " <>
+                "question waits under Later and lapses after seven days: you are told, " <>
+                "and go on with the default. A question with no default never lapses. " <>
+                "The user's phone is not notified of it."
           }
         },
         required: ["message"]
+      }
+    },
+    %{
+      name: "needs_you",
+      roles: [:coordinator],
+      description:
+        "The questions of yours in the user's Needs you list, from every conversation: " <>
+          "those that are open, those in Later and those that lapsed in the last 14 " <>
+          "days. It has the open pull requests of tasks too, which the server lists " <>
+          "and takes off by itself. With no arguments it lists them, each with its id. " <>
+          "With id and settle it closes one: use it when the user answered in words " <>
+          "without pressing a button, to withdraw a question that is over, and to take " <>
+          "off a pull request the user will not decide on. With id and later it moves " <>
+          "one to Later or back. The result is the list as it then stands.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          id: %{
+            type: "string",
+            description: "The id of a question, such as q-1f0c…, or of a pull request (p-…)."
+          },
+          settle: %{
+            type: "string",
+            description: "A few words on how it ended, such as what the user said."
+          },
+          later: %{
+            anyOf: [
+              %{
+                type: "object",
+                properties: %{at: @string, task: @string, pr: @string, when: @string}
+              },
+              %{type: "string", enum: ["now"]}
+            ],
+            description:
+              "What brings it back, as notify_user takes later, or the word now to " <>
+                "move it back into the list."
+          }
+        }
       }
     },
     %{
@@ -1028,8 +1111,13 @@ defmodule Joseph.MCP.Tools do
       args["message"],
       args["about"],
       args["reactions"],
-      topic_names(args["topics"])
+      topic_names(args["topics"]),
+      Map.new(~w(title replaces later default), &{String.to_existing_atom(&1), args[&1]})
     )
+  end
+
+  defp run(caller, "needs_you", args) do
+    with {:ok, list} <- Joseph.Needs.needs_you(caller, args), do: {:ok, {:needs, list}}
   end
 
   defp run(caller, "react_to_user", args),
@@ -1321,6 +1409,8 @@ defmodule Joseph.MCP.Tools do
   # A memory file is masked whole as it is read
   # (`Joseph.MCP.MemoryTools`), and a listing or a refusal is masked here.
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: Secrets.masked(text)}}
+  # Its lines are masked as they are written (`Joseph.Needs.needs_you/3`).
+  defp result({:ok, {:needs, list}}), do: {:ok, %{list: list}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
 

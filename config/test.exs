@@ -116,6 +116,8 @@ config :joseph, :messages_watch, nil
 # Nor is anything done behind a test's back about the tasks it closes
 # (Joseph.Tasks.Endings.check/1).
 config :joseph, :endings_watch, nil
+# Tests look at the Needs you list themselves (Joseph.Needs.check/2).
+config :joseph, :needs_watch, nil
 
 # Tests make the passes over tasks that wait for a usage limit to reset
 # themselves (Joseph.Tasks.Resets.run/1).

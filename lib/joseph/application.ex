@@ -309,6 +309,7 @@ defmodule Joseph.Application do
       widget_stale() ++
       messages_watch() ++
       endings_watch() ++
+      [Joseph.Needs.Watch] ++
       limit_resets() ++
       topic_settle() ++
       topic_backfill() ++

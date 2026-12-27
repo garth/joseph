@@ -796,15 +796,21 @@ defmodule Joseph.Push.Notifier do
   defp plural(1, one, _many), do: "1 " <> one
   defp plural(n, _one, many), do: "#{n} " <> many
 
-  @doc "The notification an event calls for, or `nil`."
+  @doc """
+  The notification an event calls for, or `nil`. A message of Joseph's
+  that goes straight to Later in the Needs you list calls for none: the
+  user is notified when its row comes back (`Joseph.Needs.check/2`).
+  """
   def notification(%{type: "user_notified"} = event) do
-    %{
-      title: "Joseph",
-      body: event |> get("message") |> body(),
-      url: "/",
-      tag: "message-#{event.session_id}-#{event.seq}",
-      category: "message"
-    }
+    unless is_map(get(event, "later")) do
+      %{
+        title: "Joseph",
+        body: event |> get("message") |> body(),
+        url: "/",
+        tag: "message-#{event.session_id}-#{event.seq}",
+        category: "message"
+      }
+    end
   end
 
   def notification(%{type: "permission_requested"} = event) do

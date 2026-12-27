@@ -511,11 +511,22 @@ defmodule Joseph.ReactionsTest do
       assert {:ok, _} = Reactions.choose(joseph(session), question.seq, "👍")
     end
 
-    test "is refused once the conversation has ended", %{session: session, question: question} do
+    # The question is still on the "Needs you" list, so its answer goes to
+    # the conversation in use, as a reply that carries the question.
+    test "goes to the conversation in use once the one it was asked in has ended", %{
+      session: session,
+      question: question
+    } do
       {:ok, _} = Sessions.cancel(session.id)
 
-      assert {:error, {:not_accepting_input, "cancelled"}} =
-               Reactions.choose(joseph(session), question.seq, "👍")
+      assert {:ok, input} = Reactions.choose(joseph(session), question.seq, "👍")
+      assert input.session_id == Sessions.coordinator().id
+      assert input.session_id != session.id
+      assert input.body =~ ~s(conversation="earlier")
+      assert String.ends_with?(input.body, "👍 Yes")
+
+      assert {:error, {:already_answered, _}} =
+               Reactions.choose(joseph(session), question.seq, "👎")
     end
 
     test "starts a turn in which Joseph can answer with a message", %{

@@ -841,6 +841,20 @@ defmodule Joseph.PushTest do
                Notifier.notification(event)
     end
 
+    test "a message sent straight to Later is no notification" do
+      event = %Joseph.Sessions.Event{
+        session_id: "s",
+        seq: 4,
+        type: "user_notified",
+        payload: %{
+          "message" => "I will remind you on Monday.",
+          "later" => %{"until" => "2027-01-04T09:00:00Z"}
+        }
+      }
+
+      assert Notifier.notification(event) == nil
+    end
+
     test "a message is masked, then cut, and one that cannot be checked is not sent" do
       key = "sk-ant-api03-" <> String.duplicate("aB3x", 23) <> "aAA"
       # The key runs across the 300th character, where the body is cut:

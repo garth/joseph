@@ -82,5 +82,8 @@ export const followReply = event => {
     cancelable: true,
     detail: {id, seq, href: link.href},
   })
-  if (!link.dispatchEvent(ask)) event.preventDefault()
+  // A link outside the list names it (`data-reply-list`): a row of the
+  // "Needs you" list, which leads to its message.
+  const from = document.getElementById(link.dataset.replyList) || link
+  if (!from.dispatchEvent(ask)) event.preventDefault()
 }
