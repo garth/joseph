@@ -99,6 +99,10 @@ defmodule JosephWeb.EditorProxy do
   request another site starts, and the page hands the editor an address
   under a request number that counts up from one.
 
+  One address below the editor's is answered here and never by the
+  editor: that of the user's preferences
+  (`JosephWeb.EditorProxy.Preferences`). It has to pass every rule above.
+
   Nothing here logs a query string or a header.
   """
 
@@ -109,6 +113,7 @@ defmodule JosephWeb.EditorProxy do
   require Logger
 
   alias Joseph.Editor
+  alias JosephWeb.EditorProxy.Preferences
   alias JosephWeb.EditorProxy.Socket
   alias JosephWeb.EditorProxy.Upstream
 
@@ -140,9 +145,11 @@ defmodule JosephWeb.EditorProxy do
          conn = renew_cookie(conn),
          :ok <- open(conn),
          :ok <- page(conn, rest, device) do
-      if upgrade?(conn),
-        do: Socket.upgrade(conn, socket, device),
-        else: Upstream.forward(conn, socket, opts.cookie)
+      cond do
+        upgrade?(conn) -> Socket.upgrade(conn, socket, device)
+        Preferences.path?(rest) -> Preferences.call(conn)
+        true -> Upstream.forward(conn, socket, opts.cookie)
+      end
     else
       {:refuse, conn} -> conn
     end

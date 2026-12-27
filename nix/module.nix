@@ -1799,8 +1799,10 @@ in
         type = types.str;
         default = "/var/lib/joseph/editor";
         description = ''
-          Where the editor keeps its settings and the extensions the user
-          installs. Under the default, systemd makes it.
+          Where the editor keeps the extensions the user installs, and the
+          server the user's settings, shortcuts, tasks and snippets for
+          every browser (in `preferences`). Under the default, systemd
+          makes it.
         '';
       };
 
@@ -2349,6 +2351,7 @@ in
           JOSEPH_EDITOR_RESTART_FILE = editorRestartFile;
           JOSEPH_EDITOR_RUN_FILE = editorRunFile;
           JOSEPH_EDITOR_HOLD_FILE = editorHoldFile;
+          JOSEPH_EDITOR_PREFERENCES_DIR = "${cfg.editor.dataDir}/preferences";
         };
 
         # openvscode-server for the web app to serve under /vscode

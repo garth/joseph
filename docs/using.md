@@ -604,6 +604,23 @@ Known limits:
 
 It uses about 150 MB when idle and a few hundred with a window open. Without `editor.enable`, the links are not drawn and `/code` and `/vscode` answer 404.
 
+### Preferences
+
+What you set in the editor holds in every project, task folder and browser, and after a restart or an update:
+
+- Your user settings with the theme and the font, your keyboard shortcuts, your user tasks and your snippets are kept on the server. A change in one browser reaches another when you next open or return to the editor there. If you changed the same file in two browsers before they met, the change that reached the server first stands, and the other browser's whole file is put in `preferences/kept` in the editor's data folder. Nothing is combined for you: open the kept file and copy across what you want. A file you delete is kept there too.
+- Extensions are installed on the server, once for all browsers.
+
+A project's own settings stay with it, in its `.vscode` folder, and so do its open files and the layout of its side bar and panels.
+
+VS Code keeps the rest in the browser, so another browser starts without it: which folders you trust, the width of the side bar, which extensions you have turned off, what an extension remembers for itself, the display language, and any profile besides the default one. The Welcome page comes back in each new folder until you set `"workbench.startupEditor": "none"`, which is a setting like any other and so holds everywhere.
+
+VS Code asks whether you trust the authors of each folder it has not seen in that browser. Until you say yes, extensions that contain code do not run there, and a theme that comes from such an extension is replaced by VS Code's own. If your theme goes missing in new projects and task folders, one of these brings it back:
+
+- Use a theme from an extension that has no code, or one of VS Code's own.
+- Let that one extension run in folders you do not trust, in your user settings: `"extensions.supportUntrustedWorkspaces": {"publisher.name": {"supported": true}}`, with the extension's identifier from its page in the editor. Its code then runs in every folder.
+- Tick **Trust the authors of all files in the parent folder** when VS Code asks. This covers every folder beside this one, those made later included, in this browser only. Trusting a folder lets its files start programs as the server's account, and the folder beside a task's worktree is another task's.
+
 [Running the editor](setup.md#running-the-editor) says how it is run, how it is kept private and what that does not cover.
 
 ### Opening a workspace in a terminal

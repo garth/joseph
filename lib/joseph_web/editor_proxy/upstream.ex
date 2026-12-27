@@ -2,12 +2,17 @@ defmodule JosephWeb.EditorProxy.Upstream do
   @moduledoc """
   The HTTP leg of `JosephWeb.EditorProxy`: one request to the editor's
   Unix socket over a connection of its own, with the body streamed both
-  ways, and the headers both legs of the proxy send and take.
+  ways, and the headers both legs of the proxy send and take. The one
+  answer that is read whole is the editor's page, which gets a script
+  added when preferences are kept on the server
+  (`JosephWeb.EditorProxy.Preferences.page/1`).
   """
 
   import Plug.Conn
 
   require Logger
+
+  alias JosephWeb.EditorProxy.Preferences
 
   # Headers that belong to one connection and are never passed on.
   @hop ~w(connection keep-alive proxy-authenticate proxy-authorization proxy-connection
@@ -127,9 +132,12 @@ defmodule JosephWeb.EditorProxy.Upstream do
         do: {name, value}
   end
 
-  # Why nothing more of this request may pass, if that is so: since the
-  # proxy let it through, the editor was shut or its device logged out.
-  defp stop(conn) do
+  @doc """
+  Why nothing more of this request may pass, if that is so: since the
+  proxy let it through, the editor was shut (`:held`) or its device
+  logged out (`:logged_out`). `nil` when it may.
+  """
+  def stop(conn) do
     device = conn.assigns[:current_device]
 
     cond do
@@ -176,6 +184,8 @@ defmodule JosephWeb.EditorProxy.Upstream do
 
   defp request(mint, conn) do
     headers = request_headers(conn)
+    # A page that is to be changed has to come as plain text.
+    headers = if(page?(conn), do: List.keydelete(headers, "accept-encoding", 0), else: headers)
 
     if body?(conn) do
       with {:ok, mint, ref} <-
@@ -246,8 +256,9 @@ defmodule JosephWeb.EditorProxy.Upstream do
   end
 
   # Reads the editor's answer and sends it on as it comes. `state` is
-  # `{status, headers}` until the response has begun, then `:streaming`
-  # or `:sent`.
+  # `{status, headers}` until the response has begun (with the page so far
+  # beside the headers, when it is one to change), then `:streaming` or
+  # `:sent`.
   defp respond(conn, mint, ref, cookie, state \\ {nil, nil}) do
     case recv(mint, conn) do
       {:ok, mint, responses} ->
@@ -289,13 +300,26 @@ defmodule JosephWeb.EditorProxy.Upstream do
     do: {:cont, {conn, {nil, nil}}}
 
   defp step({:headers, ref, headers}, {conn, {status, _}}, ref, cookie) do
-    conn = %{conn | resp_headers: response_headers(headers, conn, cookie)}
+    headers = response_headers(headers, conn, cookie)
 
-    if conn.method == "HEAD" or status in [204, 304] do
-      {:cont, {send_resp(conn, status, ""), :sent}}
-    else
-      {:cont, {send_chunked(conn, status), :streaming}}
+    cond do
+      conn.method == "HEAD" or status in [204, 304] ->
+        {:cont, {send_resp(%{conn | resp_headers: headers}, status, ""), :sent}}
+
+      status == 200 and page?(conn) ->
+        {:cont, {conn, {status, {:page, headers, []}}}}
+
+      true ->
+        {:cont, {send_chunked(%{conn | resp_headers: headers}, status), :streaming}}
     end
+  end
+
+  defp step({:data, ref, data}, {conn, {status, {:page, headers, read}}}, ref, _cookie),
+    do: {:cont, {conn, {status, {:page, headers, [read | data]}}}}
+
+  defp step({:done, ref}, {conn, {status, {:page, headers, read}}}, ref, _cookie) do
+    page = read |> IO.iodata_to_binary() |> Preferences.page()
+    {:halt, {:done, send_resp(%{conn | resp_headers: headers}, status, page)}}
   end
 
   defp step({:data, ref, data}, {conn, :streaming}, ref, _cookie) do
@@ -313,6 +337,10 @@ defmodule JosephWeb.EditorProxy.Upstream do
     do: {:halt, {:error, conn, state, reason}}
 
   defp step(_other, acc, _ref, _cookie), do: {:cont, acc}
+
+  # The editor's page, when a script is to be put on it.
+  defp page?(conn),
+    do: conn.private[:editor_document] == :page and Joseph.Editor.Preferences.enabled?()
 
   # Before the response began, the browser can be told. After that the
   # connection is dropped, so that a file cut short is not taken, and
