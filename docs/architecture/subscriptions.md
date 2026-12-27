@@ -92,7 +92,7 @@ The one message that must not start a second task is the copy the broker sends a
 Only a marked message is compared, by the SHA-256 of its payload, with the last message of its topic the subscription asked for a task for: the one in the burst, or else the row of `subscription_seen` (`Joseph.Subscriptions.Seen.last/2`).
 The same payload is the broker's copy and is dropped; any other is a reading that was missed while the server was away, and counts.
 A message that is not marked costs no query and no write.
-`Joseph.Subscriptions.Start.begin/4` writes the last payload of each topic in the burst (`Seen.put/3`) and a `subscription_starts` row with the result `starting` in one transaction before the task is asked for, so a start that failed, or one the server stopped in the middle of, is not tried again when the copy comes: at most once, not at least once.
+`Joseph.Subscriptions.Start.begin/4` writes the last payload of each topic in the burst, the messages dropped past the 200 included (`Seen.put/3`), and a `subscription_starts` row with the result `starting` in one transaction before the task is asked for, so a start that failed, or one the server stopped in the middle of, is not tried again when the copy comes: at most once, not at least once.
 `subscription_seen` has one row for each subscription and topic, and keeps the 200 topics a subscription handled last; the rows of a subscription that is deleted stay.
 A marked message that cannot be looked up, because the database fails, is dropped.
 What the rule cannot tell: a real reading with the payload of the last one that comes within the five seconds is taken for the copy, and so is a reading missed while the server was away that has the payload of the last one handled.

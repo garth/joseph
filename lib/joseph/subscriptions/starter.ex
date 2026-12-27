@@ -143,7 +143,13 @@ defmodule Joseph.Subscriptions.Starter do
         {:noreply, state}
 
       burst.count >= @max_burst ->
-        {:noreply, put_in(state.bursts[sub.id], %{burst | dropped: burst.dropped + 1})}
+        burst = %{
+          burst
+          | dropped: burst.dropped + 1,
+            last: last_of_dropped(burst.last, topic, payload)
+        }
+
+        {:noreply, put_in(state.bursts[sub.id], burst)}
 
       true ->
         burst =
@@ -187,6 +193,15 @@ defmodule Joseph.Subscriptions.Starter do
     ref
   end
 
+  # A dropped message may still be the one the broker keeps for its topic,
+  # so it counts as the last. The number of topics is bounded, so that a
+  # wildcard filter cannot fill the memory.
+  defp last_of_dropped(last, topic, payload) do
+    if is_map_key(last, topic) or map_size(last) < @max_burst,
+      do: Map.put(last, topic, Seen.digest(payload)),
+      else: last
+  end
+
   # Whether a message that came right after a subscribe is the broker's
   # copy of the last one of its topic that was handled. One that cannot
   # be looked up counts as the copy: it is dropped.
@@ -214,7 +229,7 @@ defmodule Joseph.Subscriptions.Starter do
         burst
         | messages: messages,
           count: length(messages),
-          last: Map.take(burst.last, Enum.map(messages, & &1.topic))
+          last: Map.filter(burst.last, fn {topic, _} -> matches?(sub, topic) end)
       }
 
       act(state, sub, burst, at)

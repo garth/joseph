@@ -498,6 +498,8 @@ The brief ends with the messages as JSON, each with its topic and the time it ca
 
 Every message counts, and two readings that are alike start a task each. The one exception is the copy the broker sends again. A broker keeps the last retained message of a topic and sends it whenever the server subscribes: after a restart, and after a connection that dropped and came back. So a message that comes in the first five seconds after a subscribe, and is the same as the last message of its topic that a task was asked for, starts nothing. If it differs, it is a reading that came while the server was away, and it starts its task. A start is not tried twice either: if it failed, the broker's copy of the same message does not start it again.
 
+A subscription that is new or renamed, or has a new topic, has no last message to compare with. It may therefore start a task as soon as its first burst ends, for the message the broker still holds, however old that is. So may a resumed one, if the broker holds a different message published while it was paused. The server remembers the last message of only 200 topics for each subscription, so a wildcard filter over more than 200 retained topics can start a task at every reconnect, including the one that follows any change to the topics the server subscribes to.
+
 The server takes two kinds of real reading for the copy. One is the same as the last reading and comes within those five seconds. The other came while the server was away and is the same as the last one handled. A payload that carries a time or a number of its own avoids both.
 
 The file is read again when the burst ends. If it was deleted or paused while the messages waited, nothing starts, and a change to its text or its settings is in force for the task.

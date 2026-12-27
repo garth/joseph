@@ -446,6 +446,23 @@ defmodule Joseph.Subscriptions.StarterTest do
       assert [_first, _second, _third] = Tasks.list_tasks()
     end
 
+    test "is known also for a message dropped because the burst was full", %{starter: starter} do
+      sub = sub()
+      bath = "example/scale/bath/reading"
+
+      capture_log(fn ->
+        for n <- 1..201, do: deliver(starter, sub, "#{n}")
+        deliver(starter, sub, "70", @t0, bath)
+        Starter.flush(starter, @t0)
+      end)
+
+      restarted = starter()
+      deliver_after_subscribe(restarted, sub, "201", after_minutes(5))
+      deliver_after_subscribe(restarted, sub, "70", after_minutes(5), bath)
+      Starter.flush(restarted, after_minutes(5))
+      assert [_task] = Tasks.list_tasks()
+    end
+
     test "is recorded before the task is asked for, so a start that failed is not tried again",
          %{starter: starter} do
       sub = sub("workspace: { type: repo, repo: nowhere }\n")
