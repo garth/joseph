@@ -203,7 +203,7 @@ defmodule Joseph.Harness.TmuxTimeoutTest do
     ctx.set.(timeout: 1_000, command: ctx.wrapper)
     assert submit(ctx, "hello") == :unsure
     ctx.set.(timeout: @patient, command: ctx.wrapper)
-    assert wait_for(fn -> StandInAgent.box(ctx.dir) == "hello" end)
+    assert wait_for(fn -> StandInAgent.shows?(ctx.session, "hello") end)
     assert submit(ctx, "again") == {:hold, :draft}
     assert StandInAgent.box(ctx.dir) == "hello"
     assert lines(ctx) == []
@@ -224,6 +224,8 @@ defmodule Joseph.Harness.TmuxTimeoutTest do
 
   test "the same text sent twice goes in twice", ctx do
     assert :ok = submit(ctx, "hello")
+    # The box shows the first one until the agent has taken it.
+    assert wait_for(fn -> lines(ctx) == ["hello"] and state(ctx) == :prompt end)
     assert :ok = submit(ctx, "hello")
     assert wait_for(fn -> length(lines(ctx)) == 2 end)
     assert lines(ctx) == ["hello", "hello"]

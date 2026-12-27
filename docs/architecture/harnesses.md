@@ -50,6 +50,7 @@ What the session's process then does is in [sessions.md](sessions.md#a-message-n
 With `check: true`, reading the screen and typing are separate tmux commands. A dialog that opens after the screen was read gets the paste and the Enter, and a word that someone types in that moment goes with the message.
 
 `test/joseph/harness/tmux_timeout_test.exs` and `test/joseph/slow_terminal_test.exs` try each of these against a real tmux that hangs before or after it does a command (`Joseph.SlowTmux`) or is stopped with `kill -STOP`, with a stand-in for the agent (`Joseph.StandInAgent`).
+The server reads the screen, which the stand-in draws after it has written down what its box holds, so a test waits for `Joseph.StandInAgent.shows?/2` before a check that depends on the box: checks run only when a test asks for one, and nothing tries again.
 
 ## The server's own environment: `Joseph.ServerEnv`
 

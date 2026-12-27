@@ -20,10 +20,15 @@ defmodule Joseph.SlowTerminalTest do
 
   @patient 5_000
 
+  # A call to the session waits behind a tmux that hangs for `@patient`, so
+  # it has to outlast that. On a real server a call waits 5 s and tmux 2 s.
+  @call_timeout 30_000
+
   setup %{tmp_dir: dir} do
     config = Application.get_env(:joseph, Tmux)
     harnesses = Application.get_env(:joseph, :harnesses)
     claude = Application.get_env(:joseph, ClaudeCode)
+    calls = Application.get_env(:joseph, Sessions)
     socket = "#{config[:socket]}-s#{System.unique_integer([:positive])}"
     real = System.find_executable("tmux")
     wrapper = SlowTmux.write!(dir)
@@ -39,8 +44,13 @@ defmodule Joseph.SlowTerminalTest do
 
     Application.put_env(:joseph, ClaudeCode,
       command: StandInAgent.write!(dir),
-      config_file: Path.join(dir, "claude.json")
+      config_file: Path.join(dir, "claude.json"),
+      # The end of a turn looks for its transcript in every folder there, and
+      # the home directory of whoever runs the tests can have hundreds.
+      projects_dir: Path.join(dir, "projects")
     )
+
+    Application.put_env(:joseph, Sessions, call_timeout: @call_timeout)
 
     on_exit(fn ->
       stop_sessions()
@@ -55,6 +65,10 @@ defmodule Joseph.SlowTerminalTest do
       if claude,
         do: Application.put_env(:joseph, ClaudeCode, claude),
         else: Application.delete_env(:joseph, ClaudeCode)
+
+      if calls,
+        do: Application.put_env(:joseph, Sessions, calls),
+        else: Application.delete_env(:joseph, Sessions)
     end)
 
     # Another agent keeps the tmux server up, as on a real host.
@@ -93,6 +107,9 @@ defmodule Joseph.SlowTerminalTest do
   defp types(ctx), do: for(event <- Sessions.list_events(ctx.session.id), do: event.type)
   defp heard(ctx), do: StandInAgent.heard(ctx.dir)
   defp heard?(ctx, messages), do: wait_for(fn -> heard(ctx) == messages end)
+
+  # Waits for the screen, which is what the server reads.
+  defp shows?(ctx, text), do: wait_for(fn -> StandInAgent.shows?(ctx.session, text) end)
 
   defp wait_for(fun, tries \\ 500) do
     cond do
@@ -472,7 +489,7 @@ defmodule Joseph.SlowTerminalTest do
 
     test "is dropped when that is chosen, and the terminal is left alone", ctx do
       {_input, hold} = unanswered(ctx, "write x", "paste-buffer", "after")
-      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "write x" end)
+      assert shows?(ctx, "write x")
 
       assert {:ok, %{state: "dropped"}} = Sessions.resolve_input(ctx.session.id, hold, "drop")
       assert "input_dropped" in types(ctx)
@@ -488,7 +505,7 @@ defmodule Joseph.SlowTerminalTest do
 
     test "waits to be sent again until its first text is out of the box, told once", ctx do
       {_input, hold} = unanswered(ctx, "write x", "send-keys", "before")
-      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "write x" end)
+      assert shows?(ctx, "write x")
       {:ok, %{state: "queued"}} = Sessions.resolve_input(ctx.session.id, hold, "send_again")
       {:ok, _} = say(ctx, "and y")
       for _ <- 1..3, do: check(ctx)
@@ -516,7 +533,7 @@ defmodule Joseph.SlowTerminalTest do
       # How long a message may wait before that is reported does not matter.
       Application.put_env(:joseph, :waiting_after, :timer.minutes(2))
       {_input, hold} = unanswered(ctx, "write x", "send-keys", "before")
-      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "write x" end)
+      assert shows?(ctx, "write x")
       :ok = Sessions.signal(ctx.session.id, "turn_started", %{"prompt" => "typed by hand"})
       assert status(ctx) == "running"
 
@@ -542,12 +559,12 @@ defmodule Joseph.SlowTerminalTest do
 
     test "can be dropped while it waits, and what came after it goes on", ctx do
       {input, hold} = unanswered(ctx, "write x", "send-keys", "before")
-      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "write x" end)
+      assert shows?(ctx, "write x")
       {:ok, %{state: "queued"}} = Sessions.resolve_input(ctx.session.id, hold, "send_again")
       {:ok, _} = say(ctx, "and y")
       check(ctx)
       type(ctx, ["C-u"])
-      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "" end)
+      assert shows?(ctx, "")
 
       # It may have arrived the first time, so it is not `cancelled`.
       assert {:ok, %{state: "dropped"}} = Sessions.drop_waiting(ctx.session.id, input.seq)
@@ -559,10 +576,10 @@ defmodule Joseph.SlowTerminalTest do
 
     test "is not dropped once it is being typed", ctx do
       {input, hold} = unanswered(ctx, "write x", "send-keys", "before")
-      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "write x" end)
+      assert shows?(ctx, "write x")
       {:ok, %{state: "queued"}} = Sessions.resolve_input(ctx.session.id, hold, "send_again")
       type(ctx, ["C-u"])
-      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "" end)
+      assert shows?(ctx, "")
 
       # The choice comes while the server is at it.
       slow(ctx, "send-keys", "after")
@@ -570,7 +587,7 @@ defmodule Joseph.SlowTerminalTest do
       send(pid, :check_agent)
       assert wait_for(fn -> "write x" in heard(ctx) end)
       drop = Task.async(fn -> Sessions.drop_waiting(ctx.session.id, input.seq) end)
-      assert Task.await(drop, 30_000) == {:error, :settled}
+      assert Task.await(drop, @call_timeout) == {:error, :settled}
 
       # The terminal gave no answer, so the user is asked again.
       check(ctx)
@@ -621,7 +638,7 @@ defmodule Joseph.SlowTerminalTest do
     test "leaves what a person types as it is", ctx do
       {_input, hold} = unanswered(ctx, "hi", "paste-buffer", "before")
       type(ctx, ["-l", "my own words"])
-      assert wait_for(fn -> StandInAgent.box(ctx.dir) == "my own words" end)
+      assert shows?(ctx, "my own words")
 
       {:ok, _} = say(ctx, "next")
       for _ <- 1..3, do: check(ctx)
