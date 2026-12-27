@@ -43,6 +43,9 @@ A task that waits with no question of its own has no row, because it waits for a
 If Joseph does not pass the answer on, `check/2` clears `waits` ten minutes after the answer, and the task has a row again.
 `settled_how` records why a question went: `answered` (a button), `replied`, `withdrawn` and `replaced` (`replaces`, or a later question that waits for the same task's answer), and `task` (the question of the task it waited for is over, or the task was archived).
 Two questions about one task both stay unless the first has `waits`, so a report that needs two decisions gets two rows.
+A question that is sent straight to Later, with `later` or `default`, never has `waits`, whatever task it names: it stands for no task, and neither the task's answer nor a new question about the task settles it.
+The archive settles only the rows that are in the list, so a row in Later stays, and `open_about?/1` does not count it.
+A question that had `waits` and was moved to Later with `needs_you` keeps it, and so still stands for its task.
 `Joseph.Tasks.notify_user/6` takes `:title` and `:replaces` in its last argument, checks them (`Joseph.Needs.title/1`, a seq of a `user_notified` of the caller's own session) and puts them in the event as `title` and `replaces`.
 `Joseph.History.Masks` does not project those two fields, nor the `session`, `conversation` and `chosen` of a `reply_to`, so agents reading the history do not get them.
 Nothing fills the table in from logs older than it, which is why old messages with buttons do not flood the list.
@@ -64,18 +67,23 @@ An answer that never reached Joseph opens the question again.
 
 Later is a date in `until`: a row with one is listed with `:later` and is outside `count/0`.
 `notify_user`'s `later` (`at`, `task`, `when`) and `default` are checked by `later/4`, which `Joseph.Tasks.notify_user/6` calls, and are kept in the event's `later` (`until`, `task`, `when`, `default`), which `project/2` copies to `until`, `until_task`, `until_words` and `default`.
+`when` and `default` are kept as they were written, on one line and without a leading "when" or "then": one of more than 200 characters is refused, never cut, and an empty one counts as not given.
 `at` is read on the user's clock (`Joseph.Schedules.Zone.of_user/1`); without it `until` is 14 days on, and for a `default` seven days on, when the question lapses.
-A task's `status_changed` to an ended status sets `until` to that moment on the rows that wait for it.
-`Joseph.Needs.Watch` runs `check/2` once a minute (`:needs_watch`, off in tests, which call `check/2` with a time and a function in place of `Joseph.Push.notify/2`): a row whose `until` has come is back in the list (`back_at`, which its age is counted from) with a push notification, or has lapsed (`settled_how` `lapsed`) when it has a `default`.
-Joseph is sent what lapsed (an input from `server`, key `needs-lapsed:`), and once in seven days the rows older than 14 days (`needs-old:`, found again by that key in `inputs`).
-`now/2` is the row's Now button, `report/1` and `change/5` are the `needs_you` tool (`settled_how` `settled`), `room/3` is the limit of twelve, and `hand_over/1`, from `Joseph.Coordinator.create/0`, tells a new conversation of the open questions (`needs-open:`).
+Nothing marks a row as due when its task ends or its pull request goes: one query in `check/2` finds the rows whose date has come, whose `until_task` has ended or whose `until_pr` has no open row, so a task that ends as the row is written is found all the same.
+`Joseph.Needs.Watch` is a child of the application and runs `check/2` once a minute (`:needs_watch`, which is `nil` in tests and leaves the process out; they call `check/2` with a time and a function in place of `Joseph.Push.notify/2`): a row that is due is back in the list (`back_at`, which its age is counted from, with what it waited for cleared) with a push notification, or has lapsed (`settled_how` `lapsed`) when it has a `default`.
+Each of the two is one `UPDATE … RETURNING` on the open rows, so a row the user answers in that moment is answered or lapsed and never both, and the notifications go last, because a push waits for a service outside.
+Joseph is sent each question that lapsed (an input from `server`, key `needs-lapsed:` and the row's id), and a question lapses only when that input was queued.
+With no conversation in use nothing lapses, and a row whose input could not be queued is opened again for the next look, where the same key keeps Joseph from being told twice.
+`Joseph.Reactions.choose/4` answers `:lapsed` for a button of a question that has lapsed.
+Once in seven days Joseph is sent the rows older than 14 days (`needs-old:`, found again in `inputs` by that key and the sender `server`, through the index on the two).
+`now/2` is the row's Now button (`:ok`, or `:error` for a row that was not waiting), `needs_you/3` is the `needs_you` tool (`settled_how` `settled`), `room/3` is the limit of twelve, and `hand_over/1`, from `Joseph.Coordinator.create/0`, tells a new conversation of the open questions (`needs-open:`).
 A move to Later or back, a lapse and a `settle` are written straight to the table and are in no log, so they broadcast `{:needs_changed, messages}` on the topic of `subscribe/0`, with the `{session_id, seq}` of each question that closed.
 `closed/2` tells `JosephWeb.ConversationComponents.message/2` how an unanswered question closed, and the bubble then draws its buttons flat and grey (`reaction_options/1` with `closed`) with `#messages-<seq>-closed` under them, in the dashboard and in the history reader.
 `Joseph.History.Masks` does not project `later`.
 
 A pull request is a row of kind `pull_request`, which `project/2` writes for a task's `pr_recorded` event: the task as `session_id`, 0 as `seq` and the address as `title`, so a task has one, for the newest address it reported.
 Only an address `Joseph.Workspaces.github_pull_request?/1` allows gets one (github.com, or the host `GH_HOST` names), because `gh` would connect to any host it is given.
-`pull_requests/3` asks about each open row with `Joseph.Workspaces.pull_request_review/1`, four at a time, and keeps the answer in `state` (`draft`, `pending`, `failed`, `passed`, `open`); `:merged` and `:closed` settle the row (`settled_how` `merged`, `closed`) and set `until` on the rows whose `until_pr` is its task, and `:unknown` changes nothing.
+`pull_requests/3` asks about each open row with `Joseph.Workspaces.pull_request_review/1`, four at a time, and keeps the answer in `state` (`draft`, `pending`, `failed`, `passed`, `open`); `:merged` and `:closed` settle the row (`settled_how` `merged`, `closed`), which makes the rows whose `until_pr` is its task due at the next `check/2`, and `:unknown` changes nothing.
 `Joseph.Needs.Watch` calls it before each `check/2`, with `new: true` (only the rows with no `state` yet) except at every fifth look, so GitHub is asked about each pull request every five minutes and there is no timer or setting of its own.
 One lookup is one GraphQL request that costs one point of the 5,000 an hour GitHub gives a signed-in user (measured from the response's `X-RateLimit-Used` on 27 December 2026), so an open pull request takes twelve an hour.
 `list/1` leaves a pull request out until GitHub has answered and its task has ended, and while another row covers it (`uncovered/2`): a row of the task, an open question whose `task` it is or whose text has the address (`names?/2`), or a question about the task answered in the last ten minutes (`@passing_on`).

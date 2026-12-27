@@ -76,14 +76,16 @@ The page that answered keeps the row (`needs_kept`), ticked, with `#need-…-ans
 `needs_event/2` reads the rows again for the events that can change them (`@needs_events`: Joseph's messages, the user's inputs and what becomes of them, a task's questions and permission requests, and every event that sets or clears `attention`), and `count_waiting/1` sets the yellow number to the rows plus the open permission requests; `tasks_button_label/2` says it in words ("Tasks, 2 needs you").
 It also draws again the message of each question of the conversation in use that was settled or opened by the event (`show_question/2`), so the message's buttons follow the row.
 A question that was settled without a button has them flat, grey and disabled (`closed` on `reaction_options/1`, from `Joseph.Needs.closed/2`), with a line under them that says how and when (`#messages-<seq>-closed`).
-After a tap in a row the page pushes `needs:answered` with the row's id (`focus/3`), and `assets/js/needs_focus.js` moves the focus to `#need-…-answer`, which has `tabindex="-1"`, when the pressed button lost it.
+After a tap in a row the page pushes `needs:focus` with the row's id and the part of it that takes the focus (`focus/3`, with `answer`), and `assets/js/needs_focus.js` moves the focus to `#need-…-answer`, which has `tabindex="-1"`, when the pressed button lost it.
 A reply keeps the conversation its message is in (`reply_to` always has `session`).
 When the conversation is reset, `keep_reply/1` keeps the reply line if its message is a question that is still open, which then goes out as an earlier conversation's question does, and drops it otherwise.
 A reply whose message takes none any more is not sent: `deliver_message/3` looks before the files are taken (`{:settled, socket}`, which `JosephWeb.AttachmentUploads.deliver/5` also answers when the question is settled as the message is sent), keeps the text in the box, takes the reply line off and says so.
 A row's card is `glass glass-card` without `glass-solid`, as a task's card is, so that the phone's panel gives it its firm tint.
 The rows in Later are kept apart (`needs_later`, soonest first) and drawn after `#needs-later-heading`, whose button `#needs-later-toggle` unfolds them (`toggle_later`, `needs_later_open`) and shows `#needs-later-count` and the next date (`#needs-later-next`).
 The line is in the muted ink, as is the icon of a row there, and is not in `needs_count`.
-A row there has `-until` in place of `-age`, and `-now` (`need_now`, which calls `Joseph.Needs.now/2`) when its condition is in words.
+A row there has `-until` in place of `-age`, which says everything that brings the row back, joined with "or" and the date last, and `-now` when one of its conditions is in words.
+`need_now` calls `JosephWeb.NeedsComponents.now/2`, which calls `Joseph.Needs.now/2`, reads the rows again and pushes `needs:focus` for the row's `-toggle`, or for `#needs-toggle` when the group is folded, and the page writes "… is back in Needs you." to `#tasks-action-status`.
+The button of each heading names the rows it unfolds in `aria-controls`, and has none while they are folded.
 A draft pull request, and one whose checks run, is there with no date: it sorts last, and `#needs-later-next` is left out when no row has a date.
 The dashboard follows `Joseph.Needs.subscribe/0`: on `{:needs_changed, messages}` it reads the rows again and redraws the messages of the conversation in use that closed (`show_reaction/3`).
 On the phone `joseph:task-filtered` closes the panel and focuses the element named in its `detail.to`, which is how Reply and Show in conversation leave the list.

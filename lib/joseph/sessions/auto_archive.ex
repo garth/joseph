@@ -155,8 +155,9 @@ defmodule Joseph.Sessions.AutoArchive do
       else: :ok
   end
 
-  # An archive settles every question about the task, so one the user
-  # has not answered would leave the "Needs you" list without a word.
+  # An archive settles the questions about the task that are in the
+  # "Needs you" list, so one the user has not answered would leave it
+  # without a word. One in Later stays there, and holds nothing back.
   defp asked(session) do
     if Joseph.Needs.open_about?(session.id), do: {:keep, :question}, else: :ok
   end

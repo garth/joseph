@@ -411,7 +411,9 @@ defmodule Joseph.Coordinator do
     is kept as you wrote it and is all you have to go by when the question lapses. Leave \
     default out only when you cannot go on \
     without the answer. The user's phone is not notified of a message that goes straight \
-    to Later, with later or with default. It is notified when the row comes back.
+    to Later, with later or with default. It is notified when the row comes back. Such a \
+    message stands for no task either: a task that waits for the user keeps its own row \
+    beside it, and nothing the task does takes yours out of Later.
 
     The server also puts the open pull request of each finished task in the list, by \
     itself, and takes it off when GitHub says it is merged or closed, so never send a \
