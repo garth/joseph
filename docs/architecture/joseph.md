@@ -9,6 +9,7 @@ These are build notes for people and agents changing the code: what each part do
 `Joseph.Policy`: reads Joseph's `AGENTS.md` from the config location (`JOSEPH_CONFIG_DIR`), falling back to `priv/templates/AGENTS.md`.
 It enforces `delegation.default_harness`, `default_model`, `default_effort`, `reuse`, `when_busy` and `max_concurrent`, the `coordinator` section (`harness`, `model`, `effort`), and `workspaces.default`, `scratch_ttl`, `repo_finish` and `git_mode`.
 `per-topic` is enforced as `per-workspace`.
+`connectors` is a list of `%{server, label, read}`, and `connector/1` says of a tool's name whether it reads (`{:read, connector}`), changes (`{:change, connector}`, which is every tool of a listed server that is not on its `read` list) or belongs to no connector (`nil`, also when the policy cannot be read); the Claude Code adapter and the permission request use it ([harnesses.md](harnesses.md)).
 Any other key is accepted and ignored.
 `Joseph.Tasks.Dispatcher` starts tasks that had to wait.
 Every decision is a `policy_decision` event.

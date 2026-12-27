@@ -329,10 +329,25 @@ defmodule Joseph.Harness.ClaudeCode do
     end)
   end
 
+  # Joseph's own agent has no MCP server but the server's, so it needs no
+  # rule and starts whatever state the policy is in.
+  defp launch(session, session_args, prompt, %{role: :coordinator} = context),
+    do: launch(session, session_args, prompt, context, [])
+
   defp launch(session, session_args, prompt, context) do
+    with {:ok, policy} <- Joseph.Policy.load() do
+      launch(session, session_args, prompt, context, policy.connectors)
+    end
+  end
+
+  # The connectors' rule is written at every launch, a resume included.
+  # With a policy that cannot be read nobody knows which tools have to
+  # ask, so nothing is launched: a new task fails with what is wrong, and
+  # a message to one that has to be resumed waits (`Joseph.Sessions.Server`).
+  defp launch(session, session_args, prompt, context, connectors) do
     config = Application.get_env(:joseph, __MODULE__, [])
     mcp_file = write_json(context, "mcp.json", mcp_config(context))
-    settings_file = write_json(context, "settings.json", settings(context))
+    settings_file = write_json(context, "settings.json", settings(context, connectors))
 
     argv =
       [Keyword.get(config, :command, "claude")] ++
@@ -398,7 +413,7 @@ defmodule Joseph.Harness.ClaudeCode do
     %{mcpServers: %{joseph: %{command: context.cli, args: ["mcp"], env: context.env}}}
   end
 
-  defp settings(context) do
+  defp settings(context, connectors) do
     hooks =
       Map.new(@hooks, fn {event, signal} ->
         command = "#{shell_quote(context.cli)} signal #{signal}"
@@ -415,8 +430,21 @@ defmodule Joseph.Harness.ClaudeCode do
       hooks: Map.merge(hooks, dialog_hooks(context[:role])),
       wheelScrollAccelerationEnabled: false
     }
+    |> ask(connectors)
     |> status_line(context)
   end
+
+  # An ask rule for the whole of each connector in the policy
+  # (`Joseph.Policy.connector/1`). Claude Code puts such a rule before its
+  # allow rules and keeps it in every permission mode, auto and
+  # bypassPermissions included, so every call of a connector's tool comes
+  # to the permission hook, and the server lets the tools that only read
+  # through there. The rule names the server and not its tools, so that a
+  # tool the policy has never heard of asks as well.
+  defp ask(settings, []), do: settings
+
+  defp ask(settings, connectors),
+    do: Map.put(settings, :permissions, %{ask: Enum.map(connectors, &"mcp__#{&1.server}")})
 
   # Claude Code gives the plan's five-hour and weekly usage only to a
   # status line command, so every agent gets one that saves it in the

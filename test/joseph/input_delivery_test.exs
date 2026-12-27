@@ -208,6 +208,33 @@ defmodule Joseph.InputDeliveryTest do
     end
   end
 
+  describe "a task that has to be resumed while the policy cannot be read" do
+    test "keeps its message queued, says why, and takes it once the policy is mended",
+         %{coordinator: coordinator} do
+      task = task(coordinator)
+      task_id = task.id
+      :ok = Sessions.signal(task.id, "turn_ended")
+      Fake.exited(true)
+      Fake.refuse_resume({:invalid_policy, ["connectors must be a list"]})
+
+      assert {:ok, %Input{state: "queued"}} = Tasks.send_to_task(coordinator, task.id, "later")
+      assert_received {:harness, :resume, ^task_id, "later"}
+      assert status(task) == "idle"
+
+      assert [%{"reason" => "policy"}] =
+               for(e <- Sessions.list_events(task_id), e.type == "input_held", do: e.payload)
+
+      refute "harness_error" in types(task)
+
+      Fake.refuse_resume(nil)
+      send(GenServer.whereis(Sessions.Server.via(task_id)), :check_agent)
+      assert_receive {:harness, :resume, ^task_id, "later"}
+      _ = :sys.get_state(GenServer.whereis(Sessions.Server.via(task_id)))
+      assert [_brief, %Input{body: "later", state: "delivered"}] = inputs(task)
+      assert status(task) == "running"
+    end
+  end
+
   describe "a harness that takes input during a turn" do
     setup do
       Fake.mid_turn(true)

@@ -534,6 +534,106 @@ defmodule Joseph.PermissionsTest do
     end
   end
 
+  describe "a tool of a connector in the policy" do
+    setup do
+      File.mkdir_p!(Joseph.Paths.get(:config))
+      on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
+
+      File.write!(Joseph.Policy.path(), """
+      ---
+      connectors:
+        - server: timesheet_example
+          label: Timesheet
+          read: [list_activities]
+      ---
+      """)
+    end
+
+    defp over_mcp(session, tool, input \\ %{}) do
+      params = %{"tool_name" => "mcp__timesheet_example__" <> tool, "tool_input" => input}
+      line = Jason.encode!(%{jsonrpc: "2.0", id: 1, method: "joseph/permission", params: params})
+
+      Task.async(fn ->
+        line |> Protocol.handle_line(session) |> IO.iodata_to_binary() |> Jason.decode!()
+      end)
+    end
+
+    test "is allowed at once, with nobody asked, when it only reads" do
+      session = working_session()
+
+      assert %{"result" => %{"behavior" => "allow"}} =
+               session |> over_mcp("list_activities") |> Task.await()
+
+      assert Sessions.pending_permissions(session.id) == []
+      refute "permission_requested" in types(session)
+      assert status(session) == "running"
+    end
+
+    test "is put to the person under the connector's label, and runs only when allowed" do
+      session = working_session()
+      input = %{"description" => "Review", "duration_minutes" => 30}
+      task = over_mcp(session, "create_activity", input)
+
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+
+      assert event.payload == %{
+               "tool_name" => "mcp__timesheet_example__create_activity",
+               "tool_input" => input,
+               "connector" => "Timesheet"
+             }
+
+      assert %{tool: "create_activity", via: "Timesheet"} =
+               JosephWeb.PermissionView.build(event.payload)
+
+      assert status(session) == "waiting_input"
+      assert Task.yield(task, 100) == nil
+
+      :ok = Sessions.answer_permission(session.id, event.seq, :allow)
+      assert %{"result" => %{"behavior" => "allow"}} = Task.await(task)
+    end
+
+    test "asks for a tool the policy has never heard of, and a refusal is passed on" do
+      session = working_session()
+      task = over_mcp(session, "list_activities_and_clear")
+
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+      :ok = Sessions.answer_permission(session.id, event.seq, {:deny, "No."})
+      assert %{"result" => %{"behavior" => "deny", "message" => "No."}} = Task.await(task)
+    end
+
+    test "is refused, in words for the agent, when nobody decides in time" do
+      Application.put_env(:joseph, :permission_timeout, 50)
+      session = working_session()
+
+      assert %{"result" => %{"behavior" => "deny", "message" => message}} =
+               session |> over_mcp("create_activity") |> Task.await()
+
+      assert message =~ "nothing was sent to Timesheet"
+      assert "permission_expired" in types(session)
+    end
+
+    test "is refused when the task has ended" do
+      session = working_session()
+      {:ok, _} = Sessions.cancel(session.id)
+
+      assert %{"result" => %{"behavior" => "deny", "message" => message}} =
+               session |> over_mcp("create_activity") |> Task.await()
+
+      assert message =~ "nothing was sent"
+    end
+
+    test "is asked about as any tool is when the policy can no longer be read" do
+      File.write!(Joseph.Policy.path(), "---\nconnectors: none\n---\n")
+      session = working_session()
+      task = over_mcp(session, "list_activities")
+
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+      refute Map.has_key?(event.payload, "connector")
+      :ok = Sessions.answer_permission(session.id, event.seq, :allow)
+      assert %{"result" => %{"behavior" => "allow"}} = Task.await(task)
+    end
+  end
+
   test "an expired request is an error over MCP" do
     Application.put_env(:joseph, :permission_timeout, 50)
     session = working_session()

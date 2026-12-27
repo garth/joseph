@@ -920,6 +920,12 @@ defmodule Joseph.Sessions.Server do
           {:workspace, reason} ->
             workspace_failed(state, reason)
 
+          # A resume that the harness refused because the policy cannot be
+          # read. The task is not lost to a slip in a file: its message
+          # waits, and goes in once the file is mended.
+          {:error, {:invalid_policy, _problems}} ->
+            note_held(state, input, :policy)
+
           {:error, reason} ->
             harness_failed(state, reason)
         end

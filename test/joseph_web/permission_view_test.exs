@@ -115,6 +115,11 @@ defmodule JosephWeb.PermissionViewTest do
       name = "mcp__claude_ai_TicketDesk__get_ticket"
       assert %{tool: "get_ticket", via: "claude_ai_TicketDesk"} = PermissionView.build(name, %{})
 
+      # A connector in the policy goes by what the policy calls it, and
+      # only for a tool that has a server.
+      assert %{via: "Ticket Desk"} = PermissionView.build(name, %{}, connector: "Ticket Desk")
+      assert %{via: nil} = PermissionView.build("Bash", %{}, connector: "Ticket Desk")
+
       input = %{"key" => "WEB-12", "include" => ["comments", "history"], "limit" => 3}
 
       assert [{:list, "include", _}, {:text, "key", "WEB-12"}, {:meta, "limit", "3"}] =

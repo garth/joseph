@@ -1344,6 +1344,12 @@ defmodule JosephWeb.JosephComponents do
     do:
       "The terminal shows a prompt, or a screen the server does not know. Answer or close it there."
 
+  def waiting_reason("policy"),
+    do:
+      "The agent has to be started again, and the policy in AGENTS.md cannot be read, so " <>
+        "the server does not know which of its tools must ask first. The message goes in " <>
+        "once the file is mended."
+
   def waiting_reason(_reason), do: nil
 
   @doc """

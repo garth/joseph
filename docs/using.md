@@ -125,6 +125,14 @@ On a phone the tasks button also has a dot that shows where the tasks that are n
 
 Workers cannot use Claude Code's own question dialog or its plan mode, since nobody is at their terminal to answer. They are launched without those tools and ask with a tool of their own, so a question from a task always reaches you through Joseph. A Codex worker still has Codex's own question tool, so its instructions say that nobody answers that tool and that it must ask with the server's. Codex's plan mode is only entered by a person at the terminal. A Copilot worker is started with `--no-ask-user`, which takes away Copilot's question form, and Copilot's plan mode is only entered by a person at the terminal too. An OpenCode worker is refused OpenCode's `question` tool.
 
+### Permission requests for connectors
+
+Your Claude account's connectors, and any other MCP server a task's agent has, can be set to ask before they change anything ([Connectors that ask first](configuration.md#connectors-that-ask-first)). A Claude Code task that wants to add a time entry, comment on a ticket or change anything else in such a connector then stops at a permission request, as above. It names the tool and the connector, as in "wants to use `create_entry` from Timesheet", and shows every argument the call would send as a labelled row. Reading, listing and searching go through without a request.
+
+**Allow** lets that one call through and nothing more. The next call asks again, and there is no button to allow a tool from then on. When a task makes several calls together, five time entries for example, the requests come one at a time, each when the one before it is answered, and each shows its own entry. **Deny** sends nothing, and the task is told that you refused. A request you leave for a day, or whose task ends first, is refused in the same way and the task is told that nobody answered.
+
+Because the request is the confirmation, a task has no need to ask in words first. If your instructions to tasks tell them to ask before they change something in a connector that is listed, you can take that out for the listed ones.
+
 ### Harness, model and effort
 
 Every session runs in a harness, with a model and an effort level. The harnesses are Claude Code (`claude-code`) and, where they are installed, OpenAI's Codex CLI (`codex`), GitHub Copilot CLI (`copilot`) and OpenCode (`opencode`). Sessions in them run side by side, Joseph can run in any of them, and Joseph in one harness starts tasks in another just as well. The top of a task's page and the header above the conversation, for Joseph itself, show all three as the table below describes. You can also ask Joseph what a task is running with.

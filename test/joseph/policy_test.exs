@@ -177,6 +177,59 @@ defmodule Joseph.PolicyTest do
       assert problem =~ "delegation.default_model must be a string"
     end
 
+    test "reads the connectors, and says of a tool whether it reads or changes" do
+      write_policy("""
+      connectors:
+        - server: timesheet_example
+          label: Timesheet
+          read: [whoami, list_activities]
+        - server: tickets-example
+      """)
+
+      assert {:ok, %Policy{connectors: [timesheet, tickets]}} = Policy.load()
+
+      assert timesheet == %{
+               server: "timesheet_example",
+               label: "Timesheet",
+               read: ~w(whoami list_activities)
+             }
+
+      assert tickets == %{server: "tickets-example", label: "tickets-example", read: []}
+
+      assert Policy.connector("mcp__timesheet_example__list_activities") == {:read, timesheet}
+      assert Policy.connector("mcp__timesheet_example__create_activity") == {:change, timesheet}
+      # A tool the list has never heard of counts as a change, and so does
+      # one that only begins like a tool that reads.
+      assert Policy.connector("mcp__timesheet_example__list_activities_and_clear") ==
+               {:change, timesheet}
+
+      assert Policy.connector("mcp__tickets-example__get_ticket") == {:change, tickets}
+      assert Policy.connector("mcp__timesheet_example_two__whoami") == nil
+      assert Policy.connector("Bash") == nil
+      assert Policy.connector(nil) == nil
+    end
+
+    test "has no connectors unless the file names some, and none when it cannot be read" do
+      assert {:ok, %Policy{connectors: []}} = Policy.parse("# Guidance")
+      assert Policy.connector("mcp__timesheet_example__create_activity") == nil
+
+      write_policy("delegation:\n  reuse: sometimes")
+      assert Policy.connector("mcp__timesheet_example__create_activity") == nil
+    end
+
+    test "refuses connectors that could never match a tool" do
+      for {yaml, problem} <- [
+            {"connectors: timesheet", "connectors must be a list"},
+            {"connectors:\n  - label: Timesheet", "each entry needs a server"},
+            {"connectors:\n  - server: Time sheet", "letters, digits, _ and - only"},
+            {"connectors:\n  - server: timesheet\n    label: 5", "label of timesheet"},
+            {"connectors:\n  - server: timesheet\n    read: whoami", "read of timesheet"}
+          ] do
+        assert {:error, {:invalid_policy, [message]}} = Policy.parse("---\n#{yaml}\n---\n")
+        assert message =~ problem
+      end
+    end
+
     test "the starter template is a valid policy" do
       assert {:ok, %Policy{max_concurrent: 4, body: "# How to coordinate" <> _}} = Policy.load()
     end

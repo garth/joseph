@@ -59,7 +59,7 @@ defmodule JosephWeb.PermissionView do
             prompt subagent_type)
 
   # The fields of a request that say how to read its input.
-  @about ~w(screen cwd partial whole requested requested_cwd evaluated copilot_request)
+  @about ~w(screen cwd partial whole requested requested_cwd evaluated copilot_request connector)
 
   @doc "The fields of a `permission_requested` event's payload that `build/1` reads."
   def fields, do: ~w(tool_name tool_input) ++ @about
@@ -88,9 +88,13 @@ defmodule JosephWeb.PermissionView do
       `:copilot_request` with the `"kind"` of prompt it is
     * `:partial`, `:whole`, `:requested`, `:requested_cwd` and `:evaluated`:
       how OpenCode's plugin came by the command (`priv/opencode/plugin.js`)
+    * `:connector`: what the policy calls the MCP server, for a tool of a
+      connector (`Joseph.Policy.connector/1`). The server puts it in the
+      request, and it is shown as `via` in place of the server's name
   """
   def build(tool_name, input, opts \\ []) do
     {tool, via} = names(tool_name)
+    via = if is_binary(opts[:connector]) and via, do: opts[:connector], else: via
     input = normalise(input)
     folder = if is_binary(opts[:cwd]) and opts[:cwd] != "" and is_nil(via), do: opts[:cwd]
     rows = rows(tool_name, input)

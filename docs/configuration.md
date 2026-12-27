@@ -230,6 +230,10 @@ limits:                    # messages between tasks; 0 turns one off
   chain_join_window: 30m
 links:
   across_repositories: false
+connectors:                # MCP servers whose tools change something elsewhere
+  - server: timesheet      # as in the tools' names: mcp__timesheet__create_entry
+    label: Timesheet
+    read: [whoami, list_entries, get_entry]
 ---
 
 # How to coordinate
@@ -269,8 +273,35 @@ Some habits are built into Joseph's own instructions, so a fresh install and an 
 | `limits.peer_reply_wait` | How long a task waits for a peer's reply before Joseph is told, counted from when the question reached the peer. Default `30m`. `0` means a task does not wait: a turn that ends with no report after a question gets the ordinary reminder. |
 | `limits.chain_join_window` | How long a chain of messages takes in a message that is no reply: within it of the link's latest message, a task's next message to the same peer carries that message's chain on, so that starting a new chain does not reset the chain limits. Default `30m`. `0` makes such a message start a new chain. |
 | `links.across_repositories` | Whether Joseph may link two tasks that work on different repositories. Default `false`. |
+| `connectors` | The MCP servers whose tools change something outside this machine, and which of their tools only read. A Claude Code task asks you before any other call to one. See [Connectors that ask first](#connectors-that-ask-first). |
 
 The limits are there to catch loops and wasted time. A duration is written `30m`, `12h`, `7d` or `90s`, or as a number of seconds, and `0` turns any limit off. They hold whatever workspaces the tasks are in. A link across repositories lets a task that may push to one project be steered by what a task on another one sends it, so keep it off unless you often ask for work that spans projects. Joseph then links such tasks only when your request spans both.
+
+### Connectors that ask first
+
+A task's agent may have MCP servers of its own besides Joseph's, such as the connectors of the Claude account it is logged in to: a ticket system, a time tracker, a calendar. In Claude Code's `auto` mode a task calls their tools without asking. List such a server under `connectors` and every call to one of its tools that changes something waits for your tap on a [permission request](using.md#permission-requests-for-connectors), which shows the tool, the connector and everything the call would send.
+
+```yaml
+connectors:
+  - server: timesheet
+    label: Timesheet
+    read:
+      - whoami
+      - list_entries
+      - get_entry
+```
+
+- `server` is the server's name as it stands in its tools' names, between `mcp__` and the next `__`: `timesheet` for `mcp__timesheet__create_entry`, and `claude_ai_Timesheet` for a connector of a Claude account called Timesheet. A task's log shows the full name of each tool it asked for. Letters, digits, `_` and `-` only.
+- `label` is what the request calls it. Left out, it is the server's name.
+- `read` lists the tools that only read, by their names without the prefix. They are allowed at once and nobody is asked. Every other tool of the server asks, and so does a tool the server gains later, until you add it here. Names are matched whole, with no patterns, so that a new tool is never let through by a name that happens to fit.
+
+A server that is renamed, or connected again under another name, is a different server to this list: its tools stop asking until the entry has the new name. After a change to an account's connectors, check the names in a task's log.
+
+The rule is written into the settings of each Claude Code task when it starts and each time it is resumed, a task from a schedule included. Claude Code puts such a rule before anything that allows a tool: in its `default`, `acceptEdits`, `auto` and `bypassPermissions` modes the call waits for your answer, and in `dontAsk` it is refused without asking (tried with Claude Code 2.1.357). A change to the list reaches a running task at its next resume, and a new task at once. No task's agent is launched while `AGENTS.md` cannot be read as a policy, since the server then does not know which tools have to ask. A new task fails and Joseph is told why. A message to a task whose agent has to be started again waits, the task's page says why, and it goes in once the file is mended.
+
+There is no way to allow a tool for good from the request. Each call is asked about by itself, and several calls made together arrive one after another. A request nobody answers within a day, or whose task ends first, is refused: the call is not made and the agent is told so.
+
+This covers Claude Code only. A Codex, Copilot or OpenCode task has the MCP servers of that program's own configuration, and nothing here asks before it calls them. It also does not stop an agent that goes round the tool; [What a task can reach](setup.md#what-a-task-can-reach) says what an agent can do as the server's user.
 
 Joseph chooses where each task works:
 

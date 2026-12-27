@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: connectors that ask before they change anything
+
+- `AGENTS.md` takes a new setting, `connectors`: the MCP servers whose tools change something outside the machine, with a label and the tools of each that only read. A Claude Code task then stops at a permission request before any other call to one, and **Allow** covers that one call. See [Connectors that ask first](configuration.md#connectors-that-ask-first) and [Permission requests for connectors](using.md#permission-requests-for-connectors).
+- Nothing changes until you add the setting. Once you have, tasks that are running get the rule at their next resume, and reading tools of a listed server take about a second longer a call.
+- A Claude Code task's agent is no longer launched while `AGENTS.md` cannot be read as a policy. A new task fails, as before, and Joseph is told what is wrong with the file. A message to a task whose agent has to be started again now waits until the file is mended, and the task's page says so. Joseph's own agent starts as before.
+- Codex, Copilot and OpenCode tasks are not covered.
+
 ## 27 December 2026: finished tasks are archived by themselves
 
 - A task that completed or was cancelled is now archived by the server once it has been finished for 14 days. Until now a task stayed in the Finished group until you or Joseph archived it. **Settings**, under **Archived tasks**, has the number of days, and 0 turns this off. See [Archived tasks](using.md#archived-tasks).

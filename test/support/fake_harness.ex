@@ -19,6 +19,9 @@ defmodule Joseph.Harness.Fake do
   end
 
   def fail(operations), do: put(:fail, operations)
+
+  @doc "Makes `resume/3` return `{:error, reason}`, or stops that with `nil`."
+  def refuse_resume(reason), do: put(:refuse_resume, reason)
   def exited(exited?), do: put(:exited, exited?)
 
   @doc "Makes the named operations return `{:error, :timeout}`, as a terminal that hangs does."
@@ -60,7 +63,11 @@ defmodule Joseph.Harness.Fake do
   end
 
   @impl true
-  def resume(session, input, _context), do: record(:resume, session, input)
+  def resume(session, input, _context) do
+    with :ok <- record(:resume, session, input) do
+      if reason = config()[:refuse_resume], do: {:error, reason}, else: :ok
+    end
+  end
 
   @impl true
   def send(session, input, opts) do
