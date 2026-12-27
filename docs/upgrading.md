@@ -11,6 +11,14 @@ The notes are kept as they were written, so an older one can name a page that ha
 - GitHub now runs the tests on every pull request ([ci.md](ci.md)).
 - The update needs no step on NixOS.
 
+## 27 December 2026: finished tasks are archived by themselves
+
+- A task that completed or was cancelled is now archived by the server once it has been finished for 14 days. Until now a task stayed in the Finished group until you or Joseph archived it. **Settings**, under **Archived tasks**, has the number of days, and 0 turns this off. See [Archived tasks](using.md#archived-tasks).
+- The archive is the same as one made by hand, so it starts the days an archived task's files are kept (7 unless you chose otherwise). After them the task's worktree is removed and its branch stays. Unarchive a task within those days and everything is back, and the task then waits another 14 days.
+- A task is never archived this way if it failed or is marked as needing a look, if its worktree has work that is not committed or not pushed, if it has a pull request that is open or that `gh` cannot tell the state of, or while its scratch area is still there. A named workspace's files and the files a task put out for you are kept, as before.
+- At the first sweep after the update, a minute after the server starts, the old finished tasks begin to go: 25 are looked at each hour, oldest first, so a few hundred take most of a day, and their worktrees go 7 days after that. To keep them all as they are, set the days to 0 in **Settings** before that sweep, or put `config :joseph, :archive, after_days: 0` in the server's configuration.
+- The update needs no other step.
+
 ## 27 December 2026: more room for text in the phone's message box
 
 - On a narrow screen the message box gives text its whole width once it is more than one line, with the buttons in a row beneath it. The send button is now inside the box's outline there. On a touch screen the paperclip and the stash button are 44 pixels each way, where they were 32. The desktop's layout is as it was.

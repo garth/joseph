@@ -366,6 +366,53 @@ defmodule Joseph.Preferences do
 
   def put_archive_days(_days), do: {:error, :invalid}
 
+  @doc """
+  After how many days a task that completed or was cancelled is archived
+  by the server itself (`Joseph.Sessions.AutoArchive`), counted from its
+  end or from the last time it was unarchived. `0` leaves every task
+  until somebody archives it. When nothing has been chosen it is
+  `config :joseph, :archive, after_days:`, which is 14 unless set.
+  """
+  def archive_after_days do
+    with %Preference{value: value} <- Repo.get(Preference, "archive.after_days"),
+         {days, ""} <- Integer.parse(value),
+         true <- days in 0..@max_archive_days do
+      days
+    else
+      _ -> default_archive_after_days()
+    end
+  end
+
+  @doc "The number of days `archive_after_days/0` gives when the user has chosen none."
+  def default_archive_after_days,
+    do: :joseph |> Application.get_env(:archive, []) |> Keyword.get(:after_days, 14)
+
+  @doc """
+  Saves after how many days a finished task is archived by itself: a
+  whole number from 0 to #{@max_archive_days}, as an integer or a string,
+  where 0 is never. `nil` and an empty string go back to the default
+  (`default_archive_after_days/0`). Returns `{:ok, days}` or
+  `{:error, :invalid}`.
+  """
+  def put_archive_after_days(days) when days in [nil, ""] do
+    store("archive.after_days", nil)
+    {:ok, default_archive_after_days()}
+  end
+
+  def put_archive_after_days(days) when is_binary(days) do
+    case Integer.parse(String.trim(days)) do
+      {days, ""} -> put_archive_after_days(days)
+      _ -> {:error, :invalid}
+    end
+  end
+
+  def put_archive_after_days(days) when is_integer(days) and days in 0..@max_archive_days do
+    store("archive.after_days", Integer.to_string(days))
+    {:ok, days}
+  end
+
+  def put_archive_after_days(_days), do: {:error, :invalid}
+
   # The harness a choice is saved for: the one it names, the one AGENTS.md
   # names when it names none on purpose, and otherwise the one in use.
   defp harness_for(attrs, chosen_harness, scope, configured) do
