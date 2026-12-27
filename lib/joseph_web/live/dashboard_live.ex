@@ -1033,7 +1033,7 @@ defmodule JosephWeb.DashboardLive do
         class={[
           "grid size-6 shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted transition",
           "hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-primary",
-          "pointer-coarse:-my-2 pointer-coarse:size-10"
+          "pointer-coarse:-my-2.5 pointer-coarse:size-11"
         ]}
       >
         <.icon name="hero-x-mark-micro" class="size-3.5" />
@@ -1053,7 +1053,7 @@ defmodule JosephWeb.DashboardLive do
     <div
       id="drafts"
       data-empty={@count == 0}
-      class="my-1 me-1 size-8 shrink-0"
+      class="my-1 me-1 size-8 shrink-0 pointer-coarse:my-0 pointer-coarse:size-11 pointer-coarse:max-sm:me-0"
       phx-click-away={@open? && "close_drafts"}
     >
       <button
@@ -3252,6 +3252,7 @@ defmodule JosephWeb.DashboardLive do
   defp draft_button_class do
     [
       "relative grid size-8 cursor-pointer place-items-center rounded-full text-ink-muted transition",
+      "pointer-coarse:size-11",
       "hover:bg-fill hover:text-ink active:scale-[0.95]",
       "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
       "aria-expanded:bg-fill aria-expanded:text-ink"
@@ -3261,6 +3262,7 @@ defmodule JosephWeb.DashboardLive do
   defp draft_count_class do
     [
       "absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1",
+      "pointer-coarse:right-1 pointer-coarse:top-1",
       "text-[10px] font-semibold tabular-nums text-primary-content"
     ]
   end

@@ -637,6 +637,16 @@ const newKey = () =>
 const isStashChord = event =>
   (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s"
 
+// With less than this many pixels of the page in view, as on a small phone
+// with its keyboard open, a box with its buttons under the text stops
+// growing at fewer lines, so that it covers no more of the conversation
+// than six lines beside the buttons did.
+const SHORT_VIEW = 480
+const SHORT_LINES = 4
+
+// How much of the page is in view, whatever the page is zoomed to.
+const viewHeight = () => (window.visualViewport ? visualViewport.height * visualViewport.scale : innerHeight)
+
 export const Composer = {
   mounted() {
     const form = this.el.form
@@ -724,14 +734,35 @@ export const Composer = {
       })
     }
 
+    // A press beside the buttons, in the row under the text, is a press on
+    // the box.
+    this.well = this.el.closest(".composer-box")
+    if (this.well) {
+      this.wellPress = event => {
+        if (event.target === this.well) this.keepFocus(event)
+      }
+      this.wellClick = event => {
+        if (event.target === this.well) this.el.focus()
+      }
+      this.well.addEventListener("mousedown", this.wellPress)
+      this.well.addEventListener("click", this.wellClick)
+    }
+
     // The width decides where the lines wrap, so the height follows it.
-    this.width = this.el.clientWidth
     this.resized = new ResizeObserver(() => {
-      if (this.el.clientWidth === this.width) return
-      this.width = this.el.clientWidth
-      this.grow()
+      if (this.el.clientWidth !== this.width) this.grow()
     })
     this.resized.observe(this.el)
+
+    // The keyboard leaves less room, and gives it back.
+    this.short = viewHeight() < SHORT_VIEW
+    this.viewed = () => {
+      const short = viewHeight() < SHORT_VIEW
+      if (short === this.short) return
+      this.short = short
+      this.grow()
+    }
+    window.visualViewport?.addEventListener("resize", this.viewed)
 
     this.handleEvent("composer:clear", () => {
       this.setAttempt(null)
@@ -758,6 +789,11 @@ export const Composer = {
   },
   destroyed() {
     this.resized.disconnect()
+    window.visualViewport?.removeEventListener("resize", this.viewed)
+    if (this.well) {
+      this.well.removeEventListener("mousedown", this.wellPress)
+      this.well.removeEventListener("click", this.wellClick)
+    }
     if (this.el.form) {
       this.el.form.removeEventListener("submit", this.submit, true)
       if (this.stashes) {
@@ -778,8 +814,9 @@ export const Composer = {
   },
   // The text has changed, by typing or from here.
   changed() {
-    this.grow()
+    // The stash button comes and goes with the text, and takes its room.
     this.el.parentElement.classList.toggle("has-text", !this.empty())
+    this.grow()
     // The user took the text away, so the same words typed again are a new
     // message, unless files still wait for the first one.
     if (this.attempt && this.attempt.text !== "" && this.el.value === "") {
@@ -894,9 +931,26 @@ export const Composer = {
       this.el.scrollTop = this.el.scrollHeight
     })
   },
-  grow() {
+  // On a narrow screen the text goes above the buttons once it is more
+  // than one line beside them (.composer-box in app.css). The text alone
+  // decides, measured beside the buttons each time, so the same words
+  // always look the same.
+  place() {
+    const wrapper = this.el.parentElement
+    wrapper.classList.remove("stacked")
+    if (this.el.value === "" || !this.well || getComputedStyle(this.well).flexWrap !== "wrap") return
     const style = getComputedStyle(this.el)
-    const lines = parseInt(this.el.dataset.maxLines, 10) || 6
+    const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+    this.el.style.height = "0"
+    const lines = (this.el.scrollHeight - padding) / parseFloat(style.lineHeight)
+    wrapper.classList.toggle("stacked", lines > 1.5)
+  },
+  grow() {
+    this.place()
+    this.width = this.el.clientWidth
+    const style = getComputedStyle(this.el)
+    const most = parseInt(this.el.dataset.maxLines, 10) || 6
+    const lines = this.short && this.el.parentElement.classList.contains("stacked") ? Math.min(most, SHORT_LINES) : most
     const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
     const limit = Math.ceil(parseFloat(style.lineHeight) * lines + padding)
 
