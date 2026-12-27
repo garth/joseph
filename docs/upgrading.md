@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: Later, and questions that lapse
+
+- Under the rows of **Needs you** there is now one folded line, **Later**, for what comes back at a date, when a task ends or when you press **Now**. It is outside the count. Say "remind me when …" or "later" to Joseph and it puts the thing there. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- A question you need not answer now names what Joseph will do without an answer. It waits under Later and lapses after seven days. The message then shows its buttons greyed out, with the date. A question without such a default never lapses.
+- A task whose answer Joseph did not pass on has a row again after ten minutes.
+- Joseph may have twelve questions of its own in the list. A further one is refused, and Joseph is told which twelve are there. Once a week it is reminded of those older than two weeks.
+- A new conversation is told which questions the earlier ones left open, and Joseph can close or move them with its new tool, `needs_you`. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server.
+- The update needs no step. The `needs` table gains five columns.
+
 ## 27 December 2026: a list of what needs you
 
 - The task list now begins with a group, **Needs you**, with one row for each thing that waits for you: Joseph's questions that have buttons, and tasks that wait for an answer or are labelled for your attention. A question can be answered in its row or in the conversation, and it is settled once, on every tab and device. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).

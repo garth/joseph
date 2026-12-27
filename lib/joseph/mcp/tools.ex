@@ -466,9 +466,55 @@ defmodule Joseph.MCP.Tools do
                 "or with no reactions takes it off. Use it when you ask again in other " <>
                 "words, and when the reason for a question has gone, and say in the " <>
                 "message why."
+          },
+          later: %{
+            type: "object",
+            properties: %{at: @string, task: @string, when: @string},
+            description:
+              "For a message with reactions that the user cannot act on yet, and for " <>
+                "anything they ask to be reminded of: it waits under Later in their Needs " <>
+                "you list, outside the count, and comes back by itself. Give what brings " <>
+                "it back: at, a date and time on the user's clock such as " <>
+                "2027-01-04T09:00; task, the task_id of a task to wait for until it ends; " <>
+                "when, a condition only the user can see, such as you have headphones, " <>
+                "which gives the row a Now button. Without at it comes back after 14 days."
+          },
+          default: %{
+            type: "string",
+            description:
+              "For a question the user need not answer: what you will do without an " <>
+                "answer, in words that follow \"then\", such as it stays blue. The " <>
+                "question waits under Later and lapses after seven days: you are told, " <>
+                "and go on with the default. A question with no default never lapses."
           }
         },
         required: ["message"]
+      }
+    },
+    %{
+      name: "needs_you",
+      roles: [:coordinator],
+      description:
+        "The questions of yours in the user's Needs you list, from every conversation: " <>
+          "those that are open, those in Later and those that lapsed in the last 14 " <>
+          "days. With no arguments it lists them, each with its id. With id and settle " <>
+          "it closes one: use it when the user answered in words without pressing a " <>
+          "button, and to withdraw a question that is over. With id and later it moves " <>
+          "one to Later or back. The result is the list as it then stands.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          id: %{type: "string", description: "The id of a question, such as q-1f0c…."},
+          settle: %{
+            type: "string",
+            description: "A few words on how it ended, such as what the user said."
+          },
+          later: %{
+            description:
+              "What brings it back, as notify_user takes later, or the word now to " <>
+                "move it back into the list."
+          }
+        }
       }
     },
     %{
@@ -1015,9 +1061,16 @@ defmodule Joseph.MCP.Tools do
       args["about"],
       args["reactions"],
       topic_names(args["topics"]),
-      %{title: args["title"], replaces: args["replaces"]}
+      Map.new(~w(title replaces later default), &{String.to_existing_atom(&1), args[&1]})
     )
   end
+
+  defp run(caller, "needs_you", %{"id" => id} = args) do
+    with {:ok, list} <- Joseph.Needs.change(caller, id, args["settle"], args["later"]),
+         do: {:ok, {:needs, list}}
+  end
+
+  defp run(_caller, "needs_you", _args), do: {:ok, {:needs, Joseph.Needs.report()}}
 
   defp run(caller, "react_to_user", args),
     do: Joseph.Reactions.react_to_user(caller, args["emoji"], topic_names(args["topics"]))
@@ -1288,6 +1341,8 @@ defmodule Joseph.MCP.Tools do
   # A memory file is masked whole as it is read
   # (`Joseph.MCP.MemoryTools`), and a listing or a refusal is masked here.
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: Secrets.masked(text)}}
+  # Its lines are masked as they are written (`Joseph.Needs.report/1`).
+  defp result({:ok, {:needs, list}}), do: {:ok, %{list: list}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
 

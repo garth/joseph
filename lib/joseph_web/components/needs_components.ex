@@ -11,6 +11,10 @@ defmodule JosephWeb.NeedsComponents do
   ticked, until the reader folds the group, closes the phone's tasks
   panel or goes elsewhere in the list, so that nothing moves under a
   finger. Every other page drops the row at once.
+
+  The rows in Later (`:needs_later`, soonest first) are kept apart: they
+  are under a line of their own, folded until the reader unfolds it
+  (`:needs_later_open`), and are not in the count.
   """
 
   use Phoenix.Component
@@ -26,6 +30,7 @@ defmodule JosephWeb.NeedsComponents do
   def init(socket) do
     socket
     |> assign(needs_open: :auto, needs_kept: MapSet.new(), needs_collapsed: false)
+    |> assign(:needs_later_open, false)
     |> load(false)
   end
 
@@ -44,9 +49,13 @@ defmodule JosephWeb.NeedsComponents do
           row.settled != nil,
           do: row
 
+    # An answered row stays where it was, in Later too.
+    {later, now} = Enum.split_with(open ++ kept, & &1.later)
+
     socket
-    |> assign(:needs, Enum.sort_by(open ++ kept, & &1.at, {:desc, DateTime}))
-    |> assign(:needs_count, length(open))
+    |> assign(:needs, Enum.sort_by(now, & &1.at, {:desc, DateTime}))
+    |> assign(:needs_later, Enum.sort_by(later, & &1.later.until, DateTime))
+    |> assign(:needs_count, Enum.count(open, &(&1.later == nil)))
     |> assign(:needs_motion, motion)
   end
 
@@ -95,8 +104,15 @@ defmodule JosephWeb.NeedsComponents do
   the whole message and its buttons, which send `react` as the message's
   own do, with Reply and a link to the message; a task shows what it
   asked, with a link to its page.
+
+  Under the rows is the Later line, with how many rows wait there and
+  when the next one comes back or lapses. It unfolds to those rows, each
+  with what brings it back in place of its age, and a Now button on a
+  row whose condition only the reader can see.
   """
   attr :rows, :list, required: true
+  attr :later, :list, default: []
+  attr :later_open, :boolean, default: false
   attr :count, :integer, required: true
   attr :open, :any, required: true
   attr :collapsed, :boolean, required: true
@@ -110,7 +126,7 @@ defmodule JosephWeb.NeedsComponents do
       id="needs"
       phx-hook="TaskMotion"
       data-motion={if(@motion, do: "on", else: "off")}
-      class={["space-y-2", @rows == [] && "!mb-0"]}
+      class={["space-y-2", @rows == [] && @later == [] && "!mb-0"]}
     >
       <h3
         :if={@rows != []}
@@ -136,6 +152,36 @@ defmodule JosephWeb.NeedsComponents do
       </h3>
       <.need
         :for={row <- if(@collapsed, do: [], else: @rows)}
+        row={row}
+        open?={MapSet.member?(@unfolded, row.id)}
+      />
+      <h3
+        :if={@later != []}
+        id="needs-later-heading"
+        class="glass-strip p-0 normal-case tracking-normal text-ink-muted"
+      >
+        <button
+          type="button"
+          id="needs-later-toggle"
+          phx-click="toggle_later"
+          aria-expanded={to_string(@later_open)}
+          aria-controls="needs"
+          class="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+        >
+          <span>
+            Later <span class="tabular-nums" id="needs-later-count">{length(@later)}</span>
+            <span class="ml-2 font-normal">
+              next: <.clock id="needs-later-next" at={hd(@later).later.until} />
+            </span>
+          </span>
+          <.icon
+            name="hero-chevron-down-mini"
+            class={"size-4 shrink-0 transition-transform " <> if(@later_open, do: "", else: "-rotate-90")}
+          />
+        </button>
+      </h3>
+      <.need
+        :for={row <- if(@later_open, do: @later, else: [])}
         row={row}
         open?={MapSet.member?(@unfolded, row.id)}
       />
@@ -184,26 +230,39 @@ defmodule JosephWeb.NeedsComponents do
         />
         <.summary id={@id} row={@row} settled={@settled} />
       </div>
-      <button
-        :if={!@settled}
-        type="button"
-        id={"#{@id}-toggle"}
-        phx-click="toggle_need"
-        phx-value-id={@row.id}
-        aria-expanded={to_string(@open?)}
-        aria-controls={"#{@id}-body"}
-        class="flex w-full cursor-pointer items-start gap-2.5 rounded-2xl p-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
-      >
-        <.icon
-          name={if(@row.kind == :question, do: "hero-question-mark-circle", else: "hero-user")}
-          class="mt-0.5 size-5 shrink-0 text-[color:var(--glass-warning)]"
-        />
-        <.summary id={@id} row={@row} />
-        <.icon
-          name="hero-chevron-right-mini"
-          class={"mt-0.5 size-4 shrink-0 text-ink-muted transition-transform " <> if(@open?, do: "rotate-90", else: "")}
-        />
-      </button>
+      <div :if={!@settled} class="flex items-center">
+        <button
+          type="button"
+          id={"#{@id}-toggle"}
+          phx-click="toggle_need"
+          phx-value-id={@row.id}
+          aria-expanded={to_string(@open?)}
+          aria-controls={"#{@id}-body"}
+          class="flex w-full cursor-pointer items-start gap-2.5 rounded-2xl p-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+        >
+          <.icon
+            name={if(@row.kind == :question, do: "hero-question-mark-circle", else: "hero-user")}
+            class={"mt-0.5 size-5 shrink-0 " <> if(@row.later, do: "text-ink-muted", else: "text-[color:var(--glass-warning)]")}
+          />
+          <.summary id={@id} row={@row} />
+          <.icon
+            name="hero-chevron-right-mini"
+            class={"mt-0.5 size-4 shrink-0 text-ink-muted transition-transform " <> if(@open?, do: "rotate-90", else: "")}
+          />
+        </button>
+        <%!-- Only the reader knows when a condition in words has come about. --%>
+        <button
+          :if={@row.later && @row.later.words}
+          type="button"
+          id={"#{@id}-now"}
+          phx-click="need_now"
+          phx-value-id={@row.id}
+          aria-label={"Now: bring back #{@row.title}"}
+          class="glass-btn mr-3 min-h-8 shrink-0 px-3 text-xs pointer-coarse:min-h-11"
+        >
+          Now
+        </button>
+      </div>
       <div :if={@open? or @chosen} id={"#{@id}-body"} class="px-3 pb-3">
         <div :if={@open? and @row.text} id={"#{@id}-text"} class="markdown break-words text-sm">
           {JosephWeb.Markdown.to_html(@row.text)}
@@ -252,7 +311,7 @@ defmodule JosephWeb.NeedsComponents do
         <span :if={@row.project} class="inline-flex min-w-0 items-center gap-1.5 font-medium">
           <.icon name="hero-folder-mini" class="size-3.5 shrink-0" />
           <span class="truncate">{@row.project}</span>
-          <span aria-hidden="true">·</span>
+          <span :if={@settled || !@row.later} aria-hidden="true">·</span>
         </span>
         <span :if={@settled} id={"#{@id}-settled"} class="min-w-0 break-words">
           {settled_label(@settled)}
@@ -261,7 +320,28 @@ defmodule JosephWeb.NeedsComponents do
         </span>
         <span :if={!@settled and why(@row)}>{why(@row)}</span>
         <span :if={!@settled and why(@row)} aria-hidden="true">·</span>
-        <span :if={!@settled}>
+        <span
+          :if={!@settled and @row.later}
+          id={"#{@id}-until"}
+          class="flex min-w-0 basis-full items-start gap-1.5"
+        >
+          <.icon name="hero-clock-mini" class="mt-px size-3.5 shrink-0" />
+          <span class="min-w-0 break-words">
+            <%= cond do %>
+              <% @row.later.default -> %>
+                optional: lapses
+                <.clock id={"#{@id}-until-at"} at={@row.later.until} />, then {@row.later.default}
+              <% @row.later.words -> %>
+                when {@row.later.words}
+              <% @row.later.task -> %>
+                when the task {@row.later.task} finishes
+              <% true -> %>
+                <span class="sr-only">comes back</span>
+                <.clock id={"#{@id}-until-at"} at={@row.later.until} />
+            <% end %>
+          </span>
+        </span>
+        <span :if={!@settled and !@row.later}>
           <span class="sr-only">waiting for</span>
           <.elapsed id={"#{@id}-age"} from={@row.at} />
         </span>

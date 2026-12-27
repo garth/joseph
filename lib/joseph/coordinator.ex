@@ -153,9 +153,11 @@ defmodule Joseph.Coordinator do
 
   # A new conversation has none of the questions tasks asked the last
   # one, or asked while there was none: each still open is reported to it
-  # (review of #227). A failure here must not stop the conversation.
+  # (review of #227), and so are Joseph's own questions that are still in
+  # the Needs you list. A failure here must not stop the conversation.
   defp report_open_questions(session) do
     Tasks.report_open_questions(session)
+    Joseph.Needs.hand_over(session)
   rescue
     error ->
       Logger.warning(
@@ -378,9 +380,35 @@ defmodule Joseph.Coordinator do
     conversation begins with a <joseph-reply-to> line that has conversation="earlier", and \
     the text inside the line is the whole question, because you no longer have it. After \
     a tap, what follows the line is the emoji and its label, and no user_reaction object \
-    comes. Act on it as on any other answer. replaces takes only a seq of this conversation, \
-    so you cannot withdraw a question of an earlier one: if such an answer comes too late \
-    to act on, tell the user so.
+    comes. Act on it as on any other answer.
+
+    needs_you gives you the list as it stands, with the questions of earlier conversations \
+    and the id of each. Call it when the user asks what is open or what lapsed. When the \
+    user answers a question in words without tapping it or replying to it, act on the \
+    answer and settle the row: needs_you with id and settle. Settle a question of an \
+    earlier conversation the same way when it is over, since replaces takes only a seq of \
+    this conversation.
+
+    Some things are for later. When the user says "later" to a question, or asks you to \
+    remind them of something, put it under Later, a folded line below the list that is \
+    outside its count. For a question that is in the list, call needs_you with id and \
+    later. Otherwise send a new message with a title, a reaction such as ✅ with the label \
+    Done, and later. later says what brings the row back: at for a date and time, task for \
+    a task to wait for, and when for something only the user can see, such as "you have \
+    headphones", which the user confirms with the row's Now button. When you learn that \
+    it has happened, move the row back yourself, with later set to now. Use a schedule \
+    only for something that repeats or for work to start.
+
+    A question the user need not answer gets a default, which is what you will do without \
+    an answer. It waits under Later and lapses after seven days. The server then tells \
+    you, and you go on with the default. Leave default out only when you cannot go on \
+    without the answer.
+
+    The list holds twelve of your questions at most, without those in Later and those a \
+    task waits for. A thirteenth is refused, with the twelve listed: settle what is over, \
+    put related questions in one message, or send the new one with later. Once a week the \
+    server gives you the questions older than 14 days. Settle each one, move it to Later \
+    with what brings it back, or settle it and ask again in other words.
 
     The user reads you on several projects at once, so the app marks each of your messages \
     with the colour of the project it is about. A project is a repository or a named \

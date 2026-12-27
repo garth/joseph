@@ -35,7 +35,7 @@ The reply's bubble begins with `#<id>-reply-to`, a link to `/history/<n>?at=<seq
 The questions are in the `needs` table (`Joseph.Needs.Need`), which `Joseph.Needs.project/2` writes from `insert_event!/2` in `Joseph.Sessions.Server`, in the event's own transaction, as `Joseph.Topics.project/1` does for topics.
 The tasks are not stored: `list/0` reads them with `Joseph.Tasks.list_tasks/1` and `attention: true`, which is the rule the task cards' labels already follow.
 `covered/0` names the tasks that get no row: one that an open question is about, and one that still waits while the user's answer is on its way to it (`waits` stays set on the answered question until the task leaves `waiting_input`, when `carried_on/3` clears it).
-So if Joseph never passes the answer on, that task has no row, and only its card says that it waits.
+If Joseph does not pass the answer on, `check/2` clears `waits` ten minutes after the answer, and the task has a row again.
 `settled_how` records why a question went: `answered` (a button), `replied`, `withdrawn` and `replaced` (`replaces`, or a later question about the same task), and `task` (the task carried on or was archived).
 A question's task is the first of the event's `tasks`, which `notify_user`'s `about` gives or the turn implies.
 `Joseph.Tasks.notify_user/6` takes `:title` and `:replaces` in its last argument, checks them (`Joseph.Needs.title/1`, a seq of a `user_notified` of the caller's own session) and puts them in the event as `title` and `replaces`.
@@ -43,6 +43,17 @@ A question's task is the first of the event's `tasks`, which `notify_user`'s `ab
 Nothing fills the table in from logs older than it, which is why old messages with buttons do not flood the list.
 Nothing rebuilds it either: a replay would need the time to start from and each task's status as it was when the question was asked, where `project/2` reads the task as it stands.
 With 20,000 settled rows `list/0` and `count/0` each took about 4 ms (27 December 2026), as both read only the open rows through the index on `settled_at`.
+
+Later is a date in `until`: a row with one is listed with `:later` and is outside `count/0`.
+`notify_user`'s `later` (`at`, `task`, `when`) and `default` are checked by `later/4`, which `Joseph.Tasks.notify_user/6` calls, and are kept in the event's `later` (`until`, `task`, `when`, `default`), which `project/2` copies to `until`, `until_task`, `until_words` and `default`.
+`at` is read on the user's clock (`Joseph.Schedules.Zone.of_user/1`); without it `until` is 14 days on, and for a `default` seven days on, when the question lapses.
+A task's `status_changed` to an ended status sets `until` to that moment on the rows that wait for it.
+`Joseph.Needs.Watch` runs `check/2` once a minute (`:needs_watch`, off in tests, which call `check/2` with a time and a function in place of `Joseph.Push.notify/2`): a row whose `until` has come is back in the list (`back_at`, which its age is counted from) with a push notification, or has lapsed (`settled_how` `lapsed`) when it has a `default`.
+Joseph is sent what lapsed (an input from `server`, key `needs-lapsed:`), and once in seven days the rows older than 14 days (`needs-old:`, found again by that key in `inputs`).
+`now/2` is the row's Now button, `report/1` and `change/5` are the `needs_you` tool (`settled_how` `settled`), `room/3` is the limit of twelve, and `hand_over/1`, from `Joseph.Coordinator.create/0`, tells a new conversation of the open questions (`needs-open:`).
+A move to Later or back, a lapse and a `settle` are written straight to the table and are in no log, so they broadcast `{:needs_changed, messages}` on the topic of `subscribe/0`, with the `{session_id, seq}` of each question that closed.
+`closed/2` tells `JosephWeb.ConversationComponents.message/2` how an unanswered question closed, and the bubble then draws its buttons flat and grey (`reaction_options/1` with `closed`) with `#messages-<seq>-closed` under them, in the dashboard and in the history reader.
+`Joseph.History.Masks` does not project `later`.
 
 A question outlasts its conversation.
 `Joseph.Reactions.choose/4` on a conversation that has ended (`choose_earlier/4`) and a reply from the row both go through `Joseph.Coordinator.send_message/2` with `reply_to` as a map (`session`, `message` and, for a button, `chosen`); `Joseph.Replies.resolve/2` accepts it only while `Joseph.Needs.open?/2` holds, and `send_message/2` answers `{:error, :question_settled}` otherwise.

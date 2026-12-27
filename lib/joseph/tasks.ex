@@ -676,6 +676,8 @@ defmodule Joseph.Tasks do
   "Needs you" list (`Joseph.Needs.title/1`), and `:replaces`, the number
   of an earlier message of this conversation whose question this message
   replaces or withdraws. The event holds them as `title` and `replaces`.
+  With reactions it may also hold `:later` or `:default`, which put the
+  question in Later (`Joseph.Needs.later/4`), as `later` in the event.
   """
   def notify_user(
         %Session{kind: "coordinator"} = caller,
@@ -689,7 +691,13 @@ defmodule Joseph.Tasks do
     with {:ok, options} <- Joseph.Reactions.options(reactions),
          {:ok, title} <- Joseph.Needs.title(opts[:title]),
          {:ok, replaces} <- replaced(caller, opts[:replaces]),
+         {:ok, later} <- later(caller, options, opts[:later], opts[:default]),
          %{projects: projects, tasks: tasks} = Projects.tags(caller, about),
+         :ok <-
+           if(options == [] or later,
+             do: :ok,
+             else: Joseph.Needs.room(caller.id, tasks, replaces)
+           ),
          {:ok, topics, answers, source} <- Joseph.Topics.for_notify(caller, topics, tasks) do
       payload = %{
         message: message,
@@ -703,6 +711,7 @@ defmodule Joseph.Tasks do
       payload = if options == [], do: payload, else: Map.put(payload, :reactions, options)
       payload = if title, do: Map.put(payload, :title, title), else: payload
       payload = if replaces, do: Map.put(payload, :replaces, replaces), else: payload
+      payload = if later, do: Map.put(payload, :later, later), else: payload
 
       Sessions.append_event(caller.id, %{
         type: "user_notified",
@@ -710,6 +719,18 @@ defmodule Joseph.Tasks do
         payload: payload
       })
     end
+  end
+
+  # What puts the question in Later (`Joseph.Needs.later/4`). Only a
+  # message with buttons is in the list at all.
+  defp later(_caller, _options, nil, nil), do: {:ok, nil}
+
+  defp later(_caller, [], _later, _default),
+    do: {:error, "later and default are for a question: give reactions too. Nothing was sent."}
+
+  defp later(caller, _options, later, default) do
+    with {:error, message} <- Joseph.Needs.later(later, default, caller),
+         do: {:error, message <> " Nothing was sent."}
   end
 
   # The earlier message a new one replaces: the number `notify_user` gave

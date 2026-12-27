@@ -27,8 +27,11 @@ defmodule JosephWeb.DashboardNeedsTest do
   # The DOM id of the row whose title is `title`.
   defp row(title), do: "#need-" <> Enum.find(Needs.list(), &(&1.title == title)).id
 
-  defp inputs(session),
-    do: Enum.filter(Sessions.list_events(session.id), &(&1.type == "input_queued"))
+  # What the user sent to `session`.
+  defp inputs(session) do
+    for %{type: "input_queued", sender: "user"} = event <- Sessions.list_events(session.id),
+        do: event
+  end
 
   test "the group is absent while nothing waits, and a question brings it, live", %{
     conn: conn,
@@ -207,5 +210,70 @@ defmodule JosephWeb.DashboardNeedsTest do
       attempts == 0 -> false
       true -> Process.sleep(10) && eventually(fun, attempts - 1)
     end
+  end
+
+  test "Later is a folded line outside the count, and Now brings a row back", %{
+    conn: conn,
+    session: session
+  } do
+    later = %{later: %{"when" => "you have headphones"}, title: "Listen to the import"}
+    {:ok, _} = Tasks.notify_user(session, "Listen to it.", [], @options, nil, later)
+    optional = %{default: "It stays blue.", title: "Which blue?"}
+    {:ok, _} = Tasks.notify_user(session, "Which blue?", [], @options, nil, optional)
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#needs-later-toggle[aria-expanded=false] #needs-later-count", "2")
+    assert has_element?(view, "#needs-later-toggle time#needs-later-next")
+    refute has_element?(view, "#needs-heading")
+    refute has_element?(view, "#tasks-attention")
+    refute has_element?(view, "#needs [data-need]")
+
+    view |> element("#needs-later-toggle") |> render_click()
+    listen = row("Listen to the import")
+    blue = row("Which blue?")
+
+    assert has_element?(view, "#needs-later-toggle[aria-expanded=true]")
+    assert has_element?(view, "#{listen}[data-state=closed] #{listen}-until", "when you have")
+    refute has_element?(view, "#{listen}-age")
+    assert has_element?(view, "#{blue}-until", "then It stays blue.")
+    assert has_element?(view, "#{blue}-until", "optional: lapses")
+    refute has_element?(view, "#{blue}-now")
+
+    # A row in Later unfolds and is answered as any other.
+    view |> element("#{blue}-toggle") |> render_click()
+    assert has_element?(view, "#{blue}[data-state=open] #{blue}-reactions-0", "32 MB")
+
+    view
+    |> element("button#{listen}-now[aria-label='Now: bring back Listen to the import']")
+    |> render_click()
+
+    assert has_element?(view, "#needs-heading #needs-count", "1")
+    assert has_element?(view, "#tasks-open #tasks-attention", "1")
+    assert has_element?(view, "#needs-later-count", "1")
+    assert has_element?(view, "#{listen}-age")
+    refute has_element?(view, "#{listen}-now")
+  end
+
+  test "a question that lapsed says so in the conversation, with its buttons off", %{
+    conn: conn,
+    session: session
+  } do
+    optional = %{default: "It stays blue.", title: "Which blue?"}
+    {:ok, %{seq: seq}} = Tasks.notify_user(session, "Which blue?", [], @options, nil, optional)
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#messages-#{seq}-reactions-0:not([disabled])")
+    refute has_element?(view, "#messages-#{seq}-closed")
+
+    Needs.check(DateTime.add(DateTime.utc_now(), 8, :day), fn _note, _opts -> :ok end)
+
+    assert has_element?(view, "#messages-#{seq}-reactions-0[disabled][data-state=off]")
+    assert has_element?(view, "#messages-#{seq}-closed", "then It stays blue.")
+    assert has_element?(view, "#messages-#{seq}-closed time#messages-#{seq}-closed-at")
+    refute has_element?(view, "#needs-later-heading")
+
+    # A page opened afterwards, and the reader of old conversations, show the same.
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#messages-#{seq}-closed", "Lapsed")
   end
 end

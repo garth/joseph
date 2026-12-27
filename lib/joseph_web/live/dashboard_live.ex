@@ -83,6 +83,7 @@ defmodule JosephWeb.DashboardLive do
   def mount(_params, _session, socket) do
     if connected?(socket), do: Sessions.subscribe_all()
     if connected?(socket), do: Drafts.subscribe()
+    if connected?(socket), do: Joseph.Needs.subscribe()
     if connected?(socket), do: Icons.subscribe()
 
     socket =
@@ -893,6 +894,8 @@ defmodule JosephWeb.DashboardLive do
                 open={@needs_open}
                 collapsed={@needs_collapsed}
                 motion={@needs_motion}
+                later={@needs_later}
+                later_open={@needs_later_open}
               />
               <%!-- While searching, app.css hides the line for an empty list:
               the one above says what there is. --%>
@@ -2020,6 +2023,15 @@ defmodule JosephWeb.DashboardLive do
   def handle_event("toggle_needs", _params, socket),
     do: {:noreply, socket |> NeedsComponents.collapse() |> count_waiting()}
 
+  def handle_event("toggle_later", _params, socket),
+    do: {:noreply, update(socket, :needs_later_open, &(not &1))}
+
+  # The condition of a row in Later has come about, the user says.
+  def handle_event("need_now", %{"id" => id}, socket) do
+    Joseph.Needs.now(id)
+    {:noreply, socket}
+  end
+
   # The phone's tasks panel was closed: the answered rows go.
   def handle_event("needs_seen", _params, socket),
     do: {:noreply, socket |> NeedsComponents.seen() |> count_waiting()}
@@ -2086,6 +2098,20 @@ defmodule JosephWeb.DashboardLive do
     if Drafts.list() == socket.assigns.drafts,
       do: {:noreply, socket},
       else: {:noreply, load_drafts(socket)}
+  end
+
+  # A row moved to Later or back, or a question was closed with no
+  # answer: its message in the conversation then says so.
+  def handle_info({:needs_changed, closed}, socket) do
+    conversation = coordinator_id(socket.assigns.coordinator)
+    socket = socket |> NeedsComponents.load() |> count_waiting()
+
+    {:noreply,
+     for(
+       {^conversation, seq} <- closed,
+       reduce: socket,
+       do: (s -> show_reaction(s, conversation, {seq, nil}))
+     )}
   end
 
   def handle_info({:session_event, event}, socket) do

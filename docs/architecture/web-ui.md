@@ -72,9 +72,14 @@ A row is `#need-q-<id>` for a question and `#need-t-<task id>` for a task, with 
 The page that answered keeps the row (`needs_kept`), ticked, with `#need-…-answer` as a status region, until `seen/1`: the group folded, the phone's panel closed (`close_tasks/0` pushes `needs_seen`) or another page of the list (`handle_params/3`).
 `needs_event/2` reads the rows again for the events that can change them (`@needs_events`), and `count_waiting/1` sets the yellow number to the rows plus the open permission requests; `tasks_button_label/2` says it in words ("Tasks, 2 needs you").
 A row's card is `glass glass-card` without `glass-solid`, as a task's card is, so that the phone's panel gives it its firm tint.
+The rows in Later are kept apart (`needs_later`, soonest first) and drawn after `#needs-later-heading`, whose button `#needs-later-toggle` unfolds them (`toggle_later`, `needs_later_open`) and shows `#needs-later-count` and the next date (`#needs-later-next`).
+The line is in the muted ink, as is the icon of a row there, and is not in `needs_count`.
+A row there has `-until` in place of `-age`, and `-now` (`need_now`, which calls `Joseph.Needs.now/2`) when its condition is in words.
+The dashboard follows `Joseph.Needs.subscribe/0`: on `{:needs_changed, messages}` it reads the rows again and redraws the messages of the conversation in use that closed (`show_reaction/3`).
 On the phone `joseph:task-filtered` closes the panel and focuses the element named in its `detail.to`, which is how Reply and Show in conversation leave the list.
 
 Checked by hand on 27 December 2026 against a dev server, in Chromium, Firefox and WebKit, at 1440 and 393 pixels, light and dark: axe-core found nothing in `#needs`; the lowest contrast measured from the pixels was 4.56 to 1 (Reply, on the phone in Firefox's dark theme); the focus goes from the group's toggle through each row's toggle, buttons, Reply and link, and on to the first task group; Enter and Space unfold a row and keep the focus; a tap on one page ticked the row there and dropped it on the other, with the message's buttons marked; and a row answered elsewhere left as a ghost.
+Later was checked the same day in Chromium, at 1440 and 393 pixels, light and dark: the lowest contrast measured from the pixels was 5.48 to 1 (what brings a row back, on the desktop in the light theme); Enter on `#needs-later-toggle` unfolds the rows and keeps the focus; and Enter on a row's Now button moved the row into the list and raised the count. The Now button is 44 pixels high on the phone.
 The trial was in desktop browsers only, so nothing here was seen on a real phone.
 
 ### Task motion

@@ -21,12 +21,24 @@ defmodule Joseph.Needs.Need do
     # When and how it was settled: `answered` (a button), `replied`,
     # `withdrawn` (a later message of Joseph's names it), `replaced` (a
     # later question about the same task) or `task` (the task it waited
-    # for went on, or was archived). `answer` is what the row then says,
-    # and `chosen` the emoji of the button.
+    # for went on, or was archived), `settled` (Joseph closed it, with a
+    # few words on how it ended) or `lapsed` (an optional question nobody
+    # answered in time). `answer` is what the row then says, and `chosen`
+    # the emoji of the button.
     field :settled_at, :utc_datetime_usec
     field :settled_how, :string
     field :answer, :string
     field :chosen, :string
+    # A row with a date in `until` is in Later: it comes back then, sooner
+    # when the task `until_task` ends, and for a condition in words
+    # (`until_words`) when the user says so. A row with a `default`, what
+    # Joseph does without an answer, is optional and lapses at `until`.
+    field :until, :utc_datetime_usec
+    field :until_task, :binary_id
+    field :until_words, :string
+    field :default, :string
+    # When it came back from Later, which its age is counted from.
+    field :back_at, :utc_datetime_usec
 
     timestamps(type: :utc_datetime_usec, updated_at: false)
   end
