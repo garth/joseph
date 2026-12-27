@@ -158,40 +158,42 @@ defmodule JosephWeb.DashboardNeedsTest do
     refute has_element?(view, "#needs-later-heading")
   end
 
-  # The next row moves up under the finger as the answered one goes.
-  test "a second tap at once does not answer the question that moved up", %{
+  # The next row moves up under the finger as the answered one goes, and
+  # `tap_guard.js` keeps a tap from answering it (task_motion_dom.test.mjs).
+  # What reaches the server was meant: it is never dropped.
+  test "the page asks for the tap guard, and answers in a row are all taken", %{
     conn: conn,
     session: session
   } do
-    Application.put_env(:joseph, :card_action_bounce_ms, 60_000)
-    on_exit(fn -> Application.put_env(:joseph, :card_action_bounce_ms, 0) end)
-
-    ask(session, "And the timeout?", "Which timeout?")
     ask(session, "Merge the pull request?", "Merge")
     ask(session, "Which should stay?", "Which upload limit?")
     {first, second} = {row("Which upload limit?"), row("Merge")}
-    third = row("Which timeout?")
     {:ok, view, _html} = live(conn, ~p"/")
-    view |> element("#{second}-toggle") |> render_click()
+    assert has_element?(view, "#needs[data-guard-taps] #{first}-reactions-0[phx-click=react]")
 
+    view |> element("#{second}-toggle") |> render_click()
     view |> element("#{first}-reactions-0") |> render_click()
     view |> element("#{second}-reactions-0") |> render_click()
 
-    assert [%{payload: %{"reaction" => %{"emoji" => "📦"}}}] = inputs(session)
-    refute has_element?(view, first)
-    assert has_element?(view, "#{second}[data-state=open]")
-
-    # A row the reader unfolds is answered at once.
-    view |> element("#{third}-toggle") |> render_click()
-    view |> element("#{third}-reactions-0") |> render_click()
     assert [_, _] = inputs(session)
-    refute has_element?(view, third)
-
-    # A moment later the other can be answered too.
-    Application.put_env(:joseph, :card_action_bounce_ms, 0)
-    view |> element("#{second}-reactions-0") |> render_click()
-    assert [_, _, _] = inputs(session)
     refute has_element?(view, second)
+  end
+
+  # An emoji without a label is all there is to read out, also when the
+  # answer goes to a later conversation as a reply.
+  test "the answer read out names an emoji that has no label", %{conn: conn, session: session} do
+    plain = [%{"emoji" => "👍"}, %{"emoji" => "👎"}]
+    title = %{title: "Merge"}
+    {:ok, %{seq: seq}} = Tasks.notify_user(session, "Merge it?", [], plain, nil, title)
+    {:ok, next} = Coordinator.restart()
+    :ok = Sessions.signal(next.id, "ready")
+    row = row("Merge")
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view |> element("#{row}-reactions-0") |> render_click()
+
+    assert %{settled: %{answer: "👍", chosen: "👍"}} = Needs.get(session.id, seq)
+    assert has_element?(view, "#tasks-action-status", "Answered “Merge”: 👍")
   end
 
   test "Reply in a row makes the next message a reply to it, which settles it", %{

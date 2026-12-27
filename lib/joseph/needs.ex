@@ -405,10 +405,14 @@ defmodule Joseph.Needs do
   defp asked_in(%{"session" => session}, _id) when is_binary(session), do: session
   defp asked_in(_reply, id), do: id
 
-  # What a reply said, for the row: the words of a button as they are,
-  # and the opening of anything typed.
-  defp said(text, chosen) when is_binary(text) and is_binary(chosen),
-    do: text |> String.replace_prefix(chosen, "") |> String.trim() |> Replies.snippet()
+  # What a reply said, for the row: the words of a button as they are, its
+  # emoji when it has none, and the opening of anything typed.
+  defp said(text, chosen) when is_binary(text) and is_binary(chosen) do
+    case text |> String.replace_prefix(chosen, "") |> String.trim() do
+      "" -> chosen
+      words -> Replies.snippet(words)
+    end
+  end
 
   defp said(text, _chosen) when is_binary(text), do: Replies.snippet(text)
   defp said(_text, chosen), do: chosen
