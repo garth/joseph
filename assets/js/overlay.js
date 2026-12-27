@@ -13,23 +13,98 @@
 // phone's browser close it, through its close button (viewers.js).
 import {layer} from "./viewers.js"
 
+//
+// Closing does not wait for the server. The close button and a tap
+// outside send CLOSING to the panel before they push `close`, and Esc
+// does the same here, so the panel goes at once, on a phone whose
+// connection has not come back yet as well: LiveView drops a push made
+// while it is disconnected, and the panel used to stay until the page had
+// joined again. The server still decides. When it has answered, or the
+// page has joined again, a panel it still draws is shown again.
+//
+// A panel can also be left behind: on the page, and no longer in the
+// portal's template, which is what the server draws. The server believes
+// that one closed, so nothing it sends takes it away. It is removed here
+// when the user closes it or the page joins again. The hooks inside it
+// are not told, because LiveView calls `destroyed` only for what it
+// removes itself.
+const CLOSING = "joseph:overlay-closing"
+
 export const OverlayPanel = {
   mounted() {
-    this.release = layer(() => document.getElementById(this.el.dataset.closeButton)?.click())
+    this.enter()
     const active = document.activeElement
     this.opener = active && active !== document.body && !this.el.contains(active) ? active : null
     document.getElementById(this.el.dataset.title)?.focus({preventScroll: true})
+
+    this.el.addEventListener(CLOSING, () => this.closing())
+    this.el.addEventListener("phx:push:close", ({detail}) => {
+      detail.lockComplete?.then(() => this.settle())
+    })
+    this.onKey = event => {
+      // In a detail view Esc goes back to the list (root_attrs/3).
+      if (event.key === "Escape" && !this.el.querySelector("[phx-hook=OverlayBack]")) this.closing()
+    }
+    window.addEventListener("keydown", this.onKey)
+  },
+
+  reconnected() {
+    this.settle()
   },
 
   destroyed() {
+    window.removeEventListener("keydown", this.onKey)
+    this.leave()
+  },
+
+  // The layer for Back, and what the focus goes back to, while it shows.
+  enter() {
+    this.left = false
+    this.release = layer(() => document.getElementById(this.el.dataset.closeButton)?.click())
+  },
+
+  leave() {
+    if (this.left) return
+    this.left = true
     this.release?.()
     const active = document.activeElement
-    const lost = !active || active === document.body || !active.isConnected
+    const lost =
+      !active || active === document.body || !active.isConnected || this.el.contains(active)
     if (!lost) return
     const target = [this.opener, this.el.dataset.anchor, this.el.dataset.fallback]
       .map(item => typeof item === "string" ? document.getElementById(item) : item)
       .find(shown)
     target?.focus({preventScroll: true})
+  },
+
+  // Whether the server draws this overlay as open.
+  drawn() {
+    const portal = document.getElementById(this.el.dataset.portal)
+    return !portal || !!portal.content.getElementById(this.el.id)
+  },
+
+  closing() {
+    if (this.left) return
+    if (!this.drawn()) return this.drop()
+    // LiveView keeps an attribute set this way, so an update that arrives
+    // before the answer leaves the panel hidden. Its hide() does nothing
+    // to an element with no size, as the layer around the panel has.
+    this.js().setAttribute(this.el.parentElement, "hidden", "")
+    this.leave()
+  },
+
+  settle() {
+    if (!this.el.isConnected) return
+    if (!this.drawn()) return this.drop()
+    if (!this.left) return
+    this.js().removeAttribute(this.el.parentElement, "hidden")
+    this.enter()
+  },
+
+  drop() {
+    window.removeEventListener("keydown", this.onKey)
+    this.leave()
+    this.el.parentElement.remove()
   },
 }
 
