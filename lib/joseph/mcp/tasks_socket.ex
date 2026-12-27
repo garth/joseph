@@ -14,10 +14,14 @@ defmodule Joseph.MCP.TasksSocket do
   and not a link to one, it belongs to the server's user, and nobody else
   can open it.
 
-  `path/0` is the socket the server is listening on. It is `nil` when the
-  socket could not be opened, and the listener has said why in the log
-  (`explain/2`). A task that has to run in the sandbox does not start
-  then (`Joseph.Sandbox.plan/3`).
+  `path/0` is the socket a sandbox may be given. Its folder has been
+  checked, and the server listens on it or is about to: `ready/1` checks
+  the folder when the application starts, before any session's process
+  does, and the listener checks it again before it listens. `path/0` is
+  `nil` when the folder was refused or the socket could not be opened,
+  and the listener has said why in the log (`explain/2`). A task that
+  has to run in the sandbox does not start then
+  (`Joseph.Sandbox.plan/3`).
   """
 
   alias Joseph.Failure
@@ -27,14 +31,33 @@ defmodule Joseph.MCP.TasksSocket do
   @doc "Where the tasks' socket of a server whose main socket is `socket` is."
   def beside(socket), do: Path.join([Path.dirname(socket), "tasks", "mcp.sock"])
 
-  @doc "The tasks' socket the server is listening on, or `nil`."
+  @doc "The tasks' socket a sandbox may be given, or `nil`."
   def path, do: :persistent_term.get(@key, nil)
 
-  @doc "Called by the listener once it is listening on `path`."
-  def opened(path) when is_binary(path), do: :persistent_term.put(@key, path)
+  @doc """
+  Checks the folder of the tasks' socket of a server whose main socket
+  is `socket`, when the application starts and before any session's
+  process does. The sessions' processes start beside the listener, and a
+  task that is started again at boot must not be refused for a socket
+  the listener is a moment from opening.
 
-  @doc "Called by the listener before it opens the socket and when it stops."
-  def closed do
+  It does nothing on a server with no sandbox or no main socket, and it
+  says nothing of a folder it refuses: the listener meets the same fault
+  and logs it.
+  """
+  def ready(nil), do: :ok
+
+  def ready(socket) when is_binary(socket) do
+    path = beside(socket)
+    if Joseph.Sandbox.command() && prepare(path) == :ok, do: offer(path)
+    :ok
+  end
+
+  @doc "Says that a sandbox may be given the socket at `path`."
+  def offer(path) when is_binary(path), do: :persistent_term.put(@key, path)
+
+  @doc "Says that no sandbox may be given the tasks' socket."
+  def withdraw do
     :persistent_term.erase(@key)
     :ok
   end

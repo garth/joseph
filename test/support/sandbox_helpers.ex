@@ -39,8 +39,8 @@ defmodule Joseph.SandboxHelpers do
     unless Joseph.MCP.tasks_socket_path() do
       socket = Path.join([System.tmp_dir!(), "joseph-test", "mcp", "tasks", "mcp.sock"])
       File.mkdir_p!(Path.dirname(socket))
-      Joseph.MCP.TasksSocket.opened(socket)
-      ExUnit.Callbacks.on_exit(&Joseph.MCP.TasksSocket.closed/0)
+      Joseph.MCP.TasksSocket.offer(socket)
+      ExUnit.Callbacks.on_exit(&Joseph.MCP.TasksSocket.withdraw/0)
     end
 
     ExUnit.Callbacks.on_exit(fn ->

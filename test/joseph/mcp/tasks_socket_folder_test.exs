@@ -17,6 +17,7 @@ defmodule Joseph.MCP.TasksSocketFolderTest do
     File.mkdir_p!(dir)
 
     on_exit(fn ->
+      TasksSocket.withdraw()
       Application.delete_env(:joseph, Joseph.Sandbox)
       Application.delete_env(:joseph, Joseph.MCP)
       File.rm_rf!(dir)
@@ -157,6 +158,54 @@ defmodule Joseph.MCP.TasksSocketFolderTest do
       File.rm!(folder)
       start_supervised!({MCP.Server, socket: socket})
       assert MCP.tasks_socket_path() == Path.join(folder, "mcp.sock")
+    end
+  end
+
+  # The sessions' processes start beside the listener when the application
+  # boots, so the folder is checked before either.
+  describe "ready/1, before any server listens" do
+    test "does nothing with no sandbox", %{dir: dir, socket: socket} do
+      assert TasksSocket.ready(socket) == :ok
+      assert File.ls!(dir) == []
+      assert MCP.tasks_socket_path() == nil
+    end
+
+    test "does nothing with no main socket" do
+      sandbox()
+      assert TasksSocket.ready(nil) == :ok
+      assert MCP.tasks_socket_path() == nil
+    end
+
+    test "closes the folder, and a sandbox may be given the socket", context do
+      %{socket: socket, folder: folder} = context
+      sandbox()
+      File.mkdir_p!(folder)
+      File.chmod!(folder, 0o755)
+
+      assert TasksSocket.ready(socket) == :ok
+      assert mode(folder) == 0o700
+      assert MCP.tasks_socket_path() == Path.join(folder, "mcp.sock")
+    end
+
+    test "offers nothing in a folder that is a link, and leaves the log to the listener",
+         %{dir: dir, socket: socket, folder: folder} do
+      sandbox()
+      File.ln_s!(dir, folder)
+
+      assert capture_log(fn -> assert TasksSocket.ready(socket) == :ok end) == ""
+      assert MCP.tasks_socket_path() == nil
+      assert File.lstat!(folder).type == :symlink
+    end
+
+    test "is undone by a listener that then refuses the folder", context do
+      %{dir: dir, socket: socket, folder: folder} = context
+      sandbox()
+      assert TasksSocket.ready(socket) == :ok
+      assert MCP.tasks_socket_path() == Path.join(folder, "mcp.sock")
+
+      File.rmdir!(folder)
+      File.ln_s!(dir, folder)
+      refused(context, [], "symbolic link")
     end
   end
 

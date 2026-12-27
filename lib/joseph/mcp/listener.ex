@@ -29,18 +29,18 @@ defmodule Joseph.MCP.Listener do
     tasks? = Keyword.get(opts, :tasks, false)
     Process.flag(:trap_exit, true)
 
-    # Nobody is to be told of a tasks' socket that an earlier listener had.
-    if tasks?, do: TasksSocket.closed()
-
     with :ok <- folder(path, tasks?),
          :ok <- clear_stale_socket(path),
          {:ok, listen} <- listen(path),
          :ok <- File.chmod(path, 0o600) do
-      if tasks?, do: TasksSocket.opened(path)
+      if tasks?, do: TasksSocket.offer(path)
       acceptor = spawn_link(fn -> accept(listen, supervisor, tasks?) end)
       {:ok, %{path: path, listen: listen, acceptor: acceptor, tasks: tasks?}}
     else
       {:error, reason} when tasks? ->
+        # The folder may have been right when the application started
+        # (`TasksSocket.ready/1`), and the socket offered then.
+        TasksSocket.withdraw()
         Logger.error(TasksSocket.explain(path, reason))
         :ignore
 
@@ -61,7 +61,7 @@ defmodule Joseph.MCP.Listener do
 
   @impl true
   def terminate(_reason, state) do
-    if state.tasks, do: TasksSocket.closed()
+    if state.tasks, do: TasksSocket.withdraw()
     :gen_tcp.close(state.listen)
     File.rm(state.path)
   end

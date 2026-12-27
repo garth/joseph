@@ -17,6 +17,10 @@ defmodule Joseph.Application do
     Joseph.ServerEnv.forget_secrets()
     warn_without_git_jail()
 
+    # Before any session's process starts: a task that is started again
+    # at boot needs the folder of its socket checked by then.
+    Joseph.MCP.TasksSocket.ready(Joseph.MCP.socket_path())
+
     children = [
       # A tmux server left by an earlier run is not to go on keeping the
       # server's variables for the agents it starts. In a task of its
