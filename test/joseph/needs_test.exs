@@ -1164,6 +1164,29 @@ defmodule Joseph.NeedsTest do
       assert Needs.count() == 0
     end
 
+    # Found on the trial server: the same rule for a pull request.
+    test "does not hide the task's pull request, unless the user put that question off", %{
+      joseph: joseph
+    } do
+      task = task_with_pr(joseph, "song-import")
+      github(%{@pr => {:open, "passed"}})
+      listed = fn -> for row <- Needs.list(), row.later == nil, do: row.kind end
+
+      # Sent straight to Later: about the task, or with the address in it.
+      ask(joseph, "Announce it.", %{title: "Announce", later: %{"pr" => task.id}}, [task.id])
+      ask(joseph, "Tidy up after #{@pr}.", %{title: "Tidy up", default: "I leave it."})
+      assert listed.() == [:pull_request]
+      assert Needs.count() == 1
+
+      # A question in the list is the one row, and still is once put off.
+      ask(joseph, "Merge it?", %{title: "Merge?"}, [task.id])
+      assert [%{kind: :question, id: id}] = Enum.filter(Needs.list(), &(&1.later == nil))
+      put_off = %{"id" => id, "later" => %{"when" => "it is Monday"}}
+      assert {:ok, _} = Tools.call(joseph, "needs_you", put_off)
+      assert listed.() == []
+      assert Needs.count() == 0
+    end
+
     # Finding 7.
     test "is due at the next look when the task it waits for has already ended", %{
       joseph: joseph

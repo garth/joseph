@@ -87,6 +87,7 @@ Only an address `Joseph.Workspaces.github_pull_request?/1` allows gets one (gith
 `Joseph.Needs.Watch` calls it before each `check/2`, with `new: true` (only the rows with no `state` yet) except at every fifth look, so GitHub is asked about each pull request every five minutes and there is no timer or setting of its own.
 One lookup is one GraphQL request that costs one point of the 5,000 an hour GitHub gives a signed-in user (measured from the response's `X-RateLimit-Used` on 27 December 2026), so an open pull request takes twelve an hour.
 `list/1` leaves a pull request out until GitHub has answered and its task has ended, and while another row covers it (`uncovered/2`): a row of the task, an open question whose `task` it is or whose text has the address (`names?/2`), or a question about the task answered in the last ten minutes (`@passing_on`).
+A question in Later that was sent straight there covers none (`:stands` in its row, from `sent_later/1`, which `project/2` reads too).
 A `draft` or `pending` row with no `until` is listed with `:later` and no date (`later.github`), and `check/2` sends no notification for a row that comes back in such a state.
 `count/0` counts the rows of `list/1` that are not in Later.
 `later/4` takes `pr`, a task with an open pull request row, kept as `until_pr`; `find/1` takes `p-` ids, so `needs_you` moves and settles a pull request's row as it does a question's, and `room/3`, the weekly reminder and `hand_over/1` read questions only.

@@ -121,7 +121,8 @@ defmodule Joseph.Needs do
   not when another row covers it: the task's own row, an open question
   about the task or with the address in its text, or a question about the
   task that the user answered in the last ten minutes, while Joseph acts
-  on the answer. A draft, and one whose checks still run, is under Later
+  on the answer. A question that was sent straight to Later covers none,
+  as it stands for no task. A draft, and one whose checks still run, is under Later
   with no date, and so not counted.
   """
 
@@ -224,7 +225,7 @@ defmodule Joseph.Needs do
     end
 
     if asks? do
-      later = if is_map(payload["later"]), do: payload["later"], else: %{}
+      later = sent_later(payload)
       task = named_task(payload)
       # A question that is sent straight to Later waits for no task.
       waits = later == %{} and waits?(task)
@@ -378,6 +379,11 @@ defmodule Joseph.Needs do
       id -> Repo.get(Session, id)
     end
   end
+
+  # What a question was sent straight to Later with: `later` and `default`
+  # as Joseph gave them, or an empty map for one that went into the list.
+  defp sent_later(%{"later" => %{} = later}), do: later
+  defp sent_later(_payload), do: %{}
 
   # A question about `task` waits for the task's answer if the task has a
   # question of its own open.
@@ -1011,6 +1017,9 @@ defmodule Joseph.Needs do
       or came back from Later, or when the task last changed;
     * `:task`, the task it is about, as a session, or `nil`;
     * `:waits`, whether a task waits for it;
+    * for a question, `:stands`, whether it is the one row for its task's
+      pull request too: not while it is in Later, if it was sent there
+      straight;
     * `:text`, the whole message, or what the task asked (`nil` for a
       task that asked nothing);
     * for a question, `:session_id` and `:seq` of the message,
@@ -1120,6 +1129,7 @@ defmodule Joseph.Needs do
         at: need.back_at || need.inserted_at,
         task: task,
         waits: need.waits,
+        stands: need.until == nil or sent_later(event.payload) == %{},
         text: event.payload["message"],
         session_id: need.session_id,
         seq: need.seq,
@@ -1149,7 +1159,7 @@ defmodule Joseph.Needs do
     for need <- needs,
         task = sessions[need.session_id],
         task.status in @ended and task.id not in answered,
-        not Enum.any?(rows, &((&1.task && &1.task.id == task.id) || names?(&1.text, need.title))) do
+        not Enum.any?(rows, &(stands?(&1) and (about?(&1, task) or names?(&1.text, need.title)))) do
       %{
         id: "p-" <> need.id,
         kind: :pull_request,
@@ -1165,6 +1175,11 @@ defmodule Joseph.Needs do
       }
     end
   end
+
+  # A question that was sent straight to Later stands for nothing, here as
+  # in `project/2`: the pull request keeps its row beside it.
+  defp stands?(row), do: Map.get(row, :stands, true)
+  defp about?(row, task), do: row.task != nil and row.task.id == task.id
 
   # Whether a message has the address of a pull request, and not that of
   # one whose number only starts the same.
