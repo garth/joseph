@@ -691,6 +691,7 @@ defmodule JosephWeb.DashboardLive do
               <.permission
                 :for={{event, name, topics} <- @permissions}
                 event={event}
+                views={@permission_views}
                 session_name={name}
                 topics={topics}
               />
@@ -3042,13 +3043,19 @@ defmodule JosephWeb.DashboardLive do
   defp not_started(reason), do: "Not started: #{inspect(reason)}"
 
   defp load_permissions(socket) do
+    events = Sessions.open_permissions()
+    known = socket.assigns[:permission_views] || %{}
+
     permissions =
-      for event <- Sessions.open_permissions() do
+      for event <- events do
         session = Sessions.get_session(event.session_id)
         {event, session_title(session), task_topics(session.id, socket.assigns.coordinator)}
       end
 
-    socket |> assign(:permissions, permissions) |> load_held()
+    socket
+    |> assign(:permissions, permissions)
+    |> assign(:permission_views, JosephWeb.PermissionComponents.views(events, known))
+    |> load_held()
   end
 
   # Joseph's own message that may or may not have arrived. No other agent

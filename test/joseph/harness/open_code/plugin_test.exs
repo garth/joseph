@@ -170,13 +170,11 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
     assert asked == [
              %{
                "tool_name" => "shell",
-               "cwd" => "/srv/app",
                "tool_input" => %{"command" => "ls -la"},
                "partial" => true
              },
              %{
                "tool_name" => "shell",
-               "cwd" => "/srv/app",
                "tool_input" => %{"command" => "rm -rf x", "a" => 1},
                "partial" => true
              },
@@ -261,7 +259,7 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
         ],
         shells: [
           %{session: "ses_1", command: script, cwd: "/srv/app"},
-          %{session: "ses_2", command: "sub | agent", cwd: "/srv/app/lib"},
+          %{session: "ses_2", command: "sub | agent", cwd: "lib"},
           %{session: "ses_1", command: "make docs", cwd: "docs", change: %{cwd: "/srv/other"}}
         ],
         questions: [
@@ -284,11 +282,12 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
                "cwd" => "/srv/app/lib",
                "whole" => true
              },
-             # The folder the agent asked for is kept when it is another one.
+             # A plugin changed the folder alone.
              %{
                "tool_name" => "shell",
-               "tool_input" => %{"command" => "make docs", "workdir" => "docs"},
+               "tool_input" => %{"command" => "make docs"},
                "cwd" => "/srv/other",
+               "requested_cwd" => "/srv/app/docs",
                "whole" => true
              }
            ]
@@ -315,6 +314,7 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
              "tool_input" => %{"command" => "make check > out.txt"},
              "requested" => "make check",
              "cwd" => "/srv/app/sub",
+             "requested_cwd" => "/srv/app",
              "whole" => true
            }
   end
@@ -348,14 +348,53 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
              %{
                "tool_name" => "shell",
                "tool_input" => %{"command" => "make | tee log", "workdir" => "sub"},
-               "evaluated" => ["make", "tee log"],
-               "cwd" => "/srv/app/sub"
+               "evaluated" => ["make", "tee log"]
              },
              %{
                "tool_name" => "shell",
                "tool_input" => %{"command" => "echo earlier"},
-               "cwd" => "/srv/app",
                "partial" => true
+             }
+           ]
+  end
+
+  test "a question that belongs to no call never shows a command that is under way",
+       %{dir: dir, cli: cli} do
+    script = "echo 'git status' | sh -c 'make'"
+
+    schedule = %{
+      "sessionID" => "ses_1",
+      "action" => "shell",
+      "resources" => ["git status"],
+      "effect" => "ask",
+      "metadata" => %{"schedule" => "nightly", "run" => "git status", "unattended" => true}
+    }
+
+    asked =
+      asked(dir, cli, %{
+        events: [called("ses_1", "msg_1", %{"command" => script})],
+        shells: [%{session: "ses_1", command: script, cwd: "/srv/app/other"}],
+        questions: [schedule, ask("ses_1", "msg_1", ["echo 'git status'", "sh -c 'make'"])]
+      })
+
+    assert asked == [
+             %{
+               "tool_name" => "shell",
+               "tool_input" => %{
+                 "command" => "git status",
+                 "schedule" => "nightly",
+                 "run" => "git status",
+                 "unattended" => true
+               },
+               "partial" => true
+             },
+             # The command itself still has its own question.
+             %{
+               "tool_name" => "shell",
+               "tool_input" => %{"command" => script},
+               "cwd" => "/srv/app/other",
+               "requested_cwd" => "/srv/app",
+               "whole" => true
              }
            ]
   end

@@ -13,8 +13,8 @@
 // the finger once a card has changed its size, or has come or gone, and that
 // may be Allow, of this request or of another. So for a moment after each
 // change, and after an answer, no card's answer buttons take a press: the
-// second tap of a double tap answers nothing. A key held down presses a
-// button once.
+// second tap of a double tap answers nothing. The buttons are drawn as
+// disabled for that moment. A key held down presses a button once.
 //
 // The server can take the card away at any time, when the request is
 // answered elsewhere or expires. The full view goes with it.
@@ -32,7 +32,24 @@ const BUTTON = `[data-permission-expand], [data-permission-collapse], ${ANSWER}`
 // The time until which no answer button takes a press. One for all cards,
 // since a tap meant for one can land on another.
 let settled = 0
-const settle = () => (settled = performance.now() + SETTLE_MS)
+const settle = () => {
+  settled = performance.now() + SETTLE_MS
+  showSettling()
+}
+
+// The buttons look disabled until then. They are not `disabled`, which would
+// take the focus from them. The guard goes by the time alone, so a button
+// takes a press once it is over even if this is late.
+let settling
+const showSettling = () => {
+  const left = settled - performance.now()
+  for (const button of document.querySelectorAll(ANSWER)) {
+    if (left > 0) button.setAttribute("aria-disabled", "true")
+    else button.removeAttribute("aria-disabled")
+  }
+  clearTimeout(settling)
+  if (left > 0) settling = setTimeout(showSettling, Math.ceil(left))
+}
 
 const guard = event => {
   if (!event.target.closest?.(ANSWER)) return
@@ -100,6 +117,9 @@ export const PermissionCard = {
     // LiveView would take away what the server did not render.
     this.js().ignoreAttributes(dialog, ["open"])
     this.js().ignoreAttributes(slot, ["style"])
+    for (const button of dialog.querySelectorAll(ANSWER)) {
+      this.js().ignoreAttributes(button, ["aria-disabled"])
+    }
 
     // A browser without modal dialogs still has the whole request, which
     // scrolls in the card.

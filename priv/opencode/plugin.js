@@ -111,10 +111,12 @@ function drop(which) {
 }
 
 // The command this question is about, taken from the ones OpenCode is
-// about to run, or null when more than one could be meant.
-function take(event, command) {
+// about to run, or null when more than one could be meant. A question that
+// belongs to no call, such as a schedule's, is about none of them.
+function take(event) {
   const { sessionID, resources } = event
-  if (!sessionID || !resources?.length) return null
+  const command = commandOf(event)?.command
+  if (!command || !sessionID || !resources?.length) return null
 
   const found = running.filter(
     (one) =>
@@ -122,7 +124,7 @@ function take(event, command) {
       typeof one.invocation.command === "string" &&
       resources.every((part) => one.invocation.command.includes(part)) &&
       // Not one that another call, running beside this one, asked for.
-      (!command || one.asked === command || !called(sessionID, one.asked)),
+      (one.asked === command || !called(sessionID, one.asked)),
   )
   const kinds = new Set(found.map(({ invocation }) => JSON.stringify([invocation.command, invocation.cwd])))
   if (kinds.size !== 1) return null
@@ -142,10 +144,13 @@ function resolved(path) {
 // tool told OpenCode (such as a description, or the diff of an edit), the
 // resources under their name, and `cwd`, the folder it happens in. What
 // the tool told OpenCode is never replaced by the call's own input.
+// A shell command has a `cwd` only when the plugin has the command that will
+// run, since another plugin may have changed the folder.
 //
 // A shell command has one of these too:
 //   whole: true  the command is the one that will run. `requested` is what
-//                the agent asked for, when that was different.
+//                the agent asked for, when that was different, and
+//                `requested_cwd` the folder, when that was.
 //   evaluated    what OpenCode checked, beside the command the agent asked
 //                for, which may not be what will run.
 //   partial      only the commands OpenCode found were to be had.
@@ -154,9 +159,8 @@ function request(event, final) {
   const input = event.metadata && typeof event.metadata === "object" ? { ...event.metadata } : {}
   const key = RESOURCE[event.action] ?? "path"
   const asked = { tool_name: event.action, tool_input: input }
-  if (folder) asked.cwd = folder
-
   if (key === "command") return shell(asked, resources, commandOf(event), final)
+  if (folder) asked.cwd = folder
 
   if (key in input) {
     if (resources.length !== 1 || resources[0] !== input[key]) asked.evaluated = resources
@@ -180,15 +184,19 @@ function shell(asked, resources, call, final) {
   const input = asked.tool_input
 
   if (final) {
-    if (typeof final.cwd === "string") asked.cwd = final.cwd
-    if (!("workdir" in told) && resolved(input.workdir) === asked.cwd) delete input.workdir
+    if (typeof final.cwd === "string") {
+      // OpenCode resolves the folder only after the question.
+      asked.cwd = resolved(final.cwd)
+      const before = resolved(call.workdir)
+      if (before && before !== asked.cwd) asked.requested_cwd = before
+      if (!("workdir" in told)) delete input.workdir
+    }
     if ("command" in told && told.command !== final.command) asked.evaluated = [told.command]
     input.command = final.command
     asked.whole = true
-    if (command && command !== final.command) asked.requested = command
+    if (command !== final.command) asked.requested = command
   } else if (command) {
     if (input.command !== command) asked.requested = command
-    if (typeof input.workdir === "string") asked.cwd = resolved(input.workdir)
     asked.evaluated = resources
   } else {
     if (!("command" in told)) input.command = resources.join("\n")
@@ -265,7 +273,7 @@ async function evaluate(event) {
 
   // Taken whatever the answer will be, so that a command that needs no
   // question is not kept.
-  const final = event.action === "shell" ? take(event, commandOf(event)?.command) : null
+  const final = event.action === "shell" ? take(event) : null
   const refusal = await forcePush(event)
 
   if (refusal) {

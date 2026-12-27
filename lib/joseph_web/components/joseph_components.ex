@@ -418,7 +418,9 @@ defmodule JosephWeb.JosephComponents do
 
   @doc """
   A request from an agent to do something, with buttons to allow or refuse
-  it. `event` is the `permission_requested` event.
+  it. `event` is the `permission_requested` event, and `views` what
+  `JosephWeb.PermissionComponents.views/2` gives, so that drawing the card
+  again does not work the request out again.
 
   The card is a `<dialog>` that the style sheet shows in the page while it
   is closed (`.permission-card` in `app.css`). Opened as a modal dialog by
@@ -428,20 +430,19 @@ defmodule JosephWeb.JosephComponents do
   and the buttons, which stay in reach.
   """
   attr :event, :map, required: true
+  attr :views, :map, required: true
   attr :session_name, :string, default: nil
   attr :topics, :list, default: [], doc: "the task's topics, each with `name` and `colour`"
 
   def permission(assigns) do
-    payload = assigns.event.payload
+    %{session_id: session, seq: seq} = assigns.event
+    {_payload, view} = Map.fetch!(assigns.views, {session, seq})
 
     assigns =
       assigns
-      |> assign(:key, "#{assigns.event.session_id}-#{assigns.event.seq}")
+      |> assign(:key, "#{session}-#{seq}")
       |> assign(:colour, Joseph.Topics.colour(assigns.topics))
-      |> assign(
-        :view,
-        JosephWeb.PermissionComponents.view(payload)
-      )
+      |> assign(:view, view)
 
     ~H"""
     <div id={"permission-#{@key}-slot"} class="permission-slot">

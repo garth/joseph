@@ -251,10 +251,10 @@ defmodule Joseph.MCP.Protocol do
   end
 
   # What a permission request keeps of what the hook sent. `cwd` is the
-  # folder the call runs in. The last four are OpenCode's, and say how the
+  # folder the call runs in. The last five are OpenCode's, and say how the
   # command shown came about (`priv/opencode/plugin.js`).
   @permission_fields ~w(tool_name tool_input permission_suggestions screen cwd
-                        partial whole requested evaluated)
+                        partial whole requested requested_cwd evaluated)
 
   # Sent by `joseph permission` from a harness's permission hook. The answer
   # comes when someone decides, which can be a long time later.

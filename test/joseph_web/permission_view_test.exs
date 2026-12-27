@@ -391,6 +391,13 @@ defmodule JosephWeb.PermissionViewTest do
       assert [^folder, _, {:path, "workdir", "/work/other"}] = build.("Bash", input)
       assert [^folder, _] = build.("Bash", %{input | "workdir" => "/work/app"})
 
+      # Copilot names the session's folder, which may not be its shell's.
+      assert [{:path, "Session directory", "/work/app"}, {:code, "Command", "make"}] =
+               PermissionView.build("Shell permission needed", %{"command" => "make"},
+                 screen: true,
+                 cwd: "/work/app"
+               ).rows
+
       # An MCP server runs in a folder of its own.
       input = %{"command" => "make", "cwd" => "/work/app"}
       assert [{:code, "command", _}, {:path, "cwd", _}] = build.("mcp__a__run", input)
@@ -411,6 +418,20 @@ defmodule JosephWeb.PermissionViewTest do
                {:code, "Command", "make"},
                {:code, "The agent asked for", "make all"}
              ]
+
+      # The folder alone, and both.
+      moved = [whole: true, cwd: "/work/b", requested_cwd: "/work/a"]
+      assert %{notes: [note], rows: rows} = build.(moved)
+      assert note =~ "The directory was changed after the agent asked"
+
+      assert rows == [
+               {:path, "Directory", "/work/b"},
+               {:path, "Directory before the change", "/work/a"},
+               {:code, "Command", "make"}
+             ]
+
+      assert %{notes: ["The command was changed" <> _, ^note]} =
+               build.([requested: "make all"] ++ moved)
 
       assert %{notes: [note], rows: rows} = build.(evaluated: ["cd a", "make b"])
       assert note =~ "may differ"
@@ -535,5 +556,19 @@ defmodule JosephWeb.PermissionViewTest do
       assert count(draw("WebFetch", %{"url" => "https://example.com/a"}), "a[href]") == 1
       assert count(draw("WebFetch", %{"url" => "https://example.com/\u202Ea"}), "a[href]") == 0
     end
+  end
+
+  test "a request's view is kept until the request changes" do
+    event = &%{session_id: "a", seq: 1, payload: %{"tool_name" => "Bash", "tool_input" => &1}}
+    first = PermissionComponents.views([event.(%{"command" => "make"})], %{})
+    assert %{{"a", 1} => {_payload, view}} = first
+
+    # The same term, not an equal one worked out again.
+    again = PermissionComponents.views([event.(%{"command" => "make"})], first)
+    assert :erts_debug.same(elem(again[{"a", 1}], 1), view)
+
+    changed = PermissionComponents.views([event.(%{"command" => "make docs"})], first)
+    refute elem(changed[{"a", 1}], 1) == view
+    assert PermissionComponents.views([], first) == %{}
   end
 end

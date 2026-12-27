@@ -59,7 +59,7 @@ defmodule JosephWeb.PermissionView do
             prompt subagent_type)
 
   # The fields of a request that say how to read its input.
-  @about ~w(screen cwd partial whole requested evaluated copilot_request)
+  @about ~w(screen cwd partial whole requested requested_cwd evaluated copilot_request)
 
   @doc "The fields of a `permission_requested` event's payload that `build/1` reads."
   def fields, do: ~w(tool_name tool_input) ++ @about
@@ -81,12 +81,13 @@ defmodule JosephWeb.PermissionView do
 
     * `:cwd`: the folder it happens in, shown with a command, a patch or a
       path that depends on it, and not with an MCP tool, whose server has a
-      folder of its own
+      folder of its own. Copilot's (`:screen`) is labelled as the session's,
+      since an earlier command may have moved its shell to another
     * `:screen`: true for a prompt on the agent's own screen (Copilot's),
       whose request may hold no more than the prompt's title, and
       `:copilot_request` with the `"kind"` of prompt it is
-    * `:partial`, `:whole`, `:requested` and `:evaluated`: how OpenCode's
-      plugin came by the command (`priv/opencode/plugin.js`)
+    * `:partial`, `:whole`, `:requested`, `:requested_cwd` and `:evaluated`:
+      how OpenCode's plugin came by the command (`priv/opencode/plugin.js`)
   """
   def build(tool_name, input, opts \\ []) do
     {tool, via} = names(tool_name)
@@ -98,7 +99,8 @@ defmodule JosephWeb.PermissionView do
     rows =
       if folder && folder_matters?(rows) do
         others = Map.reject(input, fn {key, value} -> key in @folder_keys and value == folder end)
-        [{:path, "Directory", folder} | rows(tool_name, others)]
+        label = if opts[:screen], do: "Session directory", else: "Directory"
+        [{:path, label, folder}] ++ folder_before(opts) ++ rows(tool_name, others)
       else
         rows
       end
@@ -113,6 +115,13 @@ defmodule JosephWeb.PermissionView do
   end
 
   defp title?(name), do: is_binary(name) and String.contains?(String.trim(name), " ")
+
+  # The folder the agent asked for, when it will run in another.
+  defp folder_before(opts) do
+    if is_binary(opts[:requested_cwd]),
+      do: [{:path, "Directory before the change", opts[:requested_cwd]}],
+      else: []
+  end
 
   # What the agent asked for and what OpenCode checked, straight after the
   # command they belong to.
@@ -142,7 +151,15 @@ defmodule JosephWeb.PermissionView do
 
   defp relative?(path), do: not String.starts_with?(path, ["/", "~"])
 
-  # At most one of these holds for a request.
+  # At most one of these holds for a request, but for a changed folder, which
+  # is said as well.
+  defp notes(tool, input, %{whole: true, requested_cwd: _} = opts) do
+    List.wrap(notes(tool, input, Map.delete(opts, :requested_cwd))) ++
+      [
+        "The directory was changed after the agent asked for the command. “Directory” is where it will run."
+      ]
+  end
+
   defp notes(_tool, _input, %{partial: true}),
     do:
       "The agent gave only the separate commands here, one to a line. What joins them, such as pipes, conditions and redirections, may be missing. The agent's terminal has the whole command."

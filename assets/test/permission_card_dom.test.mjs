@@ -55,8 +55,8 @@ const card = (key, lines) => `
   </div></div>
   <p id="more-${key}" data-permission-more class="permission-more" hidden></p>
   <div class="permission-foot">
-    <button type="button" id="allow-${key}" data-permission-answer>Allow</button>
-    <button type="button" id="deny-${key}" data-permission-answer>Deny</button>
+    <button type="button" id="allow-${key}" class="glass-btn" data-permission-answer>Allow</button>
+    <button type="button" id="deny-${key}" class="glass-btn" data-permission-answer>Deny</button>
   </div>
 </dialog></div>`
 
@@ -246,6 +246,44 @@ test("a press on an answer just after the view changed does nothing", {skip}, as
   await settled(page)
   await page.tap("#allow-long")
   assert.deepEqual(await answers(page), ["allow-long"])
+})
+
+test("the answers look disabled while they take no press, and keep the focus and their place", {skip}, async t => {
+  const page = await open(t, DESKTOP)
+  const look = () => page.evaluate(() =>
+    [...document.querySelectorAll("[data-permission-answer]")].map(button => {
+      const {x, y, width, height} = button.getBoundingClientRect()
+      return {off: button.getAttribute("aria-disabled"), opacity: getComputedStyle(button).opacity, box: [x, y, width, height]}
+    }))
+  // First, since it scrolls the page.
+  await page.focus("#deny-short")
+  const before = await look()
+  assert.ok(before.every(({off, opacity}) => off === null && opacity === "1"))
+
+  // Every card's buttons, for as long as the last change asks for.
+  const during = await page.evaluate(async () => {
+    const seen = []
+    const note = () => seen.push([...document.querySelectorAll("[data-permission-answer]")].every(
+      button => button.ariaDisabled === "true"))
+    document.getElementById("allow-long").click()
+    note()
+    await new Promise(done => setTimeout(done, 300))
+    window.hooks["permission-long"].destroyed()
+    note()
+    await new Promise(done => setTimeout(done, 300))
+    note()
+    return seen
+  })
+  assert.deepEqual(during, [true, true, true])
+  assert.equal(await focused(page), "deny-short")
+  const held = await look()
+  assert.ok(held.every(({opacity}) => opacity === "0.5"))
+  assert.deepEqual(held.map(({box}) => box), before.map(({box}) => box))
+
+  await settled(page)
+  assert.deepEqual(await look(), before)
+  await page.keyboard.press("Enter")
+  assert.deepEqual(await answers(page), ["allow-long", "deny-short"])
 })
 
 test("an answer in the full view is sent once and closes it", {skip}, async t => {

@@ -58,6 +58,22 @@ defmodule JosephWeb.PermissionComponents do
     |> Map.merge(everything |> List.flatten() |> marks())
   end
 
+  @doc """
+  `view/1` for each open request, as `{payload, view}` by session and
+  sequence number. `known` is what an earlier call gave: a request that has
+  not changed keeps its view, since a long one takes a while to work out.
+  """
+  def views(events, known) do
+    Map.new(events, fn %{payload: payload} = event ->
+      key = {event.session_id, event.seq}
+
+      case known[key] do
+        {^payload, _view} = same -> {key, same}
+        _ -> {key, {payload, view(payload)}}
+      end
+    end)
+  end
+
   @doc "How many lines a request has, and whether that is more than are drawn at once."
   def size(%{} = request) do
     sizes = for {_kind, _label, body} <- PermissionView.build(request).rows, do: size_of(body)

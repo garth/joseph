@@ -295,7 +295,7 @@ defmodule JosephWeb.SessionLive do
         </section>
 
         <section :if={@permissions != []} id="permissions" class="space-y-2">
-          <.permission :for={event <- @permissions} event={event} />
+          <.permission :for={event <- @permissions} event={event} views={@permission_views} />
         </section>
 
         <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_26rem]">
@@ -696,6 +696,9 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp load(socket, %Session{} = session) do
+    permissions = Sessions.open_permissions(session.id)
+    known = socket.assigns[:permission_views] || %{}
+
     socket
     |> assign(:session, session)
     |> assign(:terminal?, session.status in @live and session.harness != nil)
@@ -706,7 +709,8 @@ defmodule JosephWeb.SessionLive do
     |> assign_workspace(Workspaces.get(session.workspace_id))
     |> assign_code()
     |> assign_topics(session)
-    |> assign(:permissions, Sessions.open_permissions(session.id))
+    |> assign(:permissions, permissions)
+    |> assign(:permission_views, JosephWeb.PermissionComponents.views(permissions, known))
     |> assign(:unconfirmed, Sessions.unconfirmed_input(session.id))
     |> assign(:waiting, Sessions.waiting_message(session))
     |> assign(:peers, Messages.page_links(session.id))

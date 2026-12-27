@@ -449,6 +449,8 @@ dialog.permission-card {
 .permission-card:not([open]) [data-permission-collapse],
 .permission-card[open] [data-permission-expand],
 .permission-card [data-permission-expand][hidden] { display: none; }
+/* For the moment in which they take no press (permission_card.js). */
+.permission-foot .glass-btn[aria-disabled="true"] { opacity: 0.5; cursor: default; transform: none; }
 
 /* The requests on the dashboard. One card with its buttons fits whole, on
    a phone held sideways too. */
