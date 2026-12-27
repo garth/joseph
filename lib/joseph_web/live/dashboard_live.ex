@@ -651,10 +651,12 @@ defmodule JosephWeb.DashboardLive do
         At the lg width it is the tasks' column, as tall as the page, with
         the requests floating at its head. --%>
         <aside class="contents lg:relative lg:block lg:h-full lg:min-h-0">
-          <%!-- The requests take no more than two fifths of the screen's
-          height and scroll past that, so the conversation and the tasks keep
-          their room. The Underlay hook tells the lists and their upper
-          stacks (`data-underlay-for`) how much they take.
+          <%!-- The requests take no more than half of the screen's height
+          (.permissions-stack in app.css) and scroll past that, so the
+          conversation and the tasks keep their room. One card always fits
+          whole, with its answer buttons: a long command scrolls inside it.
+          The Underlay hook tells the lists and their upper stacks
+          (`data-underlay-for`) how much they take.
           The padding leaves space for the cards' shadows and outlines.
           They are on z-20, one above the stacks that float over the lists
           (z-10 in app.css). At the lg width the tasks' upper stack comes
@@ -670,7 +672,7 @@ defmodule JosephWeb.DashboardLive do
             data-underlay-for="#conversation-top, #messages, #tasks-top, #tasks-scroll"
             class="pointer-events-none absolute inset-x-0 top-(--app-bar-space) z-20 pb-2"
           >
-            <div class="pointer-events-auto -m-1 max-h-[40dvh] space-y-2 overflow-y-auto overscroll-contain p-1">
+            <div class="pointer-events-auto -m-1 permissions-stack space-y-2 overflow-y-auto overscroll-contain p-1">
               <h2 class="glass-strip">Needs your decision</h2>
               <.unconfirmed_message
                 :if={@unconfirmed}
@@ -689,6 +691,7 @@ defmodule JosephWeb.DashboardLive do
               <.permission
                 :for={{event, name, topics} <- @permissions}
                 event={event}
+                views={@permission_views}
                 session_name={name}
                 topics={topics}
               />
@@ -3041,13 +3044,19 @@ defmodule JosephWeb.DashboardLive do
   defp not_started(reason), do: "Not started: #{inspect(reason)}"
 
   defp load_permissions(socket) do
+    events = Sessions.open_permissions()
+    known = socket.assigns[:permission_views] || %{}
+
     permissions =
-      for event <- Sessions.open_permissions() do
+      for event <- events do
         session = Sessions.get_session(event.session_id)
         {event, session_title(session), task_topics(session.id, socket.assigns.coordinator)}
       end
 
-    socket |> assign(:permissions, permissions) |> load_held()
+    socket
+    |> assign(:permissions, permissions)
+    |> assign(:permission_views, JosephWeb.PermissionComponents.views(events, known))
+    |> load_held()
   end
 
   # Joseph's own message that may or may not have arrived. No other agent

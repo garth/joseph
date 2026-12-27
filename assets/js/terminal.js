@@ -4,6 +4,7 @@
 
 import {userSocket} from "./user_socket.js"
 import {init, Terminal, FitAddon} from "../vendor/ghostty-web/ghostty-web.js"
+import {openInPlace} from "./open_in_place.js"
 import {wheelLines} from "./wheel.js"
 
 let ready = null
@@ -102,7 +103,7 @@ export const TerminalHook = {
     })
     this.fit = new FitAddon()
     this.term.loadAddon(this.fit)
-    this.term.open(this.screen)
+    openInPlace(this.term, this.screen)
 
     this.term.onData(data => {
       if (!this.joined || isReply(data) || !this.mayDrive()) return

@@ -381,6 +381,84 @@ defmodule JosephWeb.SessionLiveTest do
     Task.await(asking)
   end
 
+  test "a long command is whole in the panel and in the log, and says what it lacks", %{
+    conn: conn,
+    task: task
+  } do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    script = Enum.map_join(1..60, "\n", &"  echo #{&1}")
+
+    asking =
+      Task.async(fn ->
+        Sessions.request_permission(task.id, %{
+          "tool_name" => "shell",
+          "tool_input" => %{"command" => script},
+          "partial" => true
+        })
+      end)
+
+    [request] = wait_for(fn -> Sessions.open_permissions(task.id) end)
+    card = "#permission-#{task.id}-#{request.seq}"
+
+    # A dialog that the page shows, with the answers outside what scrolls.
+    assert has_element?(view, "dialog#{card}[phx-hook=PermissionCard]:not([open])")
+    assert has_element?(view, "#{card}-scroll .exact-line", "echo 60")
+    assert has_element?(view, "#{card}-notice", "may be missing")
+    assert has_element?(view, "#{card} button[data-permission-expand][aria-label]")
+    refute has_element?(view, "#{card}-scroll [phx-click]")
+    refute has_element?(view, "#{card} [data-permission-expand][phx-click]")
+
+    # The log keeps it after the answer.
+    view |> element("#allow-#{task.id}-#{request.seq}") |> render_click()
+    Task.await(asking)
+    refute has_element?(view, card)
+    assert has_element?(view, "#events .exact-line", "echo 60")
+  end
+
+  test "a very long command is shown in parts, each line in reach, and in the log when asked", %{
+    conn: conn,
+    task: task
+  } do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    script = Enum.map_join(1..1200, "\n", &"echo #{&1}")
+
+    asking =
+      Task.async(fn ->
+        Sessions.request_permission(task.id, %{
+          "tool_name" => "Bash",
+          "tool_input" => %{"command" => script},
+          "cwd" => "/work/app"
+        })
+      end)
+
+    [request] = wait_for(fn -> Sessions.open_permissions(task.id) end)
+    card = "#permission-#{task.id}-#{request.seq}"
+    assert has_element?(view, "div#{card}-slot > dialog#{card}")
+    assert has_element?(view, "#{card}-row-0", "/work/app")
+
+    assert has_element?(
+             view,
+             ~s(#{card}-scroll [data-permission-part="1"][data-permission-parts])
+           )
+
+    assert has_element?(view, "#{card}-row-1 dt", "of 1,200")
+    assert has_element?(view, "#{card}-scroll .exact-line", ~r/^echo 1$/)
+    refute has_element?(view, "#{card}-scroll .exact-line", ~r/^echo 1200$/)
+
+    view |> element("#{card}-pager-end button[title='Last part']") |> render_click()
+    assert has_element?(view, "#{card}-scroll .exact-line", ~r/^echo 1200$/)
+    refute has_element?(view, "#{card}-scroll .exact-line", ~r/^echo 1$/)
+    assert has_element?(view, "#{card}-pager-top button[title='Next part'][disabled]")
+
+    # The log has only a button until it is pressed
+    # (`JosephWeb.PermissionPartsComponentTest`).
+    refute has_element?(view, "#events .exact-line")
+    assert has_element?(view, "#events button", "Show the request (1,201 lines)")
+
+    view |> element("#deny-#{task.id}-#{request.seq}") |> render_click()
+    Task.await(asking)
+  end
+
   test "a permission request can be refused", %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
 
