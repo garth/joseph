@@ -186,8 +186,12 @@ defmodule Joseph.SandboxOpenCodeTest do
     assert wait_for(fn -> OpenCode.status(session) == :exited end)
     refute File.exists?(Path.join(Joseph.Files.dir(session.id), "probe"))
 
+    # An export with no sign-in in it is the operator's word that none is needed.
+    File.write!(auth_file, "[]")
+    assert {:ok, %{}} = OpenCode.sandbox_needs()
+
     # A file that is not an export, or no file: nothing is started.
-    for text <- ["[]", "not an export", nil] do
+    for text <- [~s({"key": "value"}), "not an export", nil] do
       if text, do: File.write!(auth_file, text), else: File.rm!(auth_file)
       assert OpenCode.sandbox_needs() == {:error, :no_opencode_login}
 

@@ -16,6 +16,8 @@ How a Codex worker differs from a Claude Code one:
 - Codex chooses its own ID for a session. Until its first turn starts the session has a provisional one, so a Codex agent that dies before then cannot be resumed and its next message starts a new one.
 - Codex calls tools from small scripts it runs with its `exec` tool, so its log shows those scripts.
 
+In the server's own sandbox for tasks ([Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox)) a Codex worker signs in from a folder of its own, not from your `~/.codex` ([Codex's sign-in](setup.md#codexs-sign-in)). It keeps its conversations in the task's own home, and reads your `AGENTS.md`, `config.toml`, prompts and skills. Codex's sandbox still runs inside the server's, with the same settings.
+
 Joseph on Codex runs in the `read-only` sandbox with approvals off, and with Codex's shell, web search, image, browser, app and subagent tools switched off, so its only tools are the server's. Codex still adds any MCP servers in your own `~/.codex/config.toml`, which a Joseph on Claude Code would not have, so keep that file free of servers you do not want Joseph to reach.
 
 ## GitHub Copilot
@@ -31,6 +33,13 @@ How a Copilot worker differs from a Claude Code one:
 - Copilot's `permissionRequest` hook runs before every tool call, including those its rules would allow, so the server relays a prompt only once Copilot has put it on the screen and announced it with a notification. The relay fails closed: your answer is typed into the terminal only when the screen and Copilot's own session log agree that the dialog is this request's, and anything the server cannot prove is left for you to answer in the task's terminal. The dialog at the bottom of the screen must be drawn whole, in a layout Copilot is known to use, and the log must show Copilot waiting on that one permission and no other. Approval from the web app is for path prompts only: the dialog must name exactly the one path the notification named, on one line, with nothing wrapped, and for a link the target it led to when the request opened (`target`, which the request shows), and the link must still lead there. It is typed only while the dialog's first answer, "Yes" (this once), is the one marked, never "Yes, and remember" or "read files in the listed directory". A path with a space, an invisible character or a box line in it, a prompt for several paths, and a shell command can only be approved in the terminal; refusing them from the web app works, as it does for other permissions. If Copilot's own prompt is back on the screen, you are told the prompt has gone and the request closes; if another dialog is showing, or the answer could not be typed for another reason, the request stays open to try again. A request for a prompt on the screen stays open across a restart of the server unless the task's agent has gone for certain (a check of its terminal that fails does not count), and one nobody answers within a day is refused in the terminal so that the worker is not left waiting. A prompt with no notification, such as "Session in use", is found on the screen within about ten seconds and shows as **waiting at a prompt**.
 - A turn that fails on a rate limit, a spent allowance or any other error is reported as **stopped on an error**, with the error's message. Copilot retries some errors itself first, for half a minute or more, so the report comes once it has given up; the server keeps looking for as long as the turn lasts. A failure is reported only for the turn it happened in, never for the message that starts the next one.
 - Copilot names the joseph tools `joseph-complete_task` and so on, and its instructions say so.
+
+In the server's sandbox for tasks a Copilot worker differs in four ways:
+
+- It signs in with a token made for Copilot's requests alone ([Copilot's token](setup.md#copilots-token)), never with your GitHub login, and sees neither `gh`'s sign-in nor the accounts in `~/.copilot/config.json`.
+- With `allow-tools` it is started with `--allow-all-paths`: the sandbox is what limits its files, so Copilot's own questions about paths are off. With `allow-tools` and `allow-all` it trusts its folder without asking (`COPILOT_ALLOW_ALL`). With `ask` it asks about the folder once, in the terminal, for each task.
+- The server's git hooks against a force push are left out, because a sandboxed task has nothing to push with: the server pushes its branch, never with force. The other two refusals stay.
+- Your MCP servers for Copilot (`mcp-config.json`) are not inside.
 
 Joseph on Copilot is started with `--available-tools joseph`, which leaves it the server's tools and nothing else, and without Copilot's built-in GitHub MCP server. Copilot's own memory cannot be switched off for one session, so it stays on, though Joseph has no tool to store a memory with.
 
@@ -50,6 +59,8 @@ How an OpenCode worker differs from a Claude Code one:
 - OpenCode takes a message typed while it works and gives it to the agent in the same turn. The server types one in only while the composer is empty; otherwise the message waits for the end of the turn. Before typing a message it clears any text OpenCode has left in the composer, which it can do after a failed turn.
 - A "Permission required" dialog that stays on the screen shows as **waiting at a prompt**.
 - OpenCode names the joseph tools `joseph_complete_task` and so on, and its instructions say so.
+
+In the server's sandbox for tasks an OpenCode worker has a database of its own, with none of your conversations or sign-ins, and each start imports the sign-in you exported for it ([OpenCode's sign-in](setup.md#opencodes-sign-in)). It reads your `AGENTS.md`, `opencode.json`, agents, commands and skills, and not your plugins. The server's git hooks against a force push are left out there, as for Copilot, and the plugin's refusal stays.
 
 Joseph on OpenCode has rules that refuse every tool but the server's, which takes the others out of its list. OpenCode 2.3.0 still lists its `skill` tool, but refuses every call to it. Joseph's agent is started with `OPENCODE_DISABLE_CLAUDE_CODE=1`, so it reads no `CLAUDE.md` and no Claude Code skills.
 

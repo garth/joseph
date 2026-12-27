@@ -17,9 +17,9 @@ A policy that cannot be read stops new tasks anyway (`Joseph.Tasks` refuses them
 
 `Joseph.Harness.launch_context/3` is the one place both adapter calls go through (`launch/1` and the `:exited` branch of `hand_over/2`). For a session with `sandbox: true` it calls `Joseph.Sandbox.check/2`, the adapter's `sandbox_needs/0` and `Joseph.Sandbox.plan/3`, and puts the `%Joseph.Sandbox{}` in the context; any error comes back as `{:error, {:sandbox, why}}` and the adapter is not called. `harness_failed/2` turns that into the `harness_error` event and the failure report with `Joseph.Sandbox.explain/1`, which writes one sentence a person can act on and ends "Nothing was started."
 
-The reasons: `:not_set_up`, `:unusable` (bubblewrap ran a probe and failed, usually because user namespaces are off), `{:harness, name}` (the adapter's `capabilities/0` has no `sandbox: true`), `:direct_lane`, `:no_socket`, `:no_claude_login`, `{:folder, path}` (a folder of the policy's that is missing or may not be given), `{:home, reason}`, `{:workspace, text}` and `:policy_unreadable`. Add a clause to `why/1` for a new one, and keep the words free of paths the user did not set.
+The reasons: `:not_set_up`, `:unusable` (bubblewrap ran a probe and failed, usually because user namespaces are off), `:no_memory_limit` (no scope could be made with the limit), `{:harness, name}` (the adapter's `capabilities/0` has no `sandbox: true`), `:direct_lane`, `:no_socket`, `:no_claude_login`, `:no_codex_login`, `:no_copilot_token`, `:no_opencode_login`, `{:folder, path}` (a folder of the policy's that is missing or may not be given), `{:home, reason}`, `{:workspace, text}` and `:policy_unreadable`. Add a clause to `why/1` for a new one, and keep the words free of paths the user did not set.
 
-An adapter says it can run sandboxed with `sandbox: true` in `capabilities/0`, and may export `sandbox_needs/0` for what it needs of the user's inside: `{:ok, %{read: paths, write: paths}}`, or an error that stops the start (Claude Code gives its sign-in's folder and the user's instructions, and refuses with nothing to sign in with). Only `Joseph.Harness.ClaudeCode` does so far. An adapter that takes a context with `:sandbox` must start its agent through `Joseph.Harness.Tmux.launcher/4` with that context as the note, which is what puts the agent inside.
+An adapter says it can run sandboxed with `sandbox: true` in `capabilities/0`, and may export `sandbox_needs/0` for what it needs of the user's inside: `{:ok, %{read: paths, write: paths, links: [{target, at}]}}`, or an error that stops the start (each adapter gives the user's instructions for it and what it signs in with, and refuses with nothing to sign in with). `Joseph.Harness.ClaudeCode`, `Joseph.Harness.Codex`, `Joseph.Harness.Copilot` and `Joseph.Harness.OpenCode` all do; a harness added later cannot until its adapter says so. An adapter that takes a context with `:sandbox` must start its agent through `Joseph.Harness.Tmux.launcher/4` with that context as the note, which is what puts the agent inside.
 
 ## The view
 
@@ -40,6 +40,7 @@ An adapter says it can run sandboxed with `sandbox: true` in `capabilities/0`, a
 | The user's `ignore` and `attributes` in `.config/git` | the same paths | read |
 | The folders the policy gives the workspace (`sandbox.folders`) | the same paths | read, or write where the policy says so |
 | What the adapter needs (`sandbox_needs/0`) | the same paths | as the adapter says |
+| The links the adapter asks for (`:links`) | made by bubblewrap in the view | |
 | The folder of the Nix daemon's socket, when Nix does not trust the server's user | the same path | read |
 | `/nix/store`, `/bin`, `/usr`, `/lib`, `/lib64` | the same paths | read |
 | A fixed list of names in `/etc` | the same paths | read |
@@ -48,6 +49,8 @@ An adapter says it can run sandboxed with `sandbox: true` in `capabilities/0`, a
 `<sandboxes>` is `Joseph.Paths.get(:sandboxes)`. The namespaces are new for users, processes, IPC, the host name and cgroups; the network is the machine's own in this phase. The agent keeps the server user's number, so files it writes belong to that user.
 
 Binds are sorted by depth, with a writable one after a read-only one at the same path, so a deeper mount is never hidden by a shallower one. Folders are bound, never single files that a program replaces by renaming, with the one exception of the few `/etc` files, which the task cannot write.
+
+A link (`:links`, each `{target, at}`) is for a program that looks for a file in its own folder and has no setting for another place, as Codex does for its sign-in. Bubblewrap makes it (`--symlink`) while it builds the view, so the server writes nothing into a folder the task can write to. A link that is there already and names the same target is left, and anything else at its place stops the launch.
 
 A worktree's git folders come from the server's own reading of them (`Joseph.Workspaces.Git.Dirs`), and `plan/3` refuses a worktree whose `.git` file points anywhere but under the listed repository's `worktrees/` folder, since a task can write that file. The repository's configuration and hooks stay read-only, so a sandboxed task cannot set a hook or a setting that the user's or the server's git would later run. Git's own housekeeping is off inside (`maintenance.auto`, `gc.auto`), because it would try to write `packed-refs` in the read-only folder.
 
@@ -66,6 +69,26 @@ The server keeps each attachment in a folder of its own under one root, for ever
 ## The launch
 
 `Joseph.Harness.Tmux.launcher/4` writes a different launcher for a sandboxed context. It exports nothing. The mount options and every variable the agent is to have, its tokens among them, go into `sandbox.args` in the session's runtime folder (mode 0600, each option ended by a zero byte). The launcher opens that file as descriptor 9, removes it, checks it is gone, and runs bubblewrap with `--clearenv`, a `--setenv` for each allowed name the tmux server's environment has, and `--args 9`. So the token is on no command line and in no file once the agent runs, and the agent's environment holds only what was named: `Joseph.Sandbox.pass/0`, the sandbox's own (`HOME` and git's settings) and the session's. A name that is not a shell identifier, or a zero byte in any option, raises before anything is written. `remove_launcher/1` discards a `sandbox.args` that a start left behind.
+
+## The memory limit
+
+With `:memory_max` set (`JOSEPH_SANDBOX_MEMORY_MAX`, from `services.joseph.sandbox.memoryMax`, `50%` in the module), each sandbox runs in a systemd scope of the user's own manager.
+`Joseph.Sandbox.scope/0` gives the command: `systemd-run --user --scope --quiet --collect` with `MemoryMax=`, `MemorySwapMax=0` and `OOMPolicy=continue`.
+The limit counts everything the task runs at once, and each task has its own, so several tasks together can still fill the machine.
+With `OOMPolicy=continue` the kernel stops the largest process in the scope and the others go on; systemd's default would stop the whole scope, the agent with it.
+So a build that grew too large ends as "Killed" with status 137, and the agent's instructions (`memory_rule/0` in `Joseph.Harness`) say what that means and what to do: run less at once, and say so in the report if the work still does not fit.
+
+The server is a system service, and neither it nor the tmux server knows the user's runtime folder, so the launcher sets `XDG_RUNTIME_DIR` to `/run/user/<uid>` when it is unset (`scope_setup/0`).
+The user's manager has to be running with nobody logged in, which is why the module turns lingering on for the server's user while a limit is set.
+`check/2` makes a scope around `true` before every sandboxed start (`probe_scope/0`), and a machine where that fails starts no sandboxed task (`:no_memory_limit`).
+
+Under a limit the launcher (`scoped/3` in `Joseph.Harness.Tmux`) starts the scope around a small shell, and the sandbox is that shell's child.
+The child alone opens and removes the options file, so the shell that waits never holds the tokens.
+When the sandbox has ended the shell reads `oom_kill` in its own cgroup's `memory.events` and, when it is more than nothing, writes the number to `memory-limit` in the session's runtime folder (`memory_marker/1`), which the task can read and cannot write.
+`agent_exit/1` in `Joseph.Sessions.Server` asks `Joseph.Sandbox.memory_report/1` when an agent has ended by itself: with a number there, the task's failure says that the limit stopped that many of its processes, names the limit and says how to raise it.
+The file is read only as a plain file of at most 32 bytes that holds a number.
+
+The limit is for memory only: nothing limits the processor, the disk or the number of processes.
 
 ## The tasks' socket
 
@@ -92,12 +115,64 @@ The sign-in's folder is the one thing of the user's that a sandboxed Claude Code
 
 The token file is the other choice ([setup.md](../setup.md#claude-codes-sign-in)): a task then has a token that lasts a year and no part in the user's own sign-in, and no claude.ai connectors. The server reads `.credentials.json` in the shared folder for the usage figures (`Joseph.Usage.ClaudeApi`) only as a plain file there, never through a link.
 
+## Codex inside
+
+- It signs in from a folder of its own that sandboxed Codex agents share (`Joseph.Harness.Codex.login_dir/0`, from `JOSEPH_CODEX_LOGIN_DIR`), which holds `auth.json` and nothing else of the user's.
+- The folder is mounted to write to, because Codex renews the sign-in by writing the file again and takes its lock beside it.
+- Codex has no setting for where the sign-in is apart from its whole folder, so `sandbox_needs/0` asks for a link from `.codex/auth.json` in the task's home to the file in that folder.
+- Codex 0.177 reads through the link and renews through it too, and `cli_auth_credentials_store` is set to `file`, since there is no keyring inside.
+- With no folder, or no plain `auth.json` in it, the reason is `:no_codex_login` and nothing starts.
+- The sign-in is a second one, made once with `CODEX_HOME=<the folder> codex login`, and agents outside the sandbox keep the user's own in `~/.codex`.
+- Two sign-ins to one account each renew themselves, unlike two copies of one, so neither signs the other out.
+- Of the user's `~/.codex` it has, to read: `AGENTS.md`, `config.toml`, `prompts` and each of the user's skills, each where it exists.
+- The user's own sign-in, conversations and history are not there, and `skills/.system`, which Codex writes itself, is left to the task's own folder.
+- Codex's own sandbox still runs inside, with the same arguments as outside.
+- The rollouts are in the task's home, so `Joseph.Harness.Codex.Transcript.sessions_dir/1` looks there, and `path/1` takes only a plain file that really is inside that home (`Joseph.Sandbox.inside_home?/2`).
+
+What is said under [The shared sign-in](#the-shared-sign-in) holds for Codex's folder as well: every sandboxed Codex task can read the sign-in, use it over the network, and change or remove it.
+Removing it signs the sandboxed Codex tasks out, and nothing outside the sandbox.
+
+## Copilot inside
+
+- It signs in with a token from a file (`:copilot_token_file`, from `JOSEPH_SANDBOX_COPILOT_TOKEN_FILE`), read at each start by `Joseph.Sandbox.token/1` and given as `COPILOT_GITHUB_TOKEN`, the first name Copilot looks for.
+- The token is meant to be a fine-grained personal access token whose only permission is Copilot Requests ([setup.md](../setup.md#copilots-token)); the server cannot check what a token may do, so that is the operator's to get right.
+- With no file, or a file that is not one line of printable characters, the reason is `:no_copilot_token` and nothing starts.
+- The task's Copilot folder is `.copilot` in its own home, whatever `:home` says, and no `COPILOT_HOME` is set.
+- Of the user's `~/.copilot` it has, to read: `settings.json`, `copilot-instructions.md`, `instructions`, `agents`, `skills` and `hooks`, each where it exists.
+- `config.json`, which holds the signed-in accounts and the trusted folders, `mcp-config.json`, the conversations and everything of the GitHub CLI's stay outside.
+- The server writes nothing for the folder's trust, because the file Copilot keeps it in would be one the task can write.
+- With `allow-tools` or `allow-all` the agent gets `COPILOT_ALLOW_ALL=true`, which has Copilot trust its working directory without asking.
+- With `allow-tools` it gets `--allow-all-paths` in place of the `--add-dir` list: the sandbox is what limits the files there, and a question about a path in the task's own home would only stop the work.
+- With `ask` Copilot asks about the folder at the terminal the first time and remembers the answer in the task's home.
+- The git hooks against a force push are left out, since the task has nothing to push with; the `--deny-tool` rules and the `preToolUse` hook stay.
+- `Joseph.Harness.Copilot.Transcript.path/1` looks in the task's home and takes only a plain file that really is inside it.
+
+## OpenCode inside
+
+- OpenCode keeps its sign-ins in the database that holds its conversations (`opencode.db` in its data folder), so the user's database is never mounted and a sandboxed task has one of its own.
+- The sign-in comes from a file the user makes once with `opencode auth export` (`:opencode_auth_file`, from `JOSEPH_SANDBOX_OPENCODE_AUTH_FILE`).
+- `sandbox_needs/0` refuses with `:no_opencode_login` unless the file is a plain one of at most 64,000 bytes that holds a JSON list. An empty list is the operator's word that OpenCode needs no sign-in, as with models the user hosts, and OpenCode imports it as nothing.
+- The server reads the file at each start and passes its text to the launch as `JOSEPH_OPENCODE_SIGN_IN`, through the options file like every other variable.
+- Inside the sandbox a small shell pipes it to `opencode auth import --standalone`, unsets the variable and runs the agent, so the agent's own environment does not hold it; a refused import ends the launch with a line that says so.
+- A second import of the same sign-in changes nothing, so a resume is safe.
+- This suits API keys and tokens that stay as they are. A sign-in that the provider renews by replacing it goes stale in the copies, and that has not been tried with a real one.
+- Of the user's `~/.config/opencode` it has, to read: `AGENTS.md`, `opencode.json`, `opencode.jsonc`, `agents`, `commands` and `skills`, each where it exists. The user's plugins are not there.
+- The git hooks against a force push are left out, as for Copilot, and the plugin's own refusal stays.
+- The server reads a session's conversation by running `opencode session export`, and for a sandboxed session that program would load settings and plugins the task wrote.
+- So `Joseph.Harness.OpenCode.Transcript` runs it through `Joseph.Sandbox.run_in_home/4`: in a sandbox that has the task's home and `/tmp` and the system's programs, with no network, none of the workspace, the files or the runtime folder, and only the names of `pass/0` from the server's environment.
+- The server takes only what the program prints, with the same limits on time and size as outside.
+- That run is not in the memory scope: it lasts seconds and does nothing but read a database.
+
+Any later code that runs a harness's own program over what a sandboxed task left behind must go the same way and never run it outside.
+
 ## What the server reads in a task's folders
 
-A sandboxed task can write its workspace, its home, its `/tmp`, its files area and, for Claude Code, the sign-in's folder. It cannot write `<sandboxes>/<session id>` itself, its view of the attachments, the session's runtime folder or the repository's configuration and hooks. Where the server reads or writes in one of the folders the task can write, it takes nothing on trust from the path:
+A sandboxed task can write its workspace, its home, its `/tmp`, its files area and its harness's sign-in folder where there is one (Claude Code's and Codex's). It cannot write `<sandboxes>/<session id>` itself, its view of the attachments, the session's runtime folder or the repository's configuration and hooks. Where the server reads or writes in one of the folders the task can write, it takes nothing on trust from the path:
 
 - The files area and artefacts are read through `Joseph.Files.open/2` and `Joseph.VerifiedFile` ([files.md](files.md)).
 - The home's `.claude.json` and the transcript are read as described under [Claude Code inside](#claude-code-inside).
+- Codex's rollouts and Copilot's conversations are read only as plain files that really are inside the task's home, and OpenCode's database is read by a program that itself runs in a sandbox ([OpenCode inside](#opencode-inside)).
+- Of a sign-in folder the server reads one file, as a plain file there and never through a link: Claude Code's for the usage figures, and Codex's only to see that it exists.
 - Git runs in the worktree only for the task's own checks, with no network: whether it has unsaved work and which branch it is on (`Joseph.Workspaces.unsaved/1`, `worktree_branch/2`). Whatever reaches a remote, or `gh`, runs in the listed checkout or away from any repository.
 - The mount points that `plan/3` makes in the home are made by bubblewrap, which refuses a destination that is a link and makes nothing outside the home when a folder on the way is one. Such a task does not start.
 - `Joseph.Sandbox.remove/1` deletes with `File.rm_rf/1`, which removes a link and never what it points to.
@@ -125,11 +200,13 @@ Every refusal is one of the server's own sentences. A push that fails after the 
 - `test/joseph/sandbox_start_test.exs`: a task's start through `Joseph.Tasks` with the fake harness (`Joseph.Harness.Fake.sandbox/1` gives it the capability, and it sends `{:harness, :sandboxed, id, sandbox}` to the observer).
 - `test/joseph/mcp/tasks_socket_test.exs`: who the tasks' socket serves.
 - `test/joseph/sandbox_inside_test.exs`, tagged `:tmux`: the Claude Code adapter starts a stand-in `claude` in a real sandbox, and the stand-in reports what it could see, read, write and run, the sign-in's folder and the user's instructions among it. Every secret and sign-in in it is invented, and so is the home (`user_home:` in `Joseph.SandboxHelpers.set_up/1`).
+- `test/joseph/sandbox_codex_test.exs`, `test/joseph/sandbox_copilot_test.exs` and `test/joseph/sandbox_open_code_test.exs`, tagged `:tmux`: the same from the inside for the other three adapters, each with a stand-in for its command. They cover the sign-in each one gets, the user's rules to read and not to write, what of the user's is not there, a start with nothing to sign in with, a conversation reached through a link the task made, and OpenCode's export run in a sandbox.
+- `test/joseph/sandbox_memory_test.exs`: the scope's command, the launcher under a limit, a limit that cannot be set, the report, and, where the user's systemd manager makes scopes, a real program that outgrows a small limit and is stopped while the agent carries on.
 - `test/joseph/workspaces/push_test.exs`: the push against a remote in the temporary folder (`config :joseph, :git_push_local` lets a test push to a path), where it goes when the worktree's own files name another repository, remote or default branch, and the pull request with a stand-in `gh`.
 - `test/joseph/harness/claude_code/trust_test.exs`: `seed/2` with a link, a second name and a broken file in place of the state file.
 - `test/joseph_web/live/sandbox_mark_test.exs`: the mark on the card and the page.
 
-`Joseph.SandboxHelpers` (`test/support/sandbox_helpers.ex`) sets a sandbox up for a test and writes a policy. Tests that make a real sandbox are skipped, saying why, where bubblewrap is missing or cannot make one. `set_up/1` leaves the Nix socket out unless a test gives `nix:`. A stand-in program for such a test must be in a folder that is mounted inside (one the test's policy gives under `sandbox.folders`, or the working directory): the sandbox has a `/tmp` of its own, so a script under the tests' temporary folder is not there.
+`Joseph.SandboxHelpers` (`test/support/sandbox_helpers.ex`) sets a sandbox up for a test and writes a policy. `Joseph.SandboxInside` (`test/support/sandbox_inside.ex`) makes a sandboxed task with a home of the test's own, writes a stand-in that reports what it found, and reads the report (`task/2`, `stand_in/2`, `probe/1`, `line/2`). The tests' folders are under `/tmp`, and bubblewrap leaves an empty folder in the task's own `/tmp` wherever it mounted one of them, so a stand-in that checks what is missing looks for a file in the folder and not for the folder. Tests that make a real sandbox are skipped, saying why, where bubblewrap is missing or cannot make one. `set_up/1` leaves the Nix socket out unless a test gives `nix:`. A stand-in program for such a test must be in a folder that is mounted inside (one the test's policy gives under `sandbox.folders`, or the working directory): the sandbox has a `/tmp` of its own, so a script under the tests' temporary folder is not there.
 
 ## What was checked by hand
 
@@ -138,5 +215,15 @@ On NixOS with bubblewrap 0.13 and Claude Code 2.1: the release's `joseph mcp` an
 A whole start was tried too, on an isolated development server with the sandbox on for every task, the real Claude Code and an invented sign-in in the folder: the task started in the sandbox, its hooks reported to the server, Claude Code listed Joseph's tools as connected through the tasks' socket, and the turn failed at the sign-in, as it should with an invented one. A renewal of a real sign-in inside a sandbox has not been tried.
 
 With bubblewrap 0.13.1 and invented folders: a mount whose destination is a symbolic link is refused ("Can't mount on symlink destination"), and one whose destination has a link for a parent fails at making the parents, with an absolute target, a relative one and one under the old root alike. In each case nothing was made in the folder the link named.
+
+With Codex 0.177, an empty home, an invented `auth.json` in another folder and a stand-in on the same machine for the address Codex renews at: with `.codex/auth.json` a link to that file, Codex reported the sign-in, and its renewal wrote the new sign-in through the link to the file in the folder, with `auth.json.lock` beside that file and the link left as it was. Codex's own sandbox ran a command inside bubblewrap's.
+
+With Copilot CLI 1.0, an invented token and no network: with `COPILOT_ALLOW_ALL=true` the terminal UI started with no question about the folder, and without it the question came. It started with a `settings.json` it could not write. It found the token and could not check it, as expected with no network.
+
+With OpenCode 2.3, an empty home, no network and an invented key: `opencode auth export` printed the stored sign-in as a JSON list, `opencode auth import` read it from standard input into a second empty home, a second import left it as it was, and a file that is not such a list was refused with status 1.
+
+With systemd 262 as an ordinary user: a scope with `MemoryMax`, `MemorySwapMax=0` and `OOMPolicy=continue` stopped a program that outgrew it and left the shell that started it running, and `memory.events` in the scope counted it.
+
+Not tried, because each needs a real sign-in: a sandboxed Codex, Copilot or OpenCode task that reaches its provider, a renewal of Codex's sign-in over the network, a fine-grained token with only Copilot Requests, an OpenCode sign-in of the kind a provider renews, and an interactive start of Codex or OpenCode with the user's settings mounted read-only.
 
 A development server's own `bin/joseph` runs `mix` in the checkout, which is not in a sandboxed task's view, so such a server needs `JOSEPH_CLI` set to a built release's command (`nix build .#joseph`, then `result/bin/joseph`) before a sandboxed task's hooks and tools work.

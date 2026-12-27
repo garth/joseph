@@ -284,7 +284,9 @@ defmodule Joseph.Harness.OpenCode do
     end
   end
 
-  # What `opencode auth export` printed: a list with at least one sign-in.
+  # What `opencode auth export` printed: a list of sign-ins. An empty one
+  # is the operator's word that the task needs none, as with models the
+  # user hosts.
   defp sandbox_sign_in do
     file = Application.get_env(:joseph, Joseph.Sandbox, [])[:opencode_auth_file]
 
@@ -292,7 +294,7 @@ defmodule Joseph.Harness.OpenCode do
          {:ok, %File.Stat{type: :regular, size: size}} when size in 1..@sign_in_max <-
            File.stat(file),
          {:ok, text} <- File.read(file),
-         {:ok, [_ | _]} <- Jason.decode(text) do
+         {:ok, list} when is_list(list) <- Jason.decode(text) do
       {:ok, text}
     else
       _ -> {:error, :no_opencode_login}

@@ -4,6 +4,14 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: the sandbox for Codex, Copilot and OpenCode, and a memory limit
+
+- Nothing changes for a server with no sandbox, or for tasks the policy leaves outside it.
+- Tasks in Codex, Copilot and OpenCode can now run in the sandbox. Each needs a sign-in made for it once, and until it has one, a task in that harness that the policy says must be sandboxed still does not start and says why: a folder with a second Codex sign-in (`services.joseph.codex.loginDir`), a token for Copilot that can only ask Copilot (`services.joseph.sandbox.copilotTokenFile`), and an exported OpenCode sign-in (`services.joseph.sandbox.opencodeAuthFile`). [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) has the steps for each. The module warns at a rebuild about each one that is missing.
+- Each sandboxed task now has a memory limit, half the machine's memory by default (`services.joseph.sandbox.memoryMax`). A build or test run that takes a task past it is stopped while the rest of the task carries on, and the agent is told what that looks like. Raise the limit, or set it to `null`, if your tasks need more. The limit is each task's own, so several tasks at once can still fill the machine.
+- The limit is held by systemd for the server's user, so with it set the module keeps that user's systemd manager running when nobody is logged in (`users.users.<user>.linger`). Without the module, run `loginctl enable-linger <user>` once and set `JOSEPH_SANDBOX_MEMORY_MAX`. Where the limit cannot be set, sandboxed tasks do not start and say why.
+- A sandboxed Copilot task with `copilot.permissions` at `allow-tools` is no longer asked about paths: the sandbox limits its files. A sandboxed Copilot or OpenCode task runs without the server's git hooks against a force push, because the server pushes for it and never with force.
+
 ## 27 December 2026: more room for text in the phone's message box
 
 - On a narrow screen the message box gives text its whole width once it is more than one line, with the buttons in a row beneath it. The send button is now inside the box's outline there. On a touch screen the paperclip and the stash button are 44 pixels each way, where they were 32. The desktop's layout is as it was.
