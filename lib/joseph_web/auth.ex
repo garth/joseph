@@ -32,7 +32,9 @@ defmodule JosephWeb.Auth do
   sent only when the session changes, so a browser that logged in earlier
   would keep one it sends in the clear until it logged in again. The mark
   in the session is what makes it change. For pages only: nothing else
-  needs to carry a cookie back.
+  needs to carry a cookie back. The editor's page is one of them
+  (`JosephWeb.EditorProxy`), since a browser can open it without asking
+  for a page of the app first.
   """
   def secure_cookie(conn, _opts) do
     if conn.assigns[:current_device] && JosephWeb.Endpoint.secure_cookie?() &&

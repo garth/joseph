@@ -1,8 +1,11 @@
-# Check of what the server's unit and the editor's unit are given. The
-# units are evaluated: the editor gets the operator's variables less the
-# server's own, and the server is told the names that are its alone. The
-# server's start script and the script that updates the tmux server are
-# also run, with a stand-in for the release, since what they do depends on
+# Check of what the server's unit and the editor are given. The units are
+# evaluated: the server is told the names that are its alone, and the
+# editor's unit, whose first step runs as root, holds none of the
+# operator's variables. The editor's start script is run with a stand-in
+# for the editor, which gets the operator's variables less the server's
+# own. The server's start script and the script that updates the tmux
+# server are also run, with a stand-in for the release, since what they do
+# depends on
 # an environment that a systemd `EnvironmentFile` can change after Nix has
 # finished. The start script updates the tmux server before it starts the
 # release, so the stand-in also writes down what tmux holds by then. Run
@@ -19,6 +22,11 @@ let
     ${lib.getExe pkgs.tmux} -L joseph show-environment -g > "$SEEN.tmux" 2>/dev/null || true
   '';
 
+  # A stand-in for the editor, which writes down what it was given.
+  editorPackage = pkgs.writeShellScriptBin "openvscode-server" ''
+    ${pkgs.coreutils}/bin/env > "$EDITOR_SEEN"
+  '';
+
   evaluateWith =
     extra: joseph:
     (lib.nixosSystem {
@@ -30,7 +38,7 @@ let
             enable = true;
             package = release;
             editor.enable = true;
-            editor.package = pkgs.hello;
+            editor.package = editorPackage;
             paths = lib.genAttrs [ "scratch" "workspaces" "files" "uploads" "vault" ] (
               name: "/tmp/joseph-check/${name}"
             );
@@ -110,14 +118,19 @@ let
     ALSO_THERE = "made-up";
   };
 
+  # What the operator gives agents and the editor's terminal. A value
+  # arrives as it is, whatever is in it.
+  others = {
+    DOCKER_HOST = "unix:///made/up.sock";
+    ODD_VALUE = ''it's "odd" $HOME `pwd` ; } # \n'';
+  };
+
   system = evaluate {
-    environment = own // {
-      DOCKER_HOST = "unix:///made/up.sock";
-    };
+    environment = own // others;
     serverOnlyEnvironment = [ "SERVICE_API_TOKEN" ];
   };
 
-  editor = system.joseph-editor.environment;
+  editorUnit = system.joseph-editor;
   server = system.joseph.environment;
 
   # Git exits with an error when a numbered setting is missing.
@@ -133,7 +146,15 @@ let
     };
     serverOnlyEnvironment = [ "GIT_CONFIG_VALUE_1" ];
   };
-  git = gitSystem.joseph-editor.environment;
+
+  # A host that gives the editor's terminal a home and a user other than
+  # the unit's.
+  homeSystem = evaluate {
+    environment = {
+      HOME = "/made/up/home";
+      USER = "made-up-user";
+    };
+  };
 
   watched = evaluateWith { nixpkgs.overlays = [ (_final: _prev: { tmux = watchedTmux; }) ]; } {
     environment.FOR_THE_SERVER = "made-up";
@@ -162,7 +183,12 @@ let
     serverOnlyEnvironment = [ "CLAUDE_CODE_AUTO_COMPACT_WINDOW" ];
   };
 
-  gitSettings = lib.filterAttrs (name: _value: lib.hasPrefix "GIT_CONFIG_" name) git;
+  # The variables a unit hands to each of its commands.
+  unitNames =
+    unit:
+    lib.attrNames unit.environment
+    ++ lib.optional (unit.serviceConfig ? EnvironmentFile) "an EnvironmentFile"
+    ++ lib.optional (unit.serviceConfig ? PassEnvironment) "PassEnvironment";
 
   failures = lib.filter (c: !c.ok) [
     {
@@ -173,12 +199,23 @@ let
       ok = !(system.joseph.serviceConfig ? ExecStartPost);
     }
     {
-      name = "the editor gets the operator's other variables";
-      ok = (editor.DOCKER_HOST or null) == "unix:///made/up.sock";
+      # systemd hands a unit's environment to every command of the unit,
+      # and the editor's first one runs as root. So the unit has the PATH
+      # NixOS makes and nothing else, and the editor's variables are given
+      # by its start script, which is run further down.
+      name = "the editor's unit holds none of the operator's variables";
+      ok = unitNames editorUnit == [ "PATH" ] && unitNames gitSystem.joseph-editor == [ "PATH" ];
     }
     {
-      name = "the editor gets none of the server's own";
-      ok = lib.intersectLists (lib.attrNames own) (lib.attrNames editor) == [ ];
+      name = "the editor's first step is the only one that runs as root";
+      ok =
+        lib.length (lib.toList editorUnit.serviceConfig.ExecStartPre) == 1
+        && lib.all (
+          key:
+          lib.all (command: !(lib.hasPrefix "+" command) && !(lib.hasPrefix "!" command)) (
+            lib.toList (editorUnit.serviceConfig.${key} or [ ])
+          )
+        ) [ "ExecStart" "ExecStartPost" "ExecStop" "ExecStopPost" "ExecReload" "ExecCondition" ];
     }
     {
       name = "the server is told which names are its alone";
@@ -188,17 +225,6 @@ let
     {
       name = "the server still gets them";
       ok = (server.SERVICE_API_TOKEN or null) == "made-up";
-    }
-    {
-      name = "the editor's git settings stay whole without the private one";
-      ok =
-        gitSettings == {
-          GIT_CONFIG_COUNT = "2";
-          GIT_CONFIG_KEY_0 = "user.name";
-          GIT_CONFIG_VALUE_0 = "Server";
-          GIT_CONFIG_KEY_1 = "user.email";
-          GIT_CONFIG_VALUE_1 = "server@example.org";
-        };
     }
   ];
 in
@@ -223,6 +249,36 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
       done | sort -u > "$TMPDIR/known-names"
       unknown=$(comm -23 "$TMPDIR/systemd-names" "$TMPDIR/known-names")
       [ -z "$unknown" ] || fail "systemd gives the server variables that are not in Joseph.ServerEnv: $(echo $unknown)"
+
+      # The editor's start script gives the editor the operator's
+      # variables as they are, less the server's own. It is run with
+      # nothing else to hand on but what finds its way home.
+      editor() { env -i HOME="$TMPDIR" USER=joseph PATH="$PATH" EDITOR_SEEN="$TMPDIR/editor" "$1"; }
+      editor ${editorUnit.serviceConfig.ExecStart}
+      ${lib.concatMapStrings (name: ''
+        grep -qxF -- ${lib.escapeShellArg "${name}=${others.${name}}"} "$TMPDIR/editor" || fail "the editor was not given ${name} as it is"
+      '') (lib.attrNames others)}
+      for name in ${lib.escapeShellArgs (lib.attrNames own)}; do
+        ! grep -q "^$name=" "$TMPDIR/editor" || fail "the editor was given $name, which is the server's own"
+      done
+      # Git exits with an error when a numbered setting is missing, so with
+      # one of them private the editor gets the others, numbered afresh.
+      editor ${gitSystem.joseph-editor.serviceConfig.ExecStart}
+      [ "$(grep '^GIT_CONFIG_' "$TMPDIR/editor" | sort)" = "$(printf '%s\n' GIT_CONFIG_COUNT=2 \
+        GIT_CONFIG_KEY_0=user.name GIT_CONFIG_KEY_1=user.email \
+        GIT_CONFIG_VALUE_0=Server GIT_CONFIG_VALUE_1=server@example.org)" ] ||
+        fail "the editor's git settings: $(grep '^GIT_CONFIG_' "$TMPDIR/editor" | sort | tr '\n' ' ')"
+
+      # The terminal's PATH has the profiles of the home and the user the
+      # editor is given: the unit's, or the ones the operator names.
+      onPath() { grep '^PATH=' "$TMPDIR/editor" | tr ':' '\n' | grep -qxF -- "$1"; }
+      onPath "$TMPDIR/.nix-profile/bin" && onPath /etc/profiles/per-user/joseph/bin ||
+        fail "the editor's PATH lacks the profiles of the unit's user: $(grep '^PATH=' "$TMPDIR/editor")"
+      editor ${homeSystem.joseph-editor.serviceConfig.ExecStart}
+      grep -qxF HOME=/made/up/home "$TMPDIR/editor" || fail "the editor was not given the operator's HOME"
+      onPath /made/up/home/.nix-profile/bin && onPath /etc/profiles/per-user/made-up-user/bin ||
+        fail "the editor's PATH lacks the profiles of the home and user it is given: $(grep '^PATH=' "$TMPDIR/editor")"
+      ! onPath "$TMPDIR/.nix-profile/bin" || fail "the editor's PATH has the profile of a home it is not given"
 
       export HOME=$TMPDIR USER=joseph STATE_DIRECTORY=$TMPDIR/state RELEASE_TMP=$TMPDIR/release
       export SEEN=$TMPDIR/seen TMUX_TMPDIR=$TMPDIR

@@ -4,6 +4,21 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: what the editor is sent, and nginx's log of it
+
+- The editor is sent only the request headers it reads and one cookie, `vscode.nls.locale`, which is the only one its server reads. The proxy looks a request's device up again as it passes each piece on, and an open connection's before a frame when its last look is more than a second old, and once more when the editor has answered a new connection. Each answer of the editor's asks nginx not to buffer it, so an answer cut off by a logout stops at the browser too. The editor works as it did.
+- With `nginx.enable` and the editor on, nginx has a `/vscode/` location that is the one for `/` with its access and error logs off, so the editor's addresses, which name folders, are no longer in nginx's logs. It and the login links' location now answer with a `return` you set for `/`, and add their own path to a server address that ends in one. If you gave either location an `extraConfig` of your own, the build warns when it lacks `access_log off;` or `error_log /dev/null;`: add them.
+- If you wrote `locations."/"` yourself, without `nginx.enable`, add a `/vscode/` location beside it with `proxyPass`, `proxyWebsockets`, `proxy_read_timeout 1h;`, `proxy_send_timeout 1h;`, `access_log off;` and `error_log /dev/null;`. The [install guide](setup.md#behind-a-reverse-proxy) has it written out.
+- With `nginx.enable` and no warning from the build, the update needs no step.
+
+## 27 December 2026: the editor's start-up step and three small rules of its proxy
+
+- `joseph-editor.service` no longer has `services.joseph.environment` in its unit. The editor's start script, which runs as the server's user, sets the same variables for the editor, so its terminal has what it had. The unit's first step, which writes the run's ID as root, is given none of them. If your own configuration adds to `systemd.services.joseph-editor.environment`, or to `Environment` in its `serviceConfig`, move those variables to `services.joseph.environment`. The build warns of them, and of a variable the loader reads (`LD_*`, `GLIBC_TUNABLES`) in `systemd.globalEnvironment`, which reaches every unit.
+- A value in `services.joseph.environment` with a systemd specifier in it, such as `%t` for `/run`, was filled in for the editor by systemd. The start script cannot do that, so the editor's terminal now gets the value as it is written, while the server still gets it filled in. The build warns of each such variable: write the value out. `%%` is still a percent sign for both.
+- The editor's terminal has the profile folders of the `HOME` and `USER` it is given on its `PATH`, also when `environment` sets them to others than the unit's.
+- The editor is no longer sent an `X-Original-Host` header, as it already was not sent `X-Forwarded-Host`. A request's body is counted to its last piece against the 100 MB limit. A browser that opens the editor from a bookmark, and whose cookie was set before the server had an `https` address, is given the cookie again for HTTPS alone, as a page of the app already did.
+- The update restarts the editor once, as any update of its unit does, which closes the terminals open in it. It needs no step.
+
 ## 27 December 2026: pull requests in Needs you
 
 - An open pull request of a task that has ended now has a row in **Needs you**, whether the task finished, failed or was cancelled, and the row goes by itself when the pull request is merged or closed. A pull request is one row however many tasks worked on it. A draft, and one whose checks still run, waits under **Later**. More than two share one row. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).

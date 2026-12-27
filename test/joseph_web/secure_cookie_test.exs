@@ -101,6 +101,83 @@ defmodule JosephWeb.SecureCookieTest do
     assert html_response(login, 200)
   end
 
+  # A browser can open the editor from a bookmark and never ask for a
+  # page of the app.
+  @tag :logged_out
+  test "the editor's page gives a browser that logged in before its cookie again too" do
+    Joseph.EditorUpstream.start()
+
+    folder =
+      Path.join([Joseph.Paths.get(:workspaces), "sc#{System.unique_integer([:positive])}", "w"])
+
+    File.mkdir_p!(folder)
+    on_exit(fn -> File.rm_rf(Path.dirname(folder)) end)
+
+    Joseph.Repo.insert!(%Joseph.Workspaces.Workspace{
+      type: "repo",
+      repo: "demo",
+      branch: "b",
+      path: folder
+    })
+
+    earlier = log_in_by_link()
+    refute earlier |> set_cookie() |> secure?()
+
+    behind_https()
+
+    bookmark = fn conn ->
+      conn
+      |> recycle()
+      |> put_req_header("sec-fetch-site", "none")
+      |> put_req_header("sec-fetch-dest", "document")
+      |> put_req_header("sec-fetch-mode", "navigate")
+      |> get("/vscode/?folder=" <> folder)
+    end
+
+    page = bookmark.(earlier)
+    assert response(page, 200)
+    header = set_cookie(page)
+    assert secure?(header)
+    assert header =~ "HttpOnly"
+
+    # Once, and with the login it had.
+    again = bookmark.(page)
+    assert response(again, 200)
+    assert set_cookie(again) == nil
+  end
+
+  # A bookmark can name a folder that is no longer a workspace's, and the
+  # editor can be restarting when it is opened. Such a browser may never
+  # ask for another page.
+  @tag :logged_out
+  test "the editor's page renews the cookie when all it can do is refuse" do
+    import ExUnit.CaptureLog
+
+    Joseph.EditorUpstream.start()
+    stale = log_in_by_link()
+    restarting = log_in_by_link()
+    behind_https()
+
+    bookmark = fn conn ->
+      conn
+      |> recycle()
+      |> put_req_header("sec-fetch-site", "none")
+      |> put_req_header("sec-fetch-dest", "document")
+      |> put_req_header("sec-fetch-mode", "navigate")
+      |> get("/vscode/?folder=/made/up/and/gone")
+    end
+
+    {refused, _log} = with_log(fn -> bookmark.(stale) end)
+    assert html_response(refused, 403)
+    assert refused |> set_cookie() |> secure?()
+
+    capture_log(fn -> assert Joseph.Editor.Guard.restart() == :asked end)
+    held = bookmark.(restarting)
+    assert html_response(held, 503)
+    assert held |> set_cookie() |> secure?()
+    refute_received {:editor_request, _}
+  end
+
   @tag :logged_out
   test "the editor reads the session the same way, and sets no cookie" do
     socket = Joseph.EditorUpstream.start()
