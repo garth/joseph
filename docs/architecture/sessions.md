@@ -110,6 +110,33 @@ All of these set the session's `attention`, which any change of status clears, a
 A worker whose turn ends with no report while it waits for a peer's reply is marked `attention: awaiting_peer` instead of being reminded ([messages.md](messages.md)); `Joseph.Sessions` leaves that mark out of the tasks that need looking at, and the page shows no warning for it.
 Tests turn both off in `config/test.exs` (`:unreported_stop_grace` and `:stall_after`) and switch them on where they test them.
 
+### A turn stopped by a usage limit: `Joseph.Tasks.Resets`
+
+A worker's `turn_failed` whose error is a limit (`Joseph.Usage.limit_error?/1`: `rate_limit`, `rate_limited`, `usage_limit_exceeded`) makes the task wait: the event's `action` is `waiting`, the row gets `wait_for` (the harness) and no `attention`, and no report goes upstream yet.
+`wait_until` is set by a `limit_wait` event, from the error's text when it names its time zone (`Joseph.Tasks.Resets.from_text/2`, basis `error`), else from the usage figures (`Joseph.Usage.full_until/3`, basis `usage`), else `:unknown_pause` from now (basis `assumed`); `:margin` is added to a reset time.
+The `turn_failed` report goes upstream when the time is first set, with `waits_for`, `resumes_at` and `basis`, under the key of the `turn_failed` event, so it is sent once.
+It goes again, with `moved: true` and under the key of the `limit_wait` event, when the time is more than an hour from the one last reported (the latest `limit_wait` event with `told: true`), so small moves add up.
+`Joseph.Tasks.Resets.run/1` makes one pass from the database: it sets the times that are not known, moves a due task whose window is still used up (`action: moved`), and otherwise lets one task of each harness go, by priority and then age, unless the harness is busy (`Joseph.Tasks.Resets.busy?/2`).
+A harness is busy while a task of it that a pass let go has not come to rest: the row gets `wait_released_at` when the task is let go and loses it when the task is next `idle` or closed.
+So a queued task that has not started, a message to carry on that could not be typed yet and a pause for a question all count, which is the one rule for "one at a time".
+A task marked `stalled` or `blocked`, or let go longer ago than `:hold` (an hour), no longer counts, so one that hangs does not hold the others for good.
+A task that was let go and fails on the limit again calls `Joseph.Tasks.Resets.put_off/4` before it goes idle, while it still counts as busy.
+That moves the harness's other waiting tasks to the reset its error names, or by `:unknown_pause`, so a wrong time costs one task its try and not all of them.
+Tasks of another model are left alone only when the error's text names the stopped task's model (a word of the model's name that is not in the harness's, such as "opus"): a limit that names no model is taken as shared by all of them. The wording of a single model's limit has not been seen, so this is a guess.
+Every change to a session is made in its own process through `Joseph.Sessions.limit_wait/2`, which answers `{:error, :not_waiting}` for a session that no longer waits, so a task is never let go twice.
+A pass ends a wait with `{:resume, seen, now}` and moves one with `{:until, at, basis, seen}`, where `seen` is the `wait_until` it read, and gets `{:error, :wait_moved}` when the row has another by then, so it never ends or moves a wait that began or moved after it looked.
+`now` is the time of the pass: a session that answers late, after the pass went on and let another task go, finds the harness busy and answers `{:error, :busy}`.
+A session that does not answer is logged and passed over, and what goes wrong for one harness leaves the others their pass.
+An idle task that is let go gets one input from the server (`limit_resume:<status seq>` as its idempotency key), written in the transaction that ends the wait, so a failure cannot leave it with neither.
+A message from anyone else that arrives before the agent was given that input cancels it (`reason: superseded`) and goes in its place.
+When that input is cancelled or dropped while the task is idle and no other input is queued, the row loses `wait_released_at`, so the task no longer holds the others.
+A queued task, made by `start_task` with `after_reset` (`Joseph.Tasks.Resets.start_after/3`, which counts only waiting tasks whose model shares the limit), is left to `Joseph.Tasks.Dispatcher`, which starts no task that has `wait_for` and does not let one hold its workspace against a later task.
+A second limit failure after the task was carried on is reported with `retried: true` and waits no more, and later ones are `noted`.
+Any change of status clears the wait, an input from anyone but the server ends an idle task's, and `{:cancel, meta}` (`cancel_task` with `only_wait`, the page's `#cancel-reset-wait`) ends it with `attention: turn_failed` for an idle task, unless it has `message_unconfirmed`, and a start for a queued one.
+A wait called off before its time was known has told nobody of the failed turn, so its `turn_failed` report goes then, with `wait_cancelled: true`.
+The settings are `config :joseph, :limit_resume` (`margin`, `unknown_pause`, `hold`, `tick`, in milliseconds); tests set `tick: nil`, which leaves the process out of `Joseph.Application.timed/0`, and call `run/1` with a time of their choosing (`test/joseph/tasks/resets_test.exs`).
+The new fields of these events are not in `Joseph.History.Masks.project/1`, so agents reading the history see only the events' types.
+
 ### Closed sessions, cancels and stops
 
 A session that has closed takes from its harness's signals only the end of a turn, which stops its agent and, for a task that completed, failed or was cancelled in the middle of a turn (not one archived, and never Joseph's), records the model and effort it ran with from the first such signal only (`final_turn` in the server's state, set when it closes from `starting`, `running` or `waiting_input`), since a task done in one turn completes inside it; the transcript is the one the harness finds by the session's own ID, never a path a hook names.

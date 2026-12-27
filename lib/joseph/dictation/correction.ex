@@ -6,7 +6,9 @@ defmodule Joseph.Dictation.Correction do
   1. Misheard forms the glossary lists or dictation has learned ("Blue
      Queen" for Glühwein) are put right first.
   2. The glossary matcher (`Joseph.Dictation.Matcher`) applies the
-     matches it is sure of.
+     matches it is sure of. A match with a term nobody chose, the name of
+     an open task or a word harvested from the workspace's files
+     (`Joseph.Dictation.Vocabulary.unsure_terms/1`), is never sure.
   3. Its doubtful matches go to the local model (`Joseph.Dictation.Checker`)
      through the GPU queue, which answers yes or no on each. Only with the
      `local` backend, and only when there are any.
@@ -77,7 +79,9 @@ defmodule Joseph.Dictation.Correction do
     aliased =
       raw |> aliases(context[:aliases] || Vocabulary.aliases(context)) |> Enum.filter(keep)
 
-    {sure, doubtful} = Matcher.candidates(raw, terms)
+    # Given terms are all the caller's own choice.
+    unsure = if context[:terms], do: [], else: Vocabulary.unsure_terms(context)
+    {sure, doubtful} = Matcher.candidates(raw, terms, unsure)
     free? = fn change -> not Enum.any?(aliased, &overlap?(&1.from, change.from)) end
 
     sure =
@@ -235,6 +239,19 @@ defmodule Joseph.Dictation.Correction do
   # its messages are masked here, as `Joseph.Secrets.masked/1` does for
   # the messages a caller gives.
   defp recent(context) do
+    recent_messages(context)
+  rescue
+    # They are a help and no more: without them the model is still asked.
+    error ->
+      Logger.warning(
+        "Dictation: no recent messages for the model: " <>
+          Joseph.Failure.describe(:error, error, __STACKTRACE__)
+      )
+
+      []
+  end
+
+  defp recent_messages(context) do
     case context[:recent] do
       recent when is_list(recent) ->
         recent |> Enum.filter(&is_binary/1) |> Enum.map(&Secrets.masked/1) |> cut()

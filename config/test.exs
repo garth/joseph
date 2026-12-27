@@ -118,6 +118,10 @@ config :joseph, :messages_watch, nil
 config :joseph, :endings_watch, nil
 # Tests look at the Needs you list themselves (Joseph.Needs.check/2).
 config :joseph, :needs_watch, nil
+
+# Tests make the passes over tasks that wait for a usage limit to reset
+# themselves (Joseph.Tasks.Resets.run/1).
+config :joseph, :limit_resume, tick: nil
 # A test makes its tries at a copy one after the other.
 config :joseph, :artefact_tries_apart, 0
 config :joseph, :topic_settle_check, nil

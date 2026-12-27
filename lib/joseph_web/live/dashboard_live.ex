@@ -1475,7 +1475,11 @@ defmodule JosephWeb.DashboardLive do
           <p class="line-clamp-2 min-w-0 flex-[1_1_9rem] text-sm font-semibold break-words">
             {@task.session.name || "Untitled task"}
           </p>
-          <.status status={@task.session.status} attention={@task.session.attention} />
+          <.status
+            status={@task.session.status}
+            attention={@task.session.attention}
+            wait_for={@task.session.wait_for}
+          />
         </div>
         <%!-- The topics, which say what the edge's colour is. --%>
         <p
@@ -1527,6 +1531,11 @@ defmodule JosephWeb.DashboardLive do
           <.icon name="hero-cpu-chip-mini" class="mt-px size-3.5 shrink-0" />
           <span class="min-w-0 break-words">{short_settings_label(@task.session)}</span>
         </p>
+        <.reset_wait
+          id={"#{@id}-reset-wait"}
+          session={@task.session}
+          class="mt-1 text-xs text-ink-muted"
+        />
         <%!-- An archived task's files are kept for a while, and then go. --%>
         <p
           :if={@task.files}
@@ -2109,8 +2118,10 @@ defmodule JosephWeb.DashboardLive do
   # The drafts changed. When this page made the change it has the new list
   # already, and what it says about the change stays as it is.
   @impl true
-  def handle_info({:workspace_icon, _kind, _name}, socket),
-    do: {:noreply, load_tasks(socket, false)}
+  def handle_info({:workspace_icon, _kind, _name}, socket) do
+    send_update(JosephWeb.WorkspacesComponent, id: "workspaces-menu", icon_changed: true)
+    {:noreply, load_tasks(socket, false)}
+  end
 
   def handle_info(:drafts_changed, socket) do
     if Drafts.list() == socket.assigns.drafts,
@@ -2326,7 +2337,7 @@ defmodule JosephWeb.DashboardLive do
                    input_waiting input_unconfirmed input_delivered input_wait_over
                    input_requested permission_requested permission_answered permission_expired
                    status_changed session_created stopped_without_report stalled stall_over
-                   turn_failed blocked peer_wait_over chain_paused chain_resumed chain_ended
+                   turn_failed limit_wait blocked peer_wait_over chain_paused chain_resumed chain_ended
                    peer_unlinked)
 
   defp needs_event(socket, %{type: type}) when type in @needs_events do
@@ -2785,6 +2796,7 @@ defmodule JosephWeb.DashboardLive do
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
                   stopped_without_report stalled stall_over turn_failed blocked progress
+                  limit_wait limit_resumed
                   peer_wait_over chain_paused chain_resumed chain_ended peer_unlinked
                   files_removed workspace_kept files_kept workspace_promoted
                   workspace_removed)

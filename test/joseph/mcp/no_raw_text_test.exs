@@ -295,6 +295,7 @@ defmodule Joseph.MCP.NoRawTextTest do
       "list_artefacts" => %{},
       "create_schedule" => %{"id" => "nothing"},
       "list_schedules" => %{},
+      "list_subscriptions" => %{},
       "get_schedule" => %{"id" => "deploy"},
       "pause_schedule" => %{"id" => "deploy", "paused" => true},
       "delete_schedule" => %{"id" => "nothing"},

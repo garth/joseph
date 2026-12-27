@@ -612,8 +612,10 @@ defmodule Joseph.QuickAnswers.WeatherTest do
     Logger.configure(level: :info)
     on_exit(fn -> Logger.configure(level: level) end)
 
+    # Without the time of each line: 12:07:51.513 holds "51.5", and the
+    # test would fail by chance.
     log =
-      capture_log(fn ->
+      capture_log([format: "$metadata[$level] $message\n"], fn ->
         assert {:quick, :weather, _} =
                  Joseph.QuickAnswers.answer("What's the weather?", device: device.id)
 

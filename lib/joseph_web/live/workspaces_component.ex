@@ -137,12 +137,15 @@ defmodule JosephWeb.WorkspacesComponent do
 
   @impl true
   def update(assigns, socket) do
-    socket = assign(socket, Map.drop(assigns, [:open, :sizes]))
+    socket = assign(socket, Map.drop(assigns, [:open, :sizes, :icon_changed]))
 
+    # A project's icon changed (the page says so): an open list is read
+    # again, so that it shows the icon without being closed and opened.
     socket =
       cond do
         assigns[:open] == true and not socket.assigns.open -> open(socket)
         is_map(assigns[:sizes]) -> put_sizes(socket, assigns.sizes)
+        assigns[:icon_changed] == true and socket.assigns.open -> load(socket)
         true -> socket
       end
 

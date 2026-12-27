@@ -60,10 +60,21 @@ defmodule Joseph.Dictation.Matcher do
 
   @doc """
   `{sure, doubtful}`: what `correct/2` gives, and the looser matches it
-  does not cover, for the model to judge.
+  does not cover, for the model to judge. A match with one of the `unsure`
+  terms is only ever doubtful, however close it is: they are terms nobody
+  chose, such as the names of open tasks, and ordinary speech sounds like
+  them too often.
   """
-  def candidates(raw, terms) do
-    sure = correct(raw, terms)
+  def candidates(raw, terms, unsure \\ []) do
+    # A word that is an unsure term as it stands is right already, so it is
+    # not changed into another word like it. A change that keeps its letters
+    # and only joins the words, or puts an accent or a capital back, is
+    # still made.
+    sure =
+      raw
+      |> correct(terms -- unsure)
+      |> Enum.reject(&(&1.from in unsure and Phonetic.squash(&1.from) != Phonetic.squash(&1.to)))
+
     words = words(raw)
     prepared = prepare(terms)
 

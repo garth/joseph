@@ -42,10 +42,14 @@ defmodule Joseph.HarnessSignalTest do
     assert Sessions.get_session(task.id).status == "idle"
     assert [_failed] = events(task, "turn_failed")
 
+    # A usage limit is reported once the time the task waits until is known.
+    Joseph.Tasks.Resets.run()
+
     assert [report] =
              for(input <- Sessions.list_inputs(coordinator.id), do: Jason.decode!(input.body))
 
     assert report["type"] == "turn_failed"
+    assert report["payload"]["error"] == "usage_limit_exceeded"
   end
 
   defp check_agent(task) do

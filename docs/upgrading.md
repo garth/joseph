@@ -35,6 +35,32 @@ The notes are kept as they were written, so an older one can name a page that ha
 - Joseph's instructions tell it to give each question a short title and to withdraw one that no longer applies. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server. Until then a question takes its title from the message.
 - The update needs no step. The database gains a table, `needs`.
 
+## 27 December 2026: a task stopped by a usage limit carries on after the reset
+
+- A task whose turn fails on a usage limit is now kept waiting and told by the server to carry on once the limit has reset. Until now it was labelled **stopped on an error** and Joseph had to make a schedule for the reset time. The card and the task's page show when it will carry on, in your browser's time zone. See [A task stopped by a usage limit](using.md#a-task-stopped-by-a-usage-limit).
+- Joseph hears once that the task waits, again if the time moves by more than an hour, and once more if the task fails on a limit again after it was carried on. Nothing more is tried after that. A message to the task, a cancel or **Leave it stopped** on its page ends the wait.
+- `start_task` takes `after_reset` and `cancel_task` takes `only_wait`, so you can ask Joseph to "start this when Codex is back" or to call a wait off. Schedules have no such setting.
+- Joseph's instructions change with this, and a conversation that is already open keeps the old ones. Press **Reset conversation** once the server is back. Until then Joseph may still send a waiting task a message or make a schedule for it. The message ends the wait, so the task is not started twice.
+- Schedules that Joseph made earlier to restart a task at a reset time still fire. Delete the ones you no longer want.
+- The update needs no other step. Tasks that stopped on a limit before the update are not picked up.
+
+## 27 December 2026: dictation no longer puts in names nobody chose
+
+- The correction pass used to be sure of a match with the name of an open task or with a word taken from a workspace's `README.md`, `CLAUDE.md` or `AGENTS.md`, so ordinary speech could come out as one of them. Now only the local model can put such a name in, after reading the sentence. With `correction.backend = "matcher"`, or when the model gives no answer, your words stay as you said them. Terms in a glossary, repositories' names and Joseph's own names are corrected as before, so add a name you want corrected every time to the glossary. See [Dictation](dictation.md).
+- A line of those three files that holds something that looks like a secret gives no terms, and a file that is a link is not read.
+- A glossary with a letter such as "Å" in it is read whole, where the correction of a dictation could fail on it.
+- A widget whose picture is replaced while the page reads it shows the new picture, where it could say that the image was missing or had changed.
+- A project's icon that changes while the workspaces list is open shows there at once. An SVG icon whose references (`use`, masks, clip paths, markers, patterns and the like) multiply, level upon level, into more than a browser draws quickly is now refused. An icon you set by hand is checked within the same 2 seconds as one the server finds.
+- The update needs no step.
+
+## 27 December 2026: tasks from MQTT
+
+- A subscription can now start a task when a message arrives: `action: new-session`, with the file's text as the brief. [Tasks from MQTT](using.md#tasks-from-mqtt) has the file's keys and what the task is given. Nothing changes until you write such a file and allow its topics in `services.joseph.subscriptions.topics`; the broker must let the server's user read them too.
+- `subscriptions.maxRate` is now also the most tasks one subscription may ask for in an hour.
+- Joseph has a new tool, `list_subscriptions`, which says how each subscription stands. It only reads.
+- The database has two new tables, `subscription_seen` and `subscription_starts`, which the server makes when it starts.
+- A subscription file that named `action: new-session` was refused as not built. If one was left in the vault's `subscriptions/` folder as a draft, it is used from this update on.
+
 ## 27 December 2026: stopping programs where `sh` is dash
 
 - On Debian, Ubuntu and other systems whose `sh` is dash, the server now stops everything a program started when it stops that program: a command that ran out of time, a session's agent, or Codex's app server. Until now dash refused the command, and what they had started could stay behind. NixOS, where `sh` is bash, was not affected.

@@ -54,6 +54,8 @@ defmodule Joseph.Subscriptions.DispatcherTest do
            topic: topic,
            allowed: allowed,
            notify: &send(test, {:notified, &1}),
+           # The test stands for the starter, and gets what would be cast to it.
+           starter: test,
            release: false
          ],
          opts
@@ -110,6 +112,30 @@ defmodule Joseph.Subscriptions.DispatcherTest do
 
     deliver(d, "online status=OL charge=98", DateTime.add(@t0, 120))
     assert_received {:notified, %{title: "UPS back on mains"}}
+  end
+
+  # A subscription that starts a task: the starter gathers its messages.
+  @tag subscription:
+         "---\ntopic: example/scale/+/reading\naction: new-session\nsettle: 20s\n---\nImport the readings.\n"
+  @tag allowed: ["example/scale/#"]
+  test "a message for a subscription that starts a task goes to the starter", %{dispatcher: d} do
+    deliver(d, "80.5", @t0, topic: "example/scale/kitchen/reading")
+
+    assert_received {:"$gen_cast", {:deliver, sub, message, @t0}}
+    assert %Subscription{id: "ups", action: "new-session", settle: 20} = sub
+    assert message == %{topic: "example/scale/kitchen/reading", payload: "80.5"}
+    refute_received {:notified, _}
+    assert Repo.aggregate(Sent, :count) == 0
+
+    # What the handler says of when the message came goes with it.
+    marked = %{topic: "example/scale/kitchen/reading", payload: "80.5", after_subscribe: true}
+    Dispatcher.deliver(d, marked, @t0)
+    :sys.get_state(d)
+    assert_received {:"$gen_cast", {:deliver, _sub, ^marked, @t0}}
+
+    # An empty payload clears a retained message, and starts nothing.
+    deliver(d, "", @t0, topic: "example/scale/kitchen/reading")
+    refute_received {:"$gen_cast", _}
   end
 
   test "a message on a topic no subscription has is dropped", %{dispatcher: d} do

@@ -26,6 +26,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Tasks.Dispatcher
   alias Joseph.Tasks.Endings
   alias Joseph.Tasks.Handover
+  alias Joseph.Tasks.Resets
   alias Joseph.Widgets.Requests
 
   require Logger
@@ -46,7 +47,9 @@ defmodule Joseph.Tasks do
   `:effort`, `:priority`, `:attachments` and `:workspace`: `%{type: "scratch"}`,
   `%{type: "none"}`, `%{type: "named", name: name}` or
   `%{type: "repo", repo: name}` with an optional `:branch` and `:lane` (see
-  `Joseph.Workspaces.create/2`). Harness and workspace default to what the
+  `Joseph.Workspaces.create/2`). With `after_reset: true` a new task whose
+  harness has used up its allowance waits in the queue and starts once the
+  limit has reset (`Joseph.Tasks.Resets`). Harness and workspace default to what the
   policy says. So do model and effort: for the policy's default harness
   the policy's defaults, and for another harness what the user chose for
   it in the web app (`Joseph.Preferences`); `"default"` for either leaves
@@ -124,7 +127,11 @@ defmodule Joseph.Tasks do
                    attachments: attachments
                  }),
                {:ok, result} <- decided(caller, occupant, policy, "joined", rule) do
-            {:ok, result |> Map.put(:input, input) |> refused_peers(refused)}
+            {:ok,
+             result
+             |> Map.put(:input, input)
+             |> refused_peers(refused)
+             |> after_reset_ignored(attrs)}
           end
 
         {:ask, rule} ->
@@ -144,6 +151,14 @@ defmodule Joseph.Tasks do
             config_version: policy.version,
             progress: attrs[:progress]
           }
+
+          session_attrs =
+            with true <- attrs[:after_reset] == true,
+                 {:ok, at} <- Resets.start_after(settings.harness, settings.model) do
+              Map.merge(session_attrs, %{wait_for: settings.harness, wait_until: at})
+            else
+              _ -> session_attrs
+            end
 
           with {:ok, task} <- create_in(workspace, session_attrs),
                {lines, refused} = link_peers(caller, task, peers, attrs[:peer_purpose]),
@@ -254,6 +269,19 @@ defmodule Joseph.Tasks do
 
   defp not_fetched(result, _workspace), do: result
 
+  # Only a new task can wait for a reset before it starts. A brief that
+  # joined an open task has gone to it, and the caller is told.
+  defp after_reset_ignored(result, %{after_reset: true}) do
+    Map.put(
+      result,
+      :after_reset_ignored,
+      "The brief joined a task that is already open and was sent to it at once: " <>
+        "only a new task can wait for the reset before it starts."
+    )
+  end
+
+  defp after_reset_ignored(result, _attrs), do: result
+
   defp refused_peers(result, []), do: result
   defp refused_peers(result, refused), do: Map.put(result, :peers_refused, refused)
 
@@ -319,6 +347,7 @@ defmodule Joseph.Tasks do
     rule =
       case Dispatcher.waiting_for(task, policy) do
         :max_concurrent -> "delegation.max_concurrent=#{policy.max_concurrent}"
+        {:reset, harness} -> "after_reset: waits for the limit of #{harness} to reset"
         _workspace_or_nil -> rule
       end
 
@@ -620,6 +649,18 @@ defmodule Joseph.Tasks do
   def cancel_task(%Session{} = caller, id, opts \\ %{}) do
     with {:ok, task} <- fetch_task(id) do
       Sessions.cancel(task.id, meta(caller, opts))
+    end
+  end
+
+  @doc """
+  Ends the wait of the task `id` for a usage limit to reset
+  (`Joseph.Tasks.Resets`) and keeps the task: an idle one stays idle and
+  is not told to carry on, and a queued one starts when it otherwise can.
+  Returns `{:ok, session}`, or `{:error, :not_waiting}`.
+  """
+  def cancel_wait(%Session{} = caller, id) do
+    with {:ok, task} <- fetch_task(id) do
+      Sessions.limit_wait(task.id, {:cancel, %{sender: sender(caller)}})
     end
   end
 

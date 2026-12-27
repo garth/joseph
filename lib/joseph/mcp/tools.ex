@@ -83,11 +83,22 @@ defmodule Joseph.MCP.Tools do
           "peers_refused. When the server would not fetch from a repository's remote " <>
           "before making a task's worktree, fetch_refused says why, and fetch_failed " <>
           "does when its fetch failed. The branch then starts from what was last " <>
-          "fetched, which may be old, and the user should hear of it.",
+          "fetched, which may be old, and the user should hear of it. " <>
+          "With after_reset true, a task whose harness has used up its allowance " <>
+          "waits, queued, and starts by itself once the limit has reset; the result's " <>
+          "task then has wait_until. Use it when the user asks for work to start when " <>
+          "a harness is back. A brief that joins a task already open is sent to it at " <>
+          "once, and the result says so in after_reset_ignored.",
       inputSchema: %{
         type: "object",
         properties: %{
           brief: %{type: "string", description: "What the worker should do."},
+          after_reset: %{
+            type: "boolean",
+            description:
+              "True has the task wait for its harness's usage limit to reset, if the " <>
+                "allowance is used up now. Otherwise it starts as usual."
+          },
           name: %{type: "string", description: "Short name shown in task lists."},
           harness: %{
             type: "string",
@@ -217,7 +228,10 @@ defmodule Joseph.MCP.Tools do
           "one with a message that may or may not have arrived, which the user settles on " <>
           "the task's page, or " <>
           "message_waiting for one that has not been able to take a message, or to " <>
-          "start, for some time. For a task on a repository, workspace.lane is " <>
+          "start, for some time. A task that waits for its harness's usage limit to " <>
+          "reset has wait_for, the harness, and wait_until, when the server tries it " <>
+          "again (absent until that is known): an idle one is then told to carry on, " <>
+          "a queued one starts, and neither needs anything from you meanwhile. For a task on a repository, workspace.lane is " <>
           "branch (a branch of its own, in workspace.branch, and a pull request) or " <>
           "direct (the repository's default branch, with no pull request), and " <>
           "workspace.mode is the repository's git mode. started_at is when the task's " <>
@@ -369,10 +383,20 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator, :ops],
       description:
         "Cancel a task and any messages it has not taken yet. The result is a short " <>
-          "summary of the task; get_task gives the rest.",
+          "summary of the task; get_task gives the rest. With only_wait true the task " <>
+          "is kept and only its wait for a usage limit to reset is cancelled: an idle " <>
+          "task then stays idle until it gets a message, and a queued one starts.",
       inputSchema: %{
         type: "object",
-        properties: %{task_id: @string, reason: @string, idempotency_key: @key},
+        properties: %{
+          task_id: @string,
+          reason: @string,
+          only_wait: %{
+            type: "boolean",
+            description: "True cancels only the task's wait for a usage limit to reset."
+          },
+          idempotency_key: @key
+        },
         required: ["task_id"]
       }
     },
@@ -886,13 +910,15 @@ defmodule Joseph.MCP.Tools do
   @widget_tools Joseph.MCP.WidgetTools.names()
   @workspace_icon_tools Joseph.MCP.WorkspaceIconTools.names()
   @message_tools Joseph.MCP.MessageTools.names()
+  @subscription_tools Joseph.MCP.SubscriptionTools.names()
   @tools @tools ++
            Joseph.MCP.ScheduleTools.definitions() ++
            Joseph.MCP.HistoryTools.definitions() ++
            MemoryTools.definitions() ++
            Joseph.MCP.WidgetTools.definitions() ++
            Joseph.MCP.WorkspaceIconTools.definitions() ++
-           Joseph.MCP.MessageTools.definitions()
+           Joseph.MCP.MessageTools.definitions() ++
+           Joseph.MCP.SubscriptionTools.definitions()
 
   @doc """
   The names of every tool `role` may be given, whether or not a tool that
@@ -1013,9 +1039,11 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp run(caller, "start_task", args) do
-    case args["topics"] |> topic_names() |> task_topics() do
-      {:ok, topics} -> caller |> start_task(args) |> with_task_topics(caller, topics)
-      {:error, reason} -> {:error, reason <> ". Nothing was started."}
+    with {:ok, _after_reset} <- switch(args, "after_reset"),
+         {:ok, topics} <- args["topics"] |> topic_names() |> task_topics() do
+      caller |> start_task(args) |> with_task_topics(caller, topics)
+    else
+      {:error, reason} -> {:error, message(reason) <> ". Nothing was started."}
     end
   end
 
@@ -1066,8 +1094,13 @@ defmodule Joseph.MCP.Tools do
     )
   end
 
-  defp run(caller, "cancel_task", args),
-    do: Tasks.cancel_task(caller, args["task_id"], opts(args))
+  defp run(caller, "cancel_task", args) do
+    case switch(args, "only_wait") do
+      {:ok, true} -> Tasks.cancel_wait(caller, args["task_id"])
+      {:ok, false} -> Tasks.cancel_task(caller, args["task_id"], opts(args))
+      {:error, reason} -> {:error, message(reason) <> ". Nothing was cancelled."}
+    end
+  end
 
   defp run(caller, "archive_task", args),
     do: Tasks.archive_task(caller, args["task_id"], opts(args))
@@ -1181,6 +1214,11 @@ defmodule Joseph.MCP.Tools do
          do: {:ok, {:schedules, result}}
   end
 
+  defp run(caller, name, args) when name in @subscription_tools do
+    with {:ok, result} <- Joseph.MCP.SubscriptionTools.run(caller, name, args),
+         do: {:ok, {:schedules, result}}
+  end
+
   defp run(caller, name, args) when name in @history_tools do
     with {:ok, result} <- Joseph.MCP.HistoryTools.run(caller, name, args),
          do: {:ok, {:history, result}}
@@ -1210,6 +1248,17 @@ defmodule Joseph.MCP.Tools do
   defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
   defp text(_value), do: nil
 
+  # A switch that is given has to be true or false. Anything else, such as
+  # the word "true", is refused: read as false it would do the opposite of
+  # what was asked, and for only_wait that cancels the task.
+  defp switch(args, name) do
+    case args[name] do
+      nil -> {:ok, false}
+      value when is_boolean(value) -> {:ok, value}
+      _other -> {:error, {:not_a_switch, name}}
+    end
+  end
+
   defp start_task(caller, args) do
     Tasks.delegate(caller, %{
       brief: args["brief"],
@@ -1218,6 +1267,7 @@ defmodule Joseph.MCP.Tools do
       model: text(args["model"]),
       effort: text(args["effort"]),
       priority: if(is_integer(args["priority"]), do: args["priority"]),
+      after_reset: args["after_reset"] == true,
       progress: text(args["progress"]),
       attachments: args["attachments"],
       workspace: workspace_spec(args["workspace"]),
@@ -1318,6 +1368,9 @@ defmodule Joseph.MCP.Tools do
     # A new worktree cut from what was last fetched, because the server
     # would not fetch or could not.
     result = Map.merge(result, Map.take(delegated, [:fetch_refused, :fetch_failed]))
+
+    # A brief that asked to wait for a reset and joined an open task.
+    result = Map.merge(result, Map.take(delegated, [:after_reset_ignored]))
 
     case delegated do
       %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
@@ -1432,8 +1485,14 @@ defmodule Joseph.MCP.Tools do
     s
     |> Map.take([:id, :name, :status, :attention, :pr_url])
     |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
+    |> Map.merge(limit_wait(s))
     |> Secrets.masked_strings()
   end
+
+  # The harness whose usage limit a task waits for, and when it is tried
+  # again, for a task that waits (`Joseph.Tasks.Resets`).
+  defp limit_wait(%Session{wait_for: nil}), do: %{}
+  defp limit_wait(%Session{} = s), do: %{wait_for: s.wait_for, wait_until: s.wait_until}
 
   # A task as start_task, cancel_task, archive_task and complete_task give
   # it back: who it is and where it works, and no more. A field with
@@ -1446,6 +1505,7 @@ defmodule Joseph.MCP.Tools do
       pr_url: s.pr_url,
       workspace: s.workspace_id |> Workspaces.get() |> short_workspace()
     }
+    |> Map.merge(limit_wait(s))
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
     |> Secrets.masked_strings()
   end
@@ -1489,6 +1549,7 @@ defmodule Joseph.MCP.Tools do
     |> Map.put(:effort, s.effort || "default")
     |> Map.put(:progress, s.progress || "default")
     |> Map.put(:attention, s.attention)
+    |> Map.merge(limit_wait(s))
     |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
     |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
   end
@@ -1588,6 +1649,10 @@ defmodule Joseph.MCP.Tools do
     do: i |> input() |> Map.delete(:body) |> Secrets.masked_strings()
 
   defp message(:not_found), do: "no such task"
+  defp message(:not_waiting), do: "the task does not wait for a usage limit to reset"
+
+  defp message({:not_a_switch, name}),
+    do: "#{name} must be true or false, as a boolean and not as text"
 
   defp message({:widget_requests, _failures} = reason),
     do: Joseph.MCP.WidgetTools.message(reason)
