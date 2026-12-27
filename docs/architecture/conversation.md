@@ -1,6 +1,6 @@
 # The conversation
 
-What a message in the conversation with Joseph can carry: reactions, replies, attachments and stashed drafts.
+What a message in the conversation with Joseph can carry: reactions, replies, attachments and stashed drafts, and the list of questions that wait for the user.
 
 These are build notes for people and agents changing the code: what each part does, why it is the way it is, and what to check when it changes. Each sentence is on a line of its own, so that a change shows as one line in a diff. The moduledocs are the first reference for a single module, and the [design spec](../design-spec.md) says what the design is and why.
 
@@ -23,10 +23,35 @@ A reaction sends no push notification.
 `Joseph.Replies`: a message from the user that replies to one of Joseph's.
 The dashboard's Reply button (`#messages-<seq>-reply` in `JosephWeb.ConversationComponents.bubble/1` with `reply`, hidden until hover or focus on a screen with a mouse) sends `reply`, and the dashboard keeps `reply_to` and draws `#message-reply` above the box (the composer's `above` slot; the `ReplyLine` hook in `assets/js/reply.js` cancels on Escape in the form, tested in `assets/test/reply.test.mjs`).
 `Joseph.Coordinator.send_message/2` takes `reply_to` (a seq) and `resolve/2` drops one that is not a `user_notified` of the conversation in use.
+An open question of an earlier conversation is named with its session and is answered too, with the whole question in the line: see [What needs the user](#what-needs-the-user-josephneeds).
 `prepare/1` runs after `Joseph.Topics.prepare/1` in `Sessions.send_input/2`: it escapes `<joseph-reply-to` in every user body and puts `<joseph-reply-to message_id="<seq>">opening</joseph-reply-to>` first for a reply; the event keeps `reply_to` (`message`, `quote`, 200 characters, cut from Joseph's message once the whole of it is masked).
 The reply's bubble begins with `#<id>-reply-to`, a link to `/history/<n>?at=<seq>` that `followReply` turns into a scroll when the message is on the page, and into a request to load back to it when the dashboard has not drawn it yet (see [The conversation a page at a time](web-ui.md#the-conversation-a-page-at-a-time)).
 `Joseph.Topics.project/1` files a reply under the original's topics as `reply` (between `default` and `classifier` in `@sources`), and `rebuild/1` replays `input_queued` for it.
 `run.sh` has no shot of it yet.
+
+## What needs the user: `Joseph.Needs`
+
+`Joseph.Needs`: the rows of the "Needs you" group at the top of the task list, which are Joseph's questions (a `notify_user` with `reactions`) and the tasks that wait.
+The questions are in the `needs` table (`Joseph.Needs.Need`), which `Joseph.Needs.project/2` writes from `insert_event!/2` in `Joseph.Sessions.Server`, in the event's own transaction, as `Joseph.Topics.project/1` does for topics.
+The tasks are not stored: `list/0` reads them with `Joseph.Tasks.list_tasks/1` and `attention: true`, which is the rule the task cards' labels already follow.
+`covered/0` names the tasks that get no row: one that an open question is about, and one that still waits while the user's answer is on its way to it (`waits` stays set on the answered question until the task leaves `waiting_input`, when `carried_on/3` clears it).
+So if Joseph never passes the answer on, that task has no row, and only its card says that it waits.
+`settled_how` records why a question went: `answered` (a button), `replied`, `withdrawn` and `replaced` (`replaces`, or a later question about the same task), and `task` (the task carried on or was archived).
+A question's task is the first of the event's `tasks`, which `notify_user`'s `about` gives or the turn implies.
+`Joseph.Tasks.notify_user/6` takes `:title` and `:replaces` in its last argument, checks them (`Joseph.Needs.title/1`, a seq of a `user_notified` of the caller's own session) and puts them in the event as `title` and `replaces`.
+`Joseph.History.Masks` does not project those two fields, nor the `session`, `conversation` and `chosen` of a `reply_to`, so agents reading the history do not get them.
+Nothing fills the table in from logs older than it, which is why old messages with buttons do not flood the list.
+Nothing rebuilds it either: a replay would need the time to start from and each task's status as it was when the question was asked, where `project/2` reads the task as it stands.
+With 20,000 settled rows `list/0` and `count/0` each took about 4 ms (27 December 2026), as both read only the open rows through the index on `settled_at`.
+
+A question outlasts its conversation.
+`Joseph.Reactions.choose/4` on a conversation that has ended (`choose_earlier/4`) and a reply from the row both go through `Joseph.Coordinator.send_message/2` with `reply_to` as a map (`session`, `message` and, for a button, `chosen`); `Joseph.Replies.resolve/2` accepts it only while `Joseph.Needs.open?/2` holds, and `send_message/2` answers `{:error, :question_settled}` otherwise.
+The idempotency key of such a button is `reaction:<session>:<seq>`, so a second tap anywhere is refused.
+`Joseph.Topics.project/1` does not file such a reply under the earlier message's topics, since they belong to another conversation.
+
+The page's part is `JosephWeb.NeedsComponents`, described in [web-ui.md](web-ui.md#the-needs-you-group).
+The tests are `test/joseph/needs_test.exs` and `test/joseph_web/live/dashboard_needs_test.exs`.
+`dev/screenshots/seed.exs` inserts its events itself, which runs no projection, so it also inserts the one `Joseph.Needs.Need` of its demo.
 
 ## Stashed drafts: `Joseph.Drafts`
 

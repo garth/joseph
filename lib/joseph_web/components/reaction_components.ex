@@ -95,15 +95,22 @@ defmodule JosephWeb.ReactionComponents do
 
   `readonly` shows the options of a conversation that has ended (the
   History page): none can be pressed, whether or not one was chosen.
+
+  A row of the "Needs you" list (`JosephWeb.NeedsComponents`) shows the
+  same buttons. It has no bubble with a corner, so it asks for the layout
+  under the text whatever the options (`labelled`), and it names the
+  conversation the message is in (`session`), which `react` is sent with.
   """
   attr :id, :string, required: true
   attr :message, :integer, required: true
   attr :options, :list, required: true
   attr :chosen, :string, default: nil
   attr :readonly, :boolean, default: false
+  attr :session, :string, default: nil
+  attr :labelled, :boolean, default: false
 
   def reaction_options(assigns) do
-    assigns = assign(assigns, :labelled, labelled?(assigns.options))
+    assigns = assign(assigns, :labelled, assigns.labelled or labelled?(assigns.options))
 
     ~H"""
     <div
@@ -130,6 +137,7 @@ defmodule JosephWeb.ReactionComponents do
         id={"#{@id}-#{index}"}
         phx-click={!@readonly && "react"}
         phx-value-message={@message}
+        phx-value-session={@session}
         phx-value-emoji={option.emoji}
         disabled={@chosen != nil or @readonly}
         aria-pressed={to_string(@chosen == option.emoji)}

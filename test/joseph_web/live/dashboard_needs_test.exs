@@ -1,0 +1,211 @@
+defmodule JosephWeb.DashboardNeedsTest do
+  # The "Needs you" group at the top of the task list: its rows, what a
+  # tap or a reply in a row does on this page and on another, and the
+  # yellow number.
+  use JosephWeb.ConnCase
+
+  import Phoenix.LiveViewTest
+
+  alias Joseph.Coordinator
+  alias Joseph.Needs
+  alias Joseph.Sessions
+  alias Joseph.Tasks
+
+  @options [%{"emoji" => "📦", "label" => "32 MB for both"}, %{"emoji" => "📎", "label" => "20 MB"}]
+
+  setup do
+    {:ok, session} = Coordinator.ensure_started()
+    :ok = Sessions.signal(session.id, "ready")
+    %{session: Sessions.get_session(session.id)}
+  end
+
+  defp ask(session, text, title, about \\ []) do
+    {:ok, event} = Tasks.notify_user(session, text, about, @options, nil, %{title: title})
+    event.seq
+  end
+
+  # The DOM id of the row whose title is `title`.
+  defp row(title), do: "#need-" <> Enum.find(Needs.list(), &(&1.title == title)).id
+
+  defp inputs(session),
+    do: Enum.filter(Sessions.list_events(session.id), &(&1.type == "input_queued"))
+
+  test "the group is absent while nothing waits, and a question brings it, live", %{
+    conn: conn,
+    session: session
+  } do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#tasks-scroll > #needs[phx-hook=TaskMotion][data-motion=off]")
+    refute has_element?(view, "#needs-heading")
+    refute has_element?(view, "#tasks-attention")
+
+    seq = ask(session, "Two limits differ. **Which** should stay?", "Which upload limit?")
+    row = row("Which upload limit?")
+
+    assert has_element?(view, "#needs[data-motion=on] #needs-heading #needs-count", "1")
+    assert has_element?(view, "#tasks-open #tasks-attention", "1")
+    assert has_element?(view, "#tasks-open[aria-label='Tasks, 1 needs you']")
+
+    # The only row is unfolded: the whole message, the same buttons as
+    # the message has, Reply and the way to the message.
+    assert has_element?(view, "#{row}[data-need=question][data-state=open]")
+    assert has_element?(view, "#{row}-toggle[aria-expanded=true] #{row}-title", "Which upload")
+    assert has_element?(view, "#{row}-text strong", "Which")
+    assert has_element?(view, "#{row}-reactions-0[phx-value-session='#{session.id}']", "32 MB")
+    assert has_element?(view, "button#{row}-reply", "Reply")
+
+    assert has_element?(
+             view,
+             ~s|a#{row}-show[href="#messages-#{seq}"][data-reply-to="messages-#{seq}"][data-reply-list=messages]|,
+             "Show in conversation"
+           )
+  end
+
+  test "with more than three rows none is unfolded, and a row and the group fold", %{
+    conn: conn,
+    session: session
+  } do
+    for n <- 1..4, do: ask(session, "Question #{n}?", "Title #{n}")
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#needs-count", "4")
+    refute has_element?(view, "#needs [data-state=open]")
+
+    # Newest first.
+    assert render(view) =~ ~r/Title 4.*Title 3.*Title 2.*Title 1/s
+
+    row = row("Title 2")
+    view |> element("#{row}-toggle") |> render_click()
+    assert has_element?(view, "#{row}[data-state=open] #{row}-text", "Question 2?")
+    view |> element("#{row}-toggle") |> render_click()
+    assert has_element?(view, "#{row}[data-state=closed]")
+
+    view |> element("#needs-toggle") |> render_click()
+    assert has_element?(view, "#needs-toggle[aria-expanded=false]")
+    refute has_element?(view, "#needs [data-need]")
+    assert has_element?(view, "#tasks-attention", "4")
+  end
+
+  test "a tap in the row answers the message too, once, and other pages drop the row", %{
+    conn: conn,
+    session: session
+  } do
+    seq = ask(session, "Which should stay?", "Which upload limit?")
+    row = row("Which upload limit?")
+    {:ok, view, _html} = live(conn, ~p"/")
+    {:ok, other, _html} = live(conn, ~p"/")
+
+    view |> element("#{row}-reactions-0") |> render_click()
+
+    # Here the row stays, ticked, with the chosen button filled.
+    assert has_element?(view, "#{row}[data-state=settled] #{row}-settled", "32 MB for both")
+    assert has_element?(view, "#{row}-reactions-0[data-state=chosen][disabled]")
+    refute has_element?(view, "#{row}-toggle")
+    refute has_element?(view, "#needs-count", "1")
+    refute has_element?(view, "#tasks-attention")
+    # The message in the conversation shows the same answer.
+    assert has_element?(view, "#messages-#{seq}-reactions-0[data-state=chosen]")
+
+    refute has_element?(other, row)
+    refute has_element?(other, "#needs-heading")
+    assert has_element?(other, "#messages-#{seq}-reactions-0[data-state=chosen]")
+
+    assert [%{payload: %{"reaction" => %{"emoji" => "📦"}}}] = inputs(session)
+
+    # The ticked row goes when the phone's panel is closed.
+    view |> element("#tasks-close") |> render_click()
+    refute has_element?(view, row)
+  end
+
+  test "Reply in a row makes the next message a reply to it, which settles it", %{
+    conn: conn,
+    session: session
+  } do
+    seq = ask(session, "Which should stay?", "Which upload limit?")
+    row = row("Which upload limit?")
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view |> element("#{row}-reply") |> render_click()
+    assert has_element?(view, "#message-reply-text", "Replying to: Which should stay?")
+
+    view |> form("#message-form", message: %{body: "Neither: 64 MB"}) |> render_submit()
+
+    assert [%{payload: %{"reply_to" => %{"message" => ^seq}}}] = inputs(session)
+    assert has_element?(view, "#{row}[data-state=settled] #{row}-settled", "Neither: 64 MB")
+    assert has_element?(view, "#{row}-settled", "replied at")
+  end
+
+  test "a question of a conversation that has ended is still answered from its row", %{
+    conn: conn,
+    session: session
+  } do
+    seq = ask(session, "Which should stay?", "Which upload limit?")
+    {:ok, next} = Coordinator.restart()
+    :ok = Sessions.signal(next.id, "ready")
+    row = row("Which upload limit?")
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(
+             view,
+             ~s|a#{row}-show[href="/history/#{session.conversation}?at=#{seq}"]:not([data-reply-to])|,
+             "Show in history"
+           )
+
+    view |> element("#{row}-reactions-1") |> render_click()
+
+    assert [%{seq: answer, payload: %{"text" => "📎 20 MB", "reply_to" => reply}}] = inputs(next)
+    assert %{"session" => session.id, "message" => seq} == Map.take(reply, ["session", "message"])
+    assert has_element?(view, "#{row}[data-state=settled] #{row}-reactions-1[data-state=chosen]")
+    refute has_element?(view, "#tasks-attention")
+
+    # The answer is a message of the conversation in use, whose quote
+    # leads to the question in the history.
+    assert has_element?(view, "#messages-#{answer}", "📎 20 MB")
+
+    assert has_element?(
+             view,
+             ~s|a#messages-#{answer}-reply-to[href="/history/#{session.conversation}?at=#{seq}"]:not([data-reply-to])|
+           )
+  end
+
+  test "a task that waits is a row with what it asked, and permission requests count", %{
+    conn: conn,
+    session: session
+  } do
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "upload-limits"})
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#needs-heading")
+
+    {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Which **branch**?")
+    row = "#need-t-#{task.id}"
+
+    assert has_element?(
+             view,
+             "#{row}[data-need=task][data-state=open] #{row}-title",
+             "upload-limits"
+           )
+
+    assert has_element?(view, "#{row}-text strong", "branch")
+    assert has_element?(view, ~s|a#{row}-task[href="/sessions/#{task.id}"]|, "Open task")
+    refute has_element?(view, "#{row}-reply")
+    assert has_element?(view, "#tasks-attention", "1")
+
+    asking =
+      Task.async(fn ->
+        Sessions.request_permission(task.id, %{tool_name: "Bash", tool_input: %{command: "ls"}})
+      end)
+
+    assert eventually(fn -> has_element?(view, "#tasks-attention", "2") end)
+    assert has_element?(view, "#needs-count", "1")
+    Task.shutdown(asking, :brutal_kill)
+  end
+
+  defp eventually(fun, attempts \\ 250) do
+    cond do
+      fun.() -> true
+      attempts == 0 -> false
+      true -> Process.sleep(10) && eventually(fun, attempts - 1)
+    end
+  end
+end

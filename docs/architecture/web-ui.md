@@ -60,6 +60,23 @@ A closed group's tasks are not read (`list_filter/1` passes `groups:` of the ope
 `pager_tones/1` and the pages count only the open groups' tasks.
 A `status_changed` event reads the page again, since the task may have moved.
 
+### The Needs you group
+
+`JosephWeb.NeedsComponents` draws the group (`needs_group/1`) and keeps the page's assigns for it (`init/1`, `load/2`, `toggle/2`, `collapse/1`, `keep/3`, `seen/1`); `Joseph.Needs` gives the rows ([conversation.md](conversation.md#what-needs-the-user-josephneeds)).
+`#needs` is in `#tasks-scroll` above `#tasks`, always on the page and empty when nothing waits, with the `TaskMotion` hook and a `data-motion` of its own, so its rows grow in and shrink away as task cards do.
+It is not a stream: the rows are few, and each is drawn from the assigns.
+The heading (`#needs-heading`, a level-three heading in the Paused yellow) holds `#needs-toggle`, which folds the group (`toggle_needs`), and `#needs-count`, which is left out at zero.
+A row is `#need-q-<id>` for a question and `#need-t-<task id>` for a task, with `data-need` (the kind) and `data-state` (`open`, `closed` or `settled`); its ids all begin with the row's.
+`-toggle` unfolds it (`toggle_need`, `aria-expanded`), `-text` is the whole message through `JosephWeb.Markdown`, `-reactions` are the message's buttons (`JosephWeb.ReactionComponents.reaction_options/1` with `session`, so `react` names the conversation the message is in), `-reply` sends `reply` with the session and puts the focus in the message box, `-show` goes to the message (`/history/<n>?at=<seq>` for an earlier conversation) and `-task` to a task's page.
+`needs_open` is `:auto` until the reader unfolds or answers a row: the newest open row is then unfolded while there are three rows at most.
+The page that answered keeps the row (`needs_kept`), ticked, with `#need-…-answer` as a status region, until `seen/1`: the group folded, the phone's panel closed (`close_tasks/0` pushes `needs_seen`) or another page of the list (`handle_params/3`).
+`needs_event/2` reads the rows again for the events that can change them (`@needs_events`), and `count_waiting/1` sets the yellow number to the rows plus the open permission requests; `tasks_button_label/2` says it in words ("Tasks, 2 needs you").
+A row's card is `glass glass-card` without `glass-solid`, as a task's card is, so that the phone's panel gives it its firm tint.
+On the phone `joseph:task-filtered` closes the panel and focuses the element named in its `detail.to`, which is how Reply and Show in conversation leave the list.
+
+Checked by hand on 27 December 2026 against a dev server, in Chromium, Firefox and WebKit, at 1440 and 393 pixels, light and dark: axe-core found nothing in `#needs`; the lowest contrast measured from the pixels was 4.56 to 1 (Reply, on the phone in Firefox's dark theme); the focus goes from the group's toggle through each row's toggle, buttons, Reply and link, and on to the first task group; Enter and Space unfold a row and keep the focus; a tap on one page ticked the row there and dropped it on the other, with the message's buttons marked; and a row answered elsewhere left as a ghost.
+The trial was in desktop browsers only, so nothing here was seen on a real phone.
+
 ### Task motion
 
 What a live change adds to the list grows in and what it takes out shrinks away (the `TaskMotion` hook, `assets/js/task_motion.js`, a thin hook over `ListMotion` in `assets/js/list_motion.js`, tested in Chromium by `assets/test/task_motion_dom.test.mjs`; `run.sh motion` in `dev/screenshots` records it): the hook compares the list with the one it saw last, animates new items with the Web Animations API, and puts a copy of each item that left back where it was (`data-ghost`, inert and `aria-hidden`, its ids removed) to shrink and be removed, so LiveView's own removal is never held back; a card whose `data-group` changed does both.
@@ -81,7 +98,7 @@ The handler puts the card right itself, pushes `tasks:acted` for the focus (`ass
 
 Below the `sm` width the header (`Layouts.app/1`) holds only the menu button (`#nav-menu`), the Joseph icon (`#nav-home`, icon only, `aria-label` "Joseph, back to conversation", `aria-current` on the main page; the menu keeps its Home link too, for completeness and the current-page mark), the server's meters (labels dropped and bars shrunk below 21rem), the widgets button (`#widgets-toggle`, which shows at every width and has no item in the menu), the usage button and the page's own `actions` (the dashboard's tasks button), and the rest is in the menu: `app_menu/1`, a `focus_wrap` drawer (`#app-menu`, a modal dialog) that slides in from the left over a scrim, outside the header's glass.
 It links to every page that needs nothing in its address (Home and LiveDashboard as Server status, with items that open the Schedules, Workspaces, Memory, History and Settings overlays; `test/joseph_web/live/app_menu_test.exs` checks this against the router), marks the page passed as `page` to `Layouts.app/1` with `aria-current`, and opens and closes in the browser with `JS` commands (the `AppMenu` hook in `assets/js/app_menu.js` closes it when the window grows to `sm`; the scrims take no touch gestures and `html:has(...[data-open])` stops the page scrolling behind them): the focus goes to its close button and back to the menu button, and Esc runs its `data-close` only while it has `data-open`.
-On a phone the button that opens the tasks panel has a dot (`#tasks-state`, `.tasks-dot` in `app.css`) for `Joseph.Tasks.summary/0`: pending (a task needs the user, or is queued or starting), running (pulsing) or done, in the colours of the status chips; the count of tasks that need the user takes its place while there is one, and the button's `aria-label` gives the counts in words.
+On a phone the button that opens the tasks panel has a dot (`#tasks-state`, `.tasks-dot` in `app.css`) for `Joseph.Tasks.summary/0`: pending (a task needs the user, or is queued or starting), running (pulsing) or done, in the colours of the status chips; the count of what waits for the user (the rows of the Needs you group and the open permission requests) takes its place while there is one, and the button's `aria-label` gives the counts in words.
 `ScrollBottom` starts afresh at the end when the list's `data-filter` changes, and on a phone the `joseph:task-filtered` event closes the tasks panel and moves the focus to the conversation.
 
 ### Search and the address

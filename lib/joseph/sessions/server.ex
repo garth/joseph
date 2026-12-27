@@ -3188,6 +3188,9 @@ defmodule Joseph.Sessions.Server do
     # written with the event that files it (see `Joseph.Topics`).
     if state.session.kind == "coordinator", do: Joseph.Topics.project(event)
 
+    # So is the row of the "Needs you" list that an event adds or settles.
+    Joseph.Needs.project(event, state.session)
+
     {event,
      %{
        state

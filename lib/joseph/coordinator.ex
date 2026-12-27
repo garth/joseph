@@ -212,16 +212,15 @@ defmodule Joseph.Coordinator do
   (`Joseph.Topics.prepare/1`), and `:reply_to`, the seq of the message of
   Joseph's the user replies to (`Joseph.Replies`). A seq that is not a
   message of Joseph's in the conversation in use, as after a reset, is
-  dropped and the message goes as an ordinary one.
+  dropped and the message goes as an ordinary one. For a question of an
+  earlier conversation that is still on the "Needs you" list, `:reply_to`
+  is a map with `:session`, `:message` and, for a button, `:chosen`. The
+  message is then refused with `{:error, :question_settled}` when the
+  question is no longer open, so that one question is answered once.
   """
   def send_message(body, meta \\ %{}) when is_binary(body) do
-    with {:ok, session} <- ensure_started() do
-      reply =
-        case meta[:reply_to] && Replies.resolve(session.id, meta[:reply_to]) do
-          {:ok, reply} -> reply
-          _none -> nil
-        end
-
+    with {:ok, session} <- ensure_started(),
+         {:ok, reply} <- reply_to(session, meta[:reply_to]) do
       Sessions.send_input(session.id, %{
         body: body,
         sender: "user",
@@ -231,6 +230,20 @@ defmodule Joseph.Coordinator do
         topic: meta[:topic],
         reply_to: reply
       })
+    end
+  end
+
+  # The message a reply answers. One that names a message that is not
+  # Joseph's is sent as a message of its own. One that names a question
+  # of an earlier conversation needs the question to make sense, so it is
+  # not sent once that question is settled.
+  defp reply_to(_session, nil), do: {:ok, nil}
+
+  defp reply_to(session, reference) do
+    case Replies.resolve(session.id, reference) do
+      {:ok, reply} -> {:ok, reply}
+      :error when is_map(reference) -> {:error, :question_settled}
+      :error -> {:ok, nil}
     end
   end
 
@@ -348,6 +361,26 @@ defmodule Joseph.Coordinator do
     and the text inside the line is how that message began. Read what they wrote as an \
     answer to that message, which need not be your latest, and do not ask them which one \
     they mean. The reply is filed under that message's topics until your answer files it.
+
+    A message with reactions is also a row in the user's Needs you list, at the top of \
+    their task list, until they answer it with a tap or a reply. Give such a message a \
+    title, the question in a few words such as Merge pull request 31?, and name the task \
+    it is about in about. Without a title the row shows how the message begins. The server \
+    takes the row off when the user answers, when the task that waited for the answer \
+    carries on, when the task is archived, and when you ask about the same task again. \
+    The rest is yours to keep true, since the user works from this list. When you ask a \
+    question again in other words, give the new message replaces with the seq of the \
+    earlier one, and it takes that row's place. When a question no longer needs an answer, \
+    send a short message with no reactions that says why, with replaces set to the \
+    question's seq, and the row goes.
+
+    The list outlasts a new conversation. An answer to a question you asked in an earlier \
+    conversation begins with a <joseph-reply-to> line that has conversation="earlier", and \
+    the text inside the line is the whole question, because you no longer have it. After \
+    a tap, what follows the line is the emoji and its label, and no user_reaction object \
+    comes. Act on it as on any other answer. replaces takes only a seq of this conversation, \
+    so you cannot withdraw a question of an earlier one: if such an answer comes too late \
+    to act on, tell the user so.
 
     The user reads you on several projects at once, so the app marks each of your messages \
     with the colour of the project it is about. A project is a repository or a named \

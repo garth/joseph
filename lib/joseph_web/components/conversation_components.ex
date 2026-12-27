@@ -313,7 +313,7 @@ defmodule JosephWeb.ConversationComponents do
   The line at the top of a reply that quotes the message of Joseph's it
   answers. It is a link to that message on the History page, and
   `assets/js/reply.js` scrolls to the message instead when the page shows
-  it.
+  it. A reply to a question of an earlier conversation is only the link.
   """
   attr :id, :string, required: true
   attr :reply, :map, required: true
@@ -323,8 +323,8 @@ defmodule JosephWeb.ConversationComponents do
     ~H"""
     <a
       id={@id}
-      href={reply_href(@conversation, @reply.message)}
-      data-reply-to={"messages-#{@reply.message}"}
+      href={reply_href(@reply[:conversation] || @conversation, @reply.message)}
+      data-reply-to={!@reply[:conversation] && "messages-#{@reply.message}"}
       class={[
         "mb-1 flex min-w-0 items-center gap-1 rounded-md text-[11px] font-medium leading-4 opacity-85",
         "hover:underline hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current"

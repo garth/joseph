@@ -446,7 +446,26 @@ defmodule Joseph.MCP.Tools do
                 "an object with emoji and a short label that says what it means, such " <>
                 "as 👍 with the label Yes. The user can choose one, once, and only from " <>
                 "these. Their choice arrives as a message of type user_reaction. Leave " <>
-                "it out for an open question and for a message that asks nothing."
+                "it out for an open question and for a message that asks nothing. A " <>
+                "message with reactions stays in the user's Needs you list until they " <>
+                "answer it."
+          },
+          title: %{
+            type: "string",
+            description:
+              "For a message with reactions: a few words that name the question in the " <>
+                "user's Needs you list, such as Which upload limit should stay?, " <>
+                "#{Joseph.Needs.title_length()} characters at most. Left out, the list " <>
+                "shows how the message begins."
+          },
+          replaces: %{
+            type: "integer",
+            description:
+              "The seq of an earlier message of yours in this conversation whose " <>
+                "question is over: this message takes its place in the Needs you list, " <>
+                "or with no reactions takes it off. Use it when you ask again in other " <>
+                "words, and when the reason for a question has gone, and say in the " <>
+                "message why."
           }
         },
         required: ["message"]
@@ -995,7 +1014,8 @@ defmodule Joseph.MCP.Tools do
       args["message"],
       args["about"],
       args["reactions"],
-      topic_names(args["topics"])
+      topic_names(args["topics"]),
+      %{title: args["title"], replaces: args["replaces"]}
     )
   end
 

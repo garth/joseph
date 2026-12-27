@@ -45,6 +45,7 @@ defmodule JosephWeb.DashboardLive do
   import JosephWeb.AttachmentComponents
   import JosephWeb.ComposerComponents
   import JosephWeb.ConversationComponents, only: [bubble: 1, marker: 1, message: 2]
+  import JosephWeb.NeedsComponents, only: [needs_group: 1]
 
   alias Joseph.Coordinator
   alias Joseph.Drafts
@@ -58,6 +59,7 @@ defmodule JosephWeb.DashboardLive do
   alias Joseph.Workspaces.Icons
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
+  alias JosephWeb.NeedsComponents
 
   require Logger
 
@@ -117,6 +119,7 @@ defmodule JosephWeb.DashboardLive do
       |> stream(:messages, [])
       # The messages are read in handle_params, which knows the filter.
       |> load_coordinator(:keep)
+      |> NeedsComponents.init()
       |> load_permissions()
       |> load_drafts()
       |> AttachmentUploads.init()
@@ -132,6 +135,8 @@ defmodule JosephWeb.DashboardLive do
   @impl true
   def handle_params(params, _uri, socket) do
     first? = socket.assigns.page == nil
+    # The reader has gone elsewhere in the list: the answered rows go.
+    socket = socket |> NeedsComponents.seen() |> count_waiting()
     page = page_number(params["page"])
     collapsed = collapsed_groups(params)
     search = search_text(params["search"])
@@ -324,7 +329,7 @@ defmodule JosephWeb.DashboardLive do
           type="button"
           id="tasks-open"
           phx-click={open_tasks()}
-          aria-label={tasks_button_label(@task_summary)}
+          aria-label={tasks_button_label(@task_summary, @attention_count)}
           aria-controls="tasks-panel"
           aria-expanded="false"
           title="Tasks"
@@ -881,6 +886,14 @@ defmodule JosephWeb.DashboardLive do
               >
                 No tasks match “{@search}”.
               </p>
+              <%!-- What waits for the user, above the tasks. --%>
+              <.needs_group
+                rows={@needs}
+                count={@needs_count}
+                open={@needs_open}
+                collapsed={@needs_collapsed}
+                motion={@needs_motion}
+              />
               <%!-- While searching, app.css hides the line for an empty list:
               the one above says what there is. --%>
               <div
@@ -1841,7 +1854,9 @@ defmodule JosephWeb.DashboardLive do
   # The Reply button on a message of Joseph's: the next message replies to
   # it. Only a message of Joseph's in the conversation in use can be
   # replied to.
-  def handle_event("reply", %{"seq" => seq}, socket) do
+  # A row of the "Needs you" list names the conversation its question is
+  # in (`session`), which may be one that has ended.
+  def handle_event("reply", %{"seq" => seq} = params, socket) do
     seq =
       case seq do
         seq when is_integer(seq) -> seq
@@ -1849,8 +1864,11 @@ defmodule JosephWeb.DashboardLive do
         _other -> nil
       end
 
+    reference =
+      if is_binary(params["session"]), do: %{session: params["session"], message: seq}, else: seq
+
     with %Session{id: id} <- socket.assigns.coordinator,
-         {:ok, reply} <- Replies.resolve(id, seq) do
+         {:ok, reply} <- Replies.resolve(id, reference) do
       {:noreply, assign(socket, :reply_to, reply)}
     else
       _ -> {:noreply, put_flash(socket, :error, "That message cannot be replied to.")}
@@ -1967,21 +1985,44 @@ defmodule JosephWeb.DashboardLive do
   # The user answers one of Joseph's messages with an emoji it offers. The
   # choice is checked against the message itself, so a request made by
   # hand cannot send an emoji that was not offered, or a second answer.
-  def handle_event("react", %{"message" => message, "emoji" => emoji}, socket)
+  # A button in a row of the "Needs you" list names the conversation its
+  # message is in (`session`), which may be one that has ended. The row
+  # stays, ticked, on this page.
+  def handle_event("react", %{"message" => message, "emoji" => emoji} = params, socket)
       when is_binary(message) and is_binary(emoji) do
+    asked_in =
+      case params["session"] do
+        nil -> socket.assigns.coordinator
+        id when is_binary(id) -> Sessions.get_session(id)
+        _other -> nil
+      end
+
     answer =
-      with %Session{} = coordinator <- socket.assigns.coordinator,
-           {seq, ""} <- Integer.parse(message) do
-        Reactions.choose(coordinator, seq, emoji, %{device: socket.assigns.current_device.id})
+      with %Session{kind: "coordinator"} <- asked_in,
+           {seq, ""} <- Integer.parse(message),
+           {:ok, _input} <-
+             Reactions.choose(asked_in, seq, emoji, %{device: socket.assigns.current_device.id}) do
+        {:ok, seq}
       else
+        {:error, reason} -> {:error, reason}
         _ -> {:error, :not_offered}
       end
 
     case answer do
-      {:ok, _input} -> {:noreply, socket}
+      {:ok, seq} -> {:noreply, NeedsComponents.keep(socket, asked_in.id, seq)}
       {:error, reason} -> {:noreply, put_flash(socket, :error, Reactions.explain(reason))}
     end
   end
+
+  def handle_event("toggle_need", %{"id" => id}, socket) when is_binary(id),
+    do: {:noreply, NeedsComponents.toggle(socket, id)}
+
+  def handle_event("toggle_needs", _params, socket),
+    do: {:noreply, socket |> NeedsComponents.collapse() |> count_waiting()}
+
+  # The phone's tasks panel was closed: the answered rows go.
+  def handle_event("needs_seen", _params, socket),
+    do: {:noreply, socket |> NeedsComponents.seen() |> count_waiting()}
 
   def handle_event("react", _params, socket),
     do: {:noreply, put_flash(socket, :error, Reactions.explain(:not_offered))}
@@ -2053,6 +2094,7 @@ defmodule JosephWeb.DashboardLive do
       |> coordinator_event(event)
       |> task_event(event)
       |> filter_event(event)
+      |> needs_event(event)
 
     socket =
       if String.starts_with?(event.type, "permission_") or event.type == "status_changed",
@@ -2143,8 +2185,14 @@ defmodule JosephWeb.DashboardLive do
 
   defp deliver_message(message, text, socket) do
     device = socket.assigns.current_device.id
-    reply_to = socket.assigns.reply_to && socket.assigns.reply_to.message
-    key = message_key(message, reply_to)
+    reply = socket.assigns.reply_to
+    key = message_key(message, reply && reply.message)
+
+    # A question of an earlier conversation is named with its conversation.
+    reply_to =
+      if reply && reply[:session],
+        do: Map.take(reply, [:session, :message]),
+        else: reply && reply.message
 
     # A message sent while a topic is in view is filed under it, if the
     # topic belongs to the conversation the message goes to.
@@ -2191,8 +2239,39 @@ defmodule JosephWeb.DashboardLive do
          socket
          |> assign(:form, message_form())
          |> assign(:reply_to, nil)
+         |> answered(reply)
          |> push_event("composer:clear", %{})}
     end
+  end
+
+  # A reply that answers a question of the "Needs you" list keeps its row
+  # on this page, ticked.
+  defp answered(socket, nil), do: socket
+
+  defp answered(socket, reply) do
+    session = reply[:session] || coordinator_id(socket.assigns.coordinator)
+    NeedsComponents.keep(socket, session, reply.message)
+  end
+
+  # The events that add a row to the "Needs you" list, take one off or
+  # change one.
+  @needs_events ~w(user_notified input_queued input_requested input_wait_over status_changed
+                   session_created stopped_without_report stalled stall_over turn_failed blocked
+                   peer_wait_over chain_paused chain_resumed chain_ended peer_unlinked)
+
+  defp needs_event(socket, %{type: type}) when type in @needs_events,
+    do: socket |> NeedsComponents.load() |> count_waiting()
+
+  defp needs_event(socket, _event), do: socket
+
+  # The yellow number: everything that waits for the user, which is the
+  # rows of the "Needs you" list and the open permission requests.
+  defp count_waiting(socket) do
+    assign(
+      socket,
+      :attention_count,
+      socket.assigns.needs_count + length(socket.assigns.permissions)
+    )
   end
 
   # The events of Joseph's session that can file a message or make, rename
@@ -2791,7 +2870,6 @@ defmodule JosephWeb.DashboardLive do
     |> assign(:page_count, max(ceil(listed / @per_page), 1))
     |> assign(:task_count, Tasks.count_tasks())
     |> assign(:task_summary, summary)
-    |> assign(:attention_count, summary.needs_you)
     |> assign(:pager_tones, pager_tones(socket))
   end
 
@@ -2940,16 +3018,20 @@ defmodule JosephWeb.DashboardLive do
   # The button's name says what its dot and count show: how many tasks
   # need the user, are queued or starting, or are running, or that all are
   # done.
-  defp tasks_button_label(%{state: :none}), do: "Tasks"
-  defp tasks_button_label(%{state: :done}), do: "Tasks, all done"
+  defp tasks_button_label(%{state: :none}, 0), do: "Tasks"
+  defp tasks_button_label(%{state: :done}, 0), do: "Tasks, all done"
 
-  defp tasks_button_label(summary) do
+  defp tasks_button_label(summary, waiting) do
     parts =
-      for {key, words} <- [needs_you: "needs you", queued: "waiting to start", running: "running"],
-          (count = Map.fetch!(summary, key)) > 0,
+      for {count, words} <- [
+            {waiting, "needs you"},
+            {summary.queued, "waiting to start"},
+            {summary.running, "running"}
+          ],
+          count > 0,
           do: "#{count} #{words}"
 
-    "Tasks, " <> Enum.join(parts, ", ")
+    Enum.join(["Tasks" | parts], ", ")
   end
 
   # The tasks panel opens and closes in the browser, so it answers at once
@@ -2969,6 +3051,7 @@ defmodule JosephWeb.DashboardLive do
     |> JS.remove_attribute("data-open", to: "#tasks-backdrop")
     |> JS.set_attribute({"aria-expanded", "false"}, to: "#tasks-open")
     |> JS.pop_focus()
+    |> JS.push("needs_seen")
   end
 
   # Reads Joseph's session and, unless `messages` is `:keep`, the
@@ -3055,6 +3138,7 @@ defmodule JosephWeb.DashboardLive do
     socket
     |> assign(:permissions, permissions)
     |> assign(:permission_views, JosephWeb.PermissionComponents.views(events, known))
+    |> count_waiting()
     |> load_held()
   end
 

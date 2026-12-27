@@ -30,7 +30,7 @@ Build notes for people and agents changing the code, one file for each area in [
 | --- | --- |
 | [sessions.md](architecture/sessions.md) | Sessions, the event log, reports upstream, tasks and progress notes |
 | [joseph.md](architecture/joseph.md) | Joseph's own session, the policy, harness, model and effort |
-| [conversation.md](architecture/conversation.md) | Reactions, replies, attachments, drafts |
+| [conversation.md](architecture/conversation.md) | Reactions, replies, the questions that wait for the user, attachments, drafts |
 | [history.md](architecture/history.md) | Earlier conversations, masked copies, what agents may read of a task |
 | [topics.md](architecture/topics.md) | Topics, the picker, the backfill, colours |
 | [mcp.md](architecture/mcp.md) | The MCP server, the bridge, the `joseph` command |

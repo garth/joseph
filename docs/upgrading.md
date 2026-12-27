@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: a list of what needs you
+
+- The task list now begins with a group, **Needs you**, with one row for each thing that waits for you: Joseph's questions that have buttons, and tasks that wait for an answer or are labelled for your attention. A question can be answered in its row or in the conversation, and it is settled once, on every tab and device. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- Only questions asked from this update on are listed. The messages with buttons that are already in your conversations are not brought into the list, so it does not start full of old questions. They can still be answered in the conversation. Tasks that wait are listed from the start.
+- A question stays in the list after **Reset conversation** and can still be answered. Its answer goes to the new conversation, with the whole question.
+- The yellow number on the phone's tasks button now counts these rows and the open permission requests. It used to count tasks alone, so it can differ from before.
+- Joseph's instructions tell it to give each question a short title and to withdraw one that no longer applies. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server. Until then a question takes its title from the message.
+- The update needs no step. The database gains a table, `needs`.
+
 ## 27 December 2026: finished tasks are archived by themselves
 
 - A task that completed or was cancelled is now archived by the server once it has been finished for 14 days. Until now a task stayed in the Finished group until you or Joseph archived it. **Settings**, under **Archived tasks**, has the number of days, and 0 turns this off. See [Archived tasks](using.md#archived-tasks).

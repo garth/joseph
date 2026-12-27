@@ -287,9 +287,38 @@ defmodule Joseph.Reactions do
   `{:error, reason}`, where `reason` is `:not_offered`,
   `{:already_answered, emoji}` or a reason `Joseph.Sessions.send_input/2`
   gives, and `explain/1` has words for each.
+
+  A conversation that has ended takes no input. A question of such a
+  conversation that is still open in the "Needs you" list
+  (`Joseph.Needs`) is answered in the conversation in use, as a reply
+  that carries the question (`Joseph.Replies`) and whose text is the
+  button's emoji and label.
   """
-  def choose(%Session{kind: "coordinator", id: id}, message, emoji, meta \\ %{})
+  def choose(session, message, emoji, meta \\ %{})
+
+  def choose(%Session{kind: "coordinator", id: id} = session, message, emoji, meta)
       when is_integer(message) do
+    if Session.closed?(session),
+      do: choose_earlier(id, message, emoji, meta),
+      else: choose_now(id, message, emoji, meta)
+  end
+
+  defp choose_earlier(id, message, emoji, meta) do
+    with {:ok, _event, option} <- find_option(id, message, emoji) do
+      text = [option["emoji"], option["label"]] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+
+      case Joseph.Coordinator.send_message(text, %{
+             device: meta[:device],
+             idempotency_key: "reaction:#{id}:#{message}",
+             reply_to: %{session: id, message: message, chosen: option["emoji"]}
+           }) do
+        {:error, :question_settled} -> {:error, {:already_answered, nil}}
+        other -> other
+      end
+    end
+  end
+
+  defp choose_now(id, message, emoji, meta) do
     with {:ok, event, option} <- find_option(id, message, emoji) do
       reaction = %{emoji: option["emoji"], label: option["label"], message: message}
       body = body(reaction, event.payload["message"])

@@ -68,7 +68,7 @@ Joseph is one agent that delegates all work to worker sessions, tracks them and 
 - **Workspaces** (`repo` worktree, `scratch`, `named`, `none`) are separate from sessions and are created, mounted and cleaned up by the server.
 - **Terminal**: belongs to the task. A process per session drives tmux in control mode; clients multi-attach with an optional take-control lock. The browser side is ghostty-web over a Phoenix Channel, coded against the xterm.js-compatible API.
 
-Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `session_links`, `message_chains`, `messages`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `task_endings`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, `subscription_states`, `subscription_held`, `subscription_sent`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. Memory has no table: it is files in the vault.
+Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `session_links`, `message_chains`, `messages`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `task_endings`, `needs`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, `subscription_states`, `subscription_held`, `subscription_sent`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. Memory has no table: it is files in the vault.
 
 ## Invariants to preserve
 
@@ -122,7 +122,7 @@ The architecture files, with the modules each one covers:
 | --- | --- |
 | [sessions.md](docs/architecture/sessions.md) | `Joseph.Sessions` (the tree, the crash budget, reports upstream, closed sessions), `Joseph.Tasks` (progress notes and reminders), `Joseph.Tasks.Endings` (how a task ends), start and elapsed times |
 | [joseph.md](docs/architecture/joseph.md) | `Joseph.Coordinator`, `Joseph.Policy`, `Joseph.Preferences`, harness, model and effort, `Joseph.Projects` |
-| [conversation.md](docs/architecture/conversation.md) | `Joseph.Reactions`, `Joseph.Replies`, `Joseph.Attachments`, `Joseph.Drafts` |
+| [conversation.md](docs/architecture/conversation.md) | `Joseph.Reactions`, `Joseph.Replies`, `Joseph.Needs` (the questions that wait for the user), `Joseph.Attachments`, `Joseph.Drafts` |
 | [history.md](docs/architecture/history.md) | `Joseph.History`, `Joseph.History.Masks` and the masker, what `get_task` and `read_task_log` give |
 | [topics.md](docs/architecture/topics.md) | `Joseph.Topics`, the picker, the backfill, topic colours |
 | [mcp.md](docs/architecture/mcp.md) | `Joseph.MCP`, the bridge, `Joseph.CLI` |
@@ -131,7 +131,7 @@ The architecture files, with the modules each one covers:
 | [workspaces.md](docs/architecture/workspaces.md) | `Joseph.Workspaces`, archive clean-up, `Joseph.Sessions.AutoArchive` (finished tasks archived by the server), how a repo task ends, git modes and lanes, `Joseph.Workspaces.Git.Call` (how the server runs git), `Joseph.Workspaces.Git.Ssh` (SSH's configuration in the sandbox), `Joseph.Command`, the workspaces overlay and the shared overlay shell (`JosephWeb.OverlayComponents`), project icons (`Joseph.Workspaces.Icons`), the terminal button (`Joseph.Workspaces.SshCommand`) |
 | [files.md](docs/architecture/files.md) | `Joseph.Files`, `Joseph.VerifiedFile`, the image and document viewers, `JosephWeb.Markdown`, `Joseph.Vault`, `Joseph.Memory` |
 | [terminal.md](docs/architecture/terminal.md) | `Joseph.Terminal` |
-| [web-ui.md](docs/architecture/web-ui.md) | The pages, `JosephWeb.DashboardLive`, the settings overlay, the task list, motion, the phone's header and menu, permission requests on screen (`JosephWeb.PermissionView`), liquid glass, the on-screen keyboard, the wake lock |
+| [web-ui.md](docs/architecture/web-ui.md) | The pages, `JosephWeb.DashboardLive`, the settings overlay, the task list, the Needs you group (`JosephWeb.NeedsComponents`), motion, the phone's header and menu, permission requests on screen (`JosephWeb.PermissionView`), liquid glass, the on-screen keyboard, the wake lock |
 | [operations.md](docs/architecture/operations.md) | `Joseph.CrashLog` and `Joseph.Failure` (what the log leaves out), `Joseph.Auth`, `Joseph.Push`, `JosephWeb.Health`, LiveDashboard and metrics, the README screenshots, Nix |
 | [widgets.md](docs/architecture/widgets.md) | `Joseph.Widgets`, `Joseph.Widgets.Requests`, feeders, bars, tabs |
 | [schedules.md](docs/architecture/schedules.md) | `Joseph.Schedules`, the rules for time and time zones |

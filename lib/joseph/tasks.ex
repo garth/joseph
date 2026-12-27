@@ -671,16 +671,24 @@ defmodule Joseph.Tasks do
   came from, and the user messages the message answers as `answers`,
   which are filed under the same topics. A name that is not
   allowed is refused with `{:error, message}` and nothing is recorded.
+
+  `opts` may hold `:title`, a few words that name a question in the
+  "Needs you" list (`Joseph.Needs.title/1`), and `:replaces`, the number
+  of an earlier message of this conversation whose question this message
+  replaces or withdraws. The event holds them as `title` and `replaces`.
   """
   def notify_user(
         %Session{kind: "coordinator"} = caller,
         message,
         about \\ nil,
         reactions \\ nil,
-        topics \\ nil
+        topics \\ nil,
+        opts \\ %{}
       )
       when is_binary(message) do
     with {:ok, options} <- Joseph.Reactions.options(reactions),
+         {:ok, title} <- Joseph.Needs.title(opts[:title]),
+         {:ok, replaces} <- replaced(caller, opts[:replaces]),
          %{projects: projects, tasks: tasks} = Projects.tags(caller, about),
          {:ok, topics, answers, source} <- Joseph.Topics.for_notify(caller, topics, tasks) do
       payload = %{
@@ -693,12 +701,37 @@ defmodule Joseph.Tasks do
       }
 
       payload = if options == [], do: payload, else: Map.put(payload, :reactions, options)
+      payload = if title, do: Map.put(payload, :title, title), else: payload
+      payload = if replaces, do: Map.put(payload, :replaces, replaces), else: payload
 
       Sessions.append_event(caller.id, %{
         type: "user_notified",
         sender: sender(caller),
         payload: payload
       })
+    end
+  end
+
+  # The earlier message a new one replaces: the number `notify_user` gave
+  # for it, as a number or as text.
+  defp replaced(_caller, nil), do: {:ok, nil}
+
+  defp replaced(caller, seq) when is_binary(seq) do
+    case Integer.parse(String.trim(seq)) do
+      {number, ""} -> replaced(caller, number)
+      _ -> replaced(caller, :invalid)
+    end
+  end
+
+  defp replaced(caller, seq) do
+    case is_integer(seq) && Sessions.get_event(caller.id, seq) do
+      %{type: "user_notified"} ->
+        {:ok, seq}
+
+      _ ->
+        {:error,
+         "replaces must be the seq of an earlier message of yours in this conversation, " <>
+           "and #{inspect(seq)} is not one. Nothing was sent."}
     end
   end
 

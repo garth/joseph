@@ -112,8 +112,10 @@ window.addEventListener("phx:tasks:page", () => {
 
 // A task's card was clicked to filter the conversation. Where the tasks
 // are in a sliding panel, the panel closes and the focus goes to the
-// conversation it filters. Where they are beside it, nothing moves.
-window.addEventListener("joseph:task-filtered", () => {
+// conversation it filters. Where they are beside it, nothing moves. A row
+// of the "Needs you" list does the same and names what takes the focus
+// (`detail.to`): the message box for a reply, or the row's message.
+window.addEventListener("joseph:task-filtered", event => {
   const panel = document.getElementById("tasks-panel")
   const close = document.getElementById("tasks-close")
   if (!panel || !close || !panel.hasAttribute("data-open")) return
@@ -121,7 +123,9 @@ window.addEventListener("joseph:task-filtered", () => {
   // Closing gives the focus back to the button that opened the panel, two
   // animation frames later; the conversation takes it after that.
   const frame = f => window.requestAnimationFrame(f)
-  frame(() => frame(() => frame(() => document.getElementById("messages")?.focus())))
+  const target = () =>
+    document.getElementById(event.detail?.to) || document.getElementById("messages")
+  frame(() => frame(() => frame(() => target()?.focus())))
 })
 
 // A task's card was archived or unarchived from its own button. Its
