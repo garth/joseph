@@ -32,9 +32,8 @@ defmodule Joseph.Sandbox do
   Other tasks' folders, other repositories, the server's database and
   folders, its sockets, the user's runtime folder (tmux, D-Bus, systemd)
   and the Nix daemon's socket are not mounted, so the task cannot reach
-  them or the processes outside it. The network is the machine's own in
-  this phase: the plan in `docs/sandbox-plan.md` says what each later
-  phase adds.
+  them or the processes outside it. The network is the machine's own:
+  the sandbox does not yet limit what a task connects to.
 
   ## Who is sandboxed
 

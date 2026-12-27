@@ -680,6 +680,9 @@ let
         (dirOf cfg.paths.database)
       ]
     } "$RELEASE_TMP"
+    ${lib.optionalString cfg.sandbox.enable ''
+      mkdir -p -m 0700 ${lib.escapeShellArg cfg.paths.sandboxes}
+    ''}
 
     exec ${cfg.package}/bin/joseph start
   '';
@@ -828,6 +831,85 @@ in
           The runtime configuration folder, which holds Joseph's
           AGENTS.md. Point it at the `config/` folder of a writable
           checkout of your host repository, not at a copy in the Nix store.
+        '';
+      };
+      sandboxes = mkOption {
+        type = types.path;
+        default = "/var/lib/joseph/sandboxes";
+        description = ''
+          Where the home folder of each task that runs in the sandbox is
+          made (`sandbox.enable`), with its own `/tmp` beside it. It must
+          be outside every other location here and every repository. It is
+          removed with the task's other files.
+        '';
+      };
+    };
+
+    sandbox = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether tasks can be run in a sandbox. This alone changes
+          nothing: the `sandbox` section of Joseph's AGENTS.md says which
+          tasks run in one (`off`, `record` or `on`, by default, by kind
+          of workspace or by repository). A sandboxed task sees a home
+          folder of its own in place of the user's, its own `/tmp`, its
+          workspace, its files area and the Nix store, and not the rest of
+          the server's data, the user's files or other tasks. When this is
+          off and the policy says a task must be sandboxed, the task does
+          not start and says why.
+        '';
+      };
+      package = mkOption {
+        type = types.package;
+        default = pkgs.bubblewrap;
+        defaultText = lib.literalExpression "pkgs.bubblewrap";
+        description = "The bubblewrap that makes the sandbox.";
+      };
+      claudeTokenFile = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/run/secrets/joseph-claude-token";
+        description = ''
+          A file holding the token a sandboxed Claude Code signs in with,
+          which `claude setup-token` makes. A sandboxed task has no view
+          of the user's own login, so without this a Claude Code task
+          that must be sandboxed does not start. Give a path as a string,
+          so that the file is not copied into the Nix store, and make it
+          readable by the user the server runs as and nobody else.
+        '';
+      };
+      homeTemplate = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        example = "/var/lib/joseph/config/sandbox-home";
+        description = ''
+          A folder copied into each sandboxed task's home when it is made:
+          a `.gitconfig` with the name and address for commits, and what
+          else every task should find there, such as `.claude/CLAUDE.md`
+          or skills. Put no secret in it.
+        '';
+      };
+      extraReadOnlyPaths = mkOption {
+        type = types.listOf types.path;
+        default = [ ];
+        example = [ "/opt/android-sdk" ];
+        description = ''
+          More folders every sandboxed task may read, at the same paths.
+          Give folders, not single files, and none that holds a secret.
+        '';
+      };
+      extraVariables = mkOption {
+        type = types.listOf (types.strMatching "[A-Za-z_][A-Za-z0-9_]*");
+        default = [ ];
+        example = [ "ANDROID_HOME" ];
+        description = ''
+          More environment variables a sandboxed agent is given, by name,
+          from those agents get outside it. A sandboxed agent starts with
+          an empty environment and is given a short list of names (the
+          PATH, the locale, the terminal, certificates), its own session's
+          variables and these.
         '';
       };
     };
@@ -1722,6 +1804,22 @@ in
             RELEASE_DISTRIBUTION = "none";
             LANG = "C.UTF-8";
           }
+          // lib.optionalAttrs cfg.sandbox.enable (
+            {
+              # The sandbox for tasks. Which tasks run in it is the
+              # policy's to say (AGENTS.md).
+              JOSEPH_TASK_SANDBOX = lib.getExe cfg.sandbox.package;
+              JOSEPH_SANDBOXES_DIR = cfg.paths.sandboxes;
+              JOSEPH_SANDBOX_READ_ONLY = lib.concatStringsSep ":" cfg.sandbox.extraReadOnlyPaths;
+              JOSEPH_SANDBOX_PASS = lib.concatStringsSep ":" cfg.sandbox.extraVariables;
+            }
+            // lib.optionalAttrs (cfg.sandbox.claudeTokenFile != null) {
+              JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE = cfg.sandbox.claudeTokenFile;
+            }
+            // lib.optionalAttrs (cfg.sandbox.homeTemplate != null) {
+              JOSEPH_SANDBOX_HOME_TEMPLATE = toString cfg.sandbox.homeTemplate;
+            }
+          )
           // lib.optionalAttrs (cfg.claude.package != null) {
             JOSEPH_CLAUDE_COMMAND = lib.getExe cfg.claude.package;
           }
@@ -1822,7 +1920,14 @@ in
 
       {
         warnings =
-          lib.optional (!loopback && !lib.hasPrefix "https://" (toString cfg.url)) ''
+          lib.optional (cfg.sandbox.enable && cfg.sandbox.claudeTokenFile == null) ''
+            services.joseph.sandbox.enable is on with no
+            services.joseph.sandbox.claudeTokenFile. A sandboxed task has no view of
+            the user's own Claude Code login, so a Claude Code task that the policy
+            says must be sandboxed will not start. Make a token with
+            `claude setup-token` and name the file that holds it.
+          ''
+          ++ lib.optional (!loopback && !lib.hasPrefix "https://" (toString cfg.url)) ''
             services.joseph listens on ${cfg.listenAddress}, which is not a loopback
             address, and `url` is not an https:// address. The web app speaks plain
             HTTP, so logins and session cookies cross the network unencrypted, and

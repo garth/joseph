@@ -3,6 +3,7 @@ defmodule Joseph.MCP.TasksSocketTest do
   # and nobody else.
   use Joseph.DataCase
 
+  import Joseph.SandboxHelpers, only: [bwrap: 0, usable?: 0]
   import Joseph.SessionHelpers
 
   alias Joseph.MCP
@@ -107,5 +108,43 @@ defmodule Joseph.MCP.TasksSocketTest do
   test "refuses a token that is not one", %{tasks: tasks} do
     socket = connect(tasks, "not-a-token")
     assert %{"error" => %{"message" => "Not authorised." <> _}} = request(socket, "tools/list")
+  end
+
+  # A sandbox has the folder mounted, so the server must keep the folder
+  # and put the new socket in it, or a task that ran through a restart
+  # could never report again.
+  @tag skip: !usable?() && "bubblewrap cannot make a sandbox here"
+  test "a sandbox that was running finds the socket again after a restart", context do
+    %{tasks: tasks, path: path, sandboxed: sandboxed} = context
+    folder = Path.dirname(tasks)
+
+    # Each line it is sent, the program inside says whether the socket
+    # is there.
+    script = ~s(while read -r _; do if [ -S "$1" ]; then echo yes; else echo no; fi; done)
+
+    system =
+      Enum.flat_map(~w(/nix/store /bin /usr /lib /lib64), &["--ro-bind-try", &1, &1])
+
+    args =
+      ["--die-with-parent", "--unshare-user", "--unshare-pid"] ++
+        system ++ ["--ro-bind", folder, folder, "--", "/bin/sh", "-c", script, "sh", tasks]
+
+    port = Port.open({:spawn_executable, bwrap()}, [:binary, :exit_status, args: args])
+    on_exit(fn -> if Port.info(port), do: Port.close(port) end)
+
+    ask = fn ->
+      Port.command(port, "?\n")
+      assert_receive {^port, {:data, answer}}, 5_000
+      String.trim(answer)
+    end
+
+    assert ask.() == "yes"
+
+    :ok = stop_supervised(MCP.Server)
+    assert ask.() == "no"
+
+    start_supervised!({MCP.Server, socket: path, tasks_socket: tasks})
+    assert ask.() == "yes"
+    assert "report_progress" in tools(connect(tasks, MCP.token(sandboxed.id)))
   end
 end
