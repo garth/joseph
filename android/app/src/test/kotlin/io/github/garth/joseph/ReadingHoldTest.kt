@@ -4,6 +4,7 @@ import io.github.garth.joseph.ReadingHold.For.READING
 import io.github.garth.joseph.ReadingHold.For.REPLY
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Before
 import org.junit.Test
 
 class ReadingHoldTest {
@@ -24,24 +25,30 @@ class ReadingHoldTest {
         }
     })
 
+    private var stopped = 0
+    private val activity: () -> Unit = { stopped++ }
+
+    @Before
+    fun open() = hold.open(activity)
+
     @Test
     fun theServiceRunsForAsLongAsTheReading() {
-        hold.want(READING)
+        hold.want(activity, READING)
         hold.began()
         // The next piece, or the next reply, changes nothing.
-        hold.want(READING)
+        hold.want(activity, READING)
         assertEquals(listOf("start"), done)
-        hold.want(null)
+        hold.want(activity, null)
         assertEquals(listOf("start", "stop"), done)
-        hold.want(null)
+        hold.want(activity, null)
         assertEquals(listOf("start", "stop"), done)
     }
 
     @Test
     fun aReadingOverBeforeTheServiceHasBegunStopsItOnlyOnceItHas() {
         // Android ends an app that stops the service sooner.
-        hold.want(READING)
-        hold.want(null)
+        hold.want(activity, READING)
+        hold.want(activity, null)
         assertEquals(listOf("start"), done)
         hold.began()
         assertEquals(listOf("start", "stop"), done)
@@ -49,38 +56,38 @@ class ReadingHoldTest {
 
     @Test
     fun aReadingStoppedAndStartedAgainMeanwhileKeepsTheOneService() {
-        hold.want(READING)
-        hold.want(null)
-        hold.want(READING)
+        hold.want(activity, READING)
+        hold.want(activity, null)
+        hold.want(activity, READING)
         hold.began()
         assertEquals(listOf("start"), done)
     }
 
     @Test
     fun theNotificationChangesWhenTheReplyComes() {
-        hold.want(REPLY)
+        hold.want(activity, REPLY)
         hold.began()
-        hold.want(READING)
+        hold.want(activity, READING)
         assertEquals(listOf("start", "show READING"), done)
     }
 
     @Test
     fun aStartAndroidRefusesIsTriedAgain() {
         allowed = false
-        hold.want(READING)
+        hold.want(activity, READING)
         assertEquals(listOf("refused"), done)
         allowed = true
-        hold.want(READING)
+        hold.want(activity, READING)
         assertEquals(listOf("refused", "start"), done)
     }
 
     @Test
     fun aServiceThatAndroidEndedIsStartedForTheNextReading() {
-        hold.want(READING)
+        hold.want(activity, READING)
         hold.began()
         hold.ended()
-        hold.want(null)
-        hold.want(READING)
+        hold.want(activity, null)
+        hold.want(activity, READING)
         assertEquals(listOf("start", "start"), done)
     }
 
@@ -90,5 +97,40 @@ class ReadingHoldTest {
         assertEquals(READING, ReadingHold.what(reading = true, dueFor = 5_000))
         assertEquals(REPLY, ReadingHold.what(reading = false, dueFor = 5_000))
         assertNull(ReadingHold.what(reading = false, dueFor = 0))
+    }
+
+    @Test
+    fun anActivityThatReplacesAnotherEndsWhatThatOneWanted() {
+        for (what in listOf(READING, REPLY)) {
+            done.clear()
+            hold.open(activity)
+            hold.want(activity, what)
+            hold.began()
+            // Android creates the new one before it destroys the old one.
+            val next: () -> Unit = {}
+            hold.open(next)
+            assertEquals(listOf("start", "stop"), done)
+            // The old one's reading ends only now, and changes nothing.
+            hold.want(next, READING)
+            hold.began()
+            hold.want(activity, null)
+            hold.close(activity)
+            assertEquals(listOf("start", "stop", "start"), done)
+            hold.close(next)
+            assertEquals(listOf("start", "stop", "start", "stop"), done)
+        }
+    }
+
+    @Test
+    fun theStopButtonReachesTheActivityThatIsThere() {
+        hold.stopReading()
+        assertEquals(1, stopped)
+        hold.open {}
+        hold.stopReading()
+        assertEquals(1, stopped)
+        hold.open(activity)
+        hold.close(activity)
+        hold.stopReading()
+        assertEquals(1, stopped)
     }
 }

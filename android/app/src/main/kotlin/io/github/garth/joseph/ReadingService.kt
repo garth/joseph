@@ -31,9 +31,11 @@ class ReadingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopReading?.invoke()
-            // The button of a notification that had just gone.
-            if (running !== this) stopSelf()
+            hold.stopReading()
+            // The button of a notification that had just gone. The start of
+            // the next reading may be waiting behind it, and Android ends
+            // the app if the service stops before that one is dealt with.
+            if (running !== this) stopSelf(startId)
             return START_NOT_STICKY
         }
         running = this
@@ -52,7 +54,7 @@ class ReadingService : Service() {
             hold.began()
         } catch (_: ForegroundServiceStartNotAllowedException) {
             refused()
-            stopSelf()
+            stopSelf(startId)
         }
         // The reading is over if Android has to stop the app.
         return START_NOT_STICKY
@@ -61,7 +63,7 @@ class ReadingService : Service() {
     // The app was swiped away. Android may take a while to destroy the
     // activity, which would read on until then.
     override fun onTaskRemoved(rootIntent: Intent?) {
-        stopReading?.invoke()
+        hold.stopReading()
     }
 
     override fun onDestroy() {
@@ -116,9 +118,6 @@ class ReadingService : Service() {
         private var running: ReadingService? = null
         private var app: Context? = null
 
-        /** What the notification's Stop does, which is MainActivity's to say. */
-        var stopReading: (() -> Unit)? = null
-
         private val hold = ReadingHold(object : ReadingHold.Service {
             override fun start(): Boolean {
                 val context = app ?: return false
@@ -142,11 +141,17 @@ class ReadingService : Service() {
             }
         })
 
-        /** Runs the service for `what`, or stops it when that is null. */
-        fun want(context: Context, what: ReadingHold.For?) {
+        /** A MainActivity was created. `stopReading` is what the notification's Stop does. */
+        fun open(context: Context, stopReading: () -> Unit) {
             app = context.applicationContext
-            hold.want(what)
+            hold.open(stopReading)
         }
+
+        /** The MainActivity with that `stopReading` is gone. */
+        fun close(stopReading: () -> Unit) = hold.close(stopReading)
+
+        /** Runs the service for `what`, or stops it when that is null, unless another MainActivity has taken over. */
+        fun want(stopReading: () -> Unit, what: ReadingHold.For?) = hold.want(stopReading, what)
 
         // The reading goes on: it can be heard once the app is back in sight.
         private fun refused() = Log.i(TAG, "Android did not let the reading go on out of sight")

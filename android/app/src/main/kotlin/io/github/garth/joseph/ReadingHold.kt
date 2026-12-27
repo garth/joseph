@@ -18,6 +18,11 @@ package io.github.garth.joseph
  * is stopped, or Android ends the app. One that is no longer wanted while
  * it starts is therefore stopped once it has.
  *
+ * It belongs to one activity at a time, the last to [open] it. When Android
+ * replaces the activity, the new one is created before the old one is
+ * destroyed, so the new one ends what the old one had the service for, and
+ * the old one can no longer change it.
+ *
  * Nothing here needs Android, so it is tested on its own.
  */
 class ReadingHold(private val service: Service) {
@@ -42,8 +47,29 @@ class ReadingHold(private val service: Service) {
     var wanted: For? = null
         private set
 
-    /** Starts, changes or stops the service, as what it is wanted for has changed. */
-    fun want(what: For?) {
+    /** What ends the reading and the wait for one, which is also how the activity is known. */
+    private var owner: (() -> Unit)? = null
+
+    /** An activity has been created, and has nothing to read yet. */
+    fun open(stopReading: () -> Unit) {
+        owner = stopReading
+        want(stopReading, null)
+    }
+
+    /** That activity is gone. */
+    fun close(stopReading: () -> Unit) {
+        want(stopReading, null)
+        if (owner === stopReading) owner = null
+    }
+
+    /** The user wants nothing read any more. */
+    fun stopReading() {
+        owner?.invoke()
+    }
+
+    /** Starts, changes or stops the service, as what the activity wants it for has changed. */
+    fun want(by: () -> Unit, what: For?) {
+        if (by !== owner) return
         val was = wanted
         wanted = what
         when (state) {

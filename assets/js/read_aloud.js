@@ -47,7 +47,11 @@
 //
 //   page -> app   {type: "speak", id, chunks}
 //                                       read these pieces of text, in order
-//   page -> app   {type: "speak-stop"}  stop reading and forget the rest
+//   page -> app   {type: "speak-stop"}  stop reading and forget the rest.
+//                                       With due: true the user stopped it,
+//                                       and the reply to the assistant
+//                                       gesture that is still to come is
+//                                       not waited for either
 //   app -> page   {type: "speech", id, state}
 //                                       "start", "done" (all of it read),
 //                                       "stopped" or "error"
@@ -95,7 +99,15 @@ export const readAloudOn = () => stored(SETTING)
 
 export function setReadAloud(on) {
   store(SETTING, on)
-  if (!on) speaker.stop()
+  if (!on) userStops()
+}
+
+// The user wants no more read, as against a reading that gives way to
+// something. Only then does the app give up its wait for the gesture's
+// reply, which it keeps itself able to play with the screen off.
+function userStops() {
+  speaker.stop()
+  tellApp({type: "speak-stop", due: true})
 }
 
 export const deviceVoiceOn = () => stored(DEVICE_VOICE)
@@ -494,7 +506,7 @@ function install() {
     speaker.hold(state === "starting" || state === "listening")
   })
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && speaker.speaking()) speaker.stop()
+    if (event.key === "Escape" && speaker.speaking()) userStops()
   })
   // Chrome loads its voices after the page; asking for them starts that.
   if (window.speechSynthesis) window.speechSynthesis.getVoices()
@@ -507,7 +519,7 @@ export const ReadAloud = {
     install()
     this.list = document.getElementById(this.el.dataset.messages || "messages")
     this.button = this.el.querySelector("[data-read-aloud-stop]")
-    this.button.addEventListener("click", () => speaker.stop())
+    this.button.addEventListener("click", () => userStops())
     this.notice = this.el.querySelector("[data-read-aloud-notice]")
     this.highest = this.list ? highestOf(this.list.children) : 0
     // Counts the changes of view, so that a reply still being claimed for

@@ -377,7 +377,7 @@ test("the Android app is given the pieces to play", {skip}, async t => {
 
     await clear()
     await view.click("#read-aloud-stop")
-    assert.deepEqual(await plays(), [{type: "speak-stop"}])
+    assert.deepEqual(await plays(), [{type: "speak-stop"}, {type: "speak-stop", due: true}])
   })
 
   await t.test("a reading the app refuses, as on a locked phone, is over", async () => {

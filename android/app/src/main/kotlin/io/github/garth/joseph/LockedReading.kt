@@ -16,9 +16,11 @@ package io.github.garth.joseph
  * too ([answer]). It holds nothing of the conversation, and it stops when
  * the screen goes off.
  *
- * Nothing here needs Android, so it is tested on its own.
+ * Nothing here needs Android, so it is tested on its own. The clock must be
+ * one that nobody can set and that goes on while the phone sleeps
+ * (SystemClock.elapsedRealtime), or the time could last longer.
  */
-class LockedReading(private val clock: () -> Long = System::currentTimeMillis) {
+class LockedReading(private val clock: () -> Long) {
     private var sentAt: Long? = null
 
     /** Whether the page said it would read the reply to those words. */
