@@ -1534,6 +1534,7 @@ defmodule JosephWeb.DashboardLive do
           session={@task.session}
           class="mt-1 text-xs text-ink-muted"
         />
+        <.task_wait id={"#{@id}-wait"} wait={@task.wait} class="mt-1 text-xs text-ink-muted" />
         <%!-- An archived task's files are kept for a while, and then go. --%>
         <p
           :if={@task.files}
@@ -2328,8 +2329,8 @@ defmodule JosephWeb.DashboardLive do
                    input_waiting input_unconfirmed input_delivered input_wait_over
                    input_requested permission_requested permission_answered permission_expired
                    status_changed session_created stopped_without_report stalled stall_over
-                   turn_failed limit_wait blocked peer_wait_over chain_paused chain_resumed chain_ended
-                   peer_unlinked)
+                   turn_failed limit_wait blocked peer_wait_over wait_started wait_over
+                   chain_paused chain_resumed chain_ended peer_unlinked)
 
   defp needs_event(socket, %{type: type}) when type in @needs_events do
     before = open_questions(socket)
@@ -2787,7 +2788,7 @@ defmodule JosephWeb.DashboardLive do
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
                   stopped_without_report stalled stall_over turn_failed blocked progress
-                  limit_wait limit_resumed
+                  limit_wait limit_resumed wait_declared wait_started wait_over
                   peer_wait_over chain_paused chain_resumed chain_ended peer_unlinked
                   files_removed workspace_kept files_kept workspace_promoted
                   workspace_removed)
@@ -3340,13 +3341,18 @@ defmodule JosephWeb.DashboardLive do
   defp tasks(sessions, socket) do
     ids = Enum.map(sessions, & &1.id)
     notes = Sessions.latest_progress(ids)
+    waits = Sessions.waits(sessions)
     began = ids |> Enum.filter(&running?(sessions, &1)) |> Sessions.turns_began()
     topics = Topics.of_tasks(ids, coordinator_id(socket.assigns.coordinator))
     icons = Icons.versions()
 
     Enum.map(
       sessions,
-      &task(&1, notes[&1.id], began[&1.id], Map.get(topics, &1.id, []), icons, socket)
+      fn %{id: id} = session ->
+        session
+        |> task(notes[id], began[id], Map.get(topics, id, []), icons, socket)
+        |> Map.put(:wait, waits[id])
+      end
     )
   end
 
