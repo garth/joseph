@@ -131,6 +131,48 @@ defmodule Joseph.PreferencesTest do
     end
   end
 
+  describe "connectors/0" do
+    @listed "connectors:\n  - server: timesheet_example\n    read: [whoami]"
+
+    test "are the policy's, and none on a server that has never had any" do
+      assert Preferences.connectors() == {:ok, []}
+
+      write_policy(@listed)
+
+      assert {:ok, [%{server: "timesheet_example", read: ["whoami"]}]} =
+               Preferences.connectors()
+    end
+
+    test "a policy that cannot be read is none where the last good one had none" do
+      write_policy("workspaces:\n  git_mode: branch")
+      assert Preferences.connectors() == {:ok, []}
+
+      write_policy("connectors: timesheet_example")
+      assert Preferences.connectors() == {:ok, []}
+    end
+
+    test "a policy that cannot be read is an error where the last good one had some" do
+      write_policy(@listed)
+      assert {:ok, [_connector]} = Preferences.connectors()
+
+      write_policy("connectors: timesheet_example")
+      assert {:error, {:invalid_policy, [problem]}} = Preferences.connectors()
+      assert problem =~ "connectors must be a list"
+
+      # Taking the connectors out of a policy that reads is remembered too.
+      write_policy("workspaces:\n  git_mode: branch")
+      assert Preferences.connectors() == {:ok, []}
+      write_policy("connectors: timesheet_example")
+      assert Preferences.connectors() == {:ok, []}
+    end
+
+    test "are in the context a task's agent is launched with" do
+      write_policy(@listed)
+      session = create_session(%{harness: "claude-code"})
+      assert {:ok, [%{server: "timesheet_example"}]} = Harness.context(session).connectors
+    end
+  end
+
   describe "describe/1" do
     test "gives the harness's options, the choice and what AGENTS.md says" do
       write_policy(@configured)

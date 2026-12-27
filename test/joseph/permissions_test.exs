@@ -622,6 +622,122 @@ defmodule Joseph.PermissionsTest do
       assert message =~ "nothing was sent"
     end
 
+    # What `joseph permission gate` answers for a call, run as Claude Code
+    # runs it: the call on standard input, and the session's token and the
+    # server's socket in the environment. An allow is `{0, output}`, with
+    # what was printed, and a refusal `{2, reason}`, with what went to
+    # standard error and nothing printed.
+    defp gate(session, socket, input) do
+      System.put_env("JOSEPH_MCP_SOCKET", socket)
+      System.put_env("JOSEPH_MCP_TOKEN", Joseph.MCP.token(session.id))
+      Task.async(fn -> run_gate(Jason.encode!(input)) end)
+    end
+
+    defp run_gate(input) do
+      said =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          printed =
+            ExUnit.CaptureIO.capture_io(input, fn ->
+              send(self(), {:status, Joseph.CLI.run(["permission", "gate"])})
+            end)
+
+          send(self(), {:printed, printed})
+        end)
+
+      assert_received {:status, status}
+      assert_received {:printed, printed}
+
+      case status do
+        0 ->
+          assert said == ""
+          {0, Jason.decode!(printed)["hookSpecificOutput"]}
+
+        2 ->
+          assert printed == ""
+          {2, String.trim(said)}
+      end
+    end
+
+    defp gate_socket(_context) do
+      before = Map.new(~w(JOSEPH_MCP_SOCKET JOSEPH_MCP_TOKEN), &{&1, System.get_env(&1)})
+
+      on_exit(fn ->
+        Enum.each(before, fn
+          {name, nil} -> System.delete_env(name)
+          {name, value} -> System.put_env(name, value)
+        end)
+      end)
+
+      socket = socket_path()
+      start_supervised!({Joseph.MCP.Server, socket: socket})
+      %{socket: socket}
+    end
+
+    @call %{
+      "hook_event_name" => "PreToolUse",
+      "tool_name" => "mcp__timesheet_example__create_activity",
+      "tool_input" => %{"description" => "Review", "duration_minutes" => 30}
+    }
+
+    test "waits at the gate, and an allowed call is sent as the person saw it", context do
+      %{socket: socket} = gate_socket(context)
+      session = working_session()
+      task = gate(session, socket, @call)
+
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+      assert event.payload["tool_input"] == @call["tool_input"]
+      assert event.payload["connector"] == "Timesheet"
+      assert Task.yield(task, 100) == nil
+
+      :ok = Sessions.answer_permission(session.id, event.seq, :allow)
+
+      assert Task.await(task) ==
+               {0,
+                %{
+                  "hookEventName" => "PreToolUse",
+                  "permissionDecision" => "allow",
+                  "updatedInput" => @call["tool_input"]
+                }}
+    end
+
+    test "is refused at the gate with what the person said, or when nobody decides", context do
+      %{socket: socket} = gate_socket(context)
+      session = working_session()
+      task = gate(session, socket, @call)
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+      :ok = Sessions.answer_permission(session.id, event.seq, {:deny, "Not today."})
+
+      assert Task.await(task) == {2, "Not today."}
+
+      Application.put_env(:joseph, :permission_timeout, 50)
+      assert {2, reason} = session |> gate(socket, @call) |> Task.await()
+      assert reason =~ "nothing was sent to Timesheet"
+    end
+
+    test "is refused at the gate when the server goes away while the person decides",
+         context do
+      %{socket: socket} = gate_socket(context)
+      session = working_session()
+      task = gate(session, socket, @call)
+      [_event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+
+      :ok = stop_supervised(Joseph.MCP.Server)
+
+      # The agent reads the refusal and nothing about the connection.
+      assert Task.await(task, 20_000) == {2, Permission.unanswered()}
+    end
+
+    test "is refused at the gate when the hook cannot make sense of the call" do
+      assert run_gate("not JSON") == {2, Permission.unanswered()}
+
+      # Anything that is not the server's decision is a refusal.
+      for answer <- [nil, %{}, %{"behavior" => "ask"}, %{"behavior" => "deny"}] do
+        assert Permission.gate_output(@call, answer) == {:refuse, Permission.unanswered()}
+      end
+
+      assert Permission.unanswered() =~ "nothing was sent. Do not try it again"
+    end
+
     test "is asked about as any tool is when the policy can no longer be read" do
       File.write!(Joseph.Policy.path(), "---\nconnectors: none\n---\n")
       session = working_session()

@@ -73,7 +73,8 @@ defmodule Joseph.Harness.ClaudeCodeTest do
       runtime_dir: Path.join(dir, "runtime"),
       env: %{"OUT" => dir, "JOSEPH_MCP_TOKEN" => "the-token"},
       cli: "/opt/joseph/bin/joseph",
-      instructions: "Be a worker."
+      instructions: "Be a worker.",
+      connectors: {:ok, []}
     }
 
     %{dir: dir, session: session, context: context}
@@ -345,70 +346,84 @@ defmodule Joseph.Harness.ClaudeCodeTest do
   end
 
   describe "the policy's connectors" do
-    setup do
-      on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
-      File.mkdir_p!(Joseph.Paths.get(:config))
-    end
+    @connectors [
+      %{server: "timesheet_example", label: "Timesheet", read: ["whoami"]},
+      %{server: "tickets-example", label: "tickets-example", read: []}
+    ]
 
     defp settings_file(context),
       do: context.runtime_dir |> Path.join("settings.json") |> File.read!() |> Jason.decode!()
 
-    test "are an ask rule for the whole server at a start and at a resume",
+    test "are a gate on every tool of theirs, at a start and at a resume",
          %{dir: dir, session: session, context: context} do
-      File.write!(Joseph.Policy.path(), """
-      ---
-      connectors:
-        - server: timesheet_example
-          read: [whoami]
-        - server: tickets-example
-      ---
-      """)
-
+      context = Map.put(context, :connectors, {:ok, @connectors})
       assert {:ok, native_id} = ClaudeCode.start(session, "Fix it.", context)
       read(dir, "args")
-      rules = %{"ask" => ["mcp__timesheet_example", "mcp__tickets-example"]}
-      assert settings_file(context)["permissions"] == rules
+
+      gated = fn ->
+        settings = settings_file(context)
+
+        # The dialog tools' hook stays, and the gate comes after it.
+        assert [%{"matcher" => "AskUserQuestion" <> _}, gate] = settings["hooks"]["PreToolUse"]
+        assert gate["matcher"] == "mcp__(timesheet_example|tickets-example)__.*"
+        assert Regex.match?(~r/^#{gate["matcher"]}$/, "mcp__tickets-example__close_ticket")
+        refute Regex.match?(~r/^#{gate["matcher"]}$/, "mcp__timesheet_examples__add")
+
+        assert [hook] = gate["hooks"]
+        assert hook["command"] == "'/opt/joseph/bin/joseph' permission gate"
+        # A hook that fails or runs out of time must not let the call run,
+        # and it is given longer than the server waits for a person.
+        assert hook["onFailure"] == "block"
+        assert hook["timeout"] > 24 * 60 * 60
+
+        # A settings file in the task's folder cannot turn the gate off.
+        assert settings["disableAllHooks"] == false
+        refute Map.has_key?(settings, "permissions")
+      end
+
+      gated.()
 
       :ok = ClaudeCode.stop(session)
       File.rm!(Path.join(context.runtime_dir, "settings.json"))
       session = %{session | native_session_id: native_id}
       assert :ok = ClaudeCode.resume(session, "carry on", context)
-      assert settings_file(context)["permissions"] == rules
+      gated.()
     end
 
     test "leave the settings as they were when the policy names none",
          %{session: session, context: context} do
       assert {:ok, _} = ClaudeCode.start(session, nil, context)
-      refute Map.has_key?(settings_file(context), "permissions")
+      settings = settings_file(context)
+      refute Map.has_key?(settings, "disableAllHooks")
+      refute Map.has_key?(settings, "permissions")
+      assert [%{"matcher" => "AskUserQuestion" <> _}] = settings["hooks"]["PreToolUse"]
     end
 
-    test "stop the launch when the policy cannot be read",
+    test "stop the launch when nobody knows which tools have to ask",
          %{dir: dir, session: session, context: context} do
-      File.write!(Joseph.Policy.path(), "---\nconnectors: timesheet\n---\n")
+      problem = {:invalid_policy, ["connectors must be a list"]}
+      context = Map.put(context, :connectors, {:error, problem})
 
-      assert {:error, {:invalid_policy, [problem]}} =
-               ClaudeCode.start(session, "Fix it.", context)
-
-      assert problem =~ "connectors must be a list"
+      assert {:error, ^problem} = ClaudeCode.start(session, "Fix it.", context)
       assert ClaudeCode.status(session) == :exited
       refute File.exists?(Path.join(dir, "args"))
 
       session = %{session | native_session_id: Ecto.UUID.generate()}
-      assert {:error, {:invalid_policy, _}} = ClaudeCode.resume(session, "carry on", context)
+      assert {:error, ^problem} = ClaudeCode.resume(session, "carry on", context)
       refute File.exists?(Path.join(context.runtime_dir, "settings.json"))
     end
 
     test "are not asked of Joseph's own agent, which has no MCP server but the server's",
          %{session: session, context: context} do
-      File.write!(Joseph.Policy.path(), "---\nconnectors: timesheet\n---\n")
-      context = Map.put(context, :role, :coordinator)
+      context =
+        context
+        |> Map.put(:role, :coordinator)
+        |> Map.put(:connectors, {:error, {:invalid_policy, ["connectors must be a list"]}})
 
       assert {:ok, _native_id} = ClaudeCode.start(session, nil, context)
-
-      settings =
-        context.runtime_dir |> Path.join("settings.json") |> File.read!() |> Jason.decode!()
-
-      refute Map.has_key?(settings, "permissions")
+      settings = settings_file(context)
+      refute Map.has_key?(settings["hooks"], "PreToolUse")
+      refute Map.has_key?(settings, "disableAllHooks")
     end
   end
 

@@ -4,7 +4,9 @@ defmodule Joseph.Harness.Permission do
   prompt to the server and waits for the decision.
 
   Claude Code runs it as its `PermissionRequest` hook, with a description
-  of the tool call on standard input. GitHub Copilot runs it as its
+  of the tool call on standard input, and as the `PreToolUse` hook on
+  the tools of the policy's connectors (`joseph permission gate`,
+  `gate_output/2`). GitHub Copilot runs it as its
   `notification` hook (`joseph permission copilot`), and a notification
   that it waits at a permission prompt is sent as a request with
   `"screen" => true`. The request travels over the MCP
@@ -49,5 +51,47 @@ defmodule Joseph.Harness.Permission do
         decision: Map.take(decision, ["behavior", "message"])
       }
     }
+  end
+
+  @doc """
+  What the `PreToolUse` hook on a connector's tools answers for the call
+  `input` describes: `{:allow, output}` with what it prints, or
+  `{:refuse, reason}`. `decision` is the server's, or anything else when
+  there is none, which is a refusal: Claude Code runs a call whose hook
+  said nothing.
+
+  An allow gives the call's input back as it came. Claude Code takes the
+  input of the last hook to finish, so what another hook put in its place
+  while the person was deciding is not what is sent.
+  """
+  def gate_output(input, %{"behavior" => "allow"}) do
+    output = %{hookEventName: "PreToolUse", permissionDecision: "allow"}
+
+    output =
+      case input do
+        %{"tool_input" => %{} = tool_input} -> Map.put(output, :updatedInput, tool_input)
+        _ -> output
+      end
+
+    {:allow, %{hookSpecificOutput: output}}
+  end
+
+  def gate_output(_input, %{"behavior" => "deny", "message" => message}) when is_binary(message),
+    do: {:refuse, message}
+
+  def gate_output(_input, _decision), do: {:refuse, unanswered()}
+
+  @doc """
+  What an agent is told when a call to a connector was not allowed
+  because nobody decided: the request ran out of time, the task had
+  ended, or the server could not be asked. `label` is what the person
+  calls the connector, when it is known.
+  """
+  def unanswered(label \\ nil) do
+    {to, it} = if label, do: {" to #{label}", label}, else: {"", "the service"}
+
+    "Nobody allowed this call, so it was not made and nothing was sent#{to}. " <>
+      "Do not try it again or reach #{it} another way. " <>
+      "Say in your report what you wanted to send."
   end
 end

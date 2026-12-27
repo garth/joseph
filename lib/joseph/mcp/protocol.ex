@@ -27,6 +27,7 @@ defmodule Joseph.MCP.Protocol do
   require Logger
 
   alias Joseph.Failure
+  alias Joseph.Harness.Permission
   alias Joseph.MCP
   alias Joseph.MCP.Tools
   alias Joseph.Sessions.Session
@@ -260,12 +261,12 @@ defmodule Joseph.MCP.Protocol do
   # comes when someone decides, which can be a long time later.
   #
   # A tool of a connector in the policy comes here on every call, because
-  # the harness was given an ask rule for the whole server. One on the
-  # connector's `read` list is allowed at once and nobody is asked. Any
-  # other is put to the person under the connector's label, and when
-  # nobody decides, or the task has ended, it is refused in words the
-  # agent reads: without them the agent would be left at a dialog in its
-  # terminal.
+  # the harness was given a gate for the whole server (`joseph permission
+  # gate`). One on the connector's `read` list is allowed at once and
+  # nobody is asked. Any other is put to the person under the connector's
+  # label, and when nobody decides, or the task has ended, it is refused
+  # in words the agent reads. A call that gets no answer at all, because
+  # the server went away, is refused by the gate itself.
   defp request("joseph/permission", params, caller) when is_map(params) do
     request = Map.take(params, @permission_fields)
 
@@ -277,8 +278,11 @@ defmodule Joseph.MCP.Protocol do
         request = Map.put(request, "connector", connector.label)
 
         case Joseph.Sessions.request_permission(caller.id, request) do
-          {:ok, decision} -> {:ok, decision}
-          {:error, _reason} -> {:ok, %{behavior: "deny", message: unanswered(connector)}}
+          {:ok, decision} ->
+            {:ok, decision}
+
+          {:error, _reason} ->
+            {:ok, %{behavior: "deny", message: Permission.unanswered(connector.label)}}
         end
 
       nil ->
@@ -311,12 +315,6 @@ defmodule Joseph.MCP.Protocol do
 
   defp request(method, _params, _caller) do
     {:error, @method_not_found, "Method not found: #{method}"}
-  end
-
-  defp unanswered(connector) do
-    "Nobody allowed this call, so it was not made and nothing was sent to " <>
-      "#{connector.label}. Do not try it again or reach #{connector.label} another " <>
-      "way. Say in your report what you wanted to send."
   end
 
   defp tool_result(result, error?) do

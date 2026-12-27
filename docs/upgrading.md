@@ -7,9 +7,11 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 27 December 2026: connectors that ask before they change anything
 
 - `AGENTS.md` takes a new setting, `connectors`: the MCP servers whose tools change something outside the machine, with a label and the tools of each that only read. A Claude Code task then stops at a permission request before any other call to one, and **Allow** covers that one call. See [Connectors that ask first](configuration.md#connectors-that-ask-first) and [Permission requests for connectors](using.md#permission-requests-for-connectors).
-- Nothing changes until you add the setting. Once you have, tasks that are running get the rule at their next resume, and reading tools of a listed server take about a second longer a call.
-- A Claude Code task's agent is no longer launched while `AGENTS.md` cannot be read as a policy. A new task fails, as before, and Joseph is told what is wrong with the file. A message to a task whose agent has to be started again now waits until the file is mended, and the task's page says so. Joseph's own agent starts as before.
-- Codex, Copilot and OpenCode tasks are not covered.
+- Nothing changes until you add the setting. Once you have, tasks that are running get the check at their next resume, and reading tools of a listed server take about a second longer a call. A task that was started earlier and has not been resumed since still calls without asking, so keep any instruction that tells tasks to confirm in words until every such task has ended or been resumed.
+- After adding an entry, have a task make one changing call to each listed server and see that the request comes: a name that matches no tool is not reported.
+- Once the setting has had an entry, a Claude Code task's agent is no longer launched while `AGENTS.md` cannot be read as a policy. A new task fails, as before, and Joseph is told what is wrong with the file. A message to a task whose agent has to be started again now waits until the file is mended, and the task's page says so. Joseph's own agent starts as before.
+- A call made while the server restarts is refused, and the task is told that nobody allowed it.
+- Codex, Copilot and OpenCode tasks are not covered, and neither is an agent that runs somewhere else with the same account, such as a cloud session.
 
 ## 27 December 2026: finished tasks are archived by themselves
 

@@ -423,6 +423,34 @@ defmodule Joseph.Preferences do
     end
   end
 
+  @connectors "policy.connectors"
+
+  @doc """
+  The policy's connectors for the launch of a task's agent:
+  `{:ok, connectors}`, or the error `Joseph.Policy.load/0` gave.
+
+  Each time the policy can be read, whether it names any connector is
+  kept, under the key `policy.connectors`. A policy that cannot be read is
+  an error only when the last one that could be read named some: nobody
+  then knows which tools have to ask, so nothing may be launched. On a
+  server that has never had connectors it is `{:ok, []}`, and a slip in
+  the file does not keep a task from being resumed.
+  """
+  def connectors do
+    case Policy.load() do
+      {:ok, %Policy{connectors: connectors}} ->
+        if connectors?() != (connectors != []),
+          do: store(@connectors, if(connectors != [], do: "true"))
+
+        {:ok, connectors}
+
+      {:error, _reason} = error ->
+        if connectors?(), do: error, else: {:ok, []}
+    end
+  end
+
+  defp connectors?, do: Repo.get(Preference, @connectors) != nil
+
   defp key(scope, what), do: elem(@scopes[scope][what], 1)
   defp key(scope, what, harness), do: "#{key(scope, what)}:#{harness}"
 
