@@ -638,7 +638,7 @@ defmodule Joseph.Workspaces.Git.CallTest do
     test "has no network", context do
       sub = submodule(context)
       port = listener()
-      # The shell is bash, which has `/dev/tcp`. A filter that fails stops
+      # The filter runs in bash, which has `/dev/tcp`. A filter that fails stops
       # git, which shows that the filter ran.
       filter!(sub, """
       if echo hello 2>/dev/null > /dev/tcp/127.0.0.1/#{port}; then
@@ -673,7 +673,7 @@ defmodule Joseph.Workspaces.Git.CallTest do
       jail = Path.join(context.tmp, "jail")
 
       File.write!(jail, """
-      #!/bin/sh
+      #!#{System.find_executable("bash")}
       before=(); while [ "$1" != "--" ]; do before+=("$1"); shift; done; shift
       exec #{System.find_executable("bwrap")} "${before[@]}" -- #{Git.Dirs.real("/bin/sh")} -c '
         echo x 2>/dev/null > "$0" || echo not-written >&2
@@ -909,7 +909,8 @@ defmodule Joseph.Workspaces.Git.CallTest do
   defp filter!(sub, script) do
     dir = String.trim(git!(sub, ["rev-parse", "--absolute-git-dir"]))
     program = Path.join(dir, "filter")
-    File.write!(program, "#!/bin/sh\n" <> script <> "\n")
+    # Some of the scripts use bash's `/dev/tcp`, which not every `sh` has.
+    File.write!(program, "#!#{System.find_executable("bash")}\n" <> script <> "\n")
     File.chmod!(program, 0o755)
     git!(sub, ["config", "filter.x.clean", program])
     git!(sub, ["config", "filter.x.required", "true"])

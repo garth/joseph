@@ -144,8 +144,10 @@ defmodule JosephWeb.Markdown do
   # Runs a render in a process of its own, with `bytes` to spend on what it
   # writes from the text (`escape/1` counts it), `timeout` milliseconds and
   # a heap of `@render_heap` words. Gives `{:ok, result}`, `:too_large`
-  # when it reached a limit, or `:failed` when it raised.
-  defp within(bytes, timeout, render) do
+  # when it reached a limit, or `:failed` when it raised. Public for the
+  # test of the time limit, which gives it a render that never ends.
+  @doc false
+  def within(bytes, timeout, render) do
     {pid, ref} =
       spawn_monitor(fn ->
         Process.flag(:max_heap_size, %{size: @render_heap, kill: true, error_logger: false})
