@@ -141,7 +141,7 @@ The architecture files, with the modules each one covers:
 | [android.md](docs/architecture/android.md) | `android/` and `assets/js/android.js`, `Joseph.Phone` (the connection the app keeps), `Joseph.Phone.Outbox` (its notifications), `Joseph.Phone.Adb` (the adb address), `Joseph.Phone.Location` (where the phone is) |
 | [usage.md](docs/architecture/usage.md) | `Joseph.Usage` |
 | [messages.md](docs/architecture/messages.md) | `Joseph.Messages` (links, chains and their limits, delivery), `Joseph.MCP.MessageTools`, `Joseph.Messages.Watch` |
-| [sandbox.md](docs/architecture/sandbox.md) | `Joseph.Sandbox` (who is sandboxed, the refusal to start without it), `Joseph.Sandbox.Mounts` (what a sandboxed task sees), the sandboxed launch, the tasks' socket |
+| [sandbox.md](docs/architecture/sandbox.md) | `Joseph.Sandbox` (who is sandboxed, the refusal to start without it), `Joseph.Sandbox.Mounts` (what a sandboxed task sees), the sandboxed launch, the tasks' socket, Claude Code's sign-in folder, `Joseph.Workspaces.Push` (the push the server makes for a sandboxed task) |
 
 To find where an identifier is described, search `docs/architecture/` and `lib/` for it.
 

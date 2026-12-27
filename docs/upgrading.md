@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: a sandbox for tasks
+
+- Nothing changes until you turn it on. `services.joseph.sandbox.enable` gives the server a sandbox, and the new `sandbox` section of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) says what a sandboxed task sees and what it does not.
+- A sandboxed task needs a sign-in for Claude Code: a folder for the sign-in (`services.joseph.claude.loginDir`), which every Claude Code of the server's user must then share, or a token file (`services.joseph.sandbox.claudeTokenFile`). Follow the steps under [Claude Code's sign-in](setup.md#claude-codes-sign-in) in order: a sign-in copied to the folder in place of moved, or a shell left without the variable, signs sessions out.
+- Only Claude Code tasks can be sandboxed so far. A task in another harness, or on a repository's direct lane, that the policy says must be sandboxed does not start and says why. Leave those out of the policy's `sandbox` section until they can be.
+- A sandboxed task does not push. It asks the server to, with a new tool, `push_branch`: the server pushes the task's own branch, never with force and never the default branch, and opens the pull request. `sandbox.no_push` lists repositories that get no push at all.
+- With a sandbox set up, a task's card and page say whether it runs inside or outside, and which setting decided.
+- A new location, `paths.sandboxes` (`/var/lib/joseph/sandboxes`), holds each sandboxed task's home. It is removed with the task's files.
+
 ## 26 December 2026: fetching over SSH in the sandbox
 
 - The server's fetches over SSH work again on NixOS. Since the update of 25 December they failed where the SSH configuration includes a file that belongs to root, as NixOS's does by default, and tasks started from old code with nothing said. If you turned off `programs.ssh.systemd-ssh-proxy.enable` or the sandbox (`JOSEPH_GIT_JAIL`) to get round it, you can turn it on again after this update.

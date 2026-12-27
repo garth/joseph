@@ -104,6 +104,12 @@ A flattened copy of the operator's changes what `Match` and `Include` mean.
 `why_failed/1` picks the second's reason from four fixed sentences by looking for the phrases git and SSH print: the server's own SSH setup, the sign-in, a remote that cannot be reached, and anything else.
 The commands run with `LC_ALL=C.UTF-8` so that the phrases are in English.
 The log gets the same sentence and the checkout's path, without git's text.
+`push` is the one other command that talks to a remote, and it is there for a sandboxed task, which has no login of its own ([sandbox.md](sandbox.md#the-push)).
+`remote_args/1` takes `["push", "--", remote, branch]` and nothing else, and writes the refspec itself (`refs/heads/<branch>:refs/heads/<branch>`, with no `+`), so no caller can force a push or name another ref.
+It runs as a fetch does, with the private configuration and none of the repository's, and with `--no-verify`, `--recurse-submodules=no` and a fixed `--receive-pack`.
+`remote_url/4` uses the remote's `pushurl` when it has one and refuses several; `receiver/3` refuses a remote at a path on this machine (the repository that takes the push would run its hooks as the server's user; `config :joseph, :git_push_local` lets the tests do it) and a repository with `objects/info/alternates`.
+`Git.push_or_refused/3` gives `:ok`, `{:refused, reason}` or `{:failed, reason}`, the last from fixed sentences as for a fetch, with one for a remote branch that has commits this one lacks.
+`Joseph.Workspaces.Push.run/3` is the only caller: it checks the workspace, the branch and the policy, pushes, and opens the pull request with `Joseph.Workspaces.open_pull_request/5`, which runs `gh pr create` as `gh pr view` is run below.
 
 ### Time limits on git, and `list_repos`
 
