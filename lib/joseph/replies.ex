@@ -30,9 +30,10 @@ defmodule Joseph.Replies do
   of its buttons (`Joseph.Reactions.choose/4`). The conversation it was
   asked in takes no more input, so the answer goes to the one in use,
   whose agent never saw the question. The line then carries the question
-  itself, up to 2,000 characters of it, and says where it is from:
+  itself, up to 2,000 characters of it, then the choices its buttons
+  offered, and says where it is from:
 
-      <joseph-reply-to message_id="57" conversation="earlier">The question</joseph-reply-to>
+      <joseph-reply-to message_id="57" conversation="earlier">The question Choices offered: 👍 Yes; 👎 No</joseph-reply-to>
 
   and the reference keeps the earlier conversation's session and number
   (`session`, `conversation`) and the emoji of a button (`chosen`).
@@ -80,7 +81,7 @@ defmodule Joseph.Replies do
        %{
          message: seq,
          quote: opening(text),
-         question: opening(text, @question_length),
+         question: opening(text, @question_length) <> choices(payload["reactions"]),
          session: earlier,
          conversation: session.conversation,
          chosen: reference[:chosen]
@@ -91,6 +92,20 @@ defmodule Joseph.Replies do
   end
 
   def resolve(_session_id, _seq), do: :error
+
+  # The choices the question's buttons offered, which the agent that
+  # reads the answer never saw either. Labels are stored text, so they
+  # are masked like the question.
+  defp choices(options) when is_list(options) do
+    offered =
+      for %{"emoji" => emoji} = option <- options, is_binary(emoji) do
+        [emoji, masked(option["label"])] |> Enum.filter(&is_binary/1) |> Enum.join(" ")
+      end
+
+    if offered == [], do: "", else: " Choices offered: " <> Enum.join(offered, "; ")
+  end
+
+  defp choices(_options), do: ""
 
   defp masked(text) when is_binary(text), do: Joseph.Secrets.masked(text)
   defp masked(other), do: other

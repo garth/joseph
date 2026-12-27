@@ -56,7 +56,8 @@ defmodule JosephWeb.ConversationComponents do
       at: event.inserted_at,
       tasks: strings(event, "tasks"),
       options: Reactions.offered(event),
-      reaction: reaction(reactions, event)
+      reaction: reaction(reactions, event),
+      closed: closed(event, reactions)
     }
 
   # Where Joseph's harness compacted the conversation, or a compaction
@@ -109,6 +110,18 @@ defmodule JosephWeb.ConversationComponents do
   end
 
   defp reaction(reactions, event), do: get_in(reactions, [event.seq, :emoji])
+
+  defp closed_label("replied"), do: "Answered with a reply"
+  defp closed_label("withdrawn"), do: "Withdrawn by Joseph"
+  defp closed_label("replaced"), do: "Asked again"
+  defp closed_label(_task), do: "Closed when its task moved on"
+
+  # How a question was settled with none of its buttons: with a reply, or
+  # with no answer. Only a message with buttons and no choice is looked up.
+  defp closed(event, reactions) do
+    if Reactions.offered(event) != [] and reaction(reactions, event) == nil,
+      do: Joseph.Needs.closed(event.session_id, event.seq)
+  end
 
   # The tasks a message from Joseph is about. A message from
   # before messages carried them has none.
@@ -255,7 +268,12 @@ defmodule JosephWeb.ConversationComponents do
         options={@message.options}
         chosen={@message.reaction}
         readonly={@readonly}
+        closed={@message[:closed] != nil}
       />
+      <p :if={@message[:closed]} id={"#{@id}-closed"} class="mt-1.5 text-xs text-ink-muted">
+        {closed_label(@message.closed.settled_how)}
+        <.clock id={"#{@id}-closed-at"} at={@message.closed.settled_at} />
+      </p>
       <%!-- Under a topic, a message shown there that is filed under other
       topics says which: the answer to a message sent in the view, which
       Joseph filed elsewhere. --%>

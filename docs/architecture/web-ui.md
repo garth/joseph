@@ -68,9 +68,16 @@ It is not a stream: the rows are few, and each is drawn from the assigns.
 The heading (`#needs-heading`, a level-three heading in the Paused yellow) holds `#needs-toggle`, which folds the group (`toggle_needs`), and `#needs-count`, which is left out at zero.
 A row is `#need-q-<id>` for a question and `#need-t-<task id>` for a task, with `data-need` (the kind) and `data-state` (`open`, `closed` or `settled`); its ids all begin with the row's.
 `-toggle` unfolds it (`toggle_need`, `aria-expanded`), `-text` is the whole message through `JosephWeb.Markdown`, `-reactions` are the message's buttons (`JosephWeb.ReactionComponents.reaction_options/1` with `session`, so `react` names the conversation the message is in), `-reply` sends `reply` with the session and puts the focus in the message box, `-show` goes to the message (`/history/<n>?at=<seq>` for an earlier conversation) and `-task` to a task's page.
-`needs_open` is `:auto` until the reader unfolds or answers a row: the newest open row is then unfolded while there are three rows at most.
+`needs_open` is `:auto` while the group is empty: `load/2` chooses once, as the first rows come, and unfolds the newest open row while there are three rows at most.
+A row that comes later is folded, so it never folds the row being read.
 The page that answered keeps the row (`needs_kept`), ticked, with `#need-…-answer` as a status region, until `seen/1`: the group folded, the phone's panel closed (`close_tasks/0` pushes `needs_seen`) or another page of the list (`handle_params/3`).
-`needs_event/2` reads the rows again for the events that can change them (`@needs_events`), and `count_waiting/1` sets the yellow number to the rows plus the open permission requests; `tasks_button_label/2` says it in words ("Tasks, 2 needs you").
+`needs_event/2` reads the rows again for the events that can change them (`@needs_events`: Joseph's messages, the user's inputs and what becomes of them, a task's questions and permission requests, and every event that sets or clears `attention`), and `count_waiting/1` sets the yellow number to the rows plus the open permission requests; `tasks_button_label/2` says it in words ("Tasks, 2 needs you").
+It also draws again the message of each question of the conversation in use that was settled or opened by the event (`show_question/2`), so the message's buttons follow the row.
+A question that was settled without a button has them flat, grey and disabled (`closed` on `reaction_options/1`, from `Joseph.Needs.closed/2`), with a line under them that says how and when (`#messages-<seq>-closed`).
+After a tap in a row the page pushes `needs:answered` with the row's id (`focus/3`), and `assets/js/needs_focus.js` moves the focus to `#need-…-answer`, which has `tabindex="-1"`, when the pressed button lost it.
+A reply keeps the conversation its message is in (`reply_to` always has `session`).
+When the conversation is reset, `keep_reply/1` keeps the reply line if its message is a question that is still open, which then goes out as an earlier conversation's question does, and drops it otherwise.
+A reply whose message takes none any more is not sent: `deliver_message/3` looks before the files are taken (`{:settled, socket}`, which `JosephWeb.AttachmentUploads.deliver/5` also answers when the question is settled as the message is sent), keeps the text in the box, takes the reply line off and says so.
 A row's card is `glass glass-card` without `glass-solid`, as a task's card is, so that the phone's panel gives it its firm tint.
 On the phone `joseph:task-filtered` closes the panel and focuses the element named in its `detail.to`, which is how Reply and Show in conversation leave the list.
 

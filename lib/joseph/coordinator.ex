@@ -366,8 +366,11 @@ defmodule Joseph.Coordinator do
     their task list, until they answer it with a tap or a reply. Give such a message a \
     title, the question in a few words such as Merge pull request 31?, and name the task \
     it is about in about. Without a title the row shows how the message begins. The server \
-    takes the row off when the user answers, when the task that waited for the answer \
-    carries on, when the task is archived, and when you ask about the same task again. \
+    takes the row off when the user answers and when the task in about is archived. A \
+    question you ask while the task in about waits for an answer to a question of its own \
+    stands for the task's question: the row also goes when the task carries on or asks \
+    something else, and when you ask again while it still waits. No other question is \
+    taken off for you, so two questions about one task both stay. \
     The rest is yours to keep true, since the user works from this list. When you ask a \
     question again in other words, give the new message replaces with the seq of the \
     earlier one, and it takes that row's place. When a question no longer needs an answer, \
@@ -376,9 +379,10 @@ defmodule Joseph.Coordinator do
 
     The list outlasts a new conversation. An answer to a question you asked in an earlier \
     conversation begins with a <joseph-reply-to> line that has conversation="earlier", and \
-    the text inside the line is the whole question, because you no longer have it. After \
-    a tap, what follows the line is the emoji and its label, and no user_reaction object \
-    comes. Act on it as on any other answer. replaces takes only a seq of this conversation, \
+    the text inside the line is the whole question and then the choices its buttons \
+    offered, because you no longer have them. After a tap, what follows the line is the \
+    emoji and its label, and no user_reaction object comes. Act on it as on any other \
+    answer. replaces takes only a seq of this conversation, \
     so you cannot withdraw a question of an earlier one: if such an answer comes too late \
     to act on, tell the user so.
 

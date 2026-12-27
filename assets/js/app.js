@@ -52,6 +52,7 @@ import {ignoreStirs} from "./stir"
 import {pageAwake, KeepScreenOnSetting} from "./wake_lock"
 import {installDropZone} from "./drop_zone"
 import {cardFocusTarget} from "./card_focus"
+import {needsFocusTarget} from "./needs_focus"
 import {TaskMotion} from "./task_motion"
 import {ReplyLine, followReply} from "./reply"
 import {checkOrigin} from "./origin_check"
@@ -156,6 +157,15 @@ window.addEventListener("phx:tasks:acted", ({detail}) => {
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === "visible"
   window.requestAnimationFrame(() => {
     cardFocusTarget(detail, noted, byId, shown)?.focus()
+  })
+})
+
+// A question was answered from the "Needs you" list: its row takes the
+// focus the pressed button lost (`needsFocusTarget`).
+window.addEventListener("phx:needs:answered", ({detail}) => {
+  window.requestAnimationFrame(() => {
+    const byId = (id) => document.getElementById(id)
+    needsFocusTarget(detail.id, document.activeElement, document.body, byId)?.focus()
   })
 })
 

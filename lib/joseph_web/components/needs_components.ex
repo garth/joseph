@@ -4,10 +4,12 @@ defmodule JosephWeb.NeedsComponents do
   (`Joseph.Needs`): what the page keeps for it, and how it is drawn.
 
   The page keeps the rows (`:needs`), how many are open (`:needs_count`),
-  which rows are unfolded (`:needs_open`, `:auto` until the reader unfolds
-  or answers one: the first row then, while there are three at most),
-  whether the group is folded (`:needs_collapsed`) and the questions this
-  page answered (`:needs_kept`). An answered question stays where it was,
+  which rows are unfolded (`:needs_open`), whether the group is folded
+  (`:needs_collapsed`) and the questions this page answered
+  (`:needs_kept`). `:needs_open` is `:auto` while the group is empty. When
+  its first rows come, the newest is unfolded if there are three at most,
+  and that choice stays: a row that comes later is folded, and never
+  folds the one being read. An answered question stays where it was,
   ticked, until the reader folds the group, closes the phone's tasks
   panel or goes elsewhere in the list, so that nothing moves under a
   finger. Every other page drops the row at once.
@@ -48,7 +50,22 @@ defmodule JosephWeb.NeedsComponents do
     |> assign(:needs, Enum.sort_by(open ++ kept, & &1.at, {:desc, DateTime}))
     |> assign(:needs_count, length(open))
     |> assign(:needs_motion, motion)
+    |> unfold()
   end
+
+  # Chooses the row that is unfolded without being asked, once, as the
+  # group gets its first rows. An empty group chooses again next time.
+  defp unfold(%{assigns: %{needs: []}} = socket), do: assign(socket, :needs_open, :auto)
+
+  defp unfold(%{assigns: %{needs_open: :auto, needs: rows}} = socket) when length(rows) <= 3 do
+    first = rows |> Enum.reject(& &1[:settled]) |> Enum.take(1) |> MapSet.new(& &1.id)
+    assign(socket, :needs_open, first)
+  end
+
+  defp unfold(%{assigns: %{needs_open: :auto}} = socket),
+    do: assign(socket, :needs_open, MapSet.new())
+
+  defp unfold(socket), do: socket
 
   @doc "Unfolds the row `id`, or folds it."
   def toggle(socket, id) do
@@ -80,8 +97,17 @@ defmodule JosephWeb.NeedsComponents do
       else: socket |> assign(:needs_kept, MapSet.new()) |> load()
   end
 
-  defp opened(%{needs_open: :auto, needs: rows}) when length(rows) <= 3,
-    do: rows |> Enum.reject(& &1[:settled]) |> Enum.take(1) |> MapSet.new(& &1.id)
+  @doc """
+  Moves the keyboard's focus to the row of message `seq` of `session_id`,
+  which this page has just answered from the list: the button that was
+  pressed is disabled by then, and the focus would be lost with it.
+  """
+  def focus(socket, session_id, seq) do
+    case Needs.get(session_id, seq) do
+      %{id: id} -> Phoenix.LiveView.push_event(socket, "needs:answered", %{id: "need-" <> id})
+      nil -> socket
+    end
+  end
 
   defp opened(%{needs_open: :auto}), do: MapSet.new()
   defp opened(%{needs_open: open}), do: open
@@ -103,7 +129,7 @@ defmodule JosephWeb.NeedsComponents do
   attr :motion, :boolean, required: true
 
   def needs_group(assigns) do
-    assigns = assign(assigns, :unfolded, opened(%{needs_open: assigns.open, needs: assigns.rows}))
+    assigns = assign(assigns, :unfolded, opened(%{needs_open: assigns.open}))
 
     ~H"""
     <div
@@ -171,12 +197,14 @@ defmodule JosephWeb.NeedsComponents do
       class="glass glass-card"
     >
       <%!-- A settled row has nothing to unfold: it says what the answer
-      was, and goes when the reader leaves the list. --%>
+      was, and goes when the reader leaves the list. It takes the focus
+      from the button that answered it (`focus/3`). --%>
       <div
         :if={@settled}
         id={"#{@id}-answer"}
         role={!@chosen && "status"}
-        class="flex items-start gap-2.5 p-3"
+        tabindex="-1"
+        class="flex items-start gap-2.5 rounded-2xl p-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
       >
         <.icon
           name="hero-check-mini"
@@ -324,8 +352,11 @@ defmodule JosephWeb.NeedsComponents do
 
   defp why(%{kind: :question, waits: true}), do: "a task waits for this"
   defp why(%{kind: :question}), do: nil
-  defp why(%{kind: :task, waits: true}), do: "waits for your answer"
-  defp why(%{kind: :task, task: task}), do: attention_label(task.attention) || "needs a look"
+  # What is wrong with a task comes before the fact that it also waits.
+  defp why(%{kind: :task, task: task, waits: waits}) do
+    attention_label(task.attention) ||
+      if(waits, do: "waits for your answer", else: "needs a look")
+  end
 
   defp settled_label(%{settled_how: "answered"}), do: "answered at"
   defp settled_label(%{settled_how: "replied"}), do: "replied at"

@@ -95,6 +95,8 @@ defmodule JosephWeb.ReactionComponents do
 
   `readonly` shows the options of a conversation that has ended (the
   History page): none can be pressed, whether or not one was chosen.
+  `closed` is for a question that was settled without one of them: none
+  can be pressed, and all are flat and grey.
 
   A row of the "Needs you" list (`JosephWeb.NeedsComponents`) shows the
   same buttons. It has no bubble with a corner, so it asks for the layout
@@ -106,11 +108,15 @@ defmodule JosephWeb.ReactionComponents do
   attr :options, :list, required: true
   attr :chosen, :string, default: nil
   attr :readonly, :boolean, default: false
+  attr :closed, :boolean, default: false
   attr :session, :string, default: nil
   attr :labelled, :boolean, default: false
 
   def reaction_options(assigns) do
-    assigns = assign(assigns, :labelled, assigns.labelled or labelled?(assigns.options))
+    assigns =
+      assigns
+      |> assign(:labelled, assigns.labelled or labelled?(assigns.options))
+      |> assign(:readonly, assigns.readonly or assigns.closed)
 
     ~H"""
     <div
@@ -143,7 +149,7 @@ defmodule JosephWeb.ReactionComponents do
         aria-pressed={to_string(@chosen == option.emoji)}
         aria-label={name(option)}
         title={if(!@labelled and !@readonly, do: "Answer with #{option.emoji}")}
-        data-state={state(@chosen, option.emoji)}
+        data-state={if(@closed, do: "off", else: state(@chosen, option.emoji))}
         class={[
           "reaction-option group inline-flex cursor-pointer items-center rounded-full outline-none disabled:cursor-default phx-click-loading:opacity-60",
           if(@labelled,

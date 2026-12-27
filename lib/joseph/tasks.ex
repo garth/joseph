@@ -658,6 +658,9 @@ defmodule Joseph.Tasks do
   the web app colours the message by them. It holds the IDs of the tasks
   the message is about as `tasks`, given or worked out in the same way
   (`Joseph.Projects.tags/2`), and the dashboard filters by them.
+  `tasks_source` says which: `about` for tasks that were named, `turn` for
+  those worked out. Only a named task ties a question to that task in the
+  "Needs you" list (`Joseph.Needs`).
 
   `reactions` is a list of emoji the user may answer with at a tap (see
   `Joseph.Reactions.options/1`). The event holds them as `reactions`, and
@@ -695,6 +698,7 @@ defmodule Joseph.Tasks do
         message: message,
         projects: projects,
         tasks: tasks,
+        tasks_source: if(is_nil(about), do: "turn", else: "about"),
         topics: topics,
         topics_source: source,
         answers: answers
