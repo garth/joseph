@@ -81,11 +81,49 @@ defmodule Joseph.WidgetReadWhileWrittenTest do
     assert bytes == png(2, 2)
   end
 
-  test "a file that cannot be opened twice running is given up" do
+  test "a data file that cannot be opened twice running is given up" do
     unopened("/p/data.json", 2)
     assert {:ok, %{data_problem: "the file cannot be opened"}} = Widgets.get("p")
+  end
 
-    unopened("/p/images/radar.png", 2)
+  # In a test of its own: with data.json unreadable the picture is never
+  # tried, and the answer is `:error` whatever the picture does.
+  test "a picture that cannot be opened time after time is given up" do
+    assert {:ok, _bytes, _meta} = Widgets.image("p", "radar.png")
+
+    unopened("/p/images/radar.png", 100)
     assert Widgets.image("p", "radar.png") == :error
+  end
+
+  # A write puts another picture in place the first time the file whose
+  # path ends with `suffix` is opened: after the reader has data.json, and
+  # before it has the picture.
+  defp replaced(suffix) do
+    left = :counters.new(1, [])
+    :counters.put(left, 1, 1)
+
+    Process.put(@hook, fn path ->
+      if String.ends_with?(path, suffix) and :counters.get(left, 1) > 0 do
+        :counters.sub(left, 1, 1)
+        hook = Process.delete(@hook)
+        {:ok, _} = Widgets.set_data("p", %{}, images: %{"radar.png" => {:bytes, png(40, 30)}})
+        Process.put(@hook, hook)
+      end
+    end)
+  end
+
+  test "a picture replaced after its description was read is read with the new one" do
+    refute byte_size(png(40, 30)) == byte_size(png(2, 2))
+
+    replaced("/p/images/radar.png")
+    assert {:ok, bytes, %{"width" => 40}} = Widgets.image("p", "radar.png")
+    assert bytes == png(40, 30)
+  end
+
+  test "a widget whose picture is replaced as it is read has no problem" do
+    replaced("/p/series/w.csv")
+    assert {:ok, widget} = Widgets.get("p")
+    assert widget.problems == []
+    assert %{"width" => 40} = widget.images["radar.png"]
   end
 end

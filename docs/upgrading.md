@@ -8,7 +8,9 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 - The correction pass used to be sure of a match with the name of an open task or with a word taken from a workspace's `README.md`, `CLAUDE.md` or `AGENTS.md`, so ordinary speech could come out as one of them. Now only the local model can put such a name in, after reading the sentence. With `correction.backend = "matcher"`, or when the model gives no answer, your words stay as you said them. Terms in a glossary, repositories' names and Joseph's own names are corrected as before, so add a name you want corrected every time to the glossary. See [Dictation](dictation.md).
 - A line of those three files that holds something that looks like a secret gives no terms, and a file that is a link is not read.
-- A project's icon that changes while the workspaces list is open shows there at once. An SVG icon in which a `use` draws something that holds another `use` is now refused.
+- A glossary with a letter such as "Å" in it is read whole, where the correction of a dictation could fail on it.
+- A widget whose picture is replaced while the page reads it shows the new picture, where it could say that the image was missing or had changed.
+- A project's icon that changes while the workspaces list is open shows there at once. An SVG icon whose references (`use`, masks, clip paths, markers, patterns and the like) multiply, level upon level, into more than a browser draws quickly is now refused. An icon you set by hand is checked within the same 2 seconds as one the server finds.
 - The update needs no step.
 
 ## 27 December 2026: stopping programs where `sh` is dash

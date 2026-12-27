@@ -159,14 +159,18 @@ defmodule Joseph.Dictation.Vocabulary do
 
     case :persistent_term.get(key, nil) do
       nil ->
-        terms = files |> Enum.map(&read_head/1) |> Enum.join("\n") |> harvest_text()
+        heads = Enum.map(files, &read_head/1)
+        terms = heads |> Enum.map(&(&1 || "")) |> Enum.join("\n") |> harvest_text()
+
         # Old entries for the same files go when the files change.
         for {{__MODULE__, :harvest, _} = old, _} <- :persistent_term.get(),
             old != key,
             elem(old, 2) |> Enum.map(&elem(&1, 0)) == Enum.map(files, &elem(&1, 0)),
             do: :persistent_term.erase(old)
 
-        :persistent_term.put(key, terms)
+        # A file that could not be read may be readable next time with the
+        # same date and size, so what was found without it is not kept.
+        if nil not in heads, do: :persistent_term.put(key, terms)
         terms
 
       terms ->
@@ -178,11 +182,11 @@ defmodule Joseph.Dictation.Vocabulary do
     with {:ok, file} <- VerifiedFile.open(Path.dirname(path), [Path.basename(path)]),
          read = VerifiedFile.pread(file, 0, @harvest_bytes),
          :ok <- VerifiedFile.close(file),
-         {:ok, text} <- read,
-         true <- String.valid?(text) do
-      text
+         {:ok, text} <- read do
+      # A file that is not text has no terms, however often it is read.
+      if String.valid?(text), do: text, else: ""
     else
-      _unread -> ""
+      _unread -> nil
     end
   end
 
@@ -222,7 +226,10 @@ defmodule Joseph.Dictation.Vocabulary do
 
   @doc "Reads glossary entries from the text of `glossary.md`."
   def parse(text) do
-    for line <- String.split(text, ~r/\R/),
+    # Split on the line ends by name: `\R` without `u` reads bytes, and cuts
+    # a letter such as Å in two. A line that is not UTF-8 gives no entry.
+    for line <- String.split(text, ~r/\r\n|\n|\r/),
+        String.valid?(line),
         [_, item] <- [Regex.run(~r/^\s*[-*+]\s+(.+?)\s*$/u, line)],
         entry = entry(item),
         entry != nil,

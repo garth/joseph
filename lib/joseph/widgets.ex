@@ -141,6 +141,7 @@ defmodule Joseph.Widgets do
   @lock_wait 4_000
   @deadline {__MODULE__, :read_deadline}
   @before_open {__MODULE__, :before_open}
+  @image_changed "the image is missing or has changed"
   @late "the file could not be read in time"
   @unopened "the file cannot be opened"
 
@@ -306,10 +307,17 @@ defmodule Joseph.Widgets do
   defp load_files(widget, opts \\ [])
 
   defp load_files(%Widget{spec: %{}} = widget, opts) do
-    widget
-    |> read_data()
-    |> then(&if(opts[:series] == false, do: &1, else: read_series(&1)))
-    |> read_images()
+    loaded =
+      widget
+      |> read_data()
+      |> then(&if(opts[:series] == false, do: &1, else: read_series(&1)))
+      |> read_images()
+
+    # A write may have replaced a picture after data.json was read, so a
+    # picture that does not match is looked at once more, data.json with it.
+    if opts[:again] != false and Enum.any?(loaded.problems, &(&1.message == @image_changed)),
+      do: load_files(widget, Keyword.put(opts, :again, false)),
+      else: loaded
   end
 
   defp load_files(other, _opts), do: other
@@ -420,7 +428,7 @@ defmodule Joseph.Widgets do
             | images: Map.delete(widget.images, name),
               problems:
                 widget.problems ++
-                  [%{path: "images/#{name}", message: "the image is missing or has changed"}]
+                  [%{path: "images/#{name}", message: @image_changed}]
           }
       end
     end)
@@ -446,10 +454,15 @@ defmodule Joseph.Widgets do
   meta}`, or `:error`. Only an image that `data.json` describes is given,
   read as `image_bytes/3` reads it.
   """
-  def image(id, name) do
-    with {:ok, meta} <- image_meta(id, name),
-         {:ok, bytes} <- image_bytes(id, name, meta) do
-      {:ok, bytes, meta}
+  def image(id, name, again \\ true) do
+    with {:ok, meta} <- image_meta(id, name) do
+      case image_bytes(id, name, meta) do
+        {:ok, bytes} -> {:ok, bytes, meta}
+        # A write may have replaced the picture after its description was
+        # read, so the two are read once more, together.
+        :error when again -> image(id, name, false)
+        :error -> :error
+      end
     end
   end
 

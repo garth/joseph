@@ -33,4 +33,18 @@ defmodule Joseph.Dictation.MatcherTest do
     assert sure("LiveView and Fable") == []
     assert doubtful("LiveView and Fable") == []
   end
+
+  # Review of PR #272, finding 2: an unsure term was taken out of the list
+  # the sure pass reads, and its own word with it, which the list protects.
+  test "a word that is an unsure term as it stands is not changed into a term like it" do
+    terms = ~w(Postgres QuickBooks Postgrest QuickBook)
+    unsure = ~w(Postgrest QuickBook)
+
+    assert Matcher.candidates("restart Postgrest now", terms, unsure) == {[], []}
+    assert Matcher.candidates("ask QuickBook about it", terms, unsure) == {[], []}
+
+    # The misheard word is still corrected to the term somebody chose.
+    assert {[%{from: "Postgras", to: "Postgres"}], _} =
+             Matcher.candidates("restart Postgras now", terms, unsure)
+  end
 end

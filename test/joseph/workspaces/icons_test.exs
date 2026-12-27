@@ -433,9 +433,27 @@ defmodule Joseph.Workspaces.IconsTest do
 
       File.write!(Path.join(app, "static/favicon.svg"), slow)
 
-      {micros, found} = :timer.tc(fn -> Joseph.Workspaces.IconFinder.find(app) end)
-      assert {:ok, %{type: "image/png", origin: "static/favicon.png"}} = found
-      assert micros < 1_500_000
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {micros, found} = :timer.tc(fn -> Joseph.Workspaces.IconFinder.find(app) end)
+          assert {:ok, %{type: "image/png", origin: "static/favicon.png"}} = found
+          assert micros < 1_500_000
+        end)
+
+      # The log says which file was passed over, by its size, and why.
+      assert log =~ "The check of an icon of #{byte_size(slow)} bytes was stopped after 100 ms"
+
+      # A picture set by hand has the same limit, and is refused.
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {micros, set} = :timer.tc(fn -> Icons.set("repo", "plain", slow, "test") end)
+          assert {:error, {:invalid_icon, text}} = set
+          assert text =~ "could not be checked in the time allowed"
+          assert micros < 1_500_000
+        end)
+
+      assert log =~ "was stopped after 100 ms"
+      assert Icons.get("repo", "plain") == nil
     end
 
     test "an SVG with a huge size is kept, with no size", %{app: app} do

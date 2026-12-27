@@ -66,7 +66,9 @@ defmodule Joseph.Dictation.Matcher do
   them too often.
   """
   def candidates(raw, terms, unsure \\ []) do
-    sure = correct(raw, terms -- unsure)
+    # A word that is an unsure term as it stands is right already. The full
+    # list would have protected it, so no change is made from it here.
+    sure = raw |> correct(terms -- unsure) |> Enum.reject(&(&1.from in unsure))
     words = words(raw)
     prepared = prepare(terms)
 

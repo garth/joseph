@@ -46,6 +46,15 @@ defmodule Joseph.Dictation.VocabularyTest do
     assert Vocabulary.aliases() == []
   end
 
+  # Review of PR #272, finding 3: lines were split by a pattern that reads
+  # bytes, which cut such a letter in two and raised on the half.
+  test "a glossary with letters such as Å and х is read whole" do
+    text = "- Ångström: angstrom\r\n- хлеб\rÅse wrote this line\n- Århus\n"
+    assert Enum.map(Vocabulary.parse(text), & &1.term) == ["Ångström", "хлеб", "Århus"]
+    # A line that is not UTF-8 gives no entry and costs the others nothing.
+    assert Enum.map(Vocabulary.parse("- Kept\n- Br" <> <<0xE9>> <> "l\n"), & &1.term) == ["Kept"]
+  end
+
   test "a missing glossary is an empty one" do
     assert Vocabulary.glossary() == []
   end
@@ -163,6 +172,21 @@ defmodule Joseph.Dictation.VocabularyTest do
       refute "README" in terms
       refute "ONCE" in terms
       refute "Overview" in terms
+    end
+
+    test "a file that could not be read is read again, changed or not", %{
+      root: root,
+      session: session
+    } do
+      path = Path.join(root, "README.md")
+      File.write!(path, "QQQ QQQ\n")
+      File.chmod!(path, 0o000)
+      on_exit(fn -> File.chmod(path, 0o644) end)
+
+      assert Vocabulary.harvest(%{session_id: session.id}) == []
+
+      File.chmod!(path, 0o644)
+      assert Vocabulary.harvest(%{session_id: session.id}) == ["QQQ"]
     end
 
     test "a changed file is harvested again", %{root: root, session: session} do
