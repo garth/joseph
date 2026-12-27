@@ -52,28 +52,35 @@ defmodule JosephWeb.EditorProxy.SocketTest do
   defp open(port, path, headers) do
     {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", port, mode: :passive, protocols: [:http1])
     {:ok, conn, ref} = Mint.WebSocket.upgrade(:ws, conn, path, headers)
-    {conn, status, resp_headers} = answer(conn, ref, nil, nil)
+    {conn, status, resp_headers, data} = answer(conn, ref, nil, nil, "")
 
     case Mint.WebSocket.new(conn, ref, status, resp_headers) do
-      {:ok, conn, websocket} -> {:ok, %{conn: conn, ref: ref, websocket: websocket, buffer: []}}
-      {:error, _conn, _reason} -> {:refused, status}
+      {:ok, conn, websocket} ->
+        {:ok, websocket, frames} = Mint.WebSocket.decode(websocket, data)
+        {:ok, %{conn: conn, ref: ref, websocket: websocket, buffer: frames}}
+
+      {:error, _conn, _reason} ->
+        {:refused, status}
     end
   end
 
-  defp answer(conn, _ref, status, headers) when status != nil and headers != nil,
-    do: {conn, status, headers}
+  # The first frame can come in the same read as the headers, so what
+  # follows them is kept.
+  defp answer(conn, _ref, status, headers, data) when status != nil and headers != nil,
+    do: {conn, status, headers, data}
 
-  defp answer(conn, ref, status, headers) do
+  defp answer(conn, ref, status, headers, data) do
     {:ok, conn, responses} = Mint.WebSocket.recv(conn, 0, 5_000)
 
-    {status, headers} =
-      Enum.reduce(responses, {status, headers}, fn
-        {:status, ^ref, status}, {_, headers} -> {status, headers}
-        {:headers, ^ref, headers}, {status, _} -> {status, headers}
+    {status, headers, data} =
+      Enum.reduce(responses, {status, headers, data}, fn
+        {:status, ^ref, status}, {_, headers, data} -> {status, headers, data}
+        {:headers, ^ref, headers}, {status, _, data} -> {status, headers, data}
+        {:data, ^ref, more}, {status, headers, data} -> {status, headers, data <> more}
         _other, acc -> acc
       end)
 
-    answer(conn, ref, status, headers)
+    answer(conn, ref, status, headers, data)
   end
 
   defp say(client, frame) do

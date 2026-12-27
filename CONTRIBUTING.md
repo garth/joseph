@@ -30,7 +30,7 @@ mix test         # run the tests
 mix precommit    # compile with warnings as errors, unlock unused deps, format, test
 ```
 
-Run `mix precommit` before you open a pull request and keep each pull request to one topic.
+Run `mix precommit` before you open a pull request and keep each pull request to one topic. GitHub runs the same checks on it; [docs/ci.md](docs/ci.md) says what to do when one is red.
 
 ### Before you open a pull request
 
