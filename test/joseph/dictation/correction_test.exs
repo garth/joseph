@@ -309,6 +309,95 @@ defmodule Joseph.Dictation.CorrectionTest do
     end
   end
 
+  # Review of PR #213, finding 1: the names of open tasks and the words
+  # harvested from a workspace's files were terms the matcher was sure of,
+  # so ordinary speech that sounded like one was rewritten with no model
+  # asked.
+  describe "terms nobody chose" do
+    setup do
+      root = Path.join(System.tmp_dir!(), "correction-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      glossary = Path.join(Joseph.Vault.dir(:dictation), "glossary.md")
+      File.write!(glossary, "- Glühwein\n")
+
+      on_exit(fn ->
+        File.rm_rf!(root)
+        File.rm(glossary)
+      end)
+
+      workspace =
+        Joseph.Repo.insert!(%Joseph.Workspaces.Workspace{
+          type: "repo",
+          repo: "acme",
+          branch: "b",
+          path: root
+        })
+
+      File.write!(Path.join(root, "README.md"), "Run DoNow before you start.\n")
+      session = running_session(%{name: "Fix the login", workspace_id: workspace.id})
+      running_session(%{name: "Deploy staging"})
+      running_session(%{name: "Android widget"})
+      %{own: %{session_id: session.id}}
+    end
+
+    test "ordinary speech is not rewritten into them by the matcher", %{own: own} do
+      enable_dictation(correction: "matcher")
+
+      for raw <- [
+            "can you fix the logging in the importer",
+            "deployed staging already",
+            "I want an android widgets page",
+            "please do not delete the branch",
+            "do not push to master yet"
+          ] do
+        assert %{text: ^raw, changes: []} = Correction.correct(raw, own)
+      end
+    end
+
+    test "a near miss of a glossary term is still put right", %{own: own} do
+      enable_dictation(correction: "matcher")
+
+      assert %{text: "order the Glühwein and deployed staging", changes: [change]} =
+               Correction.correct("order the Glühwei and deployed staging", own)
+
+      assert %{from: "Glühwei", to: "Glühwein", by: "matcher"} = change
+    end
+
+    test "the model is asked about them, and its yes puts one in", %{own: own} do
+      model_says([true, false])
+      result = Correction.correct("is the deployed staging task done", own)
+
+      assert result.text == "is the Deploy staging task done"
+      assert [%{from: "deployed staging", to: "Deploy staging", by: "model"}] = result.changes
+      assert_received {:model, body}
+      [_system, %{"content" => user}] = body["messages"]
+      assert user =~ ~s(1. "deployed staging" -> "Deploy staging")
+    end
+  end
+
+  # Finding 4: the recent messages are a help and no more.
+  test "recent messages that cannot be read leave the model asked without them", %{
+    context: context
+  } do
+    task = running_session(%{name: "Some task"})
+    # A database error, undone with the test's transaction.
+    Joseph.Repo.query!("ALTER TABLE events RENAME TO events_away")
+    model_says([true])
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        result =
+          Correction.correct(
+            "ask the fable model",
+            context |> Map.delete(:recent) |> Map.put(:session_id, task.id)
+          )
+
+        assert result.text == "ask the Fable model"
+      end)
+
+    assert log =~ "no recent messages for the model"
+  end
+
   describe "falling back" do
     test "a model that fails is reported, with telemetry that holds counts", %{context: context} do
       Req.Test.stub(Joseph.Dictation.Engines, fn conn -> Plug.Conn.send_resp(conn, 500, "no") end)

@@ -310,9 +310,10 @@ defmodule Joseph.Workspaces.Icons do
   end
 
   defp checked(bytes) do
-    case IconImage.check(bytes) do
+    case IconFinder.check(bytes) do
       {:ok, image} -> {:ok, image}
       {:error, text} -> {:error, {:invalid_icon, text}}
+      :failed -> {:error, {:invalid_icon, "the picture could not be checked in the time allowed"}}
     end
   end
 
