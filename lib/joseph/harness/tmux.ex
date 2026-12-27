@@ -36,6 +36,8 @@ defmodule Joseph.Harness.Tmux do
   @delete_buffer_retry_ms 10_000
 
   @launcher "launch.sh"
+  # The options of a sandboxed launch, which hold the session's token.
+  @sandbox_args "sandbox.args"
 
   @doc "The tmux session name for a Joseph session."
   def name(%Session{id: id}), do: "joseph-" <> id
@@ -335,16 +337,26 @@ defmodule Joseph.Harness.Tmux do
   Git's numbered settings are exported afresh when the operator has made
   one of them the server's alone (`Joseph.ServerEnv.git_env/1`), unless
   `env` has a set of its own.
+
+  When `note` has a `:sandbox` (`Joseph.Sandbox`, as a launch context of
+  a sandboxed session does), the script runs `argv` inside it and exports
+  nothing. Bubblewrap is started with an empty environment and given, in
+  this order: the variables the sandbox passes on, each only if the tmux
+  server has it; then its options, with `env` and the sandbox's own
+  variables among them, which it reads from a file the script has opened
+  and removed (`sandbox.args`, written as the launcher is). So the agent
+  has exactly the variables that are named, and the session's token is
+  on no command line, in no process outside the sandbox and in no file
+  once the agent runs.
   """
   def launcher(runtime_dir, argv, env, note \\ %{}) do
     path = Path.join(runtime_dir, @launcher)
     claim = claim!(runtime_dir, note)
-    env = if env["GIT_CONFIG_COUNT"], do: env, else: Map.merge(Joseph.ServerEnv.git_env(), env)
 
-    exports =
-      for {key, value} <- Enum.sort(env), value != nil do
-        unless key =~ ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, do: raise(ArgumentError, "bad name #{key}")
-        ["export ", key, "=", shell_quote(to_string(value)), "\n"]
+    run =
+      case note[:sandbox] do
+        %Joseph.Sandbox{} = sandbox -> sandboxed(runtime_dir, sandbox, argv, env)
+        _none -> [exports(env), "exec ", Enum.map_join(argv, " ", &shell_quote/1), "\n"]
       end
 
     Joseph.PrivateFile.write!(path, [
@@ -353,13 +365,58 @@ defmodule Joseph.Harness.Tmux do
       ~s( || { echo "joseph: this start was given up" >&2; exit 70; }\n),
       ~s(rm -f -- "$0" && ! [ -e "$0" ] || ),
       ~s({ echo "joseph: the launcher could not remove itself" >&2; exit 70; }\n),
-      exports,
-      "exec ",
-      Enum.map_join(argv, " ", &shell_quote/1),
-      "\n"
+      run
     ])
 
     [System.find_executable("sh") || "/bin/sh", path]
+  end
+
+  @name ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/
+
+  defp exports(env) do
+    env = if env["GIT_CONFIG_COUNT"], do: env, else: Map.merge(Joseph.ServerEnv.git_env(), env)
+
+    for {key, value} <- Enum.sort(env), value != nil do
+      unless key =~ @name, do: raise(ArgumentError, "bad name #{key}")
+      ["export ", key, "=", shell_quote(to_string(value)), "\n"]
+    end
+  end
+
+  # Bubblewrap reads its options from the file as they are, each ended by
+  # a zero byte, so no value needs quoting and none can hold that byte.
+  defp sandboxed(runtime_dir, %Joseph.Sandbox{} = sandbox, argv, env) do
+    file = Path.join(runtime_dir, @sandbox_args)
+    env = Map.merge(sandbox.env, env)
+
+    settings =
+      for {key, value} <- Enum.sort(env), value != nil do
+        unless key =~ @name, do: raise(ArgumentError, "bad name #{key}")
+        ["--setenv", key, to_string(value)]
+      end
+
+    options = sandbox.args ++ List.flatten(settings)
+
+    if Enum.any?(options, &String.contains?(&1, <<0>>)),
+      do: raise(ArgumentError, "a zero byte in the sandbox's options")
+
+    Joseph.PrivateFile.write!(file, Enum.map(options, &[&1, 0]))
+
+    pass =
+      for name <- sandbox.pass, name =~ @name, not Map.has_key?(env, name) do
+        ~s(if [ "${#{name}+x}" ]; then set -- "$@" --setenv #{name} "$#{name}"; fi\n)
+      end
+
+    [
+      ["exec 9< ", shell_quote(file)],
+      ~s( || { echo "joseph: the sandbox's options could not be read" >&2; exit 70; }\n),
+      ["rm -f -- ", shell_quote(file), " && ! [ -e ", shell_quote(file), " ] || "],
+      ~s({ echo "joseph: the sandbox's options could not be removed" >&2; exit 70; }\n),
+      "set --\n",
+      pass,
+      ["exec ", shell_quote(sandbox.command), ~s( --clearenv "$@" --args 9 -- )],
+      Enum.map_join(argv, " ", &shell_quote/1),
+      "\n"
+    ]
   end
 
   defp claim!(runtime_dir, note) do
@@ -375,6 +432,7 @@ defmodule Joseph.Harness.Tmux do
   @doc "Removes the launcher in `runtime_dir` if it is still there."
   def remove_launcher(runtime_dir) do
     void(runtime_dir)
+    discard(Path.join(runtime_dir, @sandbox_args))
     discard(Path.join(runtime_dir, @launcher))
   end
 

@@ -38,6 +38,23 @@ defmodule Joseph.Harness.ClaudeCode.Trust do
     end
   end
 
+  @doc """
+  Makes `file` the state file of a home that is new and belongs to one
+  agent (`Joseph.Sandbox`): `dir` is trusted, as with `ensure/2`, and
+  Claude Code's first-run screens, which ask for a theme and a login,
+  are marked as done, since nobody is there to answer them and the
+  agent's login comes from its environment.
+  """
+  def seed(dir, file) do
+    dir = Path.expand(dir)
+
+    with {:ok, config} <- read(file) do
+      if trusted?(config, dir) and config["hasCompletedOnboarding"] == true,
+        do: :ok,
+        else: write(file, config |> trust(dir) |> put_in(["hasCompletedOnboarding"], true))
+    end
+  end
+
   # Key order is kept, so the only change to the file is the new entry.
   defp read(file) do
     with {:ok, content} <- File.read(file),

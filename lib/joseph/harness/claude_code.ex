@@ -167,7 +167,34 @@ defmodule Joseph.Harness.ClaudeCode do
 
   @impl true
   def capabilities,
-    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
+    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
+
+  @doc """
+  Whether an agent could sign in inside the sandbox: `:ok`, or
+  `{:error, :no_claude_token}` when the file that holds its token
+  (`:claude_token_file` under `config :joseph, Joseph.Sandbox`) is not
+  set, cannot be read or is empty.
+  """
+  @impl true
+  def sandbox_ready do
+    with {:ok, _token} <- sandbox_token(), do: :ok
+  end
+
+  # The token `claude setup-token` makes: one line, with nothing in it
+  # that a token does not have.
+  defp sandbox_token do
+    file = Application.get_env(:joseph, Joseph.Sandbox, [])[:claude_token_file]
+
+    with true <- is_binary(file) and file != "",
+         {:ok, %File.Stat{type: :regular, size: size}} when size in 1..4096 <- File.stat(file),
+         {:ok, text} <- File.read(file),
+         token = String.trim(text),
+         true <- token =~ ~r/\A[\x21-\x7e]+\z/ do
+      {:ok, token}
+    else
+      _ -> {:error, :no_claude_token}
+    end
+  end
 
   @impl true
   def transcript(session, opts), do: Transcript.read(session, opts)
@@ -230,8 +257,13 @@ defmodule Joseph.Harness.ClaudeCode do
   # that has closed, whose hooks anyone holding its token can send.
   defp transcript_path(session, data) do
     case Transcript.path(session) do
-      {:ok, path} -> path
-      _ -> unless Session.closed?(session), do: data["transcript_path"]
+      {:ok, path} ->
+        path
+
+      # The path a sandboxed agent gives is one in its own view.
+      _ ->
+        unless Session.closed?(session) or Map.get(session, :sandbox, false),
+          do: data["transcript_path"]
     end
   end
 
@@ -355,12 +387,28 @@ defmodule Joseph.Harness.ClaudeCode do
         Keyword.get(config, :args, []) ++
         if(prompt, do: ["--", prompt], else: [])
 
-    with :ok <- trust(config, context) do
-      Tmux.start(
-        session,
-        Tmux.launcher(context.runtime_dir, argv, launch_env(context), context),
-        context.cwd
-      )
+    with {:ok, env} <- launch_env(context),
+         :ok <- trust(config, context) do
+      Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
+    end
+  end
+
+  # An agent in the sandbox (`Joseph.Sandbox`) has a home of its own with
+  # no login in it, so it signs in with a token from its environment,
+  # which the server reads from a file at each start. Its home holds no
+  # memory worth keeping, so Claude Code's auto memory is off there. With
+  # no token there is no agent: it would sit at a login screen.
+  defp launch_env(%{sandbox: %Joseph.Sandbox{}} = context) do
+    case sandbox_token() do
+      {:ok, token} ->
+        {:ok,
+         Map.merge(context.env, %{
+           "CLAUDE_CODE_OAUTH_TOKEN" => token,
+           "CLAUDE_CODE_DISABLE_AUTO_MEMORY" => "1"
+         })}
+
+      {:error, reason} ->
+        {:error, {:sandbox, reason}}
     end
   end
 
@@ -369,9 +417,15 @@ defmodule Joseph.Harness.ClaudeCode do
   # server's. The variable wins over any settings file. Workers keep
   # Claude Code's memory as it is.
   defp launch_env(%{role: :coordinator, memory: true} = context),
-    do: Map.put(context.env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+    do: {:ok, Map.put(context.env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")}
 
-  defp launch_env(context), do: context.env
+  defp launch_env(context), do: {:ok, context.env}
+
+  # The state file of an agent in the sandbox is the one in its own home.
+  defp trust(_config, %{sandbox: %Joseph.Sandbox{home: home}} = context) do
+    with {:error, _reason} <- Trust.seed(context.trust_dir, Path.join(home, ".claude.json")),
+         do: {:error, {:sandbox, {:home, :claude_config}}}
+  end
 
   defp trust(config, context) do
     if Keyword.get(config, :trust, true) do
@@ -424,6 +478,10 @@ defmodule Joseph.Harness.ClaudeCode do
   # nothing. It takes the place of the user's own status line for these
   # agents. Without jq there is none, and the usage panel and
   # `get_usage` say so (`Joseph.Usage.current/1`).
+  # An agent in the sandbox has none: the command writes into the
+  # session's runtime folder, which the agent may only read there.
+  defp status_line(settings, %{sandbox: %Joseph.Sandbox{}}), do: settings
+
   defp status_line(settings, context) do
     command =
       if Joseph.Usage.enabled?(),

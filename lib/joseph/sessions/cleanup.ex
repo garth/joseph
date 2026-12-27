@@ -632,6 +632,9 @@ defmodule Joseph.Sessions.Cleanup do
   # Marks the files gone, for the archive the removal is for, with a
   # `files_removed` event when something was there to remove.
   defp files_removed(session, event?) do
+    # Its sandbox's home, if it had one, goes with its files.
+    Joseph.Sandbox.remove(session.id)
+
     if Sessions.files_removed(session.id, session.archived_at, event?) and event? do
       Logger.info("Removed the files of archived session #{session.id}")
     end

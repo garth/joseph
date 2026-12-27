@@ -33,6 +33,26 @@ defmodule Joseph.MCP do
     Application.get_env(:joseph, __MODULE__, [])[:socket] || nil
   end
 
+  @doc """
+  The path of the tasks' socket, or `nil` when the listener is disabled.
+
+  It is the one socket a task in the sandbox (`Joseph.Sandbox`) can
+  reach, and it is in a folder of its own beside the main socket, so that
+  the folder can be mounted there with nothing else in it. It serves only
+  a session that runs in the sandbox, with its token: a caller with no
+  token, which the main socket takes for the `joseph` command of the
+  server's own user, is refused here.
+  """
+  def tasks_socket_path do
+    config = Application.get_env(:joseph, __MODULE__, [])
+
+    cond do
+      config[:tasks_socket] -> config[:tasks_socket]
+      socket = config[:socket] -> Path.join([Path.dirname(socket), "tasks", "mcp.sock"])
+      true -> nil
+    end
+  end
+
   @doc "Issues the token that lets an agent connect as `session_id`."
   def token(session_id) when is_binary(session_id) do
     Phoenix.Token.sign(secret(), @salt, session_id)

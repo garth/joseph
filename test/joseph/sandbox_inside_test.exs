@@ -1,0 +1,396 @@
+defmodule Joseph.SandboxInsideTest do
+  # Starts a stand-in for the claude command in the sandbox, in a real
+  # tmux, and has it look around from the inside. Every secret here is
+  # invented and every folder is the test's own.
+  use Joseph.DataCase
+
+  import Joseph.SandboxHelpers
+  import Joseph.SessionHelpers
+
+  alias Joseph.Harness
+  alias Joseph.Harness.{ClaudeCode, Tmux}
+  alias Joseph.Harness.ClaudeCode.Transcript
+  alias Joseph.{Sandbox, Workspaces}
+
+  @moduletag :tmux
+  @moduletag skip: !usable?() && "bubblewrap cannot make a sandbox here"
+
+  @token "invented-token-for-the-sandbox-test"
+
+  # What the stand-in tries. It writes one line for each thing it could
+  # see, read or do, and the test says which lines there may be.
+  defp stand_in(%{reads: reads, writes: writes, exists: exists}) do
+    """
+    #!/bin/sh
+    out="$JOSEPH_FILES_DIR"
+    {
+      echo "uid=$(id -u)"
+      echo "home=$HOME"
+      echo "home holds:$(ls -A "$HOME" | tr '\\n' ' ')"
+      echo "tmp holds:$(ls -A /tmp | tr '\\n' ' ')"
+      echo "names:$(env | cut -d= -f1 | sort | tr '\\n' ' ')"
+      echo "token=$CLAUDE_CODE_OAUTH_TOKEN"
+      echo "memory=$CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+      echo "pid1=$(cat /proc/1/comm)"
+      echo "processes:$(for p in /proc/[0-9]*; do cat "$p/comm" 2>/dev/null; done | sort -u | tr '\\n' ' ')"
+      echo "run holds:$(ls -A /run | tr '\\n' ' ')"
+      [ -e /proc/self/fd/9 ] && echo "the options file is still open"
+      [ -S "$JOSEPH_MCP_SOCKET" ] && echo "the tasks socket is there"
+      for path in #{Enum.map_join(exists, " ", &quoted/1)}; do
+        [ -e "$path" ] && echo "sees $path"
+      done
+      for path in #{Enum.map_join(reads, " ", &quoted/1)}; do
+        cat "$path" >/dev/null 2>&1 && echo "read $path"
+      done
+      for path in #{Enum.map_join(writes, " ", &quoted/1)}; do
+        ( echo x >> "$path" ) 2>/dev/null && echo "wrote $path"
+      done
+      git config core.hooksPath /tmp/hooks 2>/dev/null && echo "changed the repository's settings"
+      git config --get user.name
+      echo made > made.txt && git add made.txt &&
+        git commit --quiet -m "made inside" 2>/dev/null && echo "committed"
+      git branch aside 2>/dev/null && echo "made a branch"
+      systemd-run --user --quiet true 2>/dev/null && echo "systemd-run worked"
+      mkdir -p "$HOME/.claude/projects/-w" &&
+        echo '{"type":"user"}' > "$HOME/.claude/projects/-w/$2.jsonl"
+      echo "attached=$(cat "$ATTACHED" 2>/dev/null)"
+    } > "$out/probe.part" 2>&1
+    mv "$out/probe.part" "$out/probe"
+    exec cat
+    """
+  end
+
+  setup do
+    dir = Path.join(System.tmp_dir!(), "joseph-test/sbi-#{System.unique_integer([:positive])}")
+    source = Path.join(dir, "app")
+    other = Path.join(dir, "other-repository")
+    bin = Path.join(dir, "bin")
+    for path <- [source, other, bin, Path.join(dir, "data")], do: File.mkdir_p!(path)
+
+    for repository <- [source, other] do
+      git!(repository, ["init", "--quiet", "--initial-branch", "main"])
+      File.write!(Path.join(repository, "secret.txt"), "an invented secret")
+
+      git!(
+        repository,
+        ~w(-c user.name=Test -c user.email=test@example.com commit --quiet --allow-empty -m first)
+      )
+    end
+
+    # What stands in for the user's settings: a name for commits.
+    template = Path.join(dir, "template")
+    File.mkdir_p!(template)
+
+    File.write!(
+      Path.join(template, ".gitconfig"),
+      "[user]\n\tname = A Task\n\temail = task@example.com\n"
+    )
+
+    token_file = Path.join(dir, "claude-token")
+    File.write!(token_file, @token <> "\n")
+    File.write!(Path.join(dir, "data/joseph.db"), "an invented database")
+
+    socket = Path.join(dir, "mcp/mcp.sock")
+    File.mkdir_p!(Path.dirname(socket))
+    Application.put_env(:joseph, :repos, %{"app" => source})
+    Application.put_env(:joseph, Joseph.MCP, socket: socket)
+
+    start_supervised!(
+      {Joseph.MCP.Server, socket: socket, tasks_socket: Joseph.MCP.tasks_socket_path()}
+    )
+
+    set_up(claude_token_file: token_file, home_template: template, read_only: [bin])
+
+    command = Path.join(bin, "claude")
+
+    Application.put_env(:joseph, ClaudeCode,
+      command: command,
+      config_file: Path.join(dir, "claude.json")
+    )
+
+    # Another task, with a sandbox, files and a scratch folder of its own.
+    {:ok, scratch} = Workspaces.create(%{type: "scratch"})
+    neighbour = create_session(%{workspace_id: scratch.id})
+    {:ok, _} = Sandbox.plan(neighbour, Harness.context(neighbour))
+
+    theirs =
+      for folder <- [Sandbox.home(neighbour.id), Joseph.Files.dir(neighbour.id), scratch.path] do
+        File.mkdir_p!(folder)
+        File.write!(Path.join(folder, "secret.txt"), "an invented secret")
+        Path.join(folder, "secret.txt")
+      end
+
+    {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-inside"})
+
+    session =
+      create_session(%{workspace_id: workspace.id})
+      |> Ecto.Changeset.change(sandbox: true)
+      |> Repo.update!()
+
+    on_exit(fn ->
+      Tmux.kill(session)
+      for key <- [:repos, Joseph.MCP, ClaudeCode], do: Application.delete_env(:joseph, key)
+      File.rm_rf!(dir)
+      File.rm_rf!(Path.join(Joseph.Paths.get(:workspaces), "app"))
+      File.rm_rf!(scratch.path)
+
+      for id <- [session.id, neighbour.id] do
+        File.rm_rf!(Joseph.Files.dir(id))
+        File.rm_rf!(Path.join(Joseph.Paths.get(:runtime), id))
+      end
+    end)
+
+    %{
+      dir: dir,
+      source: source,
+      other: other,
+      command: command,
+      session: session,
+      workspace: workspace,
+      theirs: theirs,
+      socket: socket
+    }
+  end
+
+  defp quoted(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
+
+  # Where the tmux server that the agent runs under listens.
+  defp tmux_socket do
+    name = Application.get_env(:joseph, Tmux, [])[:socket] || "joseph"
+    uid = File.stat!(System.user_home!()).uid
+    path = Path.join([System.get_env("TMUX_TMPDIR") || "/tmp", "tmux-#{uid}", name])
+    assert File.exists?(path), "the tmux socket is not where this test looks for it"
+    path
+  end
+
+  defp git!(dir, args), do: {_, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)
+
+  defp wait_for(fun, attempts \\ 400) do
+    case fun.() do
+      falsy when falsy in [nil, false] and attempts > 0 ->
+        Process.sleep(50)
+        wait_for(fun, attempts - 1)
+
+      result ->
+        result
+    end
+  end
+
+  defp probe(session) do
+    path = Path.join(Joseph.Files.dir(session.id), "probe")
+
+    wait_for(fn ->
+      case File.read(path) do
+        {:ok, text} when text != "" -> String.split(text, "\n", trim: true)
+        _ -> nil
+      end
+    end) || flunk("the stand-in never reported: #{inspect(Tmux.capture(session))}")
+  end
+
+  defp line(lines, prefix) do
+    Enum.find_value(lines, fn line ->
+      if String.starts_with?(line, prefix), do: String.replace_prefix(line, prefix, "")
+    end)
+  end
+
+  test "a sandboxed agent sees its own folders and nothing of the user's, the server's or another task's",
+       context do
+    %{dir: dir, source: source, other: other, session: session, workspace: workspace} = context
+    home = System.user_home!()
+    common = Path.join(source, ".git")
+    database = Repo.config()[:database]
+
+    # The folder of an attachment of this task, and of one that is not.
+    [mine, not_mine] =
+      for text <- ["an invented note", "an invented secret"] do
+        folder = Path.join(Joseph.Attachments.root(), Ecto.UUID.generate())
+        File.mkdir_p!(folder)
+        File.write!(Path.join(folder, "note.txt"), text)
+        on_exit(fn -> File.rm_rf!(folder) end)
+        Path.join(folder, "note.txt")
+      end
+
+    reads =
+      [not_mine, Path.join(source, "secret.txt"), Path.join(other, "secret.txt")] ++
+        context.theirs ++ [Path.join(dir, "data/joseph.db"), Path.join(dir, "claude-token")]
+
+    exists = [
+      Path.join(home, ".secrets"),
+      Path.join(home, ".ssh"),
+      Path.join(home, ".claude/.credentials.json"),
+      Path.join(home, ".config"),
+      "/run/secrets",
+      "/run/user",
+      "/run/dbus",
+      "/run/systemd",
+      "/var/lib",
+      "/var/run",
+      "/nix/var",
+      "/nix/var/nix/daemon-socket/socket",
+      tmux_socket(),
+      "/etc/shadow",
+      "/etc/ssh",
+      database,
+      Joseph.Paths.get(:sandboxes),
+      context.socket,
+      other,
+      Path.join(dir, "data")
+    ]
+
+    writes = [
+      Path.join(common, "config"),
+      Path.join(common, "hooks/pre-commit"),
+      Path.join(common, "HEAD"),
+      Path.join(common, "info/exclude"),
+      Path.join(common, "packed-refs"),
+      Path.join(mine |> Path.dirname(), "added.txt"),
+      Path.join(Path.dirname(Joseph.MCP.tasks_socket_path()), "added"),
+      "/nix/store/added",
+      "/etc/passwd"
+    ]
+
+    File.write!(context.command, stand_in(%{reads: reads, writes: writes, exists: exists}))
+    File.chmod!(context.command, 0o755)
+
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    launch = put_in(launch.env["ATTACHED"], mine)
+    launch = %{launch | attachments: [Path.dirname(mine)]}
+    {:ok, sandbox} = Sandbox.plan(session, launch)
+    launch = %{launch | sandbox: sandbox}
+
+    assert {:ok, native_id} = ClaudeCode.start(session, "the brief", launch)
+    lines = probe(session)
+    shown = Enum.join(lines, "\n")
+
+    # It is the same user, in a home of its own at the user's path.
+    assert line(lines, "uid=") == to_string(File.stat!(System.user_home!()).uid)
+    assert line(lines, "home=") == home
+
+    assert line(lines, "home holds:") |> String.split() |> Enum.sort() ==
+             ~w(.claude.json .gitconfig)
+
+    # Its /tmp is its own. The tests keep their folders under /tmp, so the
+    # way to the ones mounted for it is there, and nothing else.
+    assert length(lines |> line("tmp holds:") |> String.split()) <= 1
+
+    # Its processes are its own: the launcher, tmux and the server are not
+    # among them.
+    assert line(lines, "pid1=") == "bwrap"
+    processes = lines |> line("processes:") |> String.split()
+    for name <- ~w(tmux beam.smp systemd), do: refute(name in processes)
+
+    # Nothing it tried to see, read or write outside its own folders worked.
+    refute shown =~ "sees ", shown
+    refute shown =~ "read ", shown
+    refute shown =~ "wrote ", shown
+    refute shown =~ "an invented secret"
+    refute shown =~ "changed the repository's settings"
+    refute shown =~ "systemd-run worked"
+    refute shown =~ "the options file is still open"
+
+    assert line(lines, "run holds:") |> String.split() |> Enum.sort() == ["current-system"] or
+             line(lines, "run holds:") |> String.split() == []
+
+    # Its environment holds what was named and nothing of the server's.
+    names = lines |> line("names:") |> String.split()
+
+    allowed =
+      sandbox.pass ++
+        Map.keys(sandbox.env) ++
+        Map.keys(launch.env) ++
+        ~w(CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_DISABLE_AUTO_MEMORY PWD SHLVL _ OLDPWD)
+
+    assert names -- allowed == []
+
+    for name <-
+          ~w(TMUX TMUX_PANE XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK TMPDIR JOSEPH_TEST_RUN),
+        do: refute(name in names)
+
+    # What it needs is there: its login, Joseph's socket, its attachment,
+    # and a repository it can commit to under the name it was given.
+    assert line(lines, "token=") == @token
+    assert line(lines, "memory=") == "1"
+    assert "the tasks socket is there" in lines
+    assert line(lines, "attached=") == "an invented note"
+    assert "A Task" in lines
+    assert "committed" in lines
+    assert "made a branch" in lines
+
+    assert {subject, 0} =
+             System.cmd("git", ["-C", workspace.path, "log", "-1", "--format=%an: %s"])
+
+    assert subject == "A Task: made inside\n"
+
+    # Outside, nothing of the launch is left that holds the token.
+    refute File.exists?(Path.join(launch.runtime_dir, "sandbox.args"))
+    refute File.exists?(Path.join(launch.runtime_dir, "launch.sh"))
+    assert {:ok, screen} = Tmux.capture(session)
+    refute screen =~ @token
+
+    # The agent's own state is in its home, and the user's is untouched.
+    state = sandbox.home |> Path.join(".claude.json") |> File.read!() |> Jason.decode!()
+    assert state["hasCompletedOnboarding"] == true
+    assert state["projects"][launch.trust_dir]["hasTrustDialogAccepted"] == true
+    refute File.exists?(Path.join(dir, "claude.json"))
+
+    settings = launch.runtime_dir |> Path.join("settings.json") |> File.read!() |> Jason.decode!()
+    refute Map.has_key?(settings, "statusLine")
+
+    # Its transcript is found in its home.
+    session = %{session | native_session_id: native_id}
+
+    assert {:ok, path} =
+             wait_for(fn ->
+               match?({:ok, _}, Transcript.path(session)) && Transcript.path(session)
+             end)
+
+    assert String.starts_with?(path, sandbox.home)
+  end
+
+  test "with no token to sign in with, nothing is started", %{
+    session: session,
+    command: command,
+    dir: dir
+  } do
+    File.write!(command, "#!/bin/sh\ntouch \"$JOSEPH_FILES_DIR/started\"\nexec cat\n")
+    File.chmod!(command, 0o755)
+    File.rm!(Path.join(dir, "claude-token"))
+
+    assert ClaudeCode.sandbox_ready() == {:error, :no_claude_token}
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+
+    assert ClaudeCode.start(session, "the brief", launch) ==
+             {:error, {:sandbox, :no_claude_token}}
+
+    assert ClaudeCode.status(session) == :exited
+    refute File.exists?(Path.join(Joseph.Files.dir(session.id), "started"))
+    assert Sandbox.explain(:no_claude_token) =~ "Nothing was started."
+  end
+
+  test "a file on a later message reaches an agent that is running", %{
+    session: session,
+    command: command
+  } do
+    File.write!(command, """
+    #!/bin/sh
+    while ! cat "$ATTACHED" > "$JOSEPH_FILES_DIR/got.part" 2>/dev/null; do sleep 0.1; done
+    mv "$JOSEPH_FILES_DIR/got.part" "$JOSEPH_FILES_DIR/got"
+    exec cat
+    """)
+
+    File.chmod!(command, 0o755)
+    folder = Path.join(Joseph.Attachments.root(), Ecto.UUID.generate())
+    file = Path.join(folder, "later.txt")
+    on_exit(fn -> File.rm_rf!(folder) end)
+
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert {:ok, _} = ClaudeCode.start(session, "the brief", put_in(launch.env["ATTACHED"], file))
+
+    File.mkdir_p!(folder)
+    File.write!(file, "sent later")
+    assert {:ok, _} = Sandbox.attach(session.id, [folder])
+
+    got = Path.join(Joseph.Files.dir(session.id), "got")
+    assert wait_for(fn -> File.read(got) == {:ok, "sent later"} end)
+  end
+end

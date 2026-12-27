@@ -39,6 +39,9 @@ defmodule Joseph.Policy do
     * `workspaces.git_mode`: the git mode of a repository that names none
       in the server's configuration: `branch`, `direct` or `mixed` (the
       default). See `Joseph.Workspaces`.
+    * `sandbox`: which tasks run in the sandbox (`sandboxed?/3`), by
+      `default`, by workspace type under `workspaces` and by repository
+      under `repos`, each `off`, `record` or `on`
     * `limits`: the limits on messages between linked tasks
       (`Joseph.Messages`), each a whole number or, for a time, a duration
       such as `4h`. `0` turns one off. `peers_per_task` (4),
@@ -82,6 +85,8 @@ defmodule Joseph.Policy do
             git_mode: "mixed",
             limits: %{},
             across_repositories: false,
+            # Which tasks run in a sandbox (`sandboxed?/3`).
+            sandbox: %{default: :off, workspaces: %{}, repos: %{}},
             body: "",
             version: nil
 
@@ -135,6 +140,7 @@ defmodule Joseph.Policy do
       coordinator = section(data, "coordinator")
       limits = section(data, "limits")
       links = section(data, "links")
+      sandbox = section(data, "sandbox")
       defaults = %__MODULE__{}
 
       default_harness = string(delegation, "delegation.default_harness", defaults.default_harness)
@@ -157,7 +163,8 @@ defmodule Joseph.Policy do
         git_mode: one_of(workspaces, "workspaces.git_mode", @git_modes, defaults.git_mode),
         limits: limits(limits),
         across_repositories:
-          one_of(links, "links.across_repositories", [true, false], defaults.across_repositories)
+          one_of(links, "links.across_repositories", [true, false], defaults.across_repositories),
+        sandbox: sandbox(data, sandbox)
       ]
 
       case for {_field, {:error, problem}} <- fields, do: problem do
@@ -229,6 +236,100 @@ defmodule Joseph.Policy do
       _ -> "branch"
     end
   end
+
+  @workspace_types ~w(repo scratch named none)
+
+  @doc """
+  How a task with a workspace of `type` (`"repo"`, `"scratch"`, `"named"`
+  or `"none"`), in the repository `repo` if it has one, is to run, and
+  the setting that says so: `{:off | :record | :on, rule}`.
+
+    * `:on`: in the sandbox (`Joseph.Sandbox`), or not at all
+    * `:record`: as it does without one, with a note of whether it could
+      have been sandboxed and, if not, why. This is how to find out what
+      turning the sandbox on would stop before turning it on.
+    * `:off`: as it does without one
+
+  The repository's own entry under `sandbox.repos` decides first, then
+  the workspace type's under `sandbox.workspaces`, then `sandbox.default`,
+  which is off unless the policy says otherwise.
+  """
+  def sandboxed?(%__MODULE__{sandbox: sandbox}, type, repo) do
+    type = if type in @workspace_types, do: type, else: "none"
+
+    cond do
+      type == "repo" and is_binary(repo) and sandbox.repos[repo] != nil ->
+        {sandbox.repos[repo], "sandbox.repos.#{repo}=#{sandbox.repos[repo]}"}
+
+      sandbox.workspaces[type] != nil ->
+        {sandbox.workspaces[type], "sandbox.workspaces.#{type}=#{sandbox.workspaces[type]}"}
+
+      true ->
+        {sandbox.default, "sandbox.default=#{sandbox.default}"}
+    end
+  end
+
+  # The `sandbox` section. A section that is there and is not a mapping is
+  # a mistake, and so is a name or a value it does not know: a slip there
+  # must not read as off.
+  defp sandbox(data, section) do
+    with :ok <- mapping(data, "sandbox"),
+         :ok <- known(section, "sandbox", ~w(default workspaces repos)),
+         {:ok, default} <- mode(Map.get(section, "default", "off"), "sandbox.default"),
+         {:ok, workspaces} <- switches(section, "sandbox.workspaces"),
+         :ok <- known(workspaces, "sandbox.workspaces", @workspace_types),
+         {:ok, repos} <- switches(section, "sandbox.repos") do
+      {:ok, %{default: default, workspaces: workspaces, repos: repos}}
+    end
+  end
+
+  defp mapping(data, name) do
+    case Map.get(data, name) do
+      nil -> :ok
+      %{} -> :ok
+      other -> {:error, "#{name} must be a mapping, not #{inspect(other)}"}
+    end
+  end
+
+  defp known(map, name, allowed) do
+    case Enum.reject(Map.keys(map), &(&1 in allowed)) do
+      [] -> :ok
+      unknown -> {:error, "#{name} does not take #{Enum.map_join(unknown, ", ", &inspect/1)}"}
+    end
+  end
+
+  defp switches(section, name) do
+    case Map.get(section, key(name)) do
+      nil ->
+        {:ok, %{}}
+
+      %{} = map ->
+        Enum.reduce_while(map, {:ok, %{}}, fn {entry, value}, {:ok, done} ->
+          case mode(value, "#{name}.#{entry}") do
+            {:ok, mode} when is_binary(entry) ->
+              {:cont, {:ok, Map.put(done, entry, mode)}}
+
+            {:ok, _} ->
+              {:halt, {:error, "#{name} has a name that is not text: #{inspect(entry)}"}}
+
+            error ->
+              {:halt, error}
+          end
+        end)
+
+      other ->
+        {:error, "#{name} must be a mapping, not #{inspect(other)}"}
+    end
+  end
+
+  # YAML reads a bare `on` or `off` as text and `true` or `false` as a
+  # boolean, and people write both.
+  defp mode(true, _name), do: {:ok, :on}
+  defp mode(false, _name), do: {:ok, :off}
+  defp mode("on", _name), do: {:ok, :on}
+  defp mode("off", _name), do: {:ok, :off}
+  defp mode("record", _name), do: {:ok, :record}
+  defp mode(other, name), do: {:error, "#{name} must be on, off or record, not #{inspect(other)}"}
 
   defp split(text) do
     case Regex.run(~r/\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?\z/s, text) do

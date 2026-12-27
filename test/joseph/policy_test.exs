@@ -182,6 +182,65 @@ defmodule Joseph.PolicyTest do
     end
   end
 
+  describe "the sandbox section" do
+    defp sandbox(yaml) do
+      {:ok, policy} = Policy.parse("---\n#{yaml}\n---\n")
+      policy
+    end
+
+    test "is off for every task when the policy says nothing" do
+      {:ok, policy} = Policy.parse("Just guidance.\n")
+
+      for {type, repo} <- [{"repo", "app"}, {"scratch", nil}, {"named", nil}, {"none", nil}] do
+        assert Policy.sandboxed?(policy, type, repo) == {:off, "sandbox.default=off"}
+      end
+    end
+
+    test "a repository's entry decides before its workspace type, and that before the default" do
+      policy =
+        sandbox("""
+        sandbox:
+          default: record
+          workspaces:
+            repo: off
+            scratch: on
+          repos:
+            app: on
+            other: record
+        """)
+
+      assert Policy.sandboxed?(policy, "repo", "app") == {:on, "sandbox.repos.app=on"}
+      assert Policy.sandboxed?(policy, "repo", "other") == {:record, "sandbox.repos.other=record"}
+      assert Policy.sandboxed?(policy, "repo", "third") == {:off, "sandbox.workspaces.repo=off"}
+      assert Policy.sandboxed?(policy, "scratch", nil) == {:on, "sandbox.workspaces.scratch=on"}
+      assert Policy.sandboxed?(policy, "none", nil) == {:record, "sandbox.default=record"}
+      # A repository's entry is for its worktrees alone.
+      assert Policy.sandboxed?(policy, "scratch", "app") == {:on, "sandbox.workspaces.scratch=on"}
+    end
+
+    test "takes true and false for on and off" do
+      policy = sandbox("sandbox:\n  default: true\n  workspaces:\n    none: false\n")
+      assert Policy.sandboxed?(policy, "scratch", nil) == {:on, "sandbox.default=on"}
+      assert Policy.sandboxed?(policy, "none", nil) == {:off, "sandbox.workspaces.none=off"}
+    end
+
+    test "refuses a slip, which must not read as off" do
+      for {yaml, problem} <- [
+            {"sandbox: on", "sandbox must be a mapping"},
+            {"sandbox:\n  default: yes please", "sandbox.default must be on, off or record"},
+            {"sandbox:\n  defualt: on", "sandbox does not take \"defualt\""},
+            {"sandbox:\n  workspaces:\n    repos: on",
+             "sandbox.workspaces does not take \"repos\""},
+            {"sandbox:\n  repos:\n    app: enforce",
+             "sandbox.repos.app must be on, off or record"},
+            {"sandbox:\n  repos: on", "sandbox.repos must be a mapping"}
+          ] do
+        assert {:error, {:invalid_policy, problems}} = Policy.parse("---\n#{yaml}\n---\n")
+        assert Enum.any?(problems, &(&1 =~ problem)), inspect(problems)
+      end
+    end
+  end
+
   describe "a new task" do
     test "starts, records its decision and the policy version", %{coordinator: coordinator} do
       {:ok, policy} = Policy.load()

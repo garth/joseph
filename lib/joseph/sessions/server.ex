@@ -971,6 +971,7 @@ defmodule Joseph.Sessions.Server do
   # be empty.
   defp type_in(state, input, adapter, operation) do
     opts = [typing: fn -> set_input!(input, "unconfirmed") end]
+    sandbox_attach(state.session, input)
 
     given =
       if resent_waits?(state),
@@ -980,6 +981,16 @@ defmodule Joseph.Sessions.Server do
     with {:error, _reason} <- given, do: set_input!(input, "queued")
     given
   end
+
+  # An agent in the sandbox sees only the attachments put in its own
+  # folder, so the files on a message typed to it are put there first. A
+  # file that cannot be is missing for the agent, and the log says so.
+  defp sandbox_attach(%Session{sandbox: true, id: id}, %{seq: seq}) when is_integer(seq) do
+    Joseph.Sandbox.attach(id, Joseph.Attachments.folders_for(id, delivering: seq))
+    :ok
+  end
+
+  defp sandbox_attach(_session, _input), do: :ok
 
   # Whether an input that a person chose to send again is still to go in.
   defp resent_waits?(state), do: state |> inputs_in(["queued"]) |> Enum.any?(&sent_again?/1)
@@ -2606,20 +2617,67 @@ defmodule Joseph.Sessions.Server do
     # With no brief, a session may have something to be told first.
     prompt = (brief && brief.body) || Harness.opening(state.session)
 
-    case adapter.start(state.session, prompt, Harness.context(state.session, delivering: brief)) do
-      {:ok, native_id} ->
-        launched(state, native_id, brief)
+    with {:ok, state} <- sandbox_mode(state, adapter),
+         {:ok, context} <- Harness.launch_context(state.session, adapter, delivering: brief) do
+      case adapter.start(state.session, prompt, context) do
+        {:ok, native_id} ->
+          launched(state, native_id, brief)
 
-      # The harness has made sure that no agent runs from this launch, and
-      # the brief is still queued, so the next check on the agent
-      # (`check_agent/1`) starts it again.
-      {:error, :timeout} ->
-        state = %{state | launch_held: true}
-        if brief, do: note_held(state, brief, :terminal_timeout), else: state
+        # The harness has made sure that no agent runs from this launch, and
+        # the brief is still queued, so the next check on the agent
+        # (`check_agent/1`) starts it again.
+        {:error, :timeout} ->
+          state = %{state | launch_held: true}
+          if brief, do: note_held(state, brief, :terminal_timeout), else: state
+
+        {:error, reason} ->
+          harness_failed(state, reason)
+      end
+    else
+      # A task that has to run in the sandbox and cannot is not started.
+      {:error, {:sandbox, _why} = reason} -> harness_failed(state, reason)
+    end
+  end
+
+  # Settles, before an agent's first start, whether it runs in the sandbox
+  # (`Joseph.Sandbox.decide/1`), and writes the answer on the session
+  # before anything is started, so that the agent can only ever be resumed
+  # the same way and the tasks' MCP socket knows it. Under `record` the
+  # task runs as it does without a sandbox, and the log gets whether it
+  # could have been sandboxed.
+  defp sandbox_mode(state, adapter) do
+    case Joseph.Sandbox.decide(state.session) do
+      {:ok, :on, _rule} ->
+        {_session, state} =
+          transact(state, fn state ->
+            session = state.session |> Ecto.Changeset.change(sandbox: true) |> Repo.update!()
+            {session, %{state | session: session}}
+          end)
+
+        {:ok, state}
+
+      {:ok, :record, rule} ->
+        {:ok, sandbox_recorded(state, adapter, rule)}
+
+      {:ok, :off, _rule} ->
+        {:ok, state}
 
       {:error, reason} ->
-        harness_failed(state, reason)
+        {:error, {:sandbox, reason}}
     end
+  end
+
+  defp sandbox_recorded(state, adapter, rule) do
+    payload =
+      case Joseph.Sandbox.would(state.session, adapter) do
+        :ok -> %{would: "start", rule: rule}
+        {:error, why} -> %{would: "not_start", reason: Joseph.Sandbox.reason(why), rule: rule}
+      end
+
+    {_event, state} =
+      transact(state, &insert_event!(&1, %{type: "sandbox_recorded", payload: payload}))
+
+    state
   end
 
   defp brief(%{session: %Session{kind: "coordinator"}}), do: nil
@@ -2640,7 +2698,8 @@ defmodule Joseph.Sessions.Server do
               harness: session.harness,
               model: session.model,
               effort: session.effort,
-              native_session_id: native_id
+              native_session_id: native_id,
+              sandbox: session.sandbox
             }
           })
 
@@ -2706,13 +2765,10 @@ defmodule Joseph.Sessions.Server do
           :exited ->
             workspace = Workspaces.get(session.workspace_id)
 
+            # A sandboxed agent is resumed in the sandbox or not at all.
             with :ok <- workspace_check(Workspaces.worktree_branch(workspace, session.branch)),
-                 do:
-                   adapter.resume(
-                     session,
-                     input.body,
-                     Harness.context(session, delivering: input)
-                   )
+                 {:ok, context} <- Harness.launch_context(session, adapter, delivering: input),
+                 do: adapter.resume(session, input.body, context)
 
           # Typing into a terminal that has just not answered would hold
           # this process up again.
@@ -3051,15 +3107,22 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp harness_failed(state, reason) do
+    # A task that could not be sandboxed says why in words, for the user.
+    {text, report} =
+      case reason do
+        {:sandbox, why} -> {Joseph.Sandbox.explain(why), Joseph.Sandbox.explain(why)}
+        _ -> {inspect(reason), "harness_error: #{inspect(reason)}"}
+      end
+
     {_, state} =
       transact(state, fn state ->
         {_event, state} =
-          insert_event!(state, %{type: "harness_error", payload: %{reason: inspect(reason)}})
+          insert_event!(state, %{type: "harness_error", payload: %{reason: text}})
 
         if Session.transition_allowed?(state.session.status, "failed") do
           {lost, state} = lose_inputs!(state, "failed")
           {_session, state} = change_status!(state, "failed", %{reason: "harness_error"})
-          {nil, owe_failure!(state, "harness_error: #{inspect(reason)}", lost)}
+          {nil, owe_failure!(state, report, lost)}
         else
           {nil, state}
         end

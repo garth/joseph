@@ -4,6 +4,10 @@ defmodule Joseph.MCP.Listener do
   each bridge that connects.
 
   The socket file is readable and writable by its owner only.
+
+  With `tasks: true` it is the tasks' socket
+  (`Joseph.MCP.tasks_socket_path/0`): its folder is closed to everyone
+  but the owner, and its connections serve sandboxed sessions only.
   """
 
   use GenServer
@@ -20,11 +24,14 @@ defmodule Joseph.MCP.Listener do
     supervisor = Keyword.fetch!(opts, :connection_supervisor)
     Process.flag(:trap_exit, true)
 
+    tasks? = Keyword.get(opts, :tasks, false)
+
     with :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- if(tasks?, do: File.chmod(Path.dirname(path), 0o700), else: :ok),
          :ok <- clear_stale_socket(path),
          {:ok, listen} <- listen(path),
          :ok <- File.chmod(path, 0o600) do
-      acceptor = spawn_link(fn -> accept(listen, supervisor) end)
+      acceptor = spawn_link(fn -> accept(listen, supervisor, tasks?) end)
       {:ok, %{path: path, listen: listen, acceptor: acceptor}}
     else
       {:error, reason} -> {:stop, {:mcp_socket, path, reason}}
@@ -76,10 +83,12 @@ defmodule Joseph.MCP.Listener do
     end
   end
 
-  defp accept(listen, supervisor) do
+  defp accept(listen, supervisor, tasks?) do
     case :gen_tcp.accept(listen) do
       {:ok, socket} ->
-        with {:ok, pid} <- DynamicSupervisor.start_child(supervisor, {Connection, socket}),
+        child = if tasks?, do: {Connection, {:tasks, socket}}, else: {Connection, socket}
+
+        with {:ok, pid} <- DynamicSupervisor.start_child(supervisor, child),
              :ok <- :gen_tcp.controlling_process(socket, pid) do
           Connection.activate(pid)
         else
@@ -88,7 +97,7 @@ defmodule Joseph.MCP.Listener do
             :gen_tcp.close(socket)
         end
 
-        accept(listen, supervisor)
+        accept(listen, supervisor, tasks?)
 
       {:error, :closed} ->
         :ok

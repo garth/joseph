@@ -237,7 +237,32 @@ if config_env() != :test do
     config:
       System.get_env("JOSEPH_CONFIG_DIR") ||
         Path.join([System.get_env("XDG_CONFIG_HOME") || Path.expand("~/.config"), name]),
-    vault: System.get_env("JOSEPH_VAULT_DIR") || Path.join([data_dir, name, "vault"])
+    vault: System.get_env("JOSEPH_VAULT_DIR") || Path.join([data_dir, name, "vault"]),
+    # The home folders of tasks that run in the sandbox. It must stay
+    # outside every other location, so that no task has another's home.
+    sandboxes: System.get_env("JOSEPH_SANDBOXES_DIR") || Path.join([data_dir, name, "sandboxes"])
+
+  # The sandbox for tasks (Joseph.Sandbox). JOSEPH_TASK_SANDBOX is the path
+  # of bubblewrap: without it no task can be sandboxed, and one that the
+  # policy says must be does not start. The policy's `sandbox` section says
+  # which tasks.
+  #
+  # JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE names the file that holds the token a
+  # sandboxed Claude Code signs in with (`claude setup-token` makes one).
+  # JOSEPH_SANDBOX_HOME_TEMPLATE names a folder that is copied into each
+  # new home. JOSEPH_SANDBOX_READ_ONLY lists more folders a sandboxed task
+  # may read and JOSEPH_SANDBOX_PASS more variables it is given from the
+  # tmux server's environment, both separated by colons.
+  sandbox_list = fn name ->
+    String.split(System.get_env(name) || "", ":", trim: true)
+  end
+
+  config :joseph, Joseph.Sandbox,
+    command: System.get_env("JOSEPH_TASK_SANDBOX"),
+    claude_token_file: System.get_env("JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE"),
+    home_template: System.get_env("JOSEPH_SANDBOX_HOME_TEMPLATE"),
+    read_only: sandbox_list.("JOSEPH_SANDBOX_READ_ONLY"),
+    pass: sandbox_list.("JOSEPH_SANDBOX_PASS")
 
   if repos = System.get_env("JOSEPH_REPOS") do
     modes =
