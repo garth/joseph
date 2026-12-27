@@ -19,7 +19,7 @@ Every pull request, and `master` after each merge, runs what `mix precommit` run
 
 The machine installed from the module is the one job that builds the release and starts it, so it runs for most pull requests. It takes about three minutes (2 min 35 s and 3 min 30 s in two runs on 27 December 2026) and runs beside the tests, which take five, so the result comes no later for it.
 
-GitHub tests a pull request as it would be after the merge with its base at that moment. A push to the pull request cancels the run before it.
+GitHub tests a pull request as it would be after the merge with its base at that moment. A push to the pull request cancels the run before it. Only a pull request against `master` is tested, so one moved to `master` from another base has no "CI passed" until it is pushed to, or closed and reopened.
 
 Not covered: the Android app's Gradle tests, the tests that need a real Whisper server (`:whisper`), and the release itself (`nix build .#joseph`), which only the "machine installed from the module" check builds.
 
