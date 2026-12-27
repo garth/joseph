@@ -5,7 +5,7 @@ description: Get a branch of this repository (Joseph) ready to merge, from migra
 
 # Finish a change to Joseph
 
-GitHub runs the same checks on every pull request, and the Nix ones when `nix/` changes. [docs/ci.md](../../../docs/ci.md) has what each check does and what to do when one is red. Run them here first all the same: a red check costs a push and another wait.
+GitHub runs the same checks on every pull request, and the Nix ones when something the release is built from changes. [docs/ci.md](../../../docs/ci.md) has what each check does and what to do when one is red. Run them here first all the same: a red check costs a push and another wait.
 
 Work on the task's branch. Never push to `master`, never force-push, and never merge a pull request without the user's approval. `mix precommit` never touches the live service. To see the change running, use the `run-joseph-locally` skill.
 

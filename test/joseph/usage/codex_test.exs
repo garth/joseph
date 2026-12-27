@@ -61,17 +61,22 @@ defmodule Joseph.Usage.CodexTest do
 
     # A stand-in for `codex app-server`: it starts a grandchild that
     # outlives it unless its group is stopped, notes both process IDs and
-    # answers account/rateLimits/read with the fixture, or as `mode` says.
+    # each request it is sent, and answers account/rateLimits/read with the
+    # fixture, or as `mode` says.
     @fake """
     #!/bin/sh
     [ "$1" = app-server ] || exit 64
     sleep 300 </dev/null >/dev/null 2>&1 &
     echo "$$ $!" >> "$FAKE_DIR/pids"
     pwd > "$FAKE_DIR/cwd"
+    case "$(cat "$FAKE_DIR/mode" 2>/dev/null)" in
+      early) echo '{"method":"account/updated","params":{}}'; exit 3 ;;
+    esac
     while IFS= read -r line; do
       case "$line" in
         *account/rateLimits/read*)
           id=$(printf '%s' "$line" | sed 's/^{"id":\\([0-9]*\\),.*/\\1/')
+          echo "$id" >> "$FAKE_DIR/requests"
           case "$(cat "$FAKE_DIR/mode" 2>/dev/null)" in
             exit) exit 3 ;;
             hang) ;;
@@ -120,6 +125,14 @@ defmodule Joseph.Usage.CodexTest do
 
         _ ->
           []
+      end
+    end
+
+    # The requests the app servers were sent, by ID.
+    defp requests(dir) do
+      case File.read(Path.join(dir, "requests")) do
+        {:ok, text} -> String.split(text, "\n", trim: true)
+        _ -> []
       end
     end
 
@@ -201,8 +214,58 @@ defmodule Joseph.Usage.CodexTest do
       assert AppServer.read(name) == {:error, {:exited, 3}}
       restarted(name, first)
 
-      for [codex, child] <- pids(dir),
-          do: eventually(fn -> not running?(codex) and not running?(child) end)
+      assert requests(dir) == ["1"]
+      assert [[codex, child]] = pids(dir)
+      eventually(fn -> not running?(codex) and not running?(child) end)
+    end
+
+    test "stops what Codex started when Codex speaks and leaves at once",
+         %{dir: dir, name: name, opts: opts} do
+      first = start(opts)
+      File.write!(Path.join(dir, "mode"), "early")
+
+      # The owner is held back until Codex has gone, so that it reads the
+      # first lines only then: the request reaches it before the hold does.
+      request = :gen_server.send_request(first, :read)
+      :ok = :sys.suspend(first)
+
+      eventually(fn ->
+        match?([[codex, _child]], pids(dir)) and not running?(hd(hd(pids(dir))))
+      end)
+
+      [[codex, child]] = pids(dir)
+      assert running?(child)
+      :ok = :sys.resume(first)
+
+      assert :gen_server.wait_response(request, 5_000) == {:reply, {:error, {:exited, 3}}}
+      restarted(name, first)
+
+      assert requests(dir) == []
+      eventually(fn -> not running?(codex) and not running?(child) end)
+    end
+
+    test "does not start Codex when the shell gives it no process group",
+         %{dir: dir, name: name, opts: opts} do
+      # bash, with job control taken out of the script it is given.
+      shell = Path.join(dir, "shell")
+
+      File.write!(shell, """
+      #!/usr/bin/env bash
+      script=${2//set -m/}
+      shift 2
+      exec bash -c "$script" "$@"
+      """)
+
+      File.chmod!(shell, 0o755)
+      start(Keyword.put(opts, :shell, shell))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert AppServer.read(name) == {:error, :no_process_group}
+        end)
+
+      assert log =~ "Codex's usage is not polled: bash gave Codex no process group"
+      assert pids(dir) == []
     end
 
     test "answers an error and starts again when the app server hangs",
@@ -212,8 +275,11 @@ defmodule Joseph.Usage.CodexTest do
       assert AppServer.read(name) == {:error, :timeout}
       restarted(name, first)
 
-      for [codex, child] <- pids(dir),
-          do: eventually(fn -> not running?(codex) and not running?(child) end)
+      # The stand-in was started, once, and got the request it left
+      # unanswered.
+      assert requests(dir) == ["1"]
+      assert [[codex, child]] = pids(dir)
+      eventually(fn -> not running?(codex) and not running?(child) end)
     end
 
     test "takes only answers to its own requests, and the first process ID alone",

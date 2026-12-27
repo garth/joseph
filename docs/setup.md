@@ -36,7 +36,7 @@ You bring:
 - A browser. Notifications, dictation and installing the app need the app to be reached over HTTPS, or from `localhost`. From any other device that means a host name, a certificate and a proxy in front: see [Behind a reverse proxy](#behind-a-reverse-proxy).
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 
-Without the NixOS module (a release or a checkout you run yourself), put tmux 3.7 or later, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself, and set `JOSEPH_GIT_JAIL` to the path of `bwrap`. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
+Without the NixOS module (a release or a checkout you run yourself), put bash, tmux 3.7 or later, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself, and set `JOSEPH_GIT_JAIL` to the path of `bwrap`. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
 
 ### What a task can reach
 

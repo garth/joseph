@@ -23,6 +23,12 @@ concurrency:
 env:
   MIX_ENV: test
 
+# bash as GitHub starts it when it is named: a step fails when any command
+# of a pipe does. Left to itself the runner gives only `bash -e`.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   changes:
     name: What changed
@@ -41,7 +47,8 @@ jobs:
           # A pull request is checked out merged into its base, which is
           # the merge's first parent.
           BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
-        run: .github/changes.sh "$BASE" | tee -a "$GITHUB_OUTPUT"
+        # Straight into the file, with no pipe to hide a failure behind.
+        run: .github/changes.sh "$BASE" >> "$GITHUB_OUTPUT"
 
   checks:
     name: Compile, format, lock file, docs
@@ -112,6 +119,7 @@ jobs:
           persist-credentials: false
       # Some tests load the scripts of the Phoenix packages from deps/.
       - uses: ./.github/actions/setup
+        id: setup
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
@@ -119,13 +127,13 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-all-${{ env.ImageOS }}-${{ hashFiles('dev/screenshots/package.json') }}
+          key: playwright-all-${{ steps.setup.outputs.image }}-${{ hashFiles('dev/screenshots/package.json') }}
       - name: Playwright and its browsers
         working-directory: dev/screenshots
         run: |
           npm install --no-audit --no-fund --ignore-scripts
           npx playwright-core install --with-deps chromium firefox webkit
-      - name: The tests, none of them skipped
+      - name: The tests, with none skipped and at least one run
         run: .github/javascript-tests.sh
 
   nix:
@@ -158,7 +166,8 @@ jobs:
           nix build --no-link --print-build-logs "${targets[@]}"
 
   # The one check to require. It passes only when every job above passed, or
-  # was skipped because `changes` said it had nothing to do.
+  # was skipped because `changes` said outright that it had nothing to do.
+  # .github/gate.sh decides, and test/joseph/ci_test.exs tests it.
   passed:
     name: CI passed
     needs: [changes, checks, test, javascript, nix]
@@ -166,16 +175,9 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - env:
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e '
-            .changes.outputs as $changed
-            | def ran: .result == "success";
-              def ran_if($wanted): if $wanted == "true" then ran else .result == "skipped" end;
-            (.changes | ran) and (.checks | ran)
-            and (.test | ran_if($changed.code))
-            and (.javascript | ran_if($changed.code))
-            and (.nix | ran_if($changed.nix))
-          ' <<< "$NEEDS"
+        run: .github/gate.sh <<< "$NEEDS"
