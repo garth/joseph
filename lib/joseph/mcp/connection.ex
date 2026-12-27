@@ -16,8 +16,10 @@ defmodule Joseph.MCP.Connection do
 
   A connection to the tasks' socket (`Joseph.MCP.tasks_socket_path/0`,
   started with `{:tasks, socket}`) serves a session that runs in the
-  sandbox and nobody else: a caller with no token, and a session that is
-  not sandboxed, are refused, whatever they ask.
+  sandbox and nobody else: a caller with no token, a session that is not
+  sandboxed and Joseph's own are refused, whatever they ask and whether
+  the session is open or has ended. A caller that is refused leaves
+  nothing in the session's log.
 
   Its state and the messages it is sent hold the token and the text of
   requests, so nothing here may crash with them in hand: a request that
@@ -37,6 +39,10 @@ defmodule Joseph.MCP.Connection do
 
   # A single message larger than this closes the connection.
   @max_line 8 * 1024 * 1024
+
+  # The kinds of session that can run in the sandbox. Joseph's own never
+  # does (`Joseph.Sandbox.decide/1`).
+  @sandboxed_kinds ["worker", "long-running"]
 
   def start_link(socket), do: GenServer.start_link(__MODULE__, socket)
 
@@ -116,8 +122,28 @@ defmodule Joseph.MCP.Connection do
   # before it could be is answered that nothing was done. Closing the
   # connection would leave a hook, which has sent its one request by then,
   # with no word of what became of it.
+  #
+  # Whether this socket serves the session is settled first, from the
+  # session's row alone, and only then is anything done in its name. A
+  # caller that is refused has changed nothing.
   defp check(hello, tasks?) do
-    hello |> caller() |> admit(tasks?)
+    case Jason.decode(hello) do
+      # `joseph login` and `joseph phone` have no session to act as, and
+      # the tasks' socket serves sessions only.
+      {:ok, %{"token" => ""}} ->
+        if tasks?, do: :refused, else: nil
+
+      {:ok, %{"token" => token} = message} ->
+        with {:ok, session} <- MCP.session(token),
+             true <- admit(session, tasks?) do
+          caller(session, message["reconnect"] == true)
+        else
+          _ -> :refused
+        end
+
+      _ ->
+        :refused
+    end
   catch
     kind, reason ->
       Logger.warning(
@@ -129,38 +155,28 @@ defmodule Joseph.MCP.Connection do
   end
 
   # The tasks' socket is the one a sandboxed task can reach, so it takes
-  # that task's session and nothing else. A session that has ended is
-  # still told so.
-  defp admit(caller, false), do: caller
-  defp admit(%Session{sandbox: true} = session, true), do: session
-  defp admit(:ended, true), do: :ended
-  defp admit({:ended, _id} = ended, true), do: ended
-  defp admit(_other, true), do: :refused
+  # the session of an agent that runs in the sandbox and no other: not
+  # Joseph's own, and not a task that runs outside one. That holds for a
+  # session that has ended too, which the row still says of it, so the
+  # late hook of a sandboxed agent is answered and nobody else's is. The
+  # main socket takes any session.
+  defp admit(%Session{}, false), do: true
 
-  defp caller(line) do
-    case Jason.decode(line) do
-      # `joseph login` and `joseph phone` have no session to act as.
-      {:ok, %{"token" => ""}} ->
-        nil
+  defp admit(%Session{sandbox: sandbox, kind: kind}, true),
+    do: sandbox == true and kind in @sandboxed_kinds
 
-      {:ok, %{"token" => token} = hello} ->
-        case MCP.authenticate(token) do
-          {:ok, session} ->
-            if hello["reconnect"] == true, do: note_reconnect(session)
-            session
+  # What the connection acts as, for a session this socket serves.
+  defp caller(session, reconnect?) do
+    case MCP.standing(session) do
+      {:ok, session} ->
+        if reconnect?, do: note_reconnect(session)
+        session
 
-          {:error, {:ended, id}} ->
-            {:ended, id}
+      {:error, {:ended, id}} ->
+        {:ended, id}
 
-          {:error, :ended} ->
-            :ended
-
-          {:error, :unauthorised} ->
-            :refused
-        end
-
-      _ ->
-        :refused
+      {:error, :ended} ->
+        :ended
     end
   end
 

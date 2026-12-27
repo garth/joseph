@@ -141,12 +141,11 @@ defmodule Joseph.SandboxInsideTest do
     Application.put_env(:joseph, :repos, %{"app" => source})
     Application.put_env(:joseph, Joseph.MCP, socket: socket)
 
-    start_supervised!(
-      {Joseph.MCP.Server, socket: socket, tasks_socket: Joseph.MCP.tasks_socket_path()}
-    )
-
+    # The sandbox is set up first: a server without one has no tasks'
+    # socket to listen on.
     settings = [claude_token_file: token_file, user_home: home]
     set_up(settings)
+    start_supervised!({Joseph.MCP.Server, socket: socket})
     # The stand-in is in a folder the policy gives every sandboxed task.
     write_policy("sandbox:\n  folders:\n    all:\n      - #{bin}\n")
 

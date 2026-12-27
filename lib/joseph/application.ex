@@ -83,8 +83,7 @@ defmodule Joseph.Application do
       Supervisor.child_spec({Joseph.Schedules.Store, Joseph.Subscriptions.store_options()},
         id: Joseph.Subscriptions.Store
       ),
-      {Joseph.MCP.Server,
-       socket: Joseph.MCP.socket_path(), tasks_socket: Joseph.MCP.tasks_socket_path()}
+      {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
 
     children = children ++ timed() ++ [JosephWeb.Endpoint]

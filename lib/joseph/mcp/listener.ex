@@ -5,9 +5,12 @@ defmodule Joseph.MCP.Listener do
 
   The socket file is readable and writable by its owner only.
 
-  With `tasks: true` it is the tasks' socket
-  (`Joseph.MCP.tasks_socket_path/0`): its folder is closed to everyone
-  but the owner, and its connections serve sandboxed sessions only.
+  With `tasks: true` it is the tasks' socket (`Joseph.MCP.TasksSocket`):
+  its folder is made sure of first, and its connections serve sandboxed
+  sessions only. If it cannot be opened the listener says why in the log
+  and does not start, and the server runs on without it: a failure here
+  must not stop the main socket, and with no tasks' socket no task is
+  started in the sandbox.
   """
 
   use GenServer
@@ -15,6 +18,7 @@ defmodule Joseph.MCP.Listener do
   require Logger
 
   alias Joseph.MCP.Connection
+  alias Joseph.MCP.TasksSocket
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
@@ -22,21 +26,31 @@ defmodule Joseph.MCP.Listener do
   def init(opts) do
     path = Keyword.fetch!(opts, :socket)
     supervisor = Keyword.fetch!(opts, :connection_supervisor)
+    tasks? = Keyword.get(opts, :tasks, false)
     Process.flag(:trap_exit, true)
 
-    tasks? = Keyword.get(opts, :tasks, false)
+    # Nobody is to be told of a tasks' socket that an earlier listener had.
+    if tasks?, do: TasksSocket.closed()
 
-    with :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- if(tasks?, do: File.chmod(Path.dirname(path), 0o700), else: :ok),
+    with :ok <- folder(path, tasks?),
          :ok <- clear_stale_socket(path),
          {:ok, listen} <- listen(path),
          :ok <- File.chmod(path, 0o600) do
+      if tasks?, do: TasksSocket.opened(path)
       acceptor = spawn_link(fn -> accept(listen, supervisor, tasks?) end)
-      {:ok, %{path: path, listen: listen, acceptor: acceptor}}
+      {:ok, %{path: path, listen: listen, acceptor: acceptor, tasks: tasks?}}
     else
-      {:error, reason} -> {:stop, {:mcp_socket, path, reason}}
+      {:error, reason} when tasks? ->
+        Logger.error(TasksSocket.explain(path, reason))
+        :ignore
+
+      {:error, reason} ->
+        {:stop, {:mcp_socket, path, reason}}
     end
   end
+
+  defp folder(path, true), do: TasksSocket.prepare(path)
+  defp folder(path, false), do: File.mkdir_p(Path.dirname(path))
 
   @impl true
   def handle_info({:EXIT, pid, reason}, %{acceptor: pid} = state) do
@@ -47,6 +61,7 @@ defmodule Joseph.MCP.Listener do
 
   @impl true
   def terminate(_reason, state) do
+    if state.tasks, do: TasksSocket.closed()
     :gen_tcp.close(state.listen)
     File.rm(state.path)
   end
@@ -69,10 +84,13 @@ defmodule Joseph.MCP.Listener do
   # A socket file left behind by a server that has gone is removed. One that
   # still answers belongs to a running server and is left alone.
   defp clear_stale_socket(path) do
-    case :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 500) do
+    case connect(path) do
       {:ok, socket} ->
         :gen_tcp.close(socket)
         {:error, :in_use}
+
+      {:error, :socket_path_too_long} = error ->
+        error
 
       {:error, _} ->
         case File.rm(path) do
@@ -81,6 +99,14 @@ defmodule Joseph.MCP.Listener do
           {:error, reason} -> {:error, reason}
         end
     end
+  end
+
+  # The path is used here first, so a path that is too long for a socket
+  # is found here, before `listen/1` gets to it. Erlang exits for one.
+  defp connect(path) do
+    :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 500)
+  catch
+    :exit, :badarg -> {:error, :socket_path_too_long}
   end
 
   defp accept(listen, supervisor, tasks?) do
