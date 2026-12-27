@@ -80,6 +80,10 @@
 // app cannot sign (the phone is locked after all), the words stay in the
 // box, unsent.
 //
+// The send also carries what the app said of the lock, in a hidden field
+// of its own: `locked` from "assist" and `was` from "unlocked". The server
+// writes it to its log and decides nothing by it.
+//
 // A draft already in the box is never sent this way: the words are added
 // to it and the user sends it themselves. The box counts as a draft if it
 // held anything when the dictation started or holds more than its words
@@ -301,8 +305,9 @@ function attached(box) {
 const hooks = new Set()
 // When the gesture waiting to be taken came, or null.
 let pending = null
-// Whether the app said that gesture came over the lock screen.
-let pendingLocked = false
+// What the app said of whether that gesture came over the lock screen:
+// undefined from an app too old to say.
+let pendingLocked
 let installed = false
 
 function install() {
@@ -310,7 +315,7 @@ function install() {
   installed = true
   onApp("assist", ({locked}) => {
     pending = Date.now()
-    pendingLocked = locked === true
+    pendingLocked = locked
     take()
   })
   onApp("assist-stop", () => {
@@ -319,8 +324,8 @@ function install() {
   onApp("assist-discard", () => {
     for (const hook of hooks) discard(hook)
   })
-  onApp("unlocked", () => {
-    for (const hook of hooks) unlocked(hook)
+  onApp("unlocked", ({was}) => {
+    for (const hook of hooks) unlocked(hook, was)
   })
   onApp("screen-off", () => {
     // A gesture no message box has taken yet is not to start one listening
@@ -415,7 +420,9 @@ function take() {
     stopCountdown(each)
     each.proof = null
   }
-  hook.assist({locked: pendingLocked})
+  // For the server's log alone: what the app says of the lock.
+  hook.lockReport = {locked: pendingLocked}
+  hook.assist({locked: pendingLocked === true})
 }
 
 // Nothing waits for an unlock or for a quick answer any more.
@@ -621,8 +628,11 @@ function askQuick(hook, text, quick) {
 
 // The phone is open for these words, whether the user has just unlocked it
 // or it already was. Either way there is a moment to stop them.
-function unlocked(hook) {
+function unlocked(hook, was) {
   if (hook.waiting !== "unlock" && hook.waiting !== "unlock-again") return
+  // The answer that let these words go. Asking once more as they are sent
+  // (askOpen) would only ever say that the phone was open.
+  if (hook.lockReport) hook.lockReport.was = was
   settle(hook)
   countdown(hook)
 }
@@ -675,11 +685,14 @@ function submit(hook, box, mark) {
   const panel = endCountdown(hook)
   if (panel) giveWay(panel)
   const field = box.form.querySelector("[data-assist-mark]")
+  const lock = box.form.querySelector("[data-assist-lock]")
   if (field) field.value = mark
+  if (lock && hook.lockReport) lock.value = JSON.stringify(hook.lockReport)
   box.form.requestSubmit()
   // LiveView has read the form by now. What the user sends next is their
   // own.
   if (field) field.value = ""
+  if (lock) lock.value = ""
   // Whether the reply will be read decides whether the app keeps itself
   // allowed to play it should the screen go off first.
   report(hook, "sent", undefined, {aloud: readAloudOn() && engine() !== null})

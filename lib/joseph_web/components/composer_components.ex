@@ -149,6 +149,16 @@ defmodule JosephWeb.ComposerComponents do
             value=""
             data-assist-mark
           />
+          <%!-- What the app said of the lock as that send was made, for the
+          server's log alone. --%>
+          <input
+            :if={@joseph}
+            type="hidden"
+            id={"#{@id}-assist-lock"}
+            name={@form[:assist_lock].name}
+            value=""
+            data-assist-lock
+          />
           <%!-- The message's key, which the Composer hook sets as it is sent. --%>
           <input type="hidden" id={"#{@id}-key"} name={@form[:key].name} data-message-key />
         </div>
