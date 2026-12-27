@@ -15,6 +15,12 @@ workspaces:
   scratch_ttl: 7d
   repo_finish: pull-request # pull-request | push | none
   git_mode: mixed          # branch | direct | mixed, for a repository that names none
+# connectors:              # MCP servers whose tools change something elsewhere
+#   - server: timesheet    # as in the tools' names: mcp__timesheet__create_entry
+#     label: Timesheet     # what the request calls it
+#     read:                # tools that only read, which never ask;
+#       - whoami           # every other tool of the server asks first
+#       - list_entries
 ---
 
 # How to coordinate

@@ -51,8 +51,11 @@ end
 #
 # JOSEPH_EDITOR_HOLD_FILE is where the server keeps the fact that the
 # editor is shut, so that it is still shut after the server restarts:
-# editor-hold in the runtime location unless set. The server keeps a copy
-# beside the database whatever this says.
+# editor-hold in the runtime location unless set.
+#
+# JOSEPH_EDITOR_PREFERENCES_DIR is where the user's settings, shortcuts,
+# tasks and snippets in the editor are kept, so that every browser has the
+# same (Joseph.Editor.Preferences). Without it each browser has its own.
 if config_env() != :test do
   case System.get_env("JOSEPH_EDITOR_SOCKET") do
     socket when socket in [nil, ""] ->
@@ -63,7 +66,8 @@ if config_env() != :test do
         socket: socket,
         restart_file: System.get_env("JOSEPH_EDITOR_RESTART_FILE"),
         run_file: System.get_env("JOSEPH_EDITOR_RUN_FILE"),
-        hold_file: System.get_env("JOSEPH_EDITOR_HOLD_FILE")
+        hold_file: System.get_env("JOSEPH_EDITOR_HOLD_FILE"),
+        preferences_dir: System.get_env("JOSEPH_EDITOR_PREFERENCES_DIR")
   end
 end
 

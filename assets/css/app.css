@@ -1213,6 +1213,60 @@ html.keyboard-open .topic-picker { --app-foot-space: 0.5rem; }
 html.keyboard-open #app:not(.app-fill) > header { top: var(--viewport-offset-top, 0px); }
 html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0px); }
 
+/* The keys under the terminal, for a device whose main pointer is a finger
+   (terminal_keys.js). One row of eight equal keys. It is the last thing in
+   the terminal's box, so it covers nothing when the end of the terminal is
+   on screen, and it sticks to the bottom of the visible part while the
+   terminal goes on below. viewport.js says where that is with the keyboard
+   open. The fill is opaque, because lines of the terminal pass under it. */
+.terminal-keys { display: none; }
+@media (pointer: coarse) {
+  .terminal-keys {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 0.25rem;
+    padding: 0.375rem;
+    border-top: 1px solid rgb(255 255 255 / 0.1);
+    background-color: #1e1e2e;
+    /* terminal_keys.js handles each touch itself. */
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  /* The browser scrolls to the field that has the focus when the keyboard
+     opens. ghostty-web puts its hidden field at the top of the terminal,
+     and the prompt is at the bottom. So it goes there, as tall as a
+     prompt, which the browser then keeps in view. It stays invisible and
+     takes no touches. The terminal's box is what it is placed in. */
+  [data-terminal-screen] > textarea {
+    top: auto !important;
+    bottom: 0;
+    height: 18rem !important;
+    pointer-events: none;
+  }
+  html:not(.keyboard-open) .terminal-keys { bottom: env(safe-area-inset-bottom, 0px); }
+  html.keyboard-open .terminal-keys { bottom: var(--keyboard-bottom, 0px); }
+}
+.terminal-key {
+  min-width: 0;
+  padding: 0;
+  border-radius: 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.15;
+  white-space: normal;
+}
+.terminal-key[hidden] { display: none; }
+.terminal-key[data-held] { background-color: rgb(255 255 255 / 0.24); }
+/* The fill changes at once, as the text does, or the text of Ctrl could not
+   be read while the fill faded in. */
+.terminal-key[aria-pressed] { transition: none; }
+.terminal-key[aria-pressed="true"] { background-color: #cdd6f4; color: #11111b; }
+.terminal-key[aria-disabled="true"] { color: #9399b2; background-color: transparent; }
+
 /* The message box shows one stash button at a time. The Composer hook puts
    `has-text` on the box while it holds more than white space. Then the
    button that stashes shows; without it, the button that opens the list of

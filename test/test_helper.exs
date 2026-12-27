@@ -3,7 +3,9 @@
 # Claude Code's status line command, which needs jq. Those tagged
 # :node_script run a script that needs node on a folder of their own, so
 # GitHub's test jobs, which leave :node to a job of its own, still run
-# them. Those tagged :bwrap run git in bubblewrap. Those tagged :whisper
+# them. Those tagged :claude_code run the installed Claude Code against a
+# stand-in for its API, and GitHub has none, so they run on a developer's
+# machine. Those tagged :bwrap run git in bubblewrap. Those tagged :whisper
 # send recordings to a real whisper-server, and run only when
 # JOSEPH_TEST_WHISPER_URL names one (test/joseph/dictation/live_test.exs).
 exclude =
@@ -12,7 +14,10 @@ exclude =
         node: "node",
         node_script: "node",
         jq: "jq",
-        bwrap: "bwrap"
+        bwrap: "bwrap",
+        claude_code: "claude",
+        claude_code: "node",
+        claude_code: "tmux"
       ],
       System.find_executable(program) == nil,
       do: tag

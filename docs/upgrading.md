@@ -13,6 +13,45 @@ The notes are kept as they were written, so an older one can name a page that ha
 - While the editor is shut after a logout, the server keeps that in a second file as well, beside the database (`joseph.db-editor-hold`), and tries again when it could not write one of the two. If you ever delete the hold file by hand, as the [install guide](setup.md#running-the-editor) describes, stop the server and delete both.
 - The update needs no step. The Android app needs no new version.
 
+## 27 December 2026: keys for the terminal on a phone
+
+- On a phone or a tablet the terminal on a task's page has a row of keys under it: Esc, Tab, Ctrl, the arrows and Enter. [The terminal](using.md#the-terminal) says how they work. A computer does not show them.
+- Letters, digits and spaces typed on an Android phone's keyboard now reach the program in the terminal. They were dropped before, and only Enter and Backspace got through. When the keyboard changes a word it has typed, the word is changed in the program too.
+- What is typed in the terminal while the connection is lost is dropped now, on a computer as well. It used to be kept and sent when the connection came back.
+- The Android app shows the same page, so it needs no new version, and the update needs no step.
+
+## 27 December 2026: the editor's preferences are the same in every browser
+
+- Your settings (the theme among them), shortcuts, tasks and snippets in the editor used to be kept in each browser. The server now keeps them too, in `preferences` in `services.joseph.editor.dataDir`, and every browser you log in with gets them, in every project and task folder.
+- The update needs no step. What a browser already has goes to the server the first time you open the editor in it, so open it first in the browser whose preferences you like best. A browser that comes later takes the server's files in place of its own. Its own are not combined with them: each is kept whole in `preferences/kept`, for you to copy from.
+- Reload an editor tab that was open during the update.
+- Whether you trust a folder is still remembered by each browser. A theme from an extension that contains code still waits until the folder is trusted: see [Preferences](using.md#preferences) for the ways round that.
+- If you run the editor without the NixOS module, set `JOSEPH_EDITOR_PREFERENCES_DIR` to have this. Without it, each browser keeps its own.
+
+## 27 December 2026: a task can wait for something that is not a person
+
+- A task that waits for something such as a long backup now says so with a tool of its own, `report_waiting`. Its card and page say what it waits for and by when it looks again, under the label **waiting**. It is not in **Needs you**, and it is reminded only when that time has passed. Until now such a task had to ask a question, which put it in the list with nothing to answer.
+- Joseph hears of a task that has waited for a day in all, and again for each further day, and tells you.
+- The update needs no step. A task whose agent was running during the update gets the tool when it connects again, but its instructions do not mention it until the agent is started again. A task that asked a question only to pause keeps its row until the question is answered: tell Joseph to have the task carry on and use `report_waiting`.
+
+## 27 December 2026: answered questions leave Needs you at once
+
+- A question you answer, with a button or a reply, now leaves **Needs you** at once on the page you answered it on. That page used to keep the row, with a tick, until you folded the group, closed the panel on a phone or turned the list's page, so on a computer a page left open collected every question answered on it. The number in the heading never counted those rows.
+- For a second after a row comes or goes, a tap on an answer in the list is not sent, because the rows have just moved, and a line on the page says so. It makes no difference whether you answered here or on another device. An answer given with the keyboard is always sent.
+- The update needs no step. An open page changes when it reloads after the update.
+
+## 27 December 2026: connectors that ask before they change anything
+
+- `AGENTS.md` takes a new setting, `connectors`: the MCP servers whose tools change something outside the machine, with a label and the tools of each that only read. A Claude Code task then stops at a permission request before any other call to one, and **Allow** covers that one call. See [Connectors that ask first](configuration.md#connectors-that-ask-first) and [Permission requests for connectors](using.md#permission-requests-for-connectors).
+- Nothing changes until you add the setting. Once you have, tasks that are running get the check at their next resume, and reading tools of a listed server take about a second longer a call. A task that was started earlier and has not been resumed since still calls without asking, so keep any instruction that tells tasks to confirm in words until every such task has ended or been resumed.
+- Once the list has an entry, every connector of the Claude account that isn't on it asks at every call, reading included. List the ones your tasks read from.
+- After adding an entry, compare its name and its `read` list with the tools a new task says it has, since a name that matches no tool is not reported. Then test it with a tool that only reads, left off the `read` list for the test ([Connectors that ask first](configuration.md#connectors-that-ask-first)).
+- Turn on `services.joseph.claude.guardRefusals` with the setting, so that your refusals hold against Claude Code's mods too. It writes a file in `/etc/claude-code`, which holds for every user of the machine.
+- Once the setting has had an entry, a Claude Code task's agent is no longer launched while `AGENTS.md` cannot be read as a policy, or is gone, or no longer has the setting. `connectors: []` says that there are none any more. A new task fails, as before, and Joseph is told what is wrong with the file. A message to a task whose agent has to be started again now waits until the file is mended, and the task's page says so. Joseph's own agent starts as before.
+- After each such call the server compares what was sent with what you allowed, and Joseph tells you if they differ.
+- A call made while the server restarts is refused, and the task is told that nobody allowed it.
+- Codex, Copilot and OpenCode tasks are not covered, and neither is an agent that runs somewhere else with the same account, such as a cloud session.
+
 ## 27 December 2026: what the editor is sent, and nginx's log of it
 
 - The editor is sent only the request headers it reads and one cookie, `vscode.nls.locale`, which is the only one its server reads. The proxy looks a request's device up again as it passes each piece on, and an open connection's before a frame when its last look is more than a second old, and once more when the editor has answered a new connection. Each answer of the editor's asks nginx not to buffer it, so an answer cut off by a logout stops at the browser too. The editor works as it did.

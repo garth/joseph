@@ -223,7 +223,9 @@ defmodule Joseph.MCP.Tools do
           "and that now waits for a message, blocked for a task whose agent was waiting " <>
           "at a prompt in its terminal when last heard from, stalled for a task in a " <>
           "turn that has gone quiet, awaiting_peer for a task that waits, idle, for " <>
-          "the reply to a message it sent a peer, peer_no_reply for one whose reply " <>
+          "the reply to a message it sent a peer, waiting for a task that waits, idle, for " <>
+          "something that is not a person (waiting then holds the reason and until, when " <>
+          "the server has it look again; it needs nothing from you or the user), peer_no_reply for one whose reply " <>
           "did not come in time and that now waits for a message, message_unconfirmed for " <>
           "one with a message that may or may not have arrived, which the user settles on " <>
           "the task's page, or " <>
@@ -804,11 +806,51 @@ defmodule Joseph.MCP.Tools do
           "needs to answer. Your task waits until a reply is queued for it. The question " <>
           "stays open until it is answered, even if you do more work in the same turn " <>
           "after asking, so do not ask it again: the same question repeated is ignored, " <>
-          "and a different one replaces the open one.",
+          "and a different one replaces the open one. It is only for what a person must " <>
+          "answer or decide, and it is put in front of the user: to wait for anything else, " <>
+          "such as a job that runs for hours, use report_waiting.",
       inputSchema: %{
         type: "object",
         properties: %{question: @string},
         required: ["question"]
+      }
+    },
+    %{
+      name: "report_waiting",
+      roles: [:worker],
+      description:
+        "Say that you wait for something that is not a person, such as a backup, a build " <>
+          "or a time of day, and end your turn: that turn needs no other report. The user " <>
+          "sees what you wait for and until when on the task's card, and nobody is asked " <>
+          "anything. Your next turn ends the wait, whether a message, a job of yours in the " <>
+          "background or the server starts it: call this again before that turn ends if " <>
+          "you still wait. When the time is up the server sends you a message to look " <>
+          "again. Joseph is told once for each day you have waited. Never use it when you " <>
+          "need an answer or a decision, which is what request_input is for.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          reason: %{
+            type: "string",
+            description:
+              "What you wait for, in a few plain words that follow \"Waits for\", such as " <>
+                "\"the first backup to finish\". The user reads it on the task's card, so " <>
+                "leave out paths and details. At most 200 characters."
+          },
+          minutes: %{
+            type: "integer",
+            minimum: Tasks.wait_minutes().first,
+            maximum: Tasks.wait_minutes().last,
+            description:
+              "Always give it: in how many minutes you look again at the latest, from 1 to " <>
+                "1440 (a day). " <>
+                "Give the time by which you expect it to be over, or by which you would " <>
+                "want to check that it still goes well."
+          }
+        },
+        # `minutes` is needed too, and `Tasks.declare_wait/4` says so:
+        # what is listed here has to be a string (`check_required/2`).
+        required: ["reason"]
       }
     },
     %{
@@ -1189,6 +1231,11 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "request_input", args), do: Tasks.request_input(caller, args["question"])
 
+  defp run(caller, "report_waiting", args) do
+    with {:ok, wait} <- Tasks.declare_wait(caller, args["reason"], args["minutes"]),
+         do: {:ok, {:waiting, wait}}
+  end
+
   defp run(caller, "complete_task", args) do
     Tasks.complete_task(caller, %{
       outcome: args["outcome"],
@@ -1410,6 +1457,16 @@ defmodule Joseph.MCP.Tools do
   # (`Joseph.MCP.MemoryTools`), and a listing or a refusal is masked here.
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: Secrets.masked(text)}}
   # Its lines are masked as they are written (`Joseph.Needs.needs_you/3`).
+  defp result({:ok, {:waiting, wait}}) do
+    {:ok,
+     %{
+       waiting: Secrets.masked_strings(wait),
+       note:
+         "End your turn now. Your next turn ends the wait, so call this again in it if you " <>
+           "still wait. If nothing starts one before that time, the server does."
+     }}
+  end
+
   defp result({:ok, {:needs, list}}), do: {:ok, %{list: list}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
@@ -1486,7 +1543,17 @@ defmodule Joseph.MCP.Tools do
     |> Map.take([:id, :name, :status, :attention, :pr_url])
     |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
     |> Map.merge(limit_wait(s))
+    |> Map.merge(declared_wait(s))
     |> Secrets.masked_strings()
+  end
+
+  # What a task waits for that is not a person, and until when, for a task
+  # that said so (`Joseph.Tasks.declare_wait/4`).
+  defp declared_wait(%Session{} = s) do
+    case Joseph.Sessions.waits([s]) do
+      %{} = waits when map_size(waits) == 0 -> %{}
+      waits -> %{waiting: waits[s.id]}
+    end
   end
 
   # The harness whose usage limit a task waits for, and when it is tried
@@ -1550,6 +1617,7 @@ defmodule Joseph.MCP.Tools do
     |> Map.put(:progress, s.progress || "default")
     |> Map.put(:attention, s.attention)
     |> Map.merge(limit_wait(s))
+    |> Map.merge(declared_wait(s))
     |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
     |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
   end
@@ -1649,6 +1717,25 @@ defmodule Joseph.MCP.Tools do
     do: i |> input() |> Map.delete(:body) |> Secrets.masked_strings()
 
   defp message(:not_found), do: "no such task"
+
+  defp message(:question_open),
+    do:
+      "your question to the user is still open, so the task waits for its answer and this " <>
+        "was not recorded. You may end your turn."
+
+  defp message(:stopped),
+    do:
+      "the task has already stopped without saying that it waits, so this was not " <>
+        "recorded. Call it in a turn of the task's own, before that turn ends."
+
+  defp message(:invalid_wait_minutes) do
+    first..last//_ = Tasks.wait_minutes()
+    "minutes must be a whole number from #{first} to #{last}"
+  end
+
+  defp message({:invalid_wait_reason, limit}),
+    do: "reason must say what you wait for in at most #{limit} characters"
+
   defp message(:not_waiting), do: "the task does not wait for a usage limit to reset"
 
   defp message({:not_a_switch, name}),
@@ -1810,6 +1897,9 @@ defmodule Joseph.MCP.Tools do
 
   defp message({:invalid_policy, problems}),
     do: "the delegation policy in AGENTS.md is not valid: " <> Enum.join(problems, "; ")
+
+  defp message({:gate_off, problems}),
+    do: "a task cannot ask before it uses a connector: " <> Enum.join(problems, "; ")
 
   defp message({:workspace_exists, repo, branch}),
     do: "a workspace for #{branch} in #{repo} was created at the same moment; try again"

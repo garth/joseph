@@ -70,7 +70,7 @@ A message left `queued` or `sent` when its receiver fails or is cancelled is mar
 
 `Joseph.Messages.summary/1` is the `messages` field of a task's `task_completed` and `task_failed` reports: how many it sent and received, its peers, and any chain still paused. `Joseph.Messages.for_task/1` is what `get_task` adds under `messages`: the same, with the open peers and their workspaces and the held messages. `Joseph.Messages.list_peers/1` is the worker's `list_peers`.
 
-`Joseph.Messages.check/1` also sends `chain_still_paused` for a chain paused an hour with no decision, once, and `task_long_running` for any worker open longer than `limits.task_wall_time`, once. It takes the time as an argument, so tests pass a later one; `config/test.exs` turns the watch off (`:messages_watch`). Each of its checks runs on its own, catching errors and exits, so one that fails does not cut short the others, and the watch catches exits as well as errors, so it keeps its timer.
+`Joseph.Messages.check/1` also sends `chain_still_paused` for a chain paused an hour with no decision, once, and `task_long_running` for any worker open longer than `limits.task_wall_time`, once. It takes the time as an argument, so tests pass a later one; `config/test.exs` turns the watch off (`:messages_watch`). It also has the tasks whose wait is over look again and reports those that have waited for a day (`Joseph.Tasks.check_waits/1`, [sessions.md](sessions.md)). Each of its checks runs on its own, catching errors and exits, so one that fails does not cut short the others, and the watch catches exits as well as errors, so it keeps its timer.
 
 ## The task page
 

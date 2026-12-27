@@ -97,6 +97,12 @@ defmodule Joseph.EditorUpstream do
     end)
   end
 
+  @doc "Has the editor's page answer with `html` until the test ends."
+  def page(html) do
+    Application.put_env(:joseph, __MODULE__, html)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:joseph, __MODULE__) end)
+  end
+
   @impl true
   def init(test_pid), do: test_pid
 
@@ -122,6 +128,9 @@ defmodule Joseph.EditorUpstream do
           do: log_out(conn.request_path)
 
         WebSockAdapter.upgrade(conn, Joseph.EditorUpstream.Echo, {account, test_pid}, [])
+
+      page = conn.request_path == "/vscode/" && Application.get_env(:joseph, __MODULE__) ->
+        conn |> put_resp_header("content-type", "text/html") |> send_resp(200, page)
 
       conn.request_path == "/vscode/set-cookie" ->
         conn

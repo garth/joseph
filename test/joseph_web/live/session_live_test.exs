@@ -24,6 +24,27 @@ defmodule JosephWeb.SessionLiveTest do
     assert has_element?(view, "#terminal-#{task.id}[phx-hook=Terminal][data-token]")
   end
 
+  test "the terminal has a row of touch keys, each with a name, and Ctrl's own keys are hidden",
+       %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    row = "#terminal-#{task.id} #terminal-keys[role=group][aria-label]"
+
+    for name <- ~w(esc tab left up down right enter) do
+      assert has_element?(view, "#{row} [data-terminal-key=#{name}][aria-label]:not([hidden])")
+    end
+
+    for name <- ~w(shift-tab ctrl-c ctrl-d ctrl-o ctrl-t ctrl-x) do
+      assert has_element?(view, "#{row} [data-terminal-key=#{name}][aria-label][hidden]")
+    end
+
+    for name <- ~w(left up down right) do
+      assert has_element?(view, "#terminal-key-#{name}[data-terminal-repeat]")
+    end
+
+    refute has_element?(view, "#terminal-key-enter[data-terminal-repeat]")
+    assert has_element?(view, "#terminal-key-ctrl[data-terminal-ctrl][aria-pressed=false]")
+  end
+
   test "the terminal shows no control button until another window attaches, and the message box says what it is for",
        %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")

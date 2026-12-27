@@ -42,6 +42,10 @@ defmodule Joseph.Harness do
       it, if any (`Joseph.Attachments.folders_for/2`), for an adapter that
       limits the folders its agent may reach. A message still queued is
       left out: it may be cancelled before the agent gets it
+    * `:connectors` are the policy's connectors, as
+      `Joseph.Preferences.connectors/0` gives them: `{:ok, connectors}`,
+      or the error of a policy that cannot be read. An adapter that checks
+      their tools launches nothing on the error
   """
   @type context :: %{
           cwd: String.t(),
@@ -53,7 +57,8 @@ defmodule Joseph.Harness do
           instructions: String.t(),
           role: :coordinator | :worker | :ops,
           memory: boolean(),
-          attachments: [String.t()]
+          attachments: [String.t()],
+          connectors: {:ok, [map()]} | {:error, term()}
         }
 
   @doc "Launches the agent, with `brief` as its first message if given."
@@ -735,7 +740,8 @@ defmodule Joseph.Harness do
       instructions: instructions(session),
       role: MCP.role(session),
       memory: Joseph.Memory.enabled?(),
-      attachments: Joseph.Attachments.folders_for(session.id, delivering: delivering)
+      attachments: Joseph.Attachments.folders_for(session.id, delivering: delivering),
+      connectors: Joseph.Preferences.connectors()
     }
   end
 
@@ -797,9 +803,9 @@ defmodule Joseph.Harness do
 
     Nobody reads your terminal. Text you write there reaches nobody, the user included, unless \
     you also send it through one of the joseph MCP tools. Every turn of yours has to call \
-    request_input, complete_task or fail_task. A turn that ends with only text, such as a \
-    question, a summary or "let me know how to proceed", leaves the task sitting with nobody \
-    told. A question dialog or a plan put up for approval in the terminal is answered by \
+    request_input, report_waiting, complete_task or fail_task. A turn that ends with only \
+    text, such as a question, a summary or "let me know how to proceed", leaves the task \
+    sitting with nobody told. A question dialog or a plan put up for approval in the terminal is answered by \
     nobody either, so do not use one.
 
     Report through the joseph MCP tools:
@@ -820,7 +826,17 @@ defmodule Joseph.Harness do
     stays open until it is answered, even if you do more work in the same turn after asking, \
     such as starting a job or writing a progress note: that turn may end with the question \
     still open, so do not ask it again. Call request_input again only for a different \
-    question, which replaces the open one.
+    question, which replaces the open one. It is only for what a person must answer or \
+    decide, because it is put in front of the user as something that waits for them. Never \
+    use it to pause, or to say that nothing is needed.
+    - report_waiting when you can do nothing until something happens that is not a person's \
+    answer, such as a backup or a build that runs for hours. Give what you wait for, in a \
+    few words, and in how many minutes you look again at the latest. Then end your turn. \
+    The user sees it on the task's card and is asked nothing. When the time is up the \
+    server tells you to look again. Your next turn ends the wait, whether a message, a job \
+    of yours in the background or the server starts it, so call it again before that turn \
+    ends if you still wait. Joseph is told once for each day you have waited. While a \
+    question of yours is open it is refused, as the task then waits for the answer.
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
     anything that needs attention. The outcome is what whoever gave you the task reads, so \
     put the result itself in it: the answer, the figures, the findings and the links the \
@@ -864,7 +880,8 @@ defmodule Joseph.Harness do
     localStorage, cookies or form submission. Links to other files in the folder are fine.
 
     Always end a task with complete_task or fail_task, and never stop to wait without \
-    request_input, unless you wait for a peer's reply as described above. If a turn of yours ends with none of the three, the server reminds you \
+    request_input or report_waiting, unless you wait for a peer's reply as described above. \
+    If a turn of yours ends with none of these four, the server reminds you \
     once, and after that passes what you wrote last upstream as it stands.
     """
   end
@@ -894,8 +911,8 @@ defmodule Joseph.Harness do
 
     When you have asked a peer something and have nothing else to do until it answers, send \
     the question with expects_reply set to true and end your turn there: that one turn may \
-    end without complete_task, request_input or fail_task. Your task waits for the reply, \
-    which starts your next turn, and Joseph is told if none comes. A held message, or one \
+    end without complete_task, request_input, report_waiting or fail_task. Your task waits \
+    for the reply, which starts your next turn, and Joseph is told if none comes. A held message, or one \
     refused because a chain was paused or ended, is not an error in your work: carry on with \
     what you can do alone. When you finish, say in complete_task what your peers asked and \
     what you agreed with them.
