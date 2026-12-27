@@ -309,7 +309,7 @@ Once the list has had an entry, no task's agent is launched while `AGENTS.md` ca
 
 What it covers is the calls of a Claude Code task that Joseph started, and of the subagents that task runs on this machine. An agent that runs somewhere else with the same account, such as a cloud session a task starts, has the connectors and not the hook. It is also no barrier to a task that sets out to get round it, since a task has a shell and with it the account's login.
 
-An entry whose `server` matches no tool is not reported. To check an entry, ask a new task for the names of the tools it has from that server, without calling one, and compare them with the entry. Then have it call one tool that is on the `read` list. Don't use a call that changes something as the test, since it does change something if the check isn't there.
+An entry whose `server` matches no tool is not reported. To check an entry, ask a new task for the names of the tools it has from that server, without calling one, and compare them with the entry. Then test the check with a tool that only reads, such as `whoami`: leave it off the `read` list at first, have the task call it, and see that the request comes and that **Deny** stops it. Put it on the list, and the next call goes through without a request. Don't use a call that changes something as the test, since it does change something if the check isn't there.
 
 There is no way to allow a tool for good from the request. Each call is asked about by itself, and several calls made together arrive one after another. A request nobody answers within a day, or whose task ends first, is refused: the call is not made and the agent is told so.
 
