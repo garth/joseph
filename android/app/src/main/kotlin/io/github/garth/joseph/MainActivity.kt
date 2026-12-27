@@ -29,6 +29,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -1403,6 +1404,9 @@ class MainActivity : ComponentActivity() {
     private fun coverPage(covered: Boolean) {
         if (covered && !web.covered) pageFocused = web.hasFocus()
         web.covered = covered
+        // A box that had the keyboard when the phone locked gets it back with
+        // the window, over the cover, unless the app says to hide it.
+        if (covered) window.insetsController?.hide(WindowInsets.Type.ime())
         unreachable.importantForAccessibility =
             if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         unreachable.descendantFocusability =
