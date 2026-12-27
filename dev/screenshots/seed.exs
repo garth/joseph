@@ -273,7 +273,7 @@ j.(
   %{projects: ["website"], tasks: [pricing], topics: ["Pricing page"]}
 )
 
-j.(
+lentils = j.(
   14,
   "Three of the four duplicate recipes were identical and are merged. The two **Lentil soup** recipes differ: one has cumin and smoked paprika, the other ginger and turmeric. What should I do with them?",
   %{
@@ -288,6 +288,17 @@ j.(
     ]
   }
 )
+
+# The question is a row of the "Needs you" list, which the server writes
+# as it logs a message. Seeded events skip that, so the row is written here.
+Repo.insert!(%Joseph.Needs.Need{
+  session_id: coord_id,
+  seq: lentils,
+  title: "Two lentil soups: merge or keep both?",
+  task_id: recipes,
+  waits: true,
+  inserted_at: ago.(14)
+})
 
 m = u.(11.5, "Add this morning's run to the fitness log: 5.2 km in 27:40, easy pace.")
 

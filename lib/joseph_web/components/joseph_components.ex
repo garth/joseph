@@ -69,15 +69,16 @@ defmodule JosephWeb.JosephComponents do
     """
   end
 
-  defp attention_label("stopped_without_report"), do: "stopped, no report"
-  defp attention_label("stalled"), do: "running, gone quiet"
-  defp attention_label("turn_failed"), do: "stopped on an error"
-  defp attention_label("blocked"), do: "waiting at a prompt"
-  defp attention_label("awaiting_peer"), do: "waiting for a peer"
-  defp attention_label("peer_no_reply"), do: "no reply from its peer"
-  defp attention_label("message_unconfirmed"), do: "did a message arrive?"
-  defp attention_label("message_waiting"), do: "cannot take a message"
-  defp attention_label(_attention), do: nil
+  @doc "A task's `attention` in a few words, or `nil` for none."
+  def attention_label("stopped_without_report"), do: "stopped, no report"
+  def attention_label("stalled"), do: "running, gone quiet"
+  def attention_label("turn_failed"), do: "stopped on an error"
+  def attention_label("blocked"), do: "waiting at a prompt"
+  def attention_label("awaiting_peer"), do: "waiting for a peer"
+  def attention_label("peer_no_reply"), do: "no reply from its peer"
+  def attention_label("message_unconfirmed"), do: "did a message arrive?"
+  def attention_label("message_waiting"), do: "cannot take a message"
+  def attention_label(_attention), do: nil
 
   defp attention_title("stopped_without_report"),
     do:

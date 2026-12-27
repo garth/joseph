@@ -55,6 +55,21 @@ defmodule JosephWeb.ResetWaitTest do
     refute has_element?(view, "#{card} [data-reset-wait]")
   end
 
+  test "a task that waits is not in the Needs you list, and one left stopped is, live",
+       %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    wait(task)
+    assert has_element?(view, "#task-#{task.id}-reset-wait")
+    assert Joseph.Needs.list() == []
+    refute has_element?(view, "#needs-heading")
+    refute has_element?(view, "#tasks-attention")
+
+    {:ok, _} = Sessions.limit_wait(task.id, {:cancel, %{sender: "user"}})
+    assert has_element?(view, "#needs-heading #needs-count", "1")
+    assert has_element?(view, "#tasks-attention", "1")
+  end
+
   test "the task's page says so too, and its button leaves the task stopped",
        %{conn: conn, task: task} do
     wait(task)

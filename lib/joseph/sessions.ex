@@ -118,16 +118,17 @@ defmodule Joseph.Sessions do
           limit: 1
       )
 
-    resumed =
-      Repo.one(
-        from e in Event,
-          where:
-            e.session_id == ^id and e.type == "status_changed" and
-              fragment("json_extract(?, '$.to')", e.payload) == "running",
-          select: max(e.seq)
-      )
+    # Only the events since the question are read, however long the log is.
+    resumed? =
+      asked != nil and
+        Repo.exists?(
+          from e in Event,
+            where:
+              e.session_id == ^id and e.seq > ^asked.seq and e.type == "status_changed" and
+                fragment("json_extract(?, '$.to')", e.payload) == "running"
+        )
 
-    if asked && (is_nil(resumed) or asked.seq > resumed), do: asked
+    if asked && not resumed?, do: asked
   end
 
   def open_question(%Session{}), do: nil
@@ -138,7 +139,9 @@ defmodule Joseph.Sessions do
 
   Other options: `:kinds` and `:status` keep the sessions of those kinds
   and that status, and `attention: true` the ones that wait for someone
-  (status `waiting_input`, or an `attention` set). `:id` keeps the one
+  (status `waiting_input`, or an `attention` set), of which
+  `attention: :look` keeps those that need looking at whatever their
+  status. `:id` keeps the one
   session with that ID, which tells whether a session is in a filtered
   list. `search: text` keeps the sessions where every word of the text is
   in the name, the workspace's repository or branch, or the name of a
@@ -314,15 +317,21 @@ defmodule Joseph.Sessions do
       if opts[:unfinished], do: where(query, ^dynamic(^group_rank_sql() < 3)), else: query
 
     query =
-      if opts[:attention],
-        do:
+      case opts[:attention] do
+        :look ->
+          where(query, [s], fragment(@needs_look, s.attention, s.attention, s.id))
+
+        true ->
           where(
             query,
             [s],
             s.status == "waiting_input" or
               fragment(@needs_look, s.attention, s.attention, s.id)
-          ),
-        else: query
+          )
+
+        _none ->
+          query
+      end
 
     opts[:search] |> search_terms() |> Enum.reduce(query, &search_term/2)
   end
@@ -625,8 +634,32 @@ defmodule Joseph.Sessions do
     end)
   end
 
-  @doc "Cancels a session and every input still in its queue."
-  def cancel(session_id, meta \\ %{}), do: call(session_id, {:cancel, meta})
+  @doc """
+  Cancels a session and every input still in its queue. A task's pull
+  request is looked for first (`note_pull_request/1`).
+  """
+  def cancel(session_id, meta \\ %{}) do
+    note_pull_request(session_id)
+    call(session_id, {:cancel, meta})
+  end
+
+  @doc """
+  Records the pull request of the branch a task works on, if `gh` knows
+  one and the task has reported none (`Joseph.Workspaces.pull_request/1`).
+  A task that fails or is cancelled is asked about before it ends, as one
+  that completes is, because nothing is recorded for a session that has
+  closed. Returns `:ok` whatever came of it.
+  """
+  def note_pull_request(session_id) do
+    with %Session{kind: kind, pr_url: nil, workspace_id: id} = session when kind != "coordinator" <-
+           get_session(session_id),
+         false <- Session.closed?(session),
+         url when is_binary(url) <- Joseph.Workspaces.pull_request(Joseph.Workspaces.get(id)) do
+      set_pr_url(session_id, url)
+    end
+
+    :ok
+  end
 
   @doc """
   Archives a completed, failed or cancelled session. Its agent is stopped

@@ -17,6 +17,52 @@ The notes are kept as they were written, so an older one can name a page that ha
 - With a sandbox set up, a task's card and page say whether it runs inside or outside, and which setting decided.
 - A new location, `paths.sandboxes` (`/var/lib/joseph/sandboxes`), holds each sandboxed task's home. It is removed with the task's files.
 
+## 27 December 2026: what the editor is sent, and nginx's log of it
+
+- The editor is sent only the request headers it reads and one cookie, `vscode.nls.locale`, which is the only one its server reads. The proxy looks a request's device up again as it passes each piece on, and an open connection's before a frame when its last look is more than a second old, and once more when the editor has answered a new connection. Each answer of the editor's asks nginx not to buffer it, so an answer cut off by a logout stops at the browser too. The editor works as it did.
+- With `nginx.enable` and the editor on, nginx has a `/vscode/` location that is the one for `/` with its access and error logs off, so the editor's addresses, which name folders, are no longer in nginx's logs. It and the login links' location now answer with a `return` you set for `/`, and add their own path to a server address that ends in one. If you gave either location an `extraConfig` of your own, the build warns when it lacks `access_log off;` or `error_log /dev/null;`: add them.
+- If you wrote `locations."/"` yourself, without `nginx.enable`, add a `/vscode/` location beside it with `proxyPass`, `proxyWebsockets`, `proxy_read_timeout 1h;`, `proxy_send_timeout 1h;`, `access_log off;` and `error_log /dev/null;`. The [install guide](setup.md#behind-a-reverse-proxy) has it written out.
+- With `nginx.enable` and no warning from the build, the update needs no step.
+
+## 27 December 2026: the editor's start-up step and three small rules of its proxy
+
+- `joseph-editor.service` no longer has `services.joseph.environment` in its unit. The editor's start script, which runs as the server's user, sets the same variables for the editor, so its terminal has what it had. The unit's first step, which writes the run's ID as root, is given none of them. If your own configuration adds to `systemd.services.joseph-editor.environment`, or to `Environment` in its `serviceConfig`, move those variables to `services.joseph.environment`. The build warns of them, and of a variable the loader reads (`LD_*`, `GLIBC_TUNABLES`) in `systemd.globalEnvironment`, which reaches every unit.
+- A value in `services.joseph.environment` with a systemd specifier in it, such as `%t` for `/run`, was filled in for the editor by systemd. The start script cannot do that, so the editor's terminal now gets the value as it is written, while the server still gets it filled in. The build warns of each such variable: write the value out. `%%` is still a percent sign for both.
+- The editor's terminal has the profile folders of the `HOME` and `USER` it is given on its `PATH`, also when `environment` sets them to others than the unit's.
+- The editor is no longer sent an `X-Original-Host` header, as it already was not sent `X-Forwarded-Host`. A request's body is counted to its last piece against the 100 MB limit. A browser that opens the editor from a bookmark, and whose cookie was set before the server had an `https` address, is given the cookie again for HTTPS alone, as a page of the app already did.
+- The update restarts the editor once, as any update of its unit does, which closes the terminals open in it. It needs no step.
+
+## 27 December 2026: pull requests in Needs you
+
+- An open pull request of a task that has ended now has a row in **Needs you**, whether the task finished, failed or was cancelled, and the row goes by itself when the pull request is merged or closed. A pull request is one row however many tasks worked on it. A draft, and one whose checks still run, waits under **Later**. More than two share one row. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- The server asks GitHub about each such pull request every five minutes, with `gh` and the sign-in it has. That is one request for each open pull request, against the 5,000 an hour GitHub allows a signed-in user. Without a sign-in no pull request has a row. Only github.com is asked, whatever `GH_HOST` says.
+- The pull requests of tasks that are not archived have rows from the start. Those that are already merged or closed go at the first look, within a minute.
+- Cancelling a task, and a task's `fail_task`, now wait for `gh` to say whether the task's branch has a pull request, when the task reported none and its branch was pushed. That takes about a second, and ten at most.
+- A question that you put off to Later hides a task's pull request only when the question has the pull request's address in it. Joseph's instructions tell it to put the address in a question about a merge.
+- A message that Joseph sends straight to Later no longer notifies your phone. The notification comes when the row comes back. An optional question therefore sends none.
+- Joseph's instructions tell it not to send a message only to say that a pull request is open. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server.
+- The update needs no step. The `needs` table gains two columns.
+
+## 27 December 2026: Later, and questions that lapse
+
+- Under the rows of **Needs you** there is now one folded line, **Later**, for what comes back at a date, when a task ends or when you press **Now**. It is outside the count. Say "remind me when …" or "later" to Joseph and it puts the thing there. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- A question you need not answer now names what Joseph will do without an answer. It waits under Later and lapses after seven days. The message then shows its buttons greyed out, with the date. A question without such a default never lapses.
+- A task whose answer Joseph did not pass on has a row again after ten minutes.
+- Joseph may have twelve questions of its own in the list. A further one is refused, and Joseph is told which twelve are there. Once a week it is reminded of those older than two weeks.
+- A new conversation is told which questions the earlier ones left open, and Joseph can close or move them with its new tool, `needs_you`. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server.
+- The update needs no step. The `needs` table gains five columns.
+
+## 27 December 2026: a list of what needs you
+
+- The task list now begins with a group, **Needs you**, with one row for each thing that waits for you: Joseph's questions that have buttons, and tasks that wait for an answer or are labelled for your attention. A question can be answered in its row or in the conversation, and it is settled once, on every tab and device. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- Only questions asked from this update on are listed. The messages with buttons that are already in your conversations are not brought into the list, so it does not start full of old questions. They can still be answered in the conversation. Tasks that wait are listed from the start.
+- A question stays in the list after **Reset conversation** and can still be answered. Its answer goes to the new conversation, with the whole question.
+- A question is answered once. In the conversation, the buttons of a question that was answered with a reply, or that Joseph withdrew, are now grey and say what happened. A question whose answer never reached Joseph comes back.
+- A finished task is not archived automatically while a question of Joseph's about it is still open. See [Archive](using.md#archive).
+- The yellow number on the phone's tasks button now counts these rows and the open permission requests. It used to count tasks alone, so it can differ from before.
+- Joseph's instructions tell it to give each question a short title and to withdraw one that no longer applies. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server. Until then a question takes its title from the message.
+- The update needs no step. The database gains a table, `needs`.
+
 ## 27 December 2026: a task stopped by a usage limit carries on after the reset
 
 - A task whose turn fails on a usage limit is now kept waiting and told by the server to carry on once the limit has reset. Until now it was labelled **stopped on an error** and Joseph had to make a schedule for the reset time. The card and the task's page show when it will carry on, in your browser's time zone. See [A task stopped by a usage limit](using.md#a-task-stopped-by-a-usage-limit).

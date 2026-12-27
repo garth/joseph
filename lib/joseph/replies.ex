@@ -24,12 +24,27 @@ defmodule Joseph.Replies do
   reference as `reply_to` (`payload/2`), which the conversation draws on
   the user's message, and from which `Joseph.Topics.project/1` files the
   reply under the topics of the message it answers.
+
+  A question of an earlier conversation that is still open in the "Needs
+  you" list (`Joseph.Needs`) can be answered too, with a reply or with one
+  of its buttons (`Joseph.Reactions.choose/4`). The conversation it was
+  asked in takes no more input, so the answer goes to the one in use,
+  whose agent never saw the question. The line then carries the question
+  itself, up to 2,000 characters of it, then the choices its buttons
+  offered, and says where it is from:
+
+      <joseph-reply-to message_id="57" conversation="earlier">The question Choices offered: 👍 Yes; 👎 No</joseph-reply-to>
+
+  and the reference keeps the earlier conversation's session and number
+  (`session`, `conversation`) and the emoji of a button (`chosen`).
   """
 
   alias Joseph.Sessions
   alias Joseph.Sessions.Event
+  alias Joseph.Sessions.Session
 
   @quote_length 200
+  @question_length 2000
   @snippet_length 60
 
   @doc "The most characters of a message's opening that a reply keeps."
@@ -50,7 +65,47 @@ defmodule Joseph.Replies do
     end
   end
 
+  # A message named with its session: one of the conversation in use, or
+  # an open question of a conversation that has ended.
+  def resolve(session_id, %{session: session_id, message: seq}), do: resolve(session_id, seq)
+
+  def resolve(_session_id, %{session: earlier, message: seq} = reference)
+      when is_binary(earlier) and is_integer(seq) do
+    with true <- Joseph.Needs.open?(earlier, seq),
+         %Session{kind: "coordinator"} = session <- Sessions.get_session(earlier),
+         true <- Session.closed?(session),
+         %Event{type: "user_notified", payload: payload} <- Sessions.get_event(earlier, seq) do
+      text = masked(payload["message"])
+
+      {:ok,
+       %{
+         message: seq,
+         quote: opening(text),
+         question: opening(text, @question_length) <> choices(payload["reactions"]),
+         session: earlier,
+         conversation: session.conversation,
+         chosen: reference[:chosen]
+       }}
+    else
+      _ -> :error
+    end
+  end
+
   def resolve(_session_id, _seq), do: :error
+
+  # The choices the question's buttons offered, which the agent that
+  # reads the answer never saw either. Labels are stored text, so they
+  # are masked like the question.
+  defp choices(options) when is_list(options) do
+    offered =
+      for %{"emoji" => emoji} = option <- options, is_binary(emoji) do
+        [emoji, masked(option["label"])] |> Enum.filter(&is_binary/1) |> Enum.join(" ")
+      end
+
+    if offered == [], do: "", else: " Choices offered: " <> Enum.join(offered, "; ")
+  end
+
+  defp choices(_options), do: ""
 
   defp masked(text) when is_binary(text), do: Joseph.Secrets.masked(text)
   defp masked(other), do: other
@@ -82,12 +137,23 @@ defmodule Joseph.Replies do
   def prepare(attrs), do: Map.delete(attrs, :reply_to)
 
   @doc "Adds the reference `prepare/1` kept to the payload of an `input_queued` event."
-  def payload(payload, %{reply_to: %{message: seq, quote: quote}}),
-    do: Map.put(payload, :reply_to, %{message: seq, quote: quote})
+  def payload(payload, %{reply_to: %{message: seq, quote: quote} = reply}) do
+    earlier =
+      for key <- [:session, :conversation, :chosen], reply[key] != nil, into: %{} do
+        {key, reply[key]}
+      end
+
+    Map.put(payload, :reply_to, Map.merge(%{message: seq, quote: quote}, earlier))
+  end
 
   def payload(payload, _attrs), do: payload
 
   @doc "The line that tells Joseph's agent which message a reply answers."
+  def line(%{message: seq, question: question}) when is_binary(question) do
+    ~s(<joseph-reply-to message_id="#{seq}" conversation="earlier">) <>
+      escape_tags(question) <> "</joseph-reply-to>"
+  end
+
   def line(%{message: seq, quote: quote}) do
     ~s(<joseph-reply-to message_id="#{seq}">) <> escape_tags(quote) <> "</joseph-reply-to>"
   end
@@ -105,14 +171,24 @@ defmodule Joseph.Replies do
 
   @doc """
   The reference an `input_queued` event holds, as `%{message: seq, quote:
-  text}`, or `nil` for a message that replies to nothing.
+  text, conversation: number}`, or `nil` for a message that replies to
+  nothing. `conversation` is `nil` unless the message answered is in an
+  earlier conversation, and is then that conversation's number.
   """
   def of(%{payload: payload}) when is_map(payload) do
     case field(payload, "reply_to") do
       %{} = reply ->
         seq = field(reply, "message")
         quote = field(reply, "quote")
-        if is_integer(seq), do: %{message: seq, quote: if(is_binary(quote), do: quote, else: "")}
+        earlier = Map.get(reply, "conversation") || Map.get(reply, :conversation)
+
+        if is_integer(seq) do
+          %{
+            message: seq,
+            quote: if(is_binary(quote), do: quote, else: ""),
+            conversation: if(is_integer(earlier), do: earlier)
+          }
+        end
 
       _ ->
         nil
@@ -134,15 +210,17 @@ defmodule Joseph.Replies do
   How a message began, which is enough to tell it from the others: its
   white space made single spaces, cut to `quote_length/0` characters.
   """
-  def opening(text) when is_binary(text) do
+  def opening(text, length \\ @quote_length)
+
+  def opening(text, length) when is_binary(text) do
     text = text |> String.split() |> Enum.join(" ")
 
-    if String.length(text) > @quote_length,
-      do: String.slice(text, 0, @quote_length) <> "…",
+    if String.length(text) > length,
+      do: String.slice(text, 0, length) <> "…",
       else: text
   end
 
-  def opening(_other), do: ""
+  def opening(_other, _length), do: ""
 
   @doc """
   The opening of a message as the web app shows it in a line: the

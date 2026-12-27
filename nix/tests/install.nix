@@ -5,12 +5,21 @@
 # server that is already running, before the release starts, leaving out
 # the server's own and taking away what tasks are not to get. The server's
 # git also fetches over SSH in its sandbox, from an sshd on the machine,
-# with the SSH configuration NixOS writes by default. Run with
+# with the SSH configuration NixOS writes by default. The editor's unit
+# starts with a stand-in for the editor, which gets the variables meant
+# for tasks from the unit's start script while the unit holds none. Run with
 # `nix build .#checks.<system>.install` (it needs KVM).
 { self, pkgs }:
 let
   inherit (pkgs) lib;
   packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+
+  # A stand-in for the editor: it writes down what it was given and stays.
+  editor = pkgs.writeShellScriptBin "openvscode-server" ''
+    ${pkgs.coreutils}/bin/env > /var/lib/joseph/editor/seen.new
+    ${pkgs.coreutils}/bin/mv /var/lib/joseph/editor/seen.new /var/lib/joseph/editor/seen
+    exec ${pkgs.coreutils}/bin/sleep infinity
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "joseph-install";
@@ -26,6 +35,8 @@ pkgs.testers.runNixOSTest {
         environment.SERVER_VARIABLE = "for-the-server";
         serverOnlyEnvironment = [ "SERVER_VARIABLE" ];
         gitHosts = [ "localhost" ];
+        editor.enable = true;
+        editor.package = editor;
       };
       systemd.services.joseph.serviceConfig.EnvironmentFile = pkgs.writeText "joseph-env" ''
         FILE_VARIABLE=from-the-file
@@ -115,6 +126,23 @@ pkgs.testers.runNixOSTest {
         as_joseph("rm .ssh/known_hosts")
         machine.fail("systemctl start server-fetch.service")
         assert "SSH setup did not allow it" in machine.succeed("journalctl -u server-fetch.service")
+
+    with subtest("the editor gets the variables for tasks, and its unit holds none of them"):
+        machine.wait_for_unit("joseph-editor.service")
+        machine.wait_for_file("/var/lib/joseph/editor/seen")
+        seen = machine.succeed("cat /var/lib/joseph/editor/seen").splitlines()
+        assert "TASK_VARIABLE=for-tasks" in seen, seen
+        assert not [line for line in seen if line.startswith(("SERVER_VARIABLE=", "JOSEPH_", "SECRET_KEY_BASE="))], seen
+        # systemd hands a unit's variables to each of its commands, and
+        # the unit's first one runs as root.
+        names = {pair.split("=")[0] for pair in machine.succeed("systemctl show joseph-editor.service -p Environment --value").split()}
+        assert names <= {"PATH", "LOCALE_ARCHIVE", "TZDIR"}, names
+        assert machine.succeed("systemctl show joseph-editor.service -p EnvironmentFiles -p PassEnvironment --value").strip() == ""
+        # That command wrote this run's ID where the server's user cannot.
+        run = machine.succeed("systemctl show joseph-editor.service -p InvocationID --value").strip()
+        assert run and machine.succeed("cat /run/joseph-editor-run/id").strip() == run
+        assert machine.succeed("stat -c '%U %a' /run/joseph-editor-run /run/joseph-editor-run/id").split() == ["root", "755", "root", "644"]
+        machine.fail("su -l joseph -c 'touch /run/joseph-editor-run/id'")
 
     with subtest("a restart copies the variables for tasks into tmux"):
         as_joseph(f"{tmux} new-session -d -s probe sleep 600")

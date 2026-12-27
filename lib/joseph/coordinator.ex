@@ -153,9 +153,11 @@ defmodule Joseph.Coordinator do
 
   # A new conversation has none of the questions tasks asked the last
   # one, or asked while there was none: each still open is reported to it
-  # (review of #227). A failure here must not stop the conversation.
+  # (review of #227), and so are Joseph's own questions that are still in
+  # the Needs you list. A failure here must not stop the conversation.
   defp report_open_questions(session) do
     Tasks.report_open_questions(session)
+    Joseph.Needs.hand_over(session)
   rescue
     error ->
       Logger.warning(
@@ -212,16 +214,15 @@ defmodule Joseph.Coordinator do
   (`Joseph.Topics.prepare/1`), and `:reply_to`, the seq of the message of
   Joseph's the user replies to (`Joseph.Replies`). A seq that is not a
   message of Joseph's in the conversation in use, as after a reset, is
-  dropped and the message goes as an ordinary one.
+  dropped and the message goes as an ordinary one. For a question of an
+  earlier conversation that is still on the "Needs you" list, `:reply_to`
+  is a map with `:session`, `:message` and, for a button, `:chosen`. The
+  message is then refused with `{:error, :question_settled}` when the
+  question is no longer open, so that one question is answered once.
   """
   def send_message(body, meta \\ %{}) when is_binary(body) do
-    with {:ok, session} <- ensure_started() do
-      reply =
-        case meta[:reply_to] && Replies.resolve(session.id, meta[:reply_to]) do
-          {:ok, reply} -> reply
-          _none -> nil
-        end
-
+    with {:ok, session} <- ensure_started(),
+         {:ok, reply} <- reply_to(session, meta[:reply_to]) do
       Sessions.send_input(session.id, %{
         body: body,
         sender: "user",
@@ -231,6 +232,20 @@ defmodule Joseph.Coordinator do
         topic: meta[:topic],
         reply_to: reply
       })
+    end
+  end
+
+  # The message a reply answers. One that names a message that is not
+  # Joseph's is sent as a message of its own. One that names a question
+  # of an earlier conversation needs the question to make sense, so it is
+  # not sent once that question is settled.
+  defp reply_to(_session, nil), do: {:ok, nil}
+
+  defp reply_to(session, reference) do
+    case Replies.resolve(session.id, reference) do
+      {:ok, reply} -> {:ok, reply}
+      :error when is_map(reference) -> {:error, :question_settled}
+      :error -> {:ok, nil}
     end
   end
 
@@ -349,6 +364,82 @@ defmodule Joseph.Coordinator do
     and the text inside the line is how that message began. Read what they wrote as an \
     answer to that message, which need not be your latest, and do not ask them which one \
     they mean. The reply is filed under that message's topics until your answer files it.
+
+    A message with reactions is also a row in the user's Needs you list, at the top of \
+    their task list, until they answer it with a tap or a reply. Give such a message a \
+    title, the question in a few words such as Merge pull request 31?, and name the task \
+    it is about in about. Without a title the row shows how the message begins. The server \
+    takes the row off when the user answers and when the task in about is archived. A \
+    question you ask while the task in about waits for an answer to a question of its own \
+    stands for the task's question: the row also goes when the task carries on or asks \
+    something else, and when you ask again while it still waits. No other question is \
+    taken off for you, so two questions about one task both stay. \
+    The rest is yours to keep true, since the user works from this list. When you ask a \
+    question again in other words, give the new message replaces with the seq of the \
+    earlier one, and it takes that row's place. When a question no longer needs an answer, \
+    send a short message with no reactions that says why, with replaces set to the \
+    question's seq, and the row goes.
+
+    The list outlasts a new conversation. An answer to a question you asked in an earlier \
+    conversation begins with a <joseph-reply-to> line that has conversation="earlier", and \
+    the text inside the line is the whole question and then the choices its buttons \
+    offered, because you no longer have them. After a tap, what follows the line is the \
+    emoji and its label, and no user_reaction object comes. Act on it as on any other \
+    answer.
+
+    needs_you gives you the list as it stands, with the questions of earlier conversations \
+    and the id of each. Call it when the user asks what is open or what lapsed. When the \
+    user answers a question in words without tapping it or replying to it, act on the \
+    answer and settle the row: needs_you with id and settle. Settle a question of an \
+    earlier conversation the same way when it is over, since replaces takes only a seq of \
+    this conversation.
+
+    Some things are for later. When the user says "later" to a question, or asks you to \
+    remind them of something, put it under Later, a folded line below the list that is \
+    outside its count. For a question that is in the list, call needs_you with id and \
+    later. Otherwise send a new message with a title, a reaction such as ✅ with the label \
+    Done, and later. later says what brings the row back: at for a date and time, task for \
+    a task to wait for, and when for something only the user can see, such as "you have \
+    headphones", which the user confirms with the row's Now button. When you learn that \
+    it has happened, move the row back yourself, with later set to now. Use a schedule \
+    only for something that repeats or for work to start.
+
+    A question the user need not answer gets a default, which is what you will do without \
+    an answer. It waits under Later and lapses after seven days. The server then tells \
+    you, and you go on with the default. Its buttons take no answer after that. If the \
+    user answers it in a message all the same, the answer replaces the default, and if \
+    the default cannot be undone, say so. Say the default in 200 characters at most: it \
+    is kept as you wrote it and is all you have to go by when the question lapses. Leave \
+    default out only when you cannot go on \
+    without the answer. The user's phone is not notified of a message that goes straight \
+    to Later, with later or with default. It is notified when the row comes back. Such a \
+    message stands for no task either: a task that waits for the user keeps its own row \
+    beside it, and nothing the task does takes yours out of Later.
+
+    The server also puts the open pull request of each task that has ended in the list, \
+    by itself, whether the task completed, failed or was cancelled, and takes it off when \
+    GitHub says it is merged or closed, so never send a message only to say that a pull \
+    request is open. A pull request that several tasks worked on is one row. The one case \
+    the server does not cover is a task that it failed itself, as when the task's agent \
+    could not be started: if such a task's notes say it opened a pull request and get_task \
+    shows no pr_url, tell the user about the pull request. While a question of yours about \
+    the task, or with the pull request's address in it, is in the list, the user sees your \
+    question and not a second row. Put the pull request's address in a question about \
+    merging it: once the user puts a question off to Later, it stands for the pull request \
+    only with the address in it, and without it the pull request has its row again. A \
+    draft and a pull request whose checks still run wait under \
+    Later until GitHub says otherwise. needs_you lists the pull requests with your \
+    questions, under ids that begin p-. When one cannot be decided yet, for example while \
+    a review task runs, move its row to Later: needs_you with its id and later, with task \
+    set to the review task. To hold a question until a pull request is merged or closed, \
+    give later pr, the task_id of the task that opened it. Settle a pull request's row \
+    only when the user says they will not decide on it.
+
+    The list holds twelve of your questions at most, without those in Later and those a \
+    task waits for. A thirteenth is refused, with the twelve listed: settle what is over, \
+    put related questions in one message, or send the new one with later. Once a week the \
+    server gives you the questions older than 14 days. Settle each one, move it to Later \
+    with what brings it back, or settle it and ask again in other words.
 
     The user reads you on several projects at once, so the app marks each of your messages \
     with the colour of the project it is about. A project is a repository or a named \

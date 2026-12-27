@@ -283,6 +283,7 @@ defmodule Joseph.MCP.NoRawTextTest do
       "archive_task" => %{"task_id" => missing},
       "notify_user" => %{"message" => "Hello again"},
       "react_to_user" => %{"emoji" => "👍"},
+      "needs_you" => %{},
       "list_topics" => %{},
       "rename_topic" => %{"from" => "Nothing", "to" => "Something"},
       "move_messages" => %{"messages" => [], "to" => "General"},

@@ -658,12 +658,16 @@ defmodule Joseph.Sessions.Server do
             do: drop_carry_on(state, sender),
             else: state
 
-        {input, state} = queue_input(state, changeset, attrs)
+        case queue_input(state, changeset, attrs) do
+          {%Input{} = input, state} ->
+            # Read again, so the caller sees what became of the input: it
+            # may have gone to the agent already.
+            state = maybe_deliver(state)
+            reply({:ok, Repo.get_by!(Input, session_id: input.session_id, seq: input.seq)}, state)
 
-        # Read again, so the caller sees what became of the input: it may
-        # have gone to the agent already.
-        state = maybe_deliver(state)
-        reply({:ok, Repo.get_by!(Input, session_id: input.session_id, seq: input.seq)}, state)
+          {{:error, _reason} = refused, state} ->
+            reply(refused, state)
+        end
     end
   end
 
@@ -1380,8 +1384,18 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # An answer of the user's to a question that is settled is refused here,
+  # in the transaction that would settle it, so that one question is
+  # answered once (`Joseph.Needs.admit/3`).
   defp queue_input(state, changeset, attrs) do
-    transact(state, &queue_input!(&1, changeset, attrs))
+    sender = Ecto.Changeset.get_field(changeset, :sender)
+
+    transact(state, fn state ->
+      case Joseph.Needs.admit(state.session, sender, attrs) do
+        :ok -> queue_input!(state, changeset, attrs)
+        {:error, _reason} = refused -> {refused, state}
+      end
+    end)
   end
 
   defp queue_input!(state, changeset, attrs) do
@@ -3651,6 +3665,9 @@ defmodule Joseph.Sessions.Server do
     # The topics a message of Joseph's conversation is filed under are
     # written with the event that files it (see `Joseph.Topics`).
     if state.session.kind == "coordinator", do: Joseph.Topics.project(event)
+
+    # So is the row of the "Needs you" list that an event adds or settles.
+    Joseph.Needs.project(event, state.session)
 
     {event,
      %{

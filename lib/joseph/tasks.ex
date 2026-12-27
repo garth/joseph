@@ -729,6 +729,9 @@ defmodule Joseph.Tasks do
   the web app colours the message by them. It holds the IDs of the tasks
   the message is about as `tasks`, given or worked out in the same way
   (`Joseph.Projects.tags/2`), and the dashboard filters by them.
+  `tasks_source` says which: `about` for tasks that were named, `turn` for
+  those worked out. Only a named task ties a question to that task in the
+  "Needs you" list (`Joseph.Needs`).
 
   `reactions` is a list of emoji the user may answer with at a tap (see
   `Joseph.Reactions.options/1`). The event holds them as `reactions`, and
@@ -742,34 +745,89 @@ defmodule Joseph.Tasks do
   came from, and the user messages the message answers as `answers`,
   which are filed under the same topics. A name that is not
   allowed is refused with `{:error, message}` and nothing is recorded.
+
+  `opts` may hold `:title`, a few words that name a question in the
+  "Needs you" list (`Joseph.Needs.title/1`), and `:replaces`, the number
+  of an earlier message of this conversation whose question this message
+  replaces or withdraws. The event holds them as `title` and `replaces`.
+  With reactions it may also hold `:later` or `:default`, which put the
+  question in Later (`Joseph.Needs.later/4`), as `later` in the event.
   """
   def notify_user(
         %Session{kind: "coordinator"} = caller,
         message,
         about \\ nil,
         reactions \\ nil,
-        topics \\ nil
+        topics \\ nil,
+        opts \\ %{}
       )
       when is_binary(message) do
     with {:ok, options} <- Joseph.Reactions.options(reactions),
+         {:ok, title} <- Joseph.Needs.title(opts[:title]),
+         {:ok, replaces} <- replaced(caller, opts[:replaces]),
+         {:ok, later} <- later(caller, options, opts[:later], opts[:default]),
          %{projects: projects, tasks: tasks} = Projects.tags(caller, about),
+         :ok <-
+           if(options == [] or later,
+             do: :ok,
+             else: Joseph.Needs.room(caller, if(about, do: tasks, else: []), replaces)
+           ),
          {:ok, topics, answers, source} <- Joseph.Topics.for_notify(caller, topics, tasks) do
       payload = %{
         message: message,
         projects: projects,
         tasks: tasks,
+        tasks_source: if(is_nil(about), do: "turn", else: "about"),
         topics: topics,
         topics_source: source,
         answers: answers
       }
 
       payload = if options == [], do: payload, else: Map.put(payload, :reactions, options)
+      payload = if title, do: Map.put(payload, :title, title), else: payload
+      payload = if replaces, do: Map.put(payload, :replaces, replaces), else: payload
+      payload = if later, do: Map.put(payload, :later, later), else: payload
 
       Sessions.append_event(caller.id, %{
         type: "user_notified",
         sender: sender(caller),
         payload: payload
       })
+    end
+  end
+
+  # What puts the question in Later (`Joseph.Needs.later/4`). Only a
+  # message with buttons is in the list at all.
+  defp later(_caller, _options, nil, nil), do: {:ok, nil}
+
+  defp later(_caller, [], _later, _default),
+    do: {:error, "later and default are for a question: give reactions too. Nothing was sent."}
+
+  defp later(caller, _options, later, default) do
+    with {:error, message} <- Joseph.Needs.later(later, default, caller),
+         do: {:error, message <> " Nothing was sent."}
+  end
+
+  # The earlier message a new one replaces: the number `notify_user` gave
+  # for it, as a number or as text.
+  defp replaced(_caller, nil), do: {:ok, nil}
+
+  defp replaced(caller, seq) when is_binary(seq) do
+    case Integer.parse(String.trim(seq)) do
+      {number, ""} -> replaced(caller, number)
+      _ -> replaced(caller, :invalid)
+    end
+  end
+
+  defp replaced(caller, seq) do
+    case is_integer(seq) && Sessions.get_event(caller.id, seq) do
+      %{type: "user_notified"} ->
+        {:ok, seq}
+
+      _ ->
+        {:error,
+         "replaces must be the seq of an earlier message of yours in this conversation, " <>
+           "and #{inspect(seq)} is not one. Nothing was sent."}
     end
   end
 
@@ -1242,7 +1300,13 @@ defmodule Joseph.Tasks do
     end
   end
 
+  @doc """
+  Ends the calling session as failed, for `reason`. The pull request of
+  its branch is recorded first, as `complete_task/2` records it, so that
+  one a failed task left open is in the "Needs you" list.
+  """
   def fail_task(%Session{} = caller, reason) do
+    Sessions.note_pull_request(caller.id)
     payload = %{reason: reason, messages: Joseph.Messages.summary(caller.id)}
     finish(caller, "failed", "task_failed", payload, [])
   end

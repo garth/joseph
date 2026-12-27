@@ -369,6 +369,55 @@ defmodule Joseph.TaskFinishTest do
                "/: pr view task-one --repo example/app --json url"
     end
 
+    # Review of PR #276, defect 2: such a pull request is still open, and
+    # nothing but its row in the Needs you list would say so.
+    test "a task that fails or is cancelled has its pull request recorded as well",
+         %{coordinator: coordinator, base: base} = context do
+      add_remote(context)
+      gh = Path.join(base, "gh")
+      File.write!(gh, "#!/bin/sh\necho \"#{@pr}/files\"\n")
+      File.chmod!(gh, 0o755)
+      Application.put_env(:joseph, :gh, gh)
+      on_exit(fn -> Application.put_env(:joseph, :gh, false) end)
+
+      {failed, workspace} = repo_task(coordinator, "task-failed")
+      commit(workspace)
+      push(workspace)
+      assert {:ok, %Session{status: "failed"}} = Tasks.fail_task(failed, "The import broke.")
+
+      {cancelled, workspace} = repo_task(coordinator, "task-cancelled")
+      commit(workspace)
+      push(workspace)
+      assert {:ok, _} = Tasks.cancel_task(coordinator, cancelled.id)
+
+      # One that reported an address keeps it, and gh is not asked.
+      {reported, workspace} = repo_task(coordinator, "task-reported")
+      commit(workspace)
+      push(workspace)
+      other = "https://github.com/example/app/pull/13"
+      {:ok, _} = Sessions.set_pr_url(reported.id, other)
+      assert {:ok, _} = Tasks.cancel_task(coordinator, reported.id)
+
+      for {task, status, url} <- [
+            {failed, "failed", @pr <> "/files"},
+            {cancelled, "cancelled", @pr <> "/files"},
+            {reported, "cancelled", other}
+          ] do
+        assert %Session{status: ^status, pr_url: ^url} = Sessions.get_session(task.id)
+      end
+
+      # Each has a row for the list, with the address as far as its number.
+      rows =
+        Repo.all(
+          from n in Joseph.Needs.Need,
+            where: n.kind == "pull_request",
+            select: {n.session_id, n.title}
+        )
+
+      assert Enum.sort(rows) ==
+               Enum.sort([{failed.id, @pr}, {cancelled.id, @pr}, {reported.id, other}])
+    end
+
     test "a gh that fails, or is not there, changes nothing",
          %{coordinator: coordinator, base: base} = context do
       add_remote(context)

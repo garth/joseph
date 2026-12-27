@@ -106,14 +106,17 @@ defmodule JosephWeb.EditorProxy.SocketTest do
     path = "/vscode/oss-dev?reconnectionToken=abc&reconnection=false"
 
     {:ok, client} =
-      open(port, path, [@origin, {"cookie", session <> "; vscode-theme=dark"}])
+      open(port, path, [
+        @origin,
+        {"cookie", session <> "; vscode-theme=dark; vscode.nls.locale=de"}
+      ])
 
     # The editor's first frame says what reached it.
     {{:text, account}, client} = frame(client)
     account = Jason.decode!(account)
     assert account["path"] == "/vscode/oss-dev"
     assert account["query"] == "reconnectionToken=abc&reconnection=false"
-    assert account["headers"]["cookie"] == "vscode-theme=dark"
+    assert account["headers"]["cookie"] == "vscode.nls.locale=de"
     assert account["headers"]["origin"] == "http://localhost:4002"
     # No extension is agreed with the editor on the browser's behalf.
     refute Map.has_key?(account["headers"], "sec-websocket-extensions")
@@ -255,6 +258,45 @@ defmodule JosephWeb.EditorProxy.SocketTest do
 
     Joseph.Repo.update_all(Joseph.Auth.Device, set: [revoked_at: DateTime.utc_now()])
     assert {{:close, 1008, _reason}, _client} = frame(client)
+  end
+
+  test "a frame from a device whose logout was never heard is not passed on", %{
+    port: port,
+    cookie: cookie,
+    socket: socket
+  } do
+    EditorUpstream.configure(socket, frame_recheck: 0)
+    {:ok, client} = open(port, "/vscode/oss-dev", [@origin, cookie])
+    {{:text, _account}, client} = frame(client)
+    client = say(client, {:text, "still here"})
+    assert {{:text, "still here"}, client} = frame(client)
+
+    Joseph.Repo.update_all(Joseph.Auth.Device, set: [revoked_at: DateTime.utc_now()])
+    client = say(client, {:text, "typed after the logout"})
+    assert {{:close, 1008, _reason}, _client} = frame(client)
+    assert_received {:editor_frame, "still here"}
+    refute_received {:editor_frame, "typed after the logout"}
+  end
+
+  # The look before the editor was asked counted as fresh once the editor
+  # had answered, however long that took, and what came with the answer
+  # was passed on before a waiting logout was heard.
+  test "a logout while the editor answers the upgrade passes no frame", %{
+    port: port,
+    cookie: cookie
+  } do
+    {:ok, client} = open(port, "/vscode/logged-out-handshake", [@origin, cookie])
+    assert {{:close, 1008, _reason}, _client} = frame(client)
+  end
+
+  test "a restart while the editor answers the upgrade passes no frame", %{
+    port: port,
+    cookie: cookie
+  } do
+    capture_log(fn ->
+      {:ok, client} = open(port, "/vscode/held-handshake", [@origin, cookie])
+      assert {{:close, 1012, _reason}, _client} = frame(client)
+    end)
   end
 
   # The Copilot review's last item: the editor going away with no close
