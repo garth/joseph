@@ -49,7 +49,34 @@ defmodule Joseph.DataCase do
       # No session process or dispatch may outlive the connection.
       Joseph.SessionHelpers.stop_sessions()
       Ecto.Adapters.SQL.Sandbox.stop_owner(pid)
+      await_write_lock()
     end)
+  end
+
+  @doc """
+  Returns when no connection holds the database's write lock.
+
+  The sandbox rolls a test's transaction back in a process of its own,
+  after the owner has stopped, so `stop_owner/1` can return while the
+  test's connection still holds the lock. The next test has another
+  connection, and it reads before it writes. SQLite lets a transaction
+  wait for the lock only when it has read nothing, so that test's first
+  write would fail at once with "Database busy".
+
+  This opens a connection outside the pool and takes the lock with it,
+  which does wait, for as long as the repository's `busy_timeout`.
+  """
+  def await_write_lock do
+    config = Joseph.Repo.config()
+    {:ok, db} = Exqlite.Sqlite3.open(Keyword.fetch!(config, :database))
+
+    try do
+      :ok = Exqlite.Sqlite3.set_busy_timeout(db, Keyword.fetch!(config, :busy_timeout))
+      :ok = Exqlite.Sqlite3.execute(db, "BEGIN IMMEDIATE")
+      :ok = Exqlite.Sqlite3.execute(db, "ROLLBACK")
+    after
+      Exqlite.Sqlite3.close(db)
+    end
   end
 
   @doc """
