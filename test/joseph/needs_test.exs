@@ -50,8 +50,14 @@ defmodule Joseph.NeedsTest do
 
   defp titles, do: Enum.map(Needs.list(), & &1.title)
 
-  defp queued(session),
-    do: Enum.filter(Sessions.list_events(session.id), &(&1.type == "input_queued"))
+  # What the user sent to a conversation. A note the server puts there
+  # itself is not an answer, so it is left out.
+  defp queued(session) do
+    Enum.filter(
+      Sessions.list_events(session.id),
+      &(&1.type == "input_queued" and &1.sender == "user")
+    )
+  end
 
   defp eventually(fun, attempts \\ 250) do
     cond do
