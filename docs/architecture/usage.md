@@ -32,4 +32,3 @@ A source's error is kept by source on the harness row, and its windows then show
 LiveViewTest cannot query inside a portal, so `test/joseph_web/live/usage_panel_test.exs` renders `#usage-portal` and unwraps its `<template>`.
 `get_usage` gives Joseph the same rows.
 `JOSEPH_USAGE=0` turns it all off, and tests set `interval: nil` and call the collector's functions.
-Not built: limit-hit annotations from `turn_failed`, burn rate and scheduling by usage (phases 2 and 3).
