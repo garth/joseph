@@ -5,7 +5,9 @@ defmodule Joseph.Usage.ClaudeApi do
   is not documented, so `parse/3` refuses any answer it cannot read whole.
 
   The endpoint is asked with Claude Code's own sign-in: the access token
-  in `.credentials.json` in Claude Code's folder (`CLAUDE_CONFIG_DIR`, or
+  in `.credentials.json` in the folder the server keeps Claude Code's
+  sign-in in (`Joseph.Harness.ClaudeCode.login_dir/0`) when it has one,
+  and otherwise in Claude Code's own folder (`CLAUDE_CONFIG_DIR`, or
   `~/.claude`). The file is only read. Of it, only `claudeAiOauth`'s
   token, its expiry and the expiry of the refresh token, and the
   account's ID and plan are taken. The token is never refreshed: Claude
@@ -41,8 +43,8 @@ defmodule Joseph.Usage.ClaudeApi do
   @doc "Claude Code's credentials file."
   def credentials_file do
     dir =
-      Application.get_env(:joseph, :claude_config_dir) || System.get_env("CLAUDE_CONFIG_DIR") ||
-        Path.expand("~/.claude")
+      Joseph.Harness.ClaudeCode.login_dir() || Application.get_env(:joseph, :claude_config_dir) ||
+        System.get_env("CLAUDE_CONFIG_DIR") || Path.expand("~/.claude")
 
     Path.join(dir, ".credentials.json")
   end

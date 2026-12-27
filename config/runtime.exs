@@ -107,6 +107,15 @@ if config_env() != :test do
     command when command in [nil, ""] -> :ok
     command -> config :joseph, Joseph.Harness.ClaudeCode, command: command
   end
+
+  # The folder Claude Code keeps its sign-in in, when that is a folder of
+  # its own (Joseph.Harness.ClaudeCode.login_dir/0). Every agent the
+  # server starts is told to use it, and a sandboxed one is given it and
+  # nothing else of Claude Code's folder.
+  case System.get_env("JOSEPH_CLAUDE_LOGIN_DIR") do
+    dir when dir in [nil, ""] -> :ok
+    dir -> config :joseph, :claude_login_dir, dir
+  end
 end
 
 # OpenAI's Codex CLI, GitHub Copilot CLI and OpenCode as harnesses beside
@@ -248,21 +257,11 @@ if config_env() != :test do
   # which tasks.
   #
   # JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE names the file that holds the token a
-  # sandboxed Claude Code signs in with (`claude setup-token` makes one).
-  # JOSEPH_SANDBOX_HOME_TEMPLATE names a folder that is copied into each
-  # new home. JOSEPH_SANDBOX_READ_ONLY lists more folders a sandboxed task
-  # may read and JOSEPH_SANDBOX_PASS more variables it is given from the
-  # tmux server's environment, both separated by colons.
-  sandbox_list = fn name ->
-    String.split(System.get_env(name) || "", ":", trim: true)
-  end
-
+  # sandboxed Claude Code signs in with (`claude setup-token` makes one)
+  # when its sign-in has no folder of its own (JOSEPH_CLAUDE_LOGIN_DIR).
   config :joseph, Joseph.Sandbox,
     command: System.get_env("JOSEPH_TASK_SANDBOX"),
-    claude_token_file: System.get_env("JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE"),
-    home_template: System.get_env("JOSEPH_SANDBOX_HOME_TEMPLATE"),
-    read_only: sandbox_list.("JOSEPH_SANDBOX_READ_ONLY"),
-    pass: sandbox_list.("JOSEPH_SANDBOX_PASS")
+    claude_token_file: System.get_env("JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE")
 
   if repos = System.get_env("JOSEPH_REPOS") do
     modes =

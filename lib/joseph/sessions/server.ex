@@ -2617,7 +2617,7 @@ defmodule Joseph.Sessions.Server do
     # With no brief, a session may have something to be told first.
     prompt = (brief && brief.body) || Harness.opening(state.session)
 
-    with {:ok, state} <- sandbox_mode(state, adapter),
+    with {:ok, state} <- sandbox_mode(state),
          {:ok, context} <- Harness.launch_context(state.session, adapter, delivering: brief) do
       case adapter.start(state.session, prompt, context) do
         {:ok, native_id} ->
@@ -2642,42 +2642,36 @@ defmodule Joseph.Sessions.Server do
   # Settles, before an agent's first start, whether it runs in the sandbox
   # (`Joseph.Sandbox.decide/1`), and writes the answer on the session
   # before anything is started, so that the agent can only ever be resumed
-  # the same way and the tasks' MCP socket knows it. Under `record` the
-  # task runs as it does without a sandbox, and the log gets whether it
-  # could have been sandboxed.
-  defp sandbox_mode(state, adapter) do
+  # the same way and the tasks' MCP socket knows it. The setting that
+  # decided is kept with it, for the mark on the task's card, on a server
+  # that has a sandbox: without one nothing is sandboxed and nothing is
+  # marked.
+  defp sandbox_mode(%{session: %Session{sandbox: true}} = state), do: {:ok, state}
+
+  defp sandbox_mode(state) do
     case Joseph.Sandbox.decide(state.session) do
-      {:ok, :on, _rule} ->
-        {_session, state} =
-          transact(state, fn state ->
-            session = state.session |> Ecto.Changeset.change(sandbox: true) |> Repo.update!()
-            {session, %{state | session: session}}
-          end)
+      {:ok, mode, rule} ->
+        marked? = Joseph.Sandbox.command() != nil and state.session.kind != "coordinator"
 
-        {:ok, state}
+        if mode == :on or marked? do
+          {_session, state} =
+            transact(state, fn state ->
+              session =
+                state.session
+                |> Ecto.Changeset.change(sandbox: mode == :on, sandbox_rule: rule)
+                |> Repo.update!()
 
-      {:ok, :record, rule} ->
-        {:ok, sandbox_recorded(state, adapter, rule)}
+              {session, %{state | session: session}}
+            end)
 
-      {:ok, :off, _rule} ->
-        {:ok, state}
+          {:ok, state}
+        else
+          {:ok, state}
+        end
 
       {:error, reason} ->
         {:error, {:sandbox, reason}}
     end
-  end
-
-  defp sandbox_recorded(state, adapter, rule) do
-    payload =
-      case Joseph.Sandbox.would(state.session, adapter) do
-        :ok -> %{would: "start", rule: rule}
-        {:error, why} -> %{would: "not_start", reason: Joseph.Sandbox.reason(why), rule: rule}
-      end
-
-    {_event, state} =
-      transact(state, &insert_event!(&1, %{type: "sandbox_recorded", payload: payload}))
-
-    state
   end
 
   defp brief(%{session: %Session{kind: "coordinator"}}), do: nil

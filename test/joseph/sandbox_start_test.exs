@@ -1,7 +1,7 @@
 defmodule Joseph.SandboxStartTest do
   # What the sandbox setting does to the start of a task: nothing until it
   # is turned on, a refusal in plain words when a task that must be
-  # sandboxed cannot be, and a note in the log when it only records.
+  # sandboxed cannot be, and the setting that decided kept for the card.
   use Joseph.DataCase
 
   import Joseph.SandboxHelpers
@@ -46,7 +46,9 @@ defmodule Joseph.SandboxStartTest do
         refute_received {:harness, :sandboxed, ^id, _}
         refute settled(task).sandbox
         assert [%{"sandbox" => false}] = events(task, "harness_started")
-        assert events(task, "sandbox_recorded") == []
+
+        # The setting that decided is kept where a sandbox is set up.
+        assert settled(task).sandbox_rule == if(set_up?, do: "sandbox.default=off")
       end
     end
   end
@@ -104,6 +106,7 @@ defmodule Joseph.SandboxStartTest do
       assert_receive {:harness, :start, ^id, _brief}
       assert sandbox.home == Sandbox.home(id)
       assert settled(task).sandbox
+      assert settled(task).sandbox_rule == "sandbox.workspaces.scratch=on"
       assert [%{"sandbox" => true}] = events(task, "harness_started")
 
       # Its instructions say so, and what to do about what is missing.
@@ -112,37 +115,6 @@ defmodule Joseph.SandboxStartTest do
       # Turning the policy off later does not let it out.
       write_policy("sandbox:\n  default: off\n")
       assert {:ok, :on, _} = Sandbox.decide(settled(task))
-    end
-  end
-
-  describe "set to record" do
-    setup do
-      write_policy("sandbox:\n  default: record\n")
-    end
-
-    test "the task runs as before, and its log says why a sandbox would have refused it",
-         %{joseph: joseph} do
-      task = start(joseph)
-      id = task.id
-      assert_receive {:harness, :start, ^id, _brief}
-      refute_received {:harness, :sandboxed, ^id, _}
-      refute settled(task).sandbox
-
-      assert [%{"would" => "not_start", "reason" => reason, "rule" => "sandbox.default=record"}] =
-               events(task, "sandbox_recorded")
-
-      assert reason =~ "no sandbox is set up"
-    end
-
-    @tag skip: !@usable && "bubblewrap cannot make a sandbox here"
-    test "the log says when it could have run in one", %{joseph: joseph} do
-      set_up()
-      Fake.sandbox(true)
-      task = start(joseph)
-      id = task.id
-      assert_receive {:harness, :start, ^id, _brief}
-      refute_received {:harness, :sandboxed, ^id, _}
-      assert [%{"would" => "start"}] = events(task, "sandbox_recorded")
     end
   end
 end

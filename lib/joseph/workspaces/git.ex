@@ -186,6 +186,27 @@ defmodule Joseph.Workspaces.Git do
     end
   end
 
+  @doc """
+  Pushes `branch` to the branch of the same name on `remote`, and nothing
+  else. It is never forced, so a remote whose branch has commits that
+  this one lacks refuses it, and it runs no hook of the repository's. The
+  answers are `fetch_or_refused/2`'s.
+  """
+  def push_or_refused(dir, remote, branch) do
+    case output_or_refused(dir, ["push", "--", remote, branch]) do
+      {:ok, _output} ->
+        :ok
+
+      {:refused, reason} ->
+        {:refused, reason}
+
+      {:error, {:git, output}} ->
+        reason = why_failed(output)
+        Logger.warning("The server's git could not push in #{dir}, because #{reason}")
+        {:failed, reason}
+    end
+  end
+
   @unreachable "the remote could not be reached, or did not answer in time"
 
   @doc """
@@ -198,6 +219,11 @@ defmodule Joseph.Workspaces.Git do
   # kind of failure, in the order they are looked for: SSH says that a host
   # closed the connection after it refused a sign-in too.
   @failures [
+    {~r/\[rejected\]|non-fast-forward|fetch first|stale info/i,
+     "the remote's branch has commits that this one lacks, and the server never forces a push"},
+    {~r/\[remote rejected\]|protected branch|pre-receive hook declined|GH0\d\d/i,
+     "the remote did not take the branch, as a rule of its own may forbid"},
+    {~r/src refspec .* does not match any/i, "the repository has no such branch"},
     {~r/Bad owner or permissions|Bad configuration option|terminating, \d+ bad config|Host key verification failed|HOST IDENTIFICATION HAS CHANGED|No matching host key|cannot run |command not found|UNPROTECTED PRIVATE KEY/i,
      "the server's own SSH setup did not allow it, such as its configuration files or its " <>
        "known hosts"},

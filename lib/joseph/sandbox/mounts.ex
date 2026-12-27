@@ -10,7 +10,7 @@ defmodule Joseph.Sandbox.Mounts do
       place it expects and finds only the task's own
     * `:tmp`, the task's own temporary folder, which goes at `/tmp`
     * `:write`, the folders the task may change
-    * `:read`, the folders it may only read
+    * `:read`, the folders and files it may only read
     * `:cwd`, where its agent starts
 
   and adds what every task gets from the system, read-only: the Nix
@@ -23,9 +23,11 @@ defmodule Joseph.Sandbox.Mounts do
   own.
 
   Every path is mounted where it is outside, so a path in a brief, a log
-  or an error means the same inside. A folder is mounted and never a
-  single file in it that a program replaces by renaming, since the mount
-  would go on showing the old file.
+  or an error means the same inside. What the task writes to is mounted
+  as a folder and never as a single file in it that a program replaces by
+  renaming, since the mount would go on showing the old file. A single
+  file it only reads, such as the user's settings, shows what the file
+  held when the agent started.
 
   The folders are sorted so that one inside another comes after it, and
   a folder the task may write to that lies inside a read-only one stays

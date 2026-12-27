@@ -25,10 +25,13 @@ defmodule Joseph.SandboxHelpers do
   @doc """
   Sets the sandbox up for the test with `settings` (those of
   `config :joseph, Joseph.Sandbox`), and takes it down afterwards with
-  the sandboxes the test made.
+  the sandboxes the test made. The Nix daemon is not asked whether it
+  trusts the user, so its socket stays out, unless `:nix` names a
+  program to ask.
   """
   def set_up(settings \\ []) do
-    Application.put_env(:joseph, Joseph.Sandbox, Keyword.put_new(settings, :command, bwrap()))
+    settings = settings |> Keyword.put_new(:command, bwrap()) |> Keyword.put_new(:nix, false)
+    Application.put_env(:joseph, Joseph.Sandbox, settings)
 
     # The tests run with no MCP listener, and a sandbox needs to know
     # where the tasks' socket would be.

@@ -349,6 +349,53 @@ defmodule Joseph.Workspaces do
 
   def pull_request(_workspace), do: nil
 
+  @doc """
+  Opens a pull request for the workspace's branch against `base`, with
+  `gh` as `pull_request/1` runs it, and gives `{:ok, url}`. `:none` when
+  there is nothing to open one with or on: `gh` turned off or missing, or
+  a remote that is not a repository `gh` knows. `:failed` when `gh` did
+  not open it or gave no answer.
+
+  The title and the text are the task's. They go to `gh` as values of
+  their options, so neither is read as an option.
+  """
+  def open_pull_request(
+        %Workspace{type: "repo", path: path, branch: branch},
+        remote,
+        base,
+        title,
+        body
+      )
+      when is_binary(branch) do
+    with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
+         gh when is_binary(gh) <- System.find_executable(command),
+         repo when is_binary(repo) <- github_repo(path) do
+      # A branch pushed to a fork is named with the fork's owner.
+      pushed = repo_name(Git.remote_url(path, remote) || "")
+      head = if pushed in [nil, repo], do: branch, else: owner(pushed) <> ":" <> branch
+
+      args =
+        ["pr", "create", "--repo", repo, "--head", head, "--base", base] ++
+          ["--title=" <> title, "--body=" <> body]
+
+      case gh(gh, args, Application.get_env(:joseph, :gh_create_timeout, 30_000)) do
+        {output, 0} ->
+          output
+          |> String.split("\n", trim: true)
+          |> Enum.find_value(:failed, fn line ->
+            if url = web_address(String.trim(line)), do: {:ok, url}
+          end)
+
+        _ ->
+          :failed
+      end
+    else
+      _ -> :none
+    end
+  end
+
+  defp owner(repo), do: repo |> String.split("/") |> Enum.at(-2)
+
   defp github_repo(path) do
     ["upstream", "github", Git.remote(path)]
     |> Enum.reject(&is_nil/1)
@@ -391,14 +438,23 @@ defmodule Joseph.Workspaces do
   end
 
   defp gh_pr_url(gh, repo, branch) do
-    Joseph.Command.run(
+    gh(
       gh,
       ["pr", "view", branch, "--repo", repo, "--json", "url", "--jq", ".url"],
-      cd: "/",
-      stderr_to_stdout: true,
-      env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
-      timeout: Application.get_env(:joseph, :gh_timeout, 10_000)
+      Application.get_env(:joseph, :gh_timeout, 10_000)
     )
+  end
+
+  defp gh(gh, args, timeout) do
+    case Joseph.Command.run(gh, args,
+           cd: "/",
+           stderr_to_stdout: true,
+           env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
+           timeout: timeout
+         ) do
+      :timeout -> {"", 1}
+      {output, status} -> {output, status}
+    end
   rescue
     error in ErlangError -> {Exception.message(error), 1}
   end

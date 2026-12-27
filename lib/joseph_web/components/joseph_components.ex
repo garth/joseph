@@ -618,6 +618,39 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  Whether a task runs inside the sandbox (`Joseph.Sandbox`) or outside it,
+  with the rule of the policy that decided, which is why. Nothing is
+  drawn for a session with no rule: one started on a server that has no
+  sandbox, or before it had one, and Joseph's own.
+  """
+  attr :session, :map, required: true
+  attr :id, :string, required: true
+  attr :rule, :boolean, default: false, doc: "whether the rule is written out, not only a title"
+  attr :class, :any, default: nil
+
+  def sandbox_mark(assigns) do
+    ~H"""
+    <p
+      :if={@session.sandbox_rule}
+      id={@id}
+      data-sandbox={if @session.sandbox, do: "inside", else: "outside"}
+      title={"The policy decided: #{@session.sandbox_rule}"}
+      class={["flex items-center gap-1.5 text-xs text-ink-muted", @class]}
+    >
+      <.icon
+        name={if @session.sandbox, do: "hero-shield-check-mini", else: "hero-shield-exclamation-mini"}
+        class={if @session.sandbox, do: "size-3.5 shrink-0", else: "size-3.5 shrink-0 text-warning"}
+      />
+      <span class="min-w-0 break-words">
+        {if @session.sandbox, do: "In the sandbox", else: "Outside the sandbox"}
+        <span :if={@rule}>({@session.sandbox_rule})</span>
+        <span :if={!@rule} class="sr-only">({@session.sandbox_rule})</span>
+      </span>
+    </p>
+    """
+  end
+
+  @doc """
   A link to a task's pull request, which opens in a new tab. Only an
   `http` or `https` address is made into a link.
   """

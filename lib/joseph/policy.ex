@@ -41,7 +41,11 @@ defmodule Joseph.Policy do
       default). See `Joseph.Workspaces`.
     * `sandbox`: which tasks run in the sandbox (`sandboxed?/3`), by
       `default`, by workspace type under `workspaces` and by repository
-      under `repos`, each `off`, `record` or `on`
+      under `repos`, each `off` or `on`. `sandbox.folders` gives the
+      tasks of a repository, or with `all` every sandboxed task, more
+      folders (`sandbox_folders/2`), and `sandbox.no_push` names the
+      repositories whose sandboxed tasks the server pushes nothing for
+      (`push?/2`)
     * `limits`: the limits on messages between linked tasks
       (`Joseph.Messages`), each a whole number or, for a time, a duration
       such as `4h`. `0` turns one off. `peers_per_task` (4),
@@ -86,7 +90,7 @@ defmodule Joseph.Policy do
             limits: %{},
             across_repositories: false,
             # Which tasks run in a sandbox (`sandboxed?/3`).
-            sandbox: %{default: :off, workspaces: %{}, repos: %{}},
+            sandbox: %{default: :off, workspaces: %{}, repos: %{}, folders: %{}, no_push: []},
             body: "",
             version: nil
 
@@ -242,13 +246,8 @@ defmodule Joseph.Policy do
   @doc """
   How a task with a workspace of `type` (`"repo"`, `"scratch"`, `"named"`
   or `"none"`), in the repository `repo` if it has one, is to run, and
-  the setting that says so: `{:off | :record | :on, rule}`.
-
-    * `:on`: in the sandbox (`Joseph.Sandbox`), or not at all
-    * `:record`: as it does without one, with a note of whether it could
-      have been sandboxed and, if not, why. This is how to find out what
-      turning the sandbox on would stop before turning it on.
-    * `:off`: as it does without one
+  the setting that says so: `{:off | :on, rule}`. `:on` is in the sandbox
+  (`Joseph.Sandbox`) or not at all, and `:off` is as it does without one.
 
   The repository's own entry under `sandbox.repos` decides first, then
   the workspace type's under `sandbox.workspaces`, then `sandbox.default`,
@@ -269,18 +268,80 @@ defmodule Joseph.Policy do
     end
   end
 
+  @doc """
+  The folders the policy gives a sandboxed task in the repository `repo`
+  (`nil` for a task in none) beyond its own: `{path, :read | :write}` for
+  each entry under `sandbox.folders.all` and under the repository's name.
+  An entry is a path, which the task may read, or a mapping with `path`
+  and `write: true`.
+  """
+  def sandbox_folders(%__MODULE__{sandbox: %{folders: folders}}, repo) do
+    Map.get(folders, "all", []) ++ if(is_binary(repo), do: Map.get(folders, repo, []), else: [])
+  end
+
+  @doc """
+  Whether the server pushes the branch of a sandboxed task in `repo`:
+  not for a repository under `sandbox.no_push`.
+  """
+  def push?(%__MODULE__{sandbox: %{no_push: no_push}}, repo), do: repo not in no_push
+
   # The `sandbox` section. A section that is there and is not a mapping is
   # a mistake, and so is a name or a value it does not know: a slip there
   # must not read as off.
   defp sandbox(data, section) do
     with :ok <- mapping(data, "sandbox"),
-         :ok <- known(section, "sandbox", ~w(default workspaces repos)),
+         :ok <- known(section, "sandbox", ~w(default workspaces repos folders no_push)),
          {:ok, default} <- mode(Map.get(section, "default", "off"), "sandbox.default"),
          {:ok, workspaces} <- switches(section, "sandbox.workspaces"),
          :ok <- known(workspaces, "sandbox.workspaces", @workspace_types),
-         {:ok, repos} <- switches(section, "sandbox.repos") do
-      {:ok, %{default: default, workspaces: workspaces, repos: repos}}
+         {:ok, repos} <- switches(section, "sandbox.repos"),
+         {:ok, folders} <- folders(Map.get(section, "folders", %{})),
+         {:ok, no_push} <- names(Map.get(section, "no_push", []), "sandbox.no_push") do
+      {:ok,
+       %{
+         default: default,
+         workspaces: workspaces,
+         repos: repos,
+         folders: folders,
+         no_push: no_push
+       }}
     end
+  end
+
+  defp folders(%{} = map) do
+    Enum.reduce_while(map, {:ok, %{}}, fn {name, entries}, {:ok, done} ->
+      with true <- is_binary(name) and is_list(entries),
+           folders = Enum.map(entries, &folder/1),
+           false <- :error in folders do
+        {:cont, {:ok, Map.put(done, name, folders)}}
+      else
+        _ ->
+          {:halt,
+           {:error,
+            "sandbox.folders.#{name} must be a list of absolute paths, each a string or a " <>
+              "mapping with path and write"}}
+      end
+    end)
+  end
+
+  defp folders(other), do: {:error, "sandbox.folders must be a mapping, not #{inspect(other)}"}
+
+  defp folder("/" <> _ = path), do: if(".." in Path.split(path), do: :error, else: {path, :read})
+
+  defp folder(%{"path" => path} = entry) when is_binary(path) do
+    case {folder(path), Map.get(entry, "write", false), Map.keys(entry) -- ~w(path write)} do
+      {{path, :read}, true, []} -> {path, :write}
+      {{path, :read}, false, []} -> {path, :read}
+      _ -> :error
+    end
+  end
+
+  defp folder(_other), do: :error
+
+  defp names(list, name) do
+    if is_list(list) and Enum.all?(list, &is_binary/1),
+      do: {:ok, list},
+      else: {:error, "#{name} must be a list of names, not #{inspect(list)}"}
   end
 
   defp mapping(data, name) do
@@ -328,8 +389,7 @@ defmodule Joseph.Policy do
   defp mode(false, _name), do: {:ok, :off}
   defp mode("on", _name), do: {:ok, :on}
   defp mode("off", _name), do: {:ok, :off}
-  defp mode("record", _name), do: {:ok, :record}
-  defp mode(other, name), do: {:error, "#{name} must be on, off or record, not #{inspect(other)}"}
+  defp mode(other, name), do: {:error, "#{name} must be on or off, not #{inspect(other)}"}
 
   defp split(text) do
     case Regex.run(~r/\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?\z/s, text) do

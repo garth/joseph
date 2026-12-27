@@ -25,15 +25,25 @@ defmodule Joseph.Sandbox do
     * the system's programs and the few files of `/etc` that programs
       need (`Joseph.Sandbox.Mounts`), a `/tmp` of its own and its own
       processes alone;
+    * the user's own git settings, to read, for the name and address on
+      its commits;
+    * the folders the policy gives its workspace (`sandbox.folders`), to
+      read, or to write to where the policy says so;
+    * what its harness needs of the user's (`c:Joseph.Harness.sandbox_needs/0`):
+      for Claude Code the sign-in's folder, and the user's instructions,
+      skills and settings, to read;
+    * the Nix daemon's socket, unless Nix trusts the server's user
+      (`nix_socket/0`);
     * an environment that holds only what is named: the session's own
       variables, the adapter's, and the names in `pass/0` as the tmux
       server has them.
 
   Other tasks' folders, other repositories, the server's database and
-  folders, its sockets, the user's runtime folder (tmux, D-Bus, systemd)
-  and the Nix daemon's socket are not mounted, so the task cannot reach
-  them or the processes outside it. The network is the machine's own:
-  the sandbox does not yet limit what a task connects to.
+  folders, its sockets and the user's runtime folder (tmux, D-Bus,
+  systemd) are not mounted, so the task cannot reach them or the
+  processes outside it. It has no key or login to push with: the server
+  pushes its branch for it (`Joseph.Workspaces.Push`). The network is the
+  machine's own: the sandbox does not yet limit what a task connects to.
 
   ## Who is sandboxed
 
@@ -56,14 +66,11 @@ defmodule Joseph.Sandbox do
       Without it no task can be sandboxed, and one the policy sandboxes
       does not start.
     * `:claude_token_file` is the file that holds the token a sandboxed
-      Claude Code signs in with (`Joseph.Harness.ClaudeCode`).
-    * `:home_template` is a folder whose contents are copied into each
-      new home, for the few settings a task should have, such as a
-      `.gitconfig` with a name and an address for its commits.
-    * `:read_only` are more folders every sandboxed task may read, for
-      programs that are not in the Nix store.
-    * `:pass` are more names of variables to pass on from the tmux
-      server's environment.
+      Claude Code signs in with when the sign-in has no folder of its own
+      (`Joseph.Harness.ClaudeCode`).
+    * `:nix` is the `nix` program that is asked whether the daemon trusts
+      the server's user, `"nix"` by default, or `false` to leave the
+      socket out.
 
   The homes are under `Joseph.Paths.get(:sandboxes)`.
   """
@@ -113,7 +120,7 @@ defmodule Joseph.Sandbox do
   end
 
   @doc """
-  How `session` is to start: `{:ok, :on | :record | :off, rule}` with the
+  How `session` is to start: `{:ok, :on | :off, rule}` with the
   setting that decided (`Joseph.Policy.sandboxed?/3`), or
   `{:error, :policy_unreadable}`.
 
@@ -183,21 +190,6 @@ defmodule Joseph.Sandbox do
   end
 
   @doc """
-  Whether `session` could start in the sandbox as things are, without
-  making anything: `:ok`, or `{:error, reason}`. It is `check/2`, with
-  the checks on the worktree and on the harness's own login that a start
-  would make. This is what `record` in the policy writes down.
-  """
-  def would(%Session{} = session, adapter) do
-    with :ok <- check(session, adapter),
-         {:ok, _folders} <- git(Workspaces.get(session.workspace_id)) do
-      if Code.ensure_loaded?(adapter) and function_exported?(adapter, :sandbox_ready, 0),
-        do: adapter.sandbox_ready(),
-        else: :ok
-    end
-  end
-
-  @doc """
   The sandbox for `session`, launched with `context` (`Joseph.Harness`):
   `{:ok, sandbox}`, or `{:error, reason}` for `explain/1`. Makes the
   task's home and temporary folder if they are not there.
@@ -207,33 +199,131 @@ defmodule Joseph.Sandbox do
   files that join them (`Joseph.Workspaces.Git.Dirs`), and the folders
   mounted must be real folders. The task can write to those files, so
   one it has pointed elsewhere mounts nothing.
+
+  `needs` is what the harness asks for (`c:Joseph.Harness.sandbox_needs/0`):
+  folders and files of the user's to read (`:read`) and to write to
+  (`:write`).
   """
-  def plan(%Session{} = session, context) do
+  def plan(%Session{} = session, context, needs \\ %{}) do
     workspace = Workspaces.get(session.workspace_id)
 
     with command when is_binary(command) <- command() || {:error, :not_set_up},
          socket when is_binary(socket) <- Joseph.MCP.tasks_socket_path() || {:error, :no_socket},
          {:ok, home, tmp} <- folders(session.id),
          {:ok, attachments} <- attach(session.id, Map.get(context, :attachments, [])),
-         {:ok, git} <- git(workspace) do
+         {:ok, git} <- git(workspace),
+         {:ok, granted} <- granted(workspace) do
+      nix = nix_socket()
+
       spec = %{
-        home: {home, System.user_home!()},
+        home: {home, user_home()},
         tmp: tmp,
         cwd: context.cwd,
-        write: [context.cwd | git.write] ++ List.wrap(context.env["JOSEPH_FILES_DIR"]),
+        write:
+          [context.cwd | git.write] ++
+            List.wrap(context.env["JOSEPH_FILES_DIR"]) ++
+            granted.write ++ Map.get(needs, :write, []),
         read:
           git.read ++
             [context.runtime_dir, Path.dirname(socket)] ++
-            read_only(),
+            git_settings() ++ nix ++ granted.read ++ Map.get(needs, :read, []),
         read_at: [{attachments, Joseph.Attachments.root()}]
       }
 
       git = ServerEnv.git_settings() ++ [{"maintenance.auto", "false"}, {"gc.auto", "0"}]
-      env = Map.put(ServerEnv.git_variables(git), "HOME", System.user_home!())
+
+      env =
+        git
+        |> ServerEnv.git_variables()
+        |> Map.put("HOME", user_home())
+        |> Map.merge(if nix == [], do: %{}, else: %{"NIX_REMOTE" => "daemon"})
 
       {:ok,
        %__MODULE__{command: command, home: home, args: Mounts.args(spec), pass: pass(), env: env}}
     end
+  end
+
+  # The folders the policy gives the task's workspace. One that is not
+  # there, or that would bring in the user's home or the server's own
+  # folders, stops the task: it was asked for, so the task is not to run
+  # without it, and a slip in the policy is not to undo the sandbox.
+  defp granted(workspace) do
+    with {:ok, policy} <- Policy.load(),
+         folders = Policy.sandbox_folders(policy, repo(workspace)),
+         nil <- Enum.find(folders, fn {path, _access} -> not grantable?(path) end) do
+      {:ok,
+       %{
+         read: for({path, :read} <- folders, do: path),
+         write: for({path, :write} <- folders, do: path)
+       }}
+    else
+      {:error, _reason} -> {:error, :policy_unreadable}
+      {path, _access} -> {:error, {:folder, path}}
+    end
+  end
+
+  defp grantable?(path) do
+    sandboxes = Paths.get(:sandboxes)
+
+    File.dir?(path) and not within?(user_home(), path) and
+      not within?(sandboxes, path) and not within?(path, sandboxes)
+  end
+
+  defp within?(path, folder),
+    do: path == folder or String.starts_with?(path, String.trim_trailing(folder, "/") <> "/")
+
+  # The user's own git settings, for the name and address on a commit:
+  # the settings files and no other file of git's folder, where git also
+  # keeps stored credentials.
+  defp git_settings do
+    home = user_home()
+
+    for name <- ~w(.gitconfig .config/git/config .config/git/ignore .config/git/attributes),
+        path = Path.join(home, name),
+        File.regular?(path),
+        do: path
+  end
+
+  @doc """
+  The user's home folder, whose place a sandboxed task's own takes and
+  where the user's settings for git and for a harness are looked for.
+  `:user_home` under `config :joseph, Joseph.Sandbox` names another, for
+  tests.
+  """
+  def user_home, do: Keyword.get(config(), :user_home) || System.user_home!()
+
+  @nix_socket "/nix/var/nix/daemon-socket"
+
+  @doc """
+  The folder of the Nix daemon's socket, in a list, when a sandboxed task
+  may have it, and `[]` otherwise. With it a task can build and fetch
+  through the daemon, which runs each build in a sandbox of Nix's own.
+
+  A user Nix trusts can tell the daemon to do anything on the machine, so
+  the daemon is asked (`nix store info`), and the socket is given only
+  when it answers that the server's user is not trusted. No answer counts
+  as trusted.
+  """
+  def nix_socket do
+    with true <- File.exists?(Path.join(@nix_socket, "socket")),
+         nix when is_binary(nix) <- Keyword.get(config(), :nix, "nix"),
+         {:ok, %{"trusted" => trusted}} when trusted in [false, 0] <- nix_info(nix) do
+      [@nix_socket]
+    else
+      _ -> []
+    end
+  end
+
+  defp nix_info(nix) do
+    args = ~w(--extra-experimental-features nix-command store info --json)
+
+    case Command.run(nix, args, timeout: @probe_timeout, cd: "/") do
+      {output, 0} -> Jason.decode(output)
+      {_output, _status} -> :error
+      :timeout -> :error
+    end
+  rescue
+    ErlangError -> :error
   end
 
   @doc """
@@ -308,15 +398,7 @@ defmodule Joseph.Sandbox do
   end
 
   @doc "The names of the variables a sandboxed agent takes from the tmux server's environment."
-  def pass do
-    more =
-      for name <- List.wrap(config()[:pass]),
-          name =~ ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/,
-          not ServerEnv.own?(name),
-          do: name
-
-    Enum.uniq(@pass ++ more)
-  end
+  def pass, do: @pass
 
   @doc """
   The reason a task could not be sandboxed, in words for the user. Each
@@ -325,9 +407,6 @@ defmodule Joseph.Sandbox do
   """
   def explain(reason),
     do: "This task has to run in the sandbox, and " <> why(reason) <> ". Nothing was started."
-
-  @doc "The reason alone, as the end of a sentence."
-  def reason(reason), do: why(reason)
 
   defp why(:not_set_up),
     do:
@@ -351,11 +430,18 @@ defmodule Joseph.Sandbox do
   defp why(:policy_unreadable),
     do: "AGENTS.md cannot be read as a policy just now, so the server cannot tell whether it must"
 
-  defp why(:no_claude_token),
+  defp why(:no_claude_login),
     do:
-      "Claude Code has no login to use there: the file that holds its token " <>
-        "(services.joseph.sandbox.claudeTokenFile, or JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE) is " <>
-        "not set, is empty or cannot be read. `claude setup-token` makes the token"
+      "Claude Code has no sign-in to use there: the sign-in's own folder " <>
+        "(services.joseph.claude.loginDir, or JOSEPH_CLAUDE_LOGIN_DIR) is not set or holds " <>
+        "no sign-in, and neither does the file for a token " <>
+        "(services.joseph.sandbox.claudeTokenFile, or JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)"
+
+  defp why({:folder, path}),
+    do:
+      "the folder #{path}, which AGENTS.md gives this task (sandbox.folders), is not there " <>
+        "or is one a sandbox must not hold: the user's home, the server's own folders, or " <>
+        "a folder above them"
 
   defp why(:no_socket),
     do: "the server's socket for tasks is off, so the task could not report"
@@ -376,44 +462,13 @@ defmodule Joseph.Sandbox do
     with {:ok, dir} <- Paths.private_dir(Path.join(Paths.get(:sandboxes), session_id)),
          home = Path.join(dir, "home"),
          tmp = Path.join(dir, "tmp"),
-         :ok <- new_home(home),
+         :ok <- folder(home),
          :ok <- folder(tmp) do
       {:ok, home, tmp}
     else
       {:error, reason} ->
         log("the sandbox's folders for #{session_id} could not be made", reason)
         {:error, {:home, reason}}
-    end
-  end
-
-  # The template is copied into a home once, when the home is made. What
-  # the task does with its home afterwards is its own.
-  defp new_home(home) do
-    case File.lstat(home) do
-      {:ok, %File.Stat{type: :directory}} ->
-        :ok
-
-      {:error, :enoent} ->
-        with :ok <- folder(home), do: template(home)
-
-      {:ok, _other} ->
-        {:error, "#{home} is not a folder"}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp template(home) do
-    case config()[:home_template] do
-      template when is_binary(template) and template != "" ->
-        case File.cp_r(template, home) do
-          {:ok, _copied} -> :ok
-          {:error, reason, _path} -> {:error, reason}
-        end
-
-      _ ->
-        :ok
     end
   end
 
@@ -475,10 +530,6 @@ defmodule Joseph.Sandbox do
   defp mount_refusal(reason) do
     log("a worktree was not mounted in the sandbox", reason)
     "the files that join it to its repository do not agree"
-  end
-
-  defp read_only do
-    for path <- List.wrap(config()[:read_only]), is_binary(path), File.exists?(path), do: path
   end
 
   defp log(what, reason) when is_binary(reason) do

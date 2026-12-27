@@ -51,6 +51,16 @@ defmodule Joseph.Usage.ClaudeApiTest do
     end)
   end
 
+  test "the sign-in is read from the folder the server keeps it in, when it has one",
+       %{tmp_dir: dir} do
+    refute ClaudeApi.credentials_file() == Path.join(dir, ".credentials.json")
+
+    Application.put_env(:joseph, :claude_login_dir, dir)
+    on_exit(fn -> Application.delete_env(:joseph, :claude_login_dir) end)
+
+    assert ClaudeApi.credentials_file() == Path.join(dir, ".credentials.json")
+  end
+
   test "reads each model's limit with the account and plan", %{credentials: path} do
     answer()
     assert {:ok, reading} = ClaudeApi.fetch(credentials: path)

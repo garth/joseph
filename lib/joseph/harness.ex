@@ -169,13 +169,17 @@ defmodule Joseph.Harness do
             }
 
   @doc """
-  Whether the harness's agent could sign in inside the sandbox as things
-  are: `:ok`, or `{:error, reason}` for `Joseph.Sandbox.explain/1`. For
-  an adapter whose `capabilities/0` has `sandbox: true` and whose login
-  in the sandbox needs something set up.
+  What the harness's agent needs of the user's inside the sandbox, such
+  as its sign-in and the user's instructions: `{:ok, needs}` with the
+  folders and files to read (`:read`) and to write to (`:write`), each
+  mounted at its own path, or `{:error, reason}` for
+  `Joseph.Sandbox.explain/1` when the agent could not sign in there. For
+  an adapter whose `capabilities/0` has `sandbox: true`.
   """
-  @callback sandbox_ready() :: :ok | {:error, term()}
-  @optional_callbacks sandbox_ready: 0
+  @callback sandbox_needs() ::
+              {:ok, %{optional(:read) => [String.t()], optional(:write) => [String.t()]}}
+              | {:error, term()}
+  @optional_callbacks sandbox_needs: 0
 
   @doc """
   A window of the log the harness keeps of the session's conversation:
@@ -777,9 +781,10 @@ defmodule Joseph.Harness do
           {:ok, context()} | {:error, {:sandbox, term()}}
   def launch_context(%Session{sandbox: true} = session, adapter, opts) do
     with :ok <- Joseph.Sandbox.check(session, adapter),
+         {:ok, needs} <- sandbox_needs(adapter),
          context = context(session, opts),
          context = put_in(context.env["JOSEPH_MCP_SOCKET"], MCP.tasks_socket_path()),
-         {:ok, sandbox} <- Joseph.Sandbox.plan(session, context) do
+         {:ok, sandbox} <- Joseph.Sandbox.plan(session, context, needs) do
       {:ok, Map.put(context, :sandbox, sandbox)}
     else
       {:error, reason} -> {:error, {:sandbox, reason}}
@@ -787,6 +792,12 @@ defmodule Joseph.Harness do
   end
 
   def launch_context(%Session{} = session, _adapter, opts), do: {:ok, context(session, opts)}
+
+  defp sandbox_needs(adapter) do
+    if Code.ensure_loaded?(adapter) and function_exported?(adapter, :sandbox_needs, 0),
+      do: adapter.sandbox_needs(),
+      else: {:ok, %{}}
+  end
 
   # A session works in its workspace. One without a workspace, or with
   # one of type `none`, gets a directory of its own under the scratch
@@ -925,16 +936,17 @@ defmodule Joseph.Harness do
     """
 
     You run in a sandbox: a view of this machine made for this task alone. It holds your \
-    working directory, a home folder of your own that starts almost empty, your files \
-    folder, the files attached to your messages, the installed programs and the network. \
-    The user's own home folder, logins, keys, settings and other projects are not in it, and \
-    neither are the machine's services. So some things a task could otherwise do are \
-    missing: pushing a branch or opening a pull request, a program that needs one of the \
-    user's logins, and a Nix shell that has to build or fetch something. This is on \
-    purpose. It is not a fault to repair, so do not look for a way round it. When something \
-    you need is missing, do the rest of the work without it, and say plainly in your report \
-    what you could not do and what it would have needed. Do not stop or ask for it unless \
-    the task cannot be done at all without it.
+    working directory, a home folder of your own, your files folder, the files attached to \
+    your messages, the installed programs, the network, and the user's instructions, skills \
+    and settings for you to read. Where the machine's Nix daemon is in it, a Nix shell can \
+    build and fetch as usual. The user's own home folder, keys, other logins and other \
+    projects are not in it, and neither are the machine's services. So a program that needs \
+    one of the user's logins does not work, and you have no sign-in for a git remote: the \
+    server pushes your branch for you when you call push_branch. This is on purpose. It is \
+    not a fault to repair, so do not look for a way round it. When something you need is \
+    missing, do the rest of the work without it, and say plainly in your report what you \
+    could not do and what it would have needed. Do not stop or ask for it unless the task \
+    cannot be done at all without it.
     """
   end
 
@@ -1016,22 +1028,41 @@ defmodule Joseph.Harness do
     end
   end
 
-  # A task in the sandbox has no key or login to push with, so its work
-  # ends as commits on its branch, which the repository keeps.
-  defp sandbox_finish(%Workspace{branch: branch}) do
+  # A task in the sandbox has no key or login to push with, so the server
+  # pushes its branch (Joseph.Workspaces.Push), unless the policy keeps
+  # the repository's work on the machine.
+  defp sandbox_finish(%Workspace{branch: branch, repo: repo}) do
+    push? =
+      case Joseph.Policy.load() do
+        {:ok, policy} -> Joseph.Policy.push?(policy, repo)
+        _ -> true
+      end
+
     """
 
     You are working in a git worktree of a repository, on the branch #{branch}, which is \
-    yours for this task. If you changed anything, commit all of your work on #{branch}. The \
-    sandbox cannot push or open a pull request yet, so do not try: the commits are kept in \
-    the repository on this machine, where the branch can be pushed later. Then call \
-    complete_task with unpushed_reason saying that the task ran in the sandbox, which cannot \
-    push yet. Do not merge into the default branch.
+    yours for this task. If you changed anything, commit all of your work on #{branch}. \
+    #{sandbox_push(push?)} Do not merge into the default branch.
 
-    complete_task checks the worktree. If it holds changes that are not committed, the task \
+    complete_task checks the worktree. If it holds changes that are not committed#{if push?, do: " or commits that are not pushed", else: ""}, the task \
     is not completed and the answer says what is left. A task that changed nothing needs no \
     commit.
     """
+  end
+
+  defp sandbox_push(true) do
+    "You cannot push from the sandbox, so do not try: call push_branch with a title and a " <>
+      "text for the pull request, and the server pushes the branch and opens the pull " <>
+      "request against the default branch. It never forces a push. Give the address it " <>
+      "answers with to complete_task as pr_url. If push_branch refuses, say why in " <>
+      "complete_task's unpushed_reason."
+  end
+
+  defp sandbox_push(false) do
+    "Work on this repository is not pushed without the user's word, so do not try: the " <>
+      "commits are kept in the repository on this machine. Call complete_task with " <>
+      "unpushed_reason saying that this repository's work stays on the machine until the " <>
+      "user says otherwise."
   end
 
   # The direct lane: the task works on the default branch and pushes to it.

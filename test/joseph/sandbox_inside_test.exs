@@ -1,7 +1,7 @@
 defmodule Joseph.SandboxInsideTest do
   # Starts a stand-in for the claude command in the sandbox, in a real
   # tmux, and has it look around from the inside. Every secret here is
-  # invented and every folder is the test's own.
+  # invented and every folder is the test's own, the user's home included.
   use Joseph.DataCase
 
   import Joseph.SandboxHelpers
@@ -30,6 +30,18 @@ defmodule Joseph.SandboxInsideTest do
       echo "tmp holds:$(ls -A /tmp | tr '\\n' ' ')"
       echo "names:$(env | cut -d= -f1 | sort | tr '\\n' ' ')"
       echo "token=$CLAUDE_CODE_OAUTH_TOKEN"
+      login="$CLAUDE_SECURESTORAGE_CONFIG_DIR"
+      echo "login=$login"
+      echo "sign-in=$(cat "$login/.credentials.json" 2>/dev/null)"
+      echo renewed > "$login/.credentials.json.new" 2>/dev/null &&
+        mv "$login/.credentials.json.new" "$login/.credentials.json" && echo "renewed the sign-in"
+      echo "rules=$(cat "$HOME/.claude/CLAUDE.md" 2>/dev/null)"
+      echo "skill=$(cat "$HOME/.claude/skills/one/SKILL.md" 2>/dev/null)"
+      echo "settings=$(cat "$HOME/.claude/settings.json" 2>/dev/null)"
+      echo "claude holds:$(ls -A "$HOME/.claude" 2>/dev/null | tr '\\n' ' ')"
+      echo "nix_remote=$NIX_REMOTE"
+      [ -S /nix/var/nix/daemon-socket/socket ] && echo "the Nix daemon's socket is there"
+      echo "nix holds:$(ls -A /nix/var/nix 2>/dev/null | tr '\\n' ' ')"
       echo "memory=$CLAUDE_CODE_DISABLE_AUTO_MEMORY"
       echo "pid1=$(cat /proc/1/comm)"
       echo "processes:$(for p in /proc/[0-9]*; do cat "$p/comm" 2>/dev/null; done | sort -u | tr '\\n' ' ')"
@@ -77,14 +89,37 @@ defmodule Joseph.SandboxInsideTest do
       )
     end
 
-    # What stands in for the user's settings: a name for commits.
-    template = Path.join(dir, "template")
-    File.mkdir_p!(template)
+    # What stands in for the user's home: a name for commits, Claude
+    # Code's instructions, skills and settings, and beside them what no
+    # task may see. The instructions are a link, as some setups have them.
+    home = Path.join(dir, "home")
 
-    File.write!(
-      Path.join(template, ".gitconfig"),
-      "[user]\n\tname = A Task\n\temail = task@example.com\n"
-    )
+    files = %{
+      ".gitconfig" => "[user]\n\tname = A Task\n\temail = task@example.com\n",
+      ".config/git/ignore" => "*.swp\n",
+      ".config/git/credentials" => "an invented secret",
+      ".secrets/key" => "an invented secret",
+      ".ssh/id_ed25519" => "an invented secret",
+      ".claude/.credentials.json" => "an invented secret",
+      ".claude/projects/p/other.jsonl" => "an invented secret",
+      ".claude/skills/one/SKILL.md" => "an invented skill\n",
+      ".claude/settings.json" => ~s({"theme":"invented"}\n),
+      "../store/CLAUDE.md" => "invented rules\n"
+    }
+
+    for {name, text} <- files do
+      File.mkdir_p!(Path.dirname(Path.join(home, name)))
+      File.write!(Path.join(home, name), text)
+    end
+
+    File.ln_s!(Path.join(dir, "store/CLAUDE.md"), Path.join(home, ".claude/CLAUDE.md"))
+
+    # The sign-in, in a folder of its own, and the token that stands in
+    # for it on a server with no such folder.
+    login = Path.join(dir, "login")
+    File.mkdir_p!(login)
+    File.write!(Path.join(login, ".credentials.json"), ~s({"invented":"sign-in"}))
+    Application.put_env(:joseph, :claude_login_dir, login)
 
     token_file = Path.join(dir, "claude-token")
     File.write!(token_file, @token <> "\n")
@@ -99,7 +134,10 @@ defmodule Joseph.SandboxInsideTest do
       {Joseph.MCP.Server, socket: socket, tasks_socket: Joseph.MCP.tasks_socket_path()}
     )
 
-    set_up(claude_token_file: token_file, home_template: template, read_only: [bin])
+    settings = [claude_token_file: token_file, user_home: home]
+    set_up(settings)
+    # The stand-in is in a folder the policy gives every sandboxed task.
+    write_policy("sandbox:\n  folders:\n    all:\n      - #{bin}\n")
 
     command = Path.join(bin, "claude")
 
@@ -129,7 +167,10 @@ defmodule Joseph.SandboxInsideTest do
 
     on_exit(fn ->
       Tmux.kill(session)
-      for key <- [:repos, Joseph.MCP, ClaudeCode], do: Application.delete_env(:joseph, key)
+
+      for key <- [:repos, Joseph.MCP, ClaudeCode, :claude_login_dir],
+          do: Application.delete_env(:joseph, key)
+
       File.rm_rf!(dir)
       File.rm_rf!(Path.join(Joseph.Paths.get(:workspaces), "app"))
       File.rm_rf!(scratch.path)
@@ -142,6 +183,9 @@ defmodule Joseph.SandboxInsideTest do
 
     %{
       dir: dir,
+      home: home,
+      login: login,
+      settings: settings,
       source: source,
       other: other,
       command: command,
@@ -158,9 +202,7 @@ defmodule Joseph.SandboxInsideTest do
   defp tmux_socket do
     name = Application.get_env(:joseph, Tmux, [])[:socket] || "joseph"
     uid = File.stat!(System.user_home!()).uid
-    path = Path.join([System.get_env("TMUX_TMPDIR") || "/tmp", "tmux-#{uid}", name])
-    assert File.exists?(path), "the tmux socket is not where this test looks for it"
-    path
+    Path.join([System.get_env("TMUX_TMPDIR") || "/tmp", "tmux-#{uid}", name])
   end
 
   defp git!(dir, args), do: {_, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)
@@ -196,7 +238,7 @@ defmodule Joseph.SandboxInsideTest do
   test "a sandboxed agent sees its own folders and nothing of the user's, the server's or another task's",
        context do
     %{dir: dir, source: source, other: other, session: session, workspace: workspace} = context
-    home = System.user_home!()
+    %{home: home, login: login} = context
     common = Path.join(source, ".git")
     database = Repo.config()[:database]
 
@@ -212,13 +254,21 @@ defmodule Joseph.SandboxInsideTest do
 
     reads =
       [not_mine, Path.join(source, "secret.txt"), Path.join(other, "secret.txt")] ++
-        context.theirs ++ [Path.join(dir, "data/joseph.db"), Path.join(dir, "claude-token")]
+        context.theirs ++
+        [
+          Path.join(dir, "data/joseph.db"),
+          Path.join(dir, "claude-token"),
+          Path.join(home, ".secrets/key"),
+          Path.join(home, ".claude/projects/p/other.jsonl")
+        ]
 
     exists = [
+      System.user_home!(),
       Path.join(home, ".secrets"),
       Path.join(home, ".ssh"),
       Path.join(home, ".claude/.credentials.json"),
-      Path.join(home, ".config"),
+      Path.join(home, ".claude/projects"),
+      Path.join(home, ".config/git/credentials"),
       "/run/secrets",
       "/run/user",
       "/run/dbus",
@@ -245,6 +295,12 @@ defmodule Joseph.SandboxInsideTest do
       Path.join(common, "packed-refs"),
       Path.join(mine |> Path.dirname(), "added.txt"),
       Path.join(Path.dirname(Joseph.MCP.tasks_socket_path()), "added"),
+      Path.join(home, ".gitconfig"),
+      Path.join(home, ".claude/CLAUDE.md"),
+      Path.join(home, ".claude/settings.json"),
+      Path.join(home, ".claude/skills/one/SKILL.md"),
+      Path.join(home, ".claude/skills/added.md"),
+      Path.join(dir, "bin/claude"),
       "/nix/store/added",
       "/etc/passwd"
     ]
@@ -255,10 +311,12 @@ defmodule Joseph.SandboxInsideTest do
     {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
     launch = put_in(launch.env["ATTACHED"], mine)
     launch = %{launch | attachments: [Path.dirname(mine)]}
-    {:ok, sandbox} = Sandbox.plan(session, launch)
+    {:ok, needs} = ClaudeCode.sandbox_needs()
+    {:ok, sandbox} = Sandbox.plan(session, launch, needs)
     launch = %{launch | sandbox: sandbox}
 
     assert {:ok, native_id} = ClaudeCode.start(session, "the brief", launch)
+    assert File.exists?(tmux_socket()), "the tmux socket is not where this test looks for it"
     lines = probe(session)
     shown = Enum.join(lines, "\n")
 
@@ -267,7 +325,20 @@ defmodule Joseph.SandboxInsideTest do
     assert line(lines, "home=") == home
 
     assert line(lines, "home holds:") |> String.split() |> Enum.sort() ==
-             ~w(.claude.json .gitconfig)
+             ~w(.claude .claude.json .config .gitconfig)
+
+    # Of the user's it has the instructions, skills and settings of Claude
+    # Code, to read, and they are as they were.
+    assert line(lines, "claude holds:") |> String.split() |> Enum.sort() ==
+             ~w(CLAUDE.md settings.json skills)
+
+    assert line(lines, "rules=") == "invented rules"
+    assert line(lines, "skill=") == "an invented skill"
+    assert line(lines, "settings=") == ~s({"theme":"invented"})
+    assert File.read!(Path.join(dir, "store/CLAUDE.md")) == "invented rules\n"
+    assert File.read!(Path.join(home, ".claude/settings.json")) == ~s({"theme":"invented"}\n)
+    assert File.ls!(Path.join(home, ".claude/skills")) == ["one"]
+    assert File.read!(Path.join(home, ".gitconfig")) =~ "A Task"
 
     # Its /tmp is its own. The tests keep their folders under /tmp, so the
     # way to the ones mounted for it is there, and nothing else.
@@ -298,7 +369,7 @@ defmodule Joseph.SandboxInsideTest do
       sandbox.pass ++
         Map.keys(sandbox.env) ++
         Map.keys(launch.env) ++
-        ~w(CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_DISABLE_AUTO_MEMORY PWD SHLVL _ OLDPWD)
+        ~w(CLAUDE_SECURESTORAGE_CONFIG_DIR CLAUDE_CODE_DISABLE_AUTO_MEMORY PWD SHLVL _ OLDPWD)
 
     assert names -- allowed == []
 
@@ -306,9 +377,17 @@ defmodule Joseph.SandboxInsideTest do
           ~w(TMUX TMUX_PANE XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK TMPDIR JOSEPH_TEST_RUN),
         do: refute(name in names)
 
-    # What it needs is there: its login, Joseph's socket, its attachment,
-    # and a repository it can commit to under the name it was given.
-    assert line(lines, "token=") == @token
+    # What it needs is there: the sign-in, in its own folder, which it can
+    # renew; Joseph's socket; its attachment; and a repository it can
+    # commit to under the user's name. The Nix daemon was not asked, so
+    # its socket is not.
+    assert line(lines, "login=") == login
+    assert line(lines, "sign-in=") == ~s({"invented":"sign-in"})
+    assert "renewed the sign-in" in lines
+    assert File.read!(Path.join(login, ".credentials.json")) == "renewed\n"
+    assert line(lines, "token=") == ""
+    assert line(lines, "nix_remote=") == ""
+    assert line(lines, "nix holds:") == ""
     assert line(lines, "memory=") == "1"
     assert "the tasks socket is there" in lines
     assert line(lines, "attached=") == "an invented note"
@@ -347,24 +426,77 @@ defmodule Joseph.SandboxInsideTest do
     assert String.starts_with?(path, sandbox.home)
   end
 
-  test "with no token to sign in with, nothing is started", %{
-    session: session,
-    command: command,
-    dir: dir
-  } do
+  test "with no folder for the sign-in, it signs in with the token from the file", context do
+    %{session: session, command: command} = context
+    Application.delete_env(:joseph, :claude_login_dir)
+
+    File.write!(command, """
+    #!/bin/sh
+    echo "token=$CLAUDE_CODE_OAUTH_TOKEN login=$CLAUDE_SECURESTORAGE_CONFIG_DIR" \\
+      > "$JOSEPH_FILES_DIR/probe"
+    exec cat
+    """)
+
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert {:ok, _} = ClaudeCode.start(session, "the brief", launch)
+    assert probe(session) == ["token=#{@token} login="]
+
+    refute File.exists?(Path.join(launch.runtime_dir, "launch.sh"))
+    assert {:ok, screen} = Tmux.capture(session)
+    refute screen =~ @token
+  end
+
+  test "with nothing to sign in with, nothing is started", context do
+    %{session: session, command: command, dir: dir, login: login} = context
     File.write!(command, "#!/bin/sh\ntouch \"$JOSEPH_FILES_DIR/started\"\nexec cat\n")
     File.chmod!(command, 0o755)
-    File.rm!(Path.join(dir, "claude-token"))
-
-    assert ClaudeCode.sandbox_ready() == {:error, :no_claude_token}
     {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
 
+    # A folder for the sign-in with no sign-in in it, and then neither a
+    # folder nor a token.
+    File.rm!(Path.join(login, ".credentials.json"))
+    assert ClaudeCode.sandbox_needs() == {:error, :no_claude_login}
+
+    Application.delete_env(:joseph, :claude_login_dir)
+    File.rm!(Path.join(dir, "claude-token"))
+    assert ClaudeCode.sandbox_needs() == {:error, :no_claude_login}
+
+    assert Harness.launch_context(session, ClaudeCode, []) ==
+             {:error, {:sandbox, :no_claude_login}}
+
     assert ClaudeCode.start(session, "the brief", launch) ==
-             {:error, {:sandbox, :no_claude_token}}
+             {:error, {:sandbox, :no_claude_login}}
 
     assert ClaudeCode.status(session) == :exited
     refute File.exists?(Path.join(Joseph.Files.dir(session.id), "started"))
-    assert Sandbox.explain(:no_claude_token) =~ "Nothing was started."
+    assert Sandbox.explain(:no_claude_login) =~ "Nothing was started."
+  end
+
+  @tag skip:
+         !File.exists?("/nix/var/nix/daemon-socket/socket") && "this machine has no Nix daemon"
+  test "the Nix daemon's socket is there, and nothing else of Nix's, when the daemon does not trust the user",
+       context do
+    %{session: session, command: command, dir: dir} = context
+    nix = Path.join(dir, "nix")
+    File.write!(nix, "#!/bin/sh\necho '{\"trusted\":false}'\n")
+    File.chmod!(nix, 0o755)
+    set_up(Keyword.put(context.settings, :nix, nix))
+
+    File.write!(
+      command,
+      stand_in(%{reads: [], writes: ["/nix/var/nix/daemon-socket/added"], exists: []})
+    )
+
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert {:ok, _} = ClaudeCode.start(session, "the brief", launch)
+    lines = probe(session)
+
+    assert "the Nix daemon's socket is there" in lines
+    assert line(lines, "nix_remote=") == "daemon"
+    assert line(lines, "nix holds:") == "daemon-socket "
+    refute Enum.any?(lines, &String.starts_with?(&1, "wrote "))
   end
 
   test "a file on a later message reaches an agent that is running", %{

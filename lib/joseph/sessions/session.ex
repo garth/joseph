@@ -90,6 +90,9 @@ defmodule Joseph.Sessions.Session do
     # Set before its first start, from the policy as it is then, and never
     # taken back: an agent is resumed the way it was started.
     field :sandbox, :boolean, default: false
+    # The setting that decided it, in or out, on a server that has a
+    # sandbox, for the mark on the task's card.
+    field :sandbox_rule, :string
     # The number of a conversation of Joseph's (kind `coordinator`), from
     # 1, given when it is created (`Joseph.Sessions.create_session/1`), so
     # that the order of the conversations never depends on the clock.

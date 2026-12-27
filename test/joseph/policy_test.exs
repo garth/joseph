@@ -200,20 +200,20 @@ defmodule Joseph.PolicyTest do
       policy =
         sandbox("""
         sandbox:
-          default: record
+          default: off
           workspaces:
-            repo: off
+            repo: on
             scratch: on
           repos:
             app: on
-            other: record
+            other: off
         """)
 
       assert Policy.sandboxed?(policy, "repo", "app") == {:on, "sandbox.repos.app=on"}
-      assert Policy.sandboxed?(policy, "repo", "other") == {:record, "sandbox.repos.other=record"}
-      assert Policy.sandboxed?(policy, "repo", "third") == {:off, "sandbox.workspaces.repo=off"}
+      assert Policy.sandboxed?(policy, "repo", "other") == {:off, "sandbox.repos.other=off"}
+      assert Policy.sandboxed?(policy, "repo", "third") == {:on, "sandbox.workspaces.repo=on"}
       assert Policy.sandboxed?(policy, "scratch", nil) == {:on, "sandbox.workspaces.scratch=on"}
-      assert Policy.sandboxed?(policy, "none", nil) == {:record, "sandbox.default=record"}
+      assert Policy.sandboxed?(policy, "none", nil) == {:off, "sandbox.default=off"}
       # A repository's entry is for its worktrees alone.
       assert Policy.sandboxed?(policy, "scratch", "app") == {:on, "sandbox.workspaces.scratch=on"}
     end
@@ -227,17 +227,55 @@ defmodule Joseph.PolicyTest do
     test "refuses a slip, which must not read as off" do
       for {yaml, problem} <- [
             {"sandbox: on", "sandbox must be a mapping"},
-            {"sandbox:\n  default: yes please", "sandbox.default must be on, off or record"},
+            {"sandbox:\n  default: yes please", "sandbox.default must be on or off"},
+            {"sandbox:\n  default: record", "sandbox.default must be on or off"},
             {"sandbox:\n  defualt: on", "sandbox does not take \"defualt\""},
             {"sandbox:\n  workspaces:\n    repos: on",
              "sandbox.workspaces does not take \"repos\""},
-            {"sandbox:\n  repos:\n    app: enforce",
-             "sandbox.repos.app must be on, off or record"},
-            {"sandbox:\n  repos: on", "sandbox.repos must be a mapping"}
+            {"sandbox:\n  repos:\n    app: enforce", "sandbox.repos.app must be on or off"},
+            {"sandbox:\n  repos: on", "sandbox.repos must be a mapping"},
+            {"sandbox:\n  folders:\n    app: /opt/tools", "sandbox.folders.app must be a list"},
+            {"sandbox:\n  folders:\n    app:\n      - tools", "sandbox.folders.app"},
+            {"sandbox:\n  folders:\n    app:\n      - /opt/../home", "sandbox.folders.app"},
+            {"sandbox:\n  folders:\n    app:\n      - path: /opt/tools\n        write: perhaps",
+             "sandbox.folders.app"},
+            {"sandbox:\n  folders:\n    app:\n      - path: /opt/tools\n        mode: rw",
+             "sandbox.folders.app"},
+            {"sandbox:\n  no_push: app", "sandbox.no_push must be a list"},
+            {"sandbox:\n  no_push:\n    - 3", "sandbox.no_push must be a list"}
           ] do
         assert {:error, {:invalid_policy, problems}} = Policy.parse("---\n#{yaml}\n---\n")
         assert Enum.any?(problems, &(&1 =~ problem)), inspect(problems)
       end
+    end
+
+    test "names the folders a sandboxed task is given, for all and for its repository" do
+      policy =
+        sandbox("""
+        sandbox:
+          folders:
+            all:
+              - /opt/tools
+            app:
+              - path: /var/cache/app
+                write: true
+              - path: /opt/sdk
+        """)
+
+      assert Policy.sandbox_folders(policy, nil) == [{"/opt/tools", :read}]
+      assert Policy.sandbox_folders(policy, "other") == [{"/opt/tools", :read}]
+
+      assert Policy.sandbox_folders(policy, "app") ==
+               [{"/opt/tools", :read}, {"/var/cache/app", :write}, {"/opt/sdk", :read}]
+
+      assert Policy.sandbox_folders(sandbox("sandbox:\n  default: on\n"), "app") == []
+    end
+
+    test "names the repositories whose branches the server does not push" do
+      policy = sandbox("sandbox:\n  no_push:\n    - app\n")
+      refute Policy.push?(policy, "app")
+      assert Policy.push?(policy, "other")
+      assert Policy.push?(sandbox("sandbox:\n  default: on\n"), "app")
     end
   end
 

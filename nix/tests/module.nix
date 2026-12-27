@@ -192,7 +192,7 @@ let
         env.JOSEPH_TASK_SANDBOX == "${pkgs.bubblewrap}/bin/bwrap"
         && env.JOSEPH_SANDBOXES_DIR == "/var/lib/joseph/sandboxes"
         && !(env ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)
-        && !(env ? JOSEPH_SANDBOX_HOME_TEMPLATE);
+        && !(env ? JOSEPH_CLAUDE_LOGIN_DIR);
     }
     {
       name = "the sandbox's settings reach the server";
@@ -202,19 +202,12 @@ let
             services.joseph.sandbox = {
               enable = true;
               claudeTokenFile = "/run/keys/claude-token";
-              homeTemplate = "/etc/joseph/home";
-              extraReadOnlyPaths = [
-                "/opt/a"
-                "/opt/b"
-              ];
-              extraVariables = [ "ANDROID_HOME" ];
             };
+            services.joseph.claude.loginDir = "/var/lib/joseph/claude-login";
           };
         in
         env.JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE == "/run/keys/claude-token"
-        && env.JOSEPH_SANDBOX_HOME_TEMPLATE == "/etc/joseph/home"
-        && env.JOSEPH_SANDBOX_READ_ONLY == "/opt/a:/opt/b"
-        && env.JOSEPH_SANDBOX_PASS == "ANDROID_HOME";
+        && env.JOSEPH_CLAUDE_LOGIN_DIR == "/var/lib/joseph/claude-login";
     }
     {
       name = "claude.package names the command";

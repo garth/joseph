@@ -48,6 +48,16 @@ defmodule Joseph.SandboxTest do
 
   defp git!(dir, args), do: {_, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)
 
+  # A program that answers as `nix store info --json` would, with `script`.
+  defp stand_in_nix(script) do
+    path = Path.join(System.tmp_dir!(), "joseph-test/nix-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "#!/bin/sh\n#{script}\n")
+    File.chmod!(path, 0o755)
+    on_exit(fn -> File.rm(path) end)
+    path
+  end
+
   describe "decide/1" do
     test "no task is sandboxed until the policy says so" do
       assert {:ok, :off, "sandbox.default=off"} = Sandbox.decide(task())
@@ -56,9 +66,9 @@ defmodule Joseph.SandboxTest do
     end
 
     test "follows the policy for the task's workspace" do
-      write_policy("sandbox:\n  default: record\n  workspaces:\n    scratch: on\n")
+      write_policy("sandbox:\n  default: off\n  workspaces:\n    scratch: on\n")
       assert {:ok, :on, "sandbox.workspaces.scratch=on"} = Sandbox.decide(task("scratch"))
-      assert {:ok, :record, "sandbox.default=record"} = Sandbox.decide(task("none"))
+      assert {:ok, :off, "sandbox.default=off"} = Sandbox.decide(task("none"))
     end
 
     test "follows the policy's entry for the task's repository" do
@@ -132,7 +142,6 @@ defmodule Joseph.SandboxTest do
       Fake.sandbox(true)
       set_up()
       assert Sandbox.check(task(), Fake) == :ok
-      assert Sandbox.would(task(), Fake) == :ok
     end
   end
 
@@ -144,7 +153,8 @@ defmodule Joseph.SandboxTest do
             {:harness, "codex"},
             :direct_lane,
             :policy_unreadable,
-            :no_claude_token,
+            :no_claude_login,
+            {:folder, "/opt/tools"},
             :no_socket,
             {:home, :eacces},
             {:workspace, "it is not a git checkout"},
@@ -200,25 +210,96 @@ defmodule Joseph.SandboxTest do
       refute Enum.any?(sandbox.pass, &Joseph.ServerEnv.own?/1)
     end
 
-    test "copies the home template into a new home once" do
-      template =
-        Path.join(System.tmp_dir!(), "joseph-test/tpl-#{System.unique_integer([:positive])}")
+    test "gives the folders the policy names, to read unless it says otherwise" do
+      [tools, cache, other] =
+        for name <- ~w(tools cache other) do
+          dir =
+            Path.join(
+              System.tmp_dir!(),
+              "joseph-test/#{name}-#{System.unique_integer([:positive])}"
+            )
 
-      File.mkdir_p!(Path.join(template, ".config"))
-      File.write!(Path.join(template, ".gitconfig"), "[user]\n\tname = A Task\n")
-      File.write!(Path.join(template, ".config/tool"), "x")
-      on_exit(fn -> File.rm_rf!(template) end)
-      set_up(command: "/somewhere/bwrap", home_template: template)
+          File.mkdir_p!(dir)
+          on_exit(fn -> File.rm_rf!(dir) end)
+          dir
+        end
 
+      source = repository()
+
+      write_policy("""
+      sandbox:
+        folders:
+          all:
+            - #{tools}
+          app:
+            - path: #{cache}
+              write: true
+          elsewhere:
+            - #{other}
+      """)
+
+      {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-f"})
+      session = create_session(%{workspace_id: workspace.id})
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      assert {tools, tools} in pairs(sandbox.args, "--ro-bind")
+      assert {cache, cache} in pairs(sandbox.args, "--bind")
+      refute Enum.any?(sandbox.args, &(&1 == other))
+      assert File.dir?(source)
+
+      # A task outside that repository has the folders for all and no more.
       session = task()
       {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
-      assert File.read!(Path.join(sandbox.home, ".gitconfig")) =~ "A Task"
-      assert File.read!(Path.join(sandbox.home, ".config/tool")) == "x"
+      assert {tools, tools} in pairs(sandbox.args, "--ro-bind")
+      refute Enum.any?(sandbox.args, &(&1 == cache))
+    end
 
-      # What the task made of its home is kept at a later start.
-      File.write!(Path.join(sandbox.home, ".gitconfig"), "changed")
-      {:ok, _} = Sandbox.plan(session, Harness.context(session))
-      assert File.read!(Path.join(sandbox.home, ".gitconfig")) == "changed"
+    test "starts nothing for a folder that is missing, or that would show the user's files or other tasks" do
+      session = task()
+
+      for folder <- [
+            "/nowhere/at/all",
+            System.user_home!(),
+            Path.dirname(System.user_home!()),
+            "/",
+            Joseph.Paths.get(:sandboxes),
+            Path.dirname(Joseph.Paths.get(:sandboxes)),
+            Path.join(Joseph.Paths.get(:sandboxes), session.id)
+          ] do
+        write_policy("sandbox:\n  folders:\n    all:\n      - #{folder}\n")
+        assert Sandbox.plan(session, Harness.context(session)) == {:error, {:folder, folder}}
+      end
+    end
+
+    test "mounts what the harness needs, to read or to write" do
+      session = task()
+      needs = %{read: ["/etc/ssl"], write: [System.tmp_dir!()]}
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session), needs)
+      assert {"/etc/ssl", "/etc/ssl"} in pairs(sandbox.args, "--ro-bind")
+      assert {System.tmp_dir!(), System.tmp_dir!()} in pairs(sandbox.args, "--bind")
+    end
+
+    test "gives the Nix daemon's socket only when the daemon does not trust the user" do
+      socket = "/nix/var/nix/daemon-socket"
+      session = task()
+
+      answers = %{
+        ~s({"trusted":false,"url":"daemon"}) => File.exists?(Path.join(socket, "socket")),
+        ~s({"trusted":true,"url":"daemon"}) => false,
+        ~s({"url":"daemon"}) => false,
+        "not json" => false
+      }
+
+      for {answer, given?} <- answers do
+        set_up(command: "/somewhere/bwrap", nix: stand_in_nix("printf '%s' '#{answer}'"))
+        {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+        assert {socket, socket} in pairs(sandbox.args, "--ro-bind") == given?, answer
+        assert sandbox.env["NIX_REMOTE"] == "daemon" == given?, answer
+      end
+
+      set_up(command: "/somewhere/bwrap", nix: stand_in_nix("exit 1"))
+      assert Sandbox.nix_socket() == []
+      set_up(command: "/somewhere/bwrap", nix: "/nowhere/nix")
+      assert Sandbox.nix_socket() == []
     end
 
     test "a task branch's worktree gets the repository's git folder read-only, less what a commit writes" do

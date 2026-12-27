@@ -169,15 +169,68 @@ defmodule Joseph.Harness.ClaudeCode do
   def capabilities,
     do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
 
+  @user_files ~w(CLAUDE.md rules skills commands agents settings.json)
+
   @doc """
-  Whether an agent could sign in inside the sandbox: `:ok`, or
-  `{:error, :no_claude_token}` when the file that holds its token
-  (`:claude_token_file` under `config :joseph, Joseph.Sandbox`) is not
-  set, cannot be read or is empty.
+  What an agent needs of the user's inside the sandbox
+  (`c:Joseph.Harness.sandbox_needs/0`): the sign-in, and the user's own
+  instructions, skills and settings.
+
+  The sign-in is the folder Claude Code keeps it in when that is a
+  folder of its own (`login_dir/0`), to write to, since Claude Code
+  renews the sign-in there. Without such a folder it is a token from
+  `:claude_token_file` under `config :joseph, Joseph.Sandbox`, which
+  `launch_env/1` puts in the agent's environment. With neither the
+  answer is `{:error, :no_claude_login}`.
+
+  The instructions (`CLAUDE.md` and `rules`), the skills, commands and
+  agents, and `settings.json` are those in the user's `~/.claude`, each
+  mounted to read at its own path, so the user's standing rules hold in
+  the sandbox and nothing in it can change them. A hook the settings name
+  runs inside the sandbox, as the agent does.
   """
   @impl true
-  def sandbox_ready do
-    with {:ok, _token} <- sandbox_token(), do: :ok
+  def sandbox_needs do
+    with {:ok, login} <- sandbox_login() do
+      folder = Path.join(Joseph.Sandbox.user_home(), ".claude")
+
+      files =
+        for name <- @user_files, path = Path.join(folder, name), File.exists?(path), do: path
+
+      case login do
+        {:folder, dir} -> {:ok, %{read: files, write: [dir]}}
+        {:token, _token} -> {:ok, %{read: files}}
+      end
+    end
+  end
+
+  @doc """
+  The folder Claude Code keeps its sign-in in, when the server is told
+  of one (`config :joseph, :claude_login_dir`, from
+  `JOSEPH_CLAUDE_LOGIN_DIR`), or `nil`: the sign-in is then in Claude
+  Code's own folder, among its conversations.
+
+  With it, every agent the server starts is told to keep its sign-in
+  there (`CLAUDE_SECURESTORAGE_CONFIG_DIR`), in the sandbox or not, so
+  that all of them renew the one sign-in in the one place.
+  """
+  def login_dir do
+    case Application.get_env(:joseph, :claude_login_dir) do
+      dir when is_binary(dir) and dir != "" -> dir
+      _ -> nil
+    end
+  end
+
+  defp sandbox_login do
+    case login_dir() do
+      nil ->
+        with {:ok, token} <- sandbox_token(), do: {:ok, {:token, token}}
+
+      dir ->
+        if File.regular?(Path.join(dir, ".credentials.json")),
+          do: {:ok, {:folder, dir}},
+          else: {:error, :no_claude_login}
+    end
   end
 
   # The token `claude setup-token` makes: one line, with nothing in it
@@ -192,7 +245,7 @@ defmodule Joseph.Harness.ClaudeCode do
          true <- token =~ ~r/\A[\x21-\x7e]+\z/ do
       {:ok, token}
     else
-      _ -> {:error, :no_claude_token}
+      _ -> {:error, :no_claude_login}
     end
   end
 
@@ -394,13 +447,17 @@ defmodule Joseph.Harness.ClaudeCode do
   end
 
   # An agent in the sandbox (`Joseph.Sandbox`) has a home of its own with
-  # no login in it, so it signs in with a token from its environment,
-  # which the server reads from a file at each start. Its home holds no
-  # memory worth keeping, so Claude Code's auto memory is off there. With
-  # no token there is no agent: it would sit at a login screen.
+  # no sign-in in it. It uses the sign-in's own folder, which is mounted
+  # there, or failing that a token from its environment, which the server
+  # reads from a file at each start. Its home holds no memory worth
+  # keeping, so Claude Code's auto memory is off there. With no sign-in
+  # there is no agent: it would sit at a login screen.
   defp launch_env(%{sandbox: %Joseph.Sandbox{}} = context) do
-    case sandbox_token() do
-      {:ok, token} ->
+    case sandbox_login() do
+      {:ok, {:folder, _dir}} ->
+        {:ok, context.env |> login_env() |> Map.put("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")}
+
+      {:ok, {:token, token}} ->
         {:ok,
          Map.merge(context.env, %{
            "CLAUDE_CODE_OAUTH_TOKEN" => token,
@@ -417,9 +474,16 @@ defmodule Joseph.Harness.ClaudeCode do
   # server's. The variable wins over any settings file. Workers keep
   # Claude Code's memory as it is.
   defp launch_env(%{role: :coordinator, memory: true} = context),
-    do: {:ok, Map.put(context.env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")}
+    do: {:ok, context.env |> login_env() |> Map.put("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")}
 
-  defp launch_env(context), do: {:ok, context.env}
+  defp launch_env(context), do: {:ok, login_env(context.env)}
+
+  defp login_env(env) do
+    case login_dir() do
+      nil -> env
+      dir -> Map.put(env, "CLAUDE_SECURESTORAGE_CONFIG_DIR", dir)
+    end
+  end
 
   # The state file of an agent in the sandbox is the one in its own home.
   defp trust(_config, %{sandbox: %Joseph.Sandbox{home: home}} = context) do
