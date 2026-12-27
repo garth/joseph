@@ -220,6 +220,27 @@ test("a file that is too large or not text is left alone on both sides", async t
   assert.equal(server.files["tasks.json"], "theirs")
 })
 
+test("files that grow too much as JSON are left alone, and the others go on", async t => {
+  t.mock.method(console, "warn", () => {})
+  const {server, browser} = world()
+  const names = [1, 2, 3].map(n => `snippets/${n}.json`)
+  const files = {[S]: "1", "snippets/z.json": "{}"}
+  for (const name of names) files[name] = "\u0001".repeat(1_000_000)
+  const one = browser({...files})
+  await one.sync()
+  assert.deepEqual(one.files, files)
+  assert.deepEqual(Object.keys(server.files).sort(), [S, names[0], "snippets/z.json"])
+  assert.ok(JSON.stringify({files: server.asked[0]}).length < 10_000_000)
+})
+
+test("ordinary text within the limits is all sent, however many quotes are in it", async () => {
+  const {server, browser} = world()
+  const files = {}
+  for (const n of [1, 2, 3, 4]) files[`snippets/${n}.json`] = `"\n`.repeat(500_000)
+  await browser({...files}).sync()
+  assert.deepEqual(server.files, files)
+})
+
 test("one that fails is tried again by itself, less and less often", async () => {
   const {server, browser} = world()
   const one = browser({[S]: "1"})

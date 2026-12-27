@@ -24,6 +24,10 @@ export const isPreference = name =>
   SINGLE.includes(name) || (SNIPPET.test(name) && size(name) - "snippets/".length <= 200)
 const MAX_FILE = 1_000_000
 const MAX_TOTAL = 4_000_000
+// The most the files may take as JSON, where a quote takes two bytes and a
+// control character six. It has room for MAX_TOTAL of any ordinary text, and
+// is below what the server takes, and nginx as NixOS sets it up (10 MB).
+const MAX_JSON = 9_000_000
 
 // How the server names the version of a file that is not there.
 const GONE = "gone"
@@ -42,22 +46,31 @@ export function within(ms, promise) {
 }
 
 // What this browser tells the server, and the names it leaves out: a file
-// that is too large, or that is not text (undefined).
+// that is too large, or that is not text (undefined). One left out stays as it
+// is on both sides, and does not keep the others from being shared.
 function describe(files, agreed) {
   const names = [...new Set([...Object.keys(files), ...Object.keys(agreed)])]
     .sort((a, b) => SINGLE.includes(b) - SINGLE.includes(a) || (a < b ? -1 : 1))
   const request = {}
   const left = new Set()
   let total = 0
+  let json = 0
   for (const name of names) {
     const text = name in files ? files[name] : null
     const bytes = text ? size(text) : 0
     if (text === undefined || bytes > MAX_FILE || total + bytes > MAX_TOTAL) {
       left.add(name)
-    } else {
-      total += bytes
-      request[name] = {text, base: agreed[name]?.base ?? null, sent: agreed[name]?.sent ?? []}
+      continue
     }
+    const file = {text, base: agreed[name]?.base ?? null, sent: agreed[name]?.sent ?? []}
+    const written = size(JSON.stringify({[name]: file}))
+    if (json + written > MAX_JSON) {
+      left.add(name)
+      continue
+    }
+    total += bytes
+    json += written
+    request[name] = file
   }
   return {request, left}
 }

@@ -45,6 +45,7 @@ It opens the database for each use and closes it, so as not to block the workben
 It hears the workbench's saves on the BroadcastChannel `vscode.indexedDB.vscode-userdata.changes` and posts there what it wrote, so an open editor takes the change; a file that is new to an open editor shows after a reload.
 `assets/js/editor_preferences.js` is the browser's half, with no browser in it (`createSync`; `assets/test/editor_preferences.test.mjs`).
 Its note of what was agreed is under the key `/joseph-preferences` in the same IndexedDB store as the files, outside `/User`, and is read and written in one transaction with them: a second tab cannot see one without the other, and a browser that is emptied loses both, so it is not taken to have deleted anything.
+`describe` leaves out a file that would take the request past `MAX_JSON` (9 MB) as JSON, below the address's own 12 MB and the 10 MB nginx takes on NixOS, so that a file full of control characters does not stop the others from being shared.
 The note also has the versions sent without an answer (`sent`), so that an edit made after an answer was lost is not refused as old.
 Tabs take turns through the Web Lock `joseph.editor.preferences`, every step has a time limit, and an exchange that fails is tried again after 5 seconds and then less often, down to every 5 minutes.
 Web Locks and `crypto.subtle` need HTTPS or localhost; without them it still works, and a file can lose its turn and be kept.

@@ -29,7 +29,8 @@ defmodule JosephWeb.EditorProxy.Preferences do
   alias JosephWeb.EditorProxy.Upstream
 
   @path "joseph-preferences"
-  # Text grows when it is written as JSON.
+  # Text grows when it is written as JSON. The page leaves out what would
+  # take a request past 9 MB (`MAX_JSON` in `editor_preferences.js`).
   @max_body 3 * Preferences.max_total()
   @piece 64_000
   # openvscode-server 1.109.5 starts the editor with this tag.
