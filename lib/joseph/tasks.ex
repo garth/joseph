@@ -1407,6 +1407,17 @@ defmodule Joseph.Tasks do
   end
 
   @doc """
+  Tells the session upstream of `session` that its agent made a call to a
+  connector that the person did not allow as it was made. `payload` has
+  `:tool`, `:fault` and `:failed` (`Joseph.Tasks.SentCheck`), and `seq` is
+  the number of the event that recorded it.
+  """
+  def report_unapproved(%Session{} = session, payload, seq) do
+    notify_upstream(session, "unapproved_call", payload, "unapproved:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
   Tells the session upstream of `session` that a message was typed into the
   task's terminal and that nobody knows whether it arrived. The task gets
   nothing more until the user chooses on its page

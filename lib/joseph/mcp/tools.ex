@@ -1898,6 +1898,9 @@ defmodule Joseph.MCP.Tools do
   defp message({:invalid_policy, problems}),
     do: "the delegation policy in AGENTS.md is not valid: " <> Enum.join(problems, "; ")
 
+  defp message({:gate_off, problems}),
+    do: "a task cannot ask before it uses a connector: " <> Enum.join(problems, "; ")
+
   defp message({:workspace_exists, repo, branch}),
     do: "a workspace for #{branch} in #{repo} was created at the same moment; try again"
 

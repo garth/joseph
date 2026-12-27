@@ -16,6 +16,18 @@ The notes are kept as they were written, so an older one can name a page that ha
 - For a second after a row comes or goes, a tap on an answer in the list is not sent, because the rows have just moved, and a line on the page says so. It makes no difference whether you answered here or on another device. An answer given with the keyboard is always sent.
 - The update needs no step. An open page changes when it reloads after the update.
 
+## 27 December 2026: connectors that ask before they change anything
+
+- `AGENTS.md` takes a new setting, `connectors`: the MCP servers whose tools change something outside the machine, with a label and the tools of each that only read. A Claude Code task then stops at a permission request before any other call to one, and **Allow** covers that one call. See [Connectors that ask first](configuration.md#connectors-that-ask-first) and [Permission requests for connectors](using.md#permission-requests-for-connectors).
+- Nothing changes until you add the setting. Once you have, tasks that are running get the check at their next resume, and reading tools of a listed server take about a second longer a call. A task that was started earlier and has not been resumed since still calls without asking, so keep any instruction that tells tasks to confirm in words until every such task has ended or been resumed.
+- Once the list has an entry, every connector of the Claude account that isn't on it asks at every call, reading included. List the ones your tasks read from.
+- After adding an entry, compare its name and its `read` list with the tools a new task says it has, since a name that matches no tool is not reported. Then test it with a tool that only reads, left off the `read` list for the test ([Connectors that ask first](configuration.md#connectors-that-ask-first)).
+- Turn on `services.joseph.claude.guardRefusals` with the setting, so that your refusals hold against Claude Code's mods too. It writes a file in `/etc/claude-code`, which holds for every user of the machine.
+- Once the setting has had an entry, a Claude Code task's agent is no longer launched while `AGENTS.md` cannot be read as a policy, or is gone, or no longer has the setting. `connectors: []` says that there are none any more. A new task fails, as before, and Joseph is told what is wrong with the file. A message to a task whose agent has to be started again now waits until the file is mended, and the task's page says so. Joseph's own agent starts as before.
+- After each such call the server compares what was sent with what you allowed, and Joseph tells you if they differ.
+- A call made while the server restarts is refused, and the task is told that nobody allowed it.
+- Codex, Copilot and OpenCode tasks are not covered, and neither is an agent that runs somewhere else with the same account, such as a cloud session.
+
 ## 27 December 2026: what the editor is sent, and nginx's log of it
 
 - The editor is sent only the request headers it reads and one cookie, `vscode.nls.locale`, which is the only one its server reads. The proxy looks a request's device up again as it passes each piece on, and an open connection's before a frame when its last look is more than a second old, and once more when the editor has answered a new connection. Each answer of the editor's asks nginx not to buffer it, so an answer cut off by a logout stops at the browser too. The editor works as it did.

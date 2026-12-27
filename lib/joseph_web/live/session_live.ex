@@ -929,6 +929,7 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "permission_answered"} = event),
     do: "Permission: #{get(event, "behavior")}"
 
+  defp event_title(%{type: "unapproved_call"}), do: "Connector call not as you allowed it"
   defp event_title(%{type: "pr_recorded"}), do: "Pull request"
 
   defp event_title(%{type: "progress"} = event),
@@ -1031,6 +1032,20 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp event_detail(%{type: "permission_answered"} = event), do: get(event, "message")
+
+  defp event_detail(%{type: "unapproved_call"} = event) do
+    fault =
+      case get(event, "fault") do
+        "changed" -> "What was sent isn't what you allowed."
+        "refused" -> "The call was made, though it wasn't allowed."
+        _not_asked -> "The call was made, and you weren't asked."
+      end
+
+    failed =
+      get(event, "failed") && "The tool answered with an error, so it may have done nothing."
+
+    [get(event, "tool"), fault, failed] |> Enum.filter(&is_binary/1) |> Enum.join("\n")
+  end
 
   defp event_detail(%{type: "limit_wait"} = event) do
     case get(event, "action") do

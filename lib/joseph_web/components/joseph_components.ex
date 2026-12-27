@@ -1406,6 +1406,19 @@ defmodule JosephWeb.JosephComponents do
     do:
       "The terminal shows a prompt, or a screen the server does not know. Answer or close it there."
 
+  def waiting_reason("policy"),
+    do:
+      "The agent has to be started again, and the policy in AGENTS.md cannot be read, so " <>
+        "the server does not know which of its tools must ask first. The message goes in " <>
+        "once the file is mended. A file that lost its list of connectors counts as one that " <>
+        "cannot be read."
+
+  def waiting_reason("gate_off"),
+    do:
+      "The agent has to be started again, and Claude Code's managed settings on this machine " <>
+        "switch off the hook that asks you before a connector is used. The message goes in " <>
+        "once those settings are changed."
+
   def waiting_reason(_reason), do: nil
 
   @doc """
