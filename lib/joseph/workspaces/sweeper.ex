@@ -4,7 +4,10 @@ defmodule Joseph.Workspaces.Sweeper do
   milliseconds after that, marks removed the workspaces whose directories
   have gone without the server knowing (`Joseph.Workspaces.sweep_missing/0`),
   removes the files of archived sessions whose grace period is over
-  (`Joseph.Sessions.Cleanup.sweep/1`), then runs `Joseph.Workspaces.sweep/0`.
+  (`Joseph.Sessions.Cleanup.sweep/1`), runs `Joseph.Workspaces.sweep/0`, and
+  then archives a batch of the tasks that finished long ago
+  (`Joseph.Sessions.AutoArchive.sweep/2`), keeping where that stopped for
+  the next sweep.
   """
 
   use GenServer
@@ -20,11 +23,11 @@ defmodule Joseph.Workspaces.Sweeper do
   @impl true
   def init(interval) do
     schedule(min(interval, @first_sweep))
-    {:ok, interval}
+    {:ok, {interval, nil}}
   end
 
   @impl true
-  def handle_info(:sweep, interval) do
+  def handle_info(:sweep, {interval, cursor}) do
     for workspace <- Joseph.Workspaces.sweep_missing() do
       Logger.notice("Workspace #{workspace.path} was gone: marked it removed")
     end
@@ -38,8 +41,12 @@ defmodule Joseph.Workspaces.Sweeper do
       Logger.info("Removed workspace #{workspace.path}")
     end
 
+    # Last, so that a scratch area removed in this sweep no longer holds
+    # its task in the list.
+    {_archived, cursor} = Joseph.Sessions.AutoArchive.sweep(DateTime.utc_now(), cursor)
+
     schedule(interval)
-    {:noreply, interval}
+    {:noreply, {interval, cursor}}
   end
 
   defp schedule(interval), do: Process.send_after(self(), :sweep, interval)

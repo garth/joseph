@@ -387,7 +387,7 @@ Agents open pull requests with `gh`, so it has to be installed and logged in (`g
 | `/usage` | Opens the usage panel over the dashboard (see [Plan usage](using.md#plan-usage)). |
 | `/?memory=1` | Opens the memory overlay over the dashboard: what Joseph remembers, for itself and for each repository, to read, edit or delete. The light bulb in the header opens it over any page, and `/memory` leads here. |
 | `/?workspaces=1` | Opens the workspaces overlay, the list of every workspace with its size, over the dashboard. Its header button is beside the widgets button. |
-| `/?settings=1` | Opens the settings over the dashboard: notifications, the password, harness, model and effort, how much you hear of tasks' progress, how long archived tasks' files are kept, the memory switch, logged-in browsers, and a link to the server status page. The cog in the header opens them over any page, and `/settings` leads here. |
+| `/?settings=1` | Opens the settings over the dashboard: notifications, the password, harness, model and effort, how much you hear of tasks' progress, after how many days a finished task is archived and how long archived tasks' files are kept, the memory switch, logged-in browsers, and a link to the server status page. The cog in the header opens them over any page, and `/settings` leads here. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
 | `/documents/<session id>/<file>` | A Markdown file a task put out, rendered for the document viewer. |
