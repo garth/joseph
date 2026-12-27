@@ -12,6 +12,12 @@ The notes are kept as they were written, so an older one can name a page that ha
 - Whether you trust a folder is still remembered by each browser. A theme from an extension that contains code still waits until the folder is trusted: see [Preferences](using.md#preferences) for the ways round that.
 - If you run the editor without the NixOS module, set `JOSEPH_EDITOR_PREFERENCES_DIR` to have this. Without it, each browser keeps its own.
 
+## 27 December 2026: a task can wait for something that is not a person
+
+- A task that waits for something such as a long backup now says so with a tool of its own, `report_waiting`. Its card and page say what it waits for and by when it looks again, under the label **waiting**. It is not in **Needs you**, and it is reminded only when that time has passed. Until now such a task had to ask a question, which put it in the list with nothing to answer.
+- Joseph hears of a task that has waited for a day in all, and again for each further day, and tells you.
+- The update needs no step. A task whose agent was running during the update gets the tool when it connects again, but its instructions do not mention it until the agent is started again. A task that asked a question only to pause keeps its row until the question is answered: tell Joseph to have the task carry on and use `report_waiting`.
+
 ## 27 December 2026: answered questions leave Needs you at once
 
 - A question you answer, with a button or a reply, now leaves **Needs you** at once on the page you answered it on. That page used to keep the row, with a tick, until you folded the group, closed the panel on a phone or turned the list's page, so on a computer a page left open collected every question answered on it. The number in the heading never counted those rows.

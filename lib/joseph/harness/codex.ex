@@ -122,12 +122,13 @@ defmodule Joseph.Harness.Codex do
   @worker_opening """
   Nobody reads this terminal: not the user and not Joseph. A reply you \
   write here is seen by nobody. What you find or do reaches someone only through a call to \
-  a joseph tool, and every turn of yours must make one of these three calls, in the exec \
+  a joseph tool, and every turn of yours must make one of these four calls, in the exec \
   tool:
 
       await tools.mcp__joseph__complete_task({outcome: "..."})   // the work is done
       await tools.mcp__joseph__request_input({question: "..."})  // you need an answer first
       await tools.mcp__joseph__fail_task({reason: "..."})        // you cannot finish
+      await tools.mcp__joseph__report_waiting({reason: "...", minutes: 60})  // you wait for something that is not a person
 
   The tools for linked tasks are called the same way:
 
@@ -147,13 +148,14 @@ defmodule Joseph.Harness.Codex do
   """
 
   @worker_closing """
-  Before a turn of yours ends, check that you called complete_task, request_input or \
-  fail_task in it, and if you did not, call one now: a reply left in the terminal is never \
-  seen. The one turn that may end without them is one that sent a peer a message with \
+  Before a turn of yours ends, check that you called complete_task, request_input, \
+  report_waiting or fail_task in it, and if you did not, call one now: a reply left in the \
+  terminal is never seen. The one turn that may end without them is one that sent a peer a message with \
   expects_reply: true and now waits for its answer. In complete_task, put the result itself \
   in outcome, not an account of the work. \
   A question asked with request_input stays open until it is answered, even if \
-  you do more work in the same turn after asking, so do not ask it again.
+  you do more work in the same turn after asking, so do not ask it again. To wait for \
+  something that is not a person, call report_waiting, never request_input.
   """
 
   @brief_footer """
@@ -161,8 +163,8 @@ defmodule Joseph.Harness.Codex do
   From the Joseph server: nobody reads this terminal. When the work is done, call \
   tools.mcp__joseph__complete_task in the exec tool, with the result itself (the answer, \
   figures, findings, links) in outcome. If you need an answer first, call request_input once: \
-  the question stays open while you do anything else in that turn. If you cannot finish, \
-  call fail_task.\
+  the question stays open while you do anything else in that turn. If you must wait for \
+  something that is not a person, call report_waiting. If you cannot finish, call fail_task.\
   """
 
   @impl true
