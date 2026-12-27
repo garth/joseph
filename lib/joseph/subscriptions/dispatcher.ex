@@ -1,8 +1,11 @@
 defmodule Joseph.Subscriptions.Dispatcher do
   @moduledoc """
   Takes the messages the broker sends (`Joseph.Subscriptions.Connection`)
-  and does what the subscriptions they match say: for now, notifies the
-  user's devices (`action: notify`).
+  and does what the subscriptions they match say: notifies the user's
+  devices (`action: notify`), or hands the message to
+  `Joseph.Subscriptions.Starter`, which starts a task
+  (`action: new-session`). What follows the size limit below is about
+  notifications.
 
   It keeps the subscriptions in use, from the store, and the topic
   filters they need, which it tells whoever `watch/1`es it whenever they
@@ -60,7 +63,8 @@ defmodule Joseph.Subscriptions.Dispatcher do
   store's PubSub topic; `:allowed`, the allowed filters; `:max_rate` and
   `:total_rate` (from the configuration by default); `:notify`, the
   function that writes a notification to the apps' outbox, which raises
-  when it cannot (tests give their own); `:courier`, the
+  when it cannot (tests give their own); `:starter`, the
+  `Joseph.Subscriptions.Starter`; `:courier`, the
   `Joseph.Subscriptions.Courier` to wake, or `nil`; `:release`, `false`
   to leave sending what waited, and trying again, to `release/2`
   (tests); `:window`, the length of the rate's hour in milliseconds
@@ -73,7 +77,7 @@ defmodule Joseph.Subscriptions.Dispatcher do
 
   alias Joseph.Schedules.Store
   alias Joseph.Subscriptions
-  alias Joseph.Subscriptions.{Courier, Held, NUT, Sent, Told, Topic}
+  alias Joseph.Subscriptions.{Courier, Held, NUT, Sent, Starter, Told, Topic}
 
   @max_payload 64 * 1024
   @max_topics 16
@@ -129,6 +133,7 @@ defmodule Joseph.Subscriptions.Dispatcher do
         total_rate: Keyword.get_lazy(opts, :total_rate, &Subscriptions.total_rate/0),
         notify: Keyword.get(opts, :notify, &Joseph.Phone.Outbox.notify/1),
         courier: Keyword.get(opts, :courier, Courier),
+        starter: Keyword.get(opts, :starter, Starter),
         release: Keyword.get(opts, :release, true),
         window: Keyword.get(opts, :window, :timer.hours(1)),
         retry_after: Keyword.get(opts, :retry_after, 30_000),
@@ -450,6 +455,14 @@ defmodule Joseph.Subscriptions.Dispatcher do
         |> Enum.filter(fn sub -> Enum.any?(sub.topics, &Topic.match?(&1, topic)) end)
         |> Enum.reduce(state, &notify(&2, &1, topic, payload, at))
     end
+  end
+
+  # An empty payload is how a retained message is cleared, not a reading.
+  defp notify(state, %{action: "new-session"}, _topic, "", _at), do: state
+
+  defp notify(state, %{action: "new-session"} = sub, topic, payload, at) do
+    Starter.deliver(state.starter, sub, %{topic: topic, payload: payload}, at)
+    state
   end
 
   defp notify(state, %{action: "notify"} = sub, topic, payload, at) do

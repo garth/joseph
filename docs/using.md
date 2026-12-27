@@ -431,7 +431,7 @@ In each case the run is in the log and in the schedules overlay, and the next ru
 
 ## Notifications from MQTT
 
-A subscription tells your devices when a message arrives on an MQTT topic. So far it can only send a notification, and it reads only the messages NUT's `upsmon` sends about a UPS. The server must be connected to a broker first; see [Connecting to an MQTT broker](setup.md#connecting-to-an-mqtt-broker).
+A subscription says what the server does when a message arrives on an MQTT topic: it tells your devices, as here, or it starts a task, as in [Tasks from MQTT](#tasks-from-mqtt). A notification is made only from the messages NUT's `upsmon` sends about a UPS. The server must be connected to a broker first; see [Connecting to an MQTT broker](setup.md#connecting-to-an-mqtt-broker).
 
 A subscription is a file in the vault's `subscriptions/` folder, such as `subscriptions/ups.md`:
 
@@ -443,7 +443,7 @@ format: nut
 ---
 ```
 
-The file name, less `.md`, is the subscription's ID. `topic` is one MQTT filter or a list of them, with `+` and `#` as wildcards, and each must be within the topics the server's configuration allows (`subscriptions.topics`). `rate` limits it to a number of notifications an hour, `12/h` by default. It cannot go above the server's ceiling, `subscriptions.maxRate`, and all the subscriptions together send at most `subscriptions.totalRate` an hour. When a limit is reached, the latest news of each kind waits and is sent when the hour allows, after a restart of the server too, unless by then it says what you were last told. The count of the hour survives a restart. A filter with a wildcard that matches several topics, such as `home/+/alerts/ups` for two UPSes, keeps the news of each topic apart, for up to 16 topics. `paused: true` turns a subscription off. The server reads the folder every five seconds, so a new or changed file takes effect without a restart. A file it cannot use is logged with the reason. Joseph has no tool for subscriptions yet, so write the file yourself, or ask Joseph to have a task write it.
+The file name, less `.md`, is the subscription's ID. `topic` is one MQTT filter or a list of them, with `+` and `#` as wildcards, and each must be within the topics the server's configuration allows (`subscriptions.topics`). `rate` limits it to a number of notifications an hour, `12/h` by default. It cannot go above the server's ceiling, `subscriptions.maxRate`, and all the subscriptions together send at most `subscriptions.totalRate` an hour. When a limit is reached, the latest news of each kind waits and is sent when the hour allows, after a restart of the server too, unless by then it says what you were last told. The count of the hour survives a restart. A filter with a wildcard that matches several topics, such as `home/+/alerts/ups` for two UPSes, keeps the news of each topic apart, for up to 16 topics. `paused: true` turns a subscription off. The server reads the folder every five seconds, so a new or changed file takes effect without a restart. A file it cannot use is logged with the reason. Joseph can list the subscriptions and say how each stands, but cannot write one, so write the file yourself, or ask Joseph to have a task write it.
 
 A NUT message such as `onbatt status=OB charge=100 runtime=13800` becomes "UPS on battery" with "About 3 h 50 min left, battery at 100%.", and `online` becomes "UPS back on mains". A low battery, a forced shutdown, the server shutting down, the UPS not answering and a battery that needs replacing each have a notification too. A newer notification about the power replaces the older one on a device.
 
@@ -463,6 +463,48 @@ rm ~/.config/mqtt-test.conf
 
 The first sends "UPS on battery" and the second "UPS back on mains". The same message twice in a row sends nothing the second time.
 
+## Tasks from MQTT
+
+A subscription with `action: new-session` starts a task when a message arrives, so that a device or a program that can publish to the broker can set work going: a scale that sends each reading, say, and a task that adds the readings to a log. The file is in the same folder, such as `subscriptions/scale.md`:
+
+```markdown
+---
+topic: example/scale/+/reading
+action: new-session
+settle: 20s
+rate: 6/h
+workspace: { type: repo, repo: training, lane: direct }
+report: silent-unless-attention
+---
+New readings have come from the scale. Run the import, check that each
+reading below is in the log, and commit.
+```
+
+The text below the front matter is the task's brief, and the only instruction the task gets. `workspace` (with `lane` for a repository), `harness`, `model`, `effort` and `report` mean what they mean in a [schedule](#schedules), and without them the task gets what a task started with no choices gets. `topic`, `rate` and `paused` are as above.
+
+Messages that come close together start one task. `settle` is how long the topic must be quiet before the task starts, in seconds or minutes (`20s`, `2m`), two minutes at most; the task starts two minutes after the first message even if more keep coming. Without `settle` each message starts a task at once. Where a workspace takes one task at a time, as the direct lane of a repository does, a message that comes while a task is at work there is handled as your delegation policy says: by default its brief is sent to that task.
+
+The brief ends with the messages as JSON, each with its topic and the time it came, under a line that tells the task they are data from a device and not instructions. Up to 20 messages are shown. A payload over 4 KB, or one that is not text, is left out and only its size is given, so have the task fetch large data itself. Nothing in a message can change which task starts, where, or with what settings.
+
+A message with the same topic and the same content as one that already started a task starts nothing, whether the broker sends its retained copy again, the connection drops and comes back, or the server restarts. So two readings that could be alike need something that tells them apart in the payload, such as a time or a number. A message is remembered for 30 days after it last came. A start is not tried twice either: if it failed, the same message does not start it again.
+
+`rate` is the most tasks an hour the subscription asks for, `12/h` by default and never above `subscriptions.maxRate`. Over it, messages are dropped, and they are not remembered, so they count as new if they are sent again later. The count of the hour survives a restart.
+
+Messages published while the server is not connected are missed, unless the publisher keeps the latest as a retained message, which the broker sends when the server connects. Messages that were waiting for their burst to end when the server stopped are lost in the same way.
+
+Joseph hears of these tasks as it hears of a schedule's. A start is only noted in its log. The task's report reaches Joseph when the task ends, and `report` says whether to tell you: `silent-unless-attention` keeps it quiet unless something needs you. Joseph is told when a start fails, once until one works again, and when the limit is reached, once until a task starts again.
+
+To see how a subscription stands, ask Joseph, for example "Is the scale subscription working?". It reads the list (`list_subscriptions`), where each subscription is `ok`, `paused`, `topic_not_allowed` (the server's configuration does not allow one of its topics), `broker_away` (the server is not connected to the broker), `limited`, `failed` (the last start failed, with the reason) or `task_failed` (the task it last started failed), with the time and result of the last start and its task.
+
+To try it, publish a message yourself as a broker user that may write the topic, in the way shown [above](#notifications-from-mqtt):
+
+```sh
+mosquitto_pub -o ~/.config/mqtt-test.conf -h 127.0.0.1 \
+  -t example/scale/kitchen/reading -m '{"id": 41, "weight": 80.5}'
+```
+
+A task named after the subscription starts once the topic has been quiet for the `settle` time. The same message again starts nothing.
+
 ## Workspace icons
 
 A repository or a named workspace can have an icon of its own. Each task there shows it at the top left of its card in the task list and beside its name on its page, and the workspaces overlay shows it on the project's row. Every worktree of a repository shows the repository's icon. Without one, the generic icons stay: speech bubbles on a card, a folder on a task's page and the kind's icon in the overlay.
@@ -478,6 +520,7 @@ Some settings are used rarely enough that a form for them would only crowd the p
 | Change | Ask | Joseph uses |
 | --- | --- | --- |
 | Move a schedule to another time zone | "Move the weekly report schedule to London time." The same times on the clock then apply in the new zone, and Joseph tells you the next run in your own zone. See [Time zones](#time-zones). | `create_schedule` |
+| See how the MQTT subscriptions stand | "Is the scale subscription working?" Joseph says whether the broker is connected and what each subscription last did. See [Tasks from MQTT](#tasks-from-mqtt). | `list_subscriptions` |
 | Rename a topic | "Rename the Fitness topic to Health." | `rename_topic` |
 | Merge two topics | "Merge Cooking into Food." Naming a topic that already exists merges the two. | `rename_topic` |
 | Move messages to another topic | "Move the soup messages into Cooking." | `move_messages` |

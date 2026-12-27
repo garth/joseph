@@ -1,8 +1,15 @@
 # Subscriptions: a design proposal
 
-*Status, 19 December 2026: the first slice is built, and the rest is a proposal that waits on Garth's answers to the questions in section 11.*
+*Status, 27 December 2026: two slices are built, and the rest is a proposal that waits on Garth's answers to the questions in section 11.*
 
-*Built: a subscription with `action: notify` and `format: nut`, which sends a notification for each change in a UPS that NUT's `upsmon` reports on `home/storage/alerts/ups`. It has the connection with `tortoise311`, the folder and its store, the allow-list, the size limit, `rate` and `paused`, and the module options of section 7 less `enable`, `caFile` and `allowPlaintext`. [architecture/subscriptions.md](architecture/subscriptions.md) has the build notes. Two things differ from this proposal:*
+*Built on 27 December 2026: `action: new-session`, in its smallest form. One message, or a burst that ends when the topic has been quiet for `settle`, starts one task through the delegation policy with the file's text as the brief, in the workspace, lane, harness, model and effort the file names; the messages are in the brief as JSON, marked as data; a digest of each message is kept so that none is acted on twice; `rate` limits the starts of an hour; and Joseph has `list_subscriptions`, which gives each subscription's state. [architecture/subscriptions.md](architecture/subscriptions.md#tasks-josephsubscriptionsstarter) has the build notes. It differs from this proposal in these ways:*
+
+- *There are no `overlap`, `max_wait`, `payload`, `dedupe` or `retained` keys. Whether a busy workspace is joined is left to the delegation policy; a burst ends two minutes after its first message at the latest; every message is in the brief, up to 20 of them and 4 KB each; and every message is checked against the digests of those already acted on, kept for 30 days after they last came.*
+- *A burst that waits when the server stops is lost, and so is a message published while the server is not connected, as for notifications. A start is tried once.*
+- *Failures do not pause a subscription. Joseph is told of the first, and the rate bounds the rest.*
+- *Still not built: `send-to-session`, Joseph's tools to create, read, pause and delete a subscription, the overlay section, `fed_by: subscription/<id>` for widgets, and the persistent session at QoS 1.*
+
+*Built on 19 December 2026: a subscription with `action: notify` and `format: nut`, which sends a notification for each change in a UPS that NUT's `upsmon` reports on `home/storage/alerts/ups`. It has the connection with `tortoise311`, the folder and its store, the allow-list, the size limit, `rate` and `paused`, and the module options of section 7 less `enable`, `caFile` and `allowPlaintext`. [architecture/subscriptions.md](architecture/subscriptions.md) has the build notes. Two things differ from this proposal:*
 
 - *There is no `retained` key. `tortoise311` does not tell its handler whether a message was retained, so the server keeps what it last told for each subscription in the database, and a message that says the same again sends nothing, whether it is a retained copy, a replay after a reconnect, or one after a restart of the server. Garth chose this on 19 December 2026 over writing an MQTT client of our own.*
 - *The connection is clean and at QoS 0, with no persistent session, since a notification is about the state now. Messages published while the server is not connected are missed.*

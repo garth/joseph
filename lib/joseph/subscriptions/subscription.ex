@@ -15,26 +15,45 @@ defmodule Joseph.Subscriptions.Subscription do
       ---
       Tell me when the UPS changes state.
 
-  This is the first part of the design in `docs/subscriptions-plan.md`,
-  and only `action: notify` is built: each message is turned into a
+  This is part of the design in `docs/subscriptions-plan.md`. Two
+  actions are built. With `action: notify` each message is turned into a
   notification to the user's devices, by the reader `format` names
-  (`nut`, `Joseph.Subscriptions.NUT`). The actions that start a task or
-  wake a session are refused until they are built, so that a file
-  written for them does nothing by surprise.
+  (`nut`, `Joseph.Subscriptions.NUT`). With `action: new-session` a
+  message, or a burst of them, starts a task whose brief is the text
+  below the front matter (`Joseph.Subscriptions.Starter`):
 
-  `topic` and `action` are required, and `format` with `notify`. `rate`
-  is the most
-  notifications in any hour (default `12/h`); those over it wait, and
-  only the latest of each kind is sent when the hour allows. `paused:
-  true` stops the subscription without removing it. The note below the
-  front matter may be empty. An `id` may be given, and then it has to
-  match the file's name. A key not listed here is a mistake.
+      ---
+      topic: example/scale/+/reading
+      action: new-session
+      settle: 20s
+      rate: 6/h
+      workspace: { type: repo, repo: training, lane: direct }
+      report: silent-unless-attention
+      ---
+      Import the new readings and say what changed.
+
+  It takes `workspace`, `harness`, `model`, `effort` and `report` as a
+  schedule does (`Joseph.Schedules.Schedule.task_fields/1`), and
+  `settle`: how long the topic has to be quiet before the task starts
+  (seconds or minutes, such as `20s`, at most `2m`, and none by
+  default). The action that wakes a session is refused until it is
+  built, so that a file written for it does nothing by surprise.
+
+  `topic` and `action` are required, `format` with `notify`, and the
+  text with `new-session`. `rate` is the most notifications, or the most
+  starts, in any hour (default `12/h`). Notifications over it wait, and
+  only the latest of each kind is sent when the hour allows; messages
+  that would start a task over it are dropped. `paused: true` stops the
+  subscription without removing it. An `id` may be given, and then it
+  has to match the file's name. A key not listed here is a mistake.
   """
 
-  @actions ~w(notify)
-  @later_actions ~w(new-session send-to-session)
+  @actions ~w(notify new-session)
+  @later_actions ~w(send-to-session)
   @formats ~w(nut)
-  @keys ~w(id topic action format rate paused)
+  @task_keys ~w(workspace harness model effort report settle)
+  @keys ~w(id topic action format rate paused) ++ @task_keys
+  @max_settle 120
 
   @enforce_keys [:id, :topics, :action]
   defstruct [
@@ -43,6 +62,12 @@ defmodule Joseph.Subscriptions.Subscription do
     :action,
     :format,
     :version,
+    :workspace,
+    :harness,
+    :model,
+    :effort,
+    :report,
+    settle: 0,
     rate: 12,
     paused: false,
     text: ""
@@ -66,14 +91,16 @@ defmodule Joseph.Subscriptions.Subscription do
          {:ok, data} <- read_yaml(yaml) do
       action = action(data)
 
-      fields = [
-        id: same_id(data, id),
-        topics: topics(data),
-        action: action,
-        format: format(data, action),
-        rate: rate(data),
-        paused: boolean(data, "paused", false)
-      ]
+      fields =
+        [
+          id: same_id(data, id),
+          topics: topics(data),
+          action: action,
+          format: format(data, action),
+          rate: rate(data),
+          paused: boolean(data, "paused", false),
+          text: text(body, action)
+        ] ++ task(data, action)
 
       unknown = for key <- Map.keys(data), key not in @keys, do: unknown(key)
 
@@ -81,11 +108,7 @@ defmodule Joseph.Subscriptions.Subscription do
         [] ->
           values = for {field, {:ok, value}} <- fields, do: {field, value}
 
-          {:ok,
-           struct!(
-             __MODULE__,
-             [version: version(text), text: String.trim(body)] ++ values
-           )}
+          {:ok, struct!(__MODULE__, [version: version(text)] ++ values)}
 
         problems ->
           {:error, problems}
@@ -167,15 +190,48 @@ defmodule Joseph.Subscriptions.Subscription do
         {:ok, action}
 
       action when action in @later_actions ->
-        {:error, "action: #{action} is not built yet: the only action so far is notify"}
+        {:error, "action: #{action} is not built yet: the actions are notify and new-session"}
 
       nil ->
-        {:error, "action is needed: the only action so far is notify"}
+        {:error, "action is needed: notify or new-session"}
 
       other ->
-        {:error, "action must be notify, not #{inspect(other)}"}
+        {:error, "action must be notify or new-session, not #{inspect(other)}"}
     end
   end
+
+  # The settings of the task a message starts, which only that action takes.
+  defp task(data, {:ok, "new-session"}),
+    do: Joseph.Schedules.Schedule.task_fields(data) ++ [settle: settle(data)]
+
+  defp task(data, _action) do
+    for key <- @task_keys, Map.has_key?(data, key) do
+      {String.to_existing_atom(key), {:error, "#{key} only goes with action: new-session"}}
+    end
+  end
+
+  defp settle(data) do
+    with value when is_binary(value) <- Map.get(data, "settle", "0s"),
+         [_, number, unit] <- Regex.run(~r/\A(\d{1,3})([sm])\z/, value),
+         seconds when seconds <= @max_settle <-
+           String.to_integer(number) * if(unit == "m", do: 60, else: 1) do
+      {:ok, seconds}
+    else
+      _ ->
+        {:error,
+         "settle must be a time in seconds or minutes, such as 20s, at most 2m, " <>
+           "not #{inspect(data["settle"])}"}
+    end
+  end
+
+  defp text(body, {:ok, "new-session"}) do
+    case String.trim(body) do
+      "" -> {:error, "the text below the front matter is missing: it is the task's brief"}
+      text -> {:ok, text}
+    end
+  end
+
+  defp text(body, _action), do: {:ok, String.trim(body)}
 
   defp format(data, {:ok, "notify"}) do
     case Map.get(data, "format") do
@@ -204,13 +260,11 @@ defmodule Joseph.Subscriptions.Subscription do
             {:ok, String.to_integer(count)}
 
           _ ->
-            {:error,
-             "rate must be a number of notifications an hour, such as 12/h, not #{inspect(text)}"}
+            {:error, "rate must be a number an hour, such as 12/h, not #{inspect(text)}"}
         end
 
       other ->
-        {:error,
-         "rate must be a number of notifications an hour, such as 12/h, not #{inspect(other)}"}
+        {:error, "rate must be a number an hour, such as 12/h, not #{inspect(other)}"}
     end
   end
 
