@@ -544,24 +544,86 @@ defmodule Joseph.SandboxTest do
       socket = "/nix/var/nix/daemon-socket"
       session = task()
 
+      there? = File.exists?(Path.join(socket, "socket"))
+      store = "unix://#{socket}/socket"
+
       answers = %{
-        ~s({"trusted":false,"url":"daemon"}) => File.exists?(Path.join(socket, "socket")),
+        ~s({"trusted":false,"url":"daemon","version":"2.35.6"}) => there?,
+        # Nix names the store by its address when the socket is not
+        # where it looks by default.
+        ~s({"trusted":false,"url":"#{store}"}) => there?,
         ~s({"trusted":true,"url":"daemon"}) => false,
         ~s({"url":"daemon"}) => false,
+        # An answer from another store says nothing of this daemon.
+        ~s({"trusted":false,"url":"dummy://"}) => false,
+        ~s({"trusted":false,"url":"unix:///elsewhere/socket"}) => false,
+        ~s({"trusted":false,"url":"ssh-ng://builder"}) => false,
+        ~s({"trusted":false}) => false,
+        ~s([{"trusted":false,"url":"daemon"}]) => false,
         "not json" => false
       }
 
       for {answer, given?} <- answers do
-        set_up(command: "/somewhere/bwrap", nix: stand_in_nix("printf '%s' '#{answer}'"))
+        set_up(command: "/somewhere/bwrap", nix: stand_in_nix("printf '%s\\n' '#{answer}'"))
         {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
         assert {socket, socket} in pairs(sandbox.args, "--ro-bind") == given?, answer
         assert sandbox.env["NIX_REMOTE"] == "daemon" == given?, answer
       end
 
+      good = ~s({"trusted":false,"url":"daemon"})
+
+      # A warning beside the answer is passed over.
+      warned = "echo 'warning: ignoring a setting' >&2; printf '%s\\n' '#{good}'"
+      set_up(command: "/somewhere/bwrap", nix: stand_in_nix(warned))
+      assert Sandbox.nix_socket() == if(there?, do: [socket], else: [])
+
+      # An answer with an error is no answer.
+      set_up(command: "/somewhere/bwrap", nix: stand_in_nix("printf '%s\\n' '#{good}'; exit 1"))
+      assert Sandbox.nix_socket() == []
       set_up(command: "/somewhere/bwrap", nix: stand_in_nix("exit 1"))
       assert Sandbox.nix_socket() == []
       set_up(command: "/somewhere/bwrap", nix: "/nowhere/nix")
       assert Sandbox.nix_socket() == []
+    end
+
+    test "asks the daemon behind the socket, whatever store is the default" do
+      socket = "/nix/var/nix/daemon-socket"
+
+      asked =
+        Path.join(System.tmp_dir!(), "joseph-test/asked-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm(asked) end)
+
+      # The stand-in answers as the daemon does only when it is asked for
+      # the store at the socket, and as a store that trusts everyone
+      # otherwise.
+      script = """
+      printf '%s\\n' "$@" > #{asked}
+      store=
+      while [ $# -gt 0 ]; do
+        if [ "$1" = --store ]; then store=$2; fi
+        shift
+      done
+      if [ "$store" = unix://#{socket}/socket ]; then
+        printf '%s\\n' '{"trusted":false,"url":"daemon"}'
+      else
+        printf '%s\\n' '{"trusted":true,"url":"dummy://"}'
+      fi
+      """
+
+      set_up(command: "/somewhere/bwrap", nix: stand_in_nix(script))
+
+      if File.exists?(Path.join(socket, "socket")) do
+        assert Sandbox.nix_socket() == [socket]
+        args = asked |> File.read!() |> String.split("\n", trim: true)
+
+        assert ["store", "info", "--json", "--store", "unix://#{socket}/socket"] ==
+                 Enum.take(args, -5)
+      else
+        # With no daemon on the machine nothing is asked.
+        assert Sandbox.nix_socket() == []
+        refute File.exists?(asked)
+      end
     end
 
     test "a task branch's worktree gets the repository's git folder read-only, less what a commit writes" do

@@ -499,6 +499,7 @@ defmodule Joseph.Sandbox do
   def user_home, do: Keyword.get(config(), :user_home) || System.user_home!()
 
   @nix_socket "/nix/var/nix/daemon-socket"
+  @nix_store "unix://" <> @nix_socket <> "/socket"
 
   @doc """
   The folder of the Nix daemon's socket, in a list, when a sandboxed task
@@ -507,29 +508,46 @@ defmodule Joseph.Sandbox do
 
   A user Nix trusts can tell the daemon to do anything on the machine, so
   the daemon is asked (`nix store info`), and the socket is given only
-  when it answers that the server's user is not trusted. No answer counts
-  as trusted.
+  when it answers that the server's user is not trusted. The daemon
+  asked is the one behind this socket, named as the store, whatever
+  store the server's own settings for Nix make the default. An answer
+  from another store, an error, and no answer in time all count as
+  trusted.
   """
   def nix_socket do
     with true <- File.exists?(Path.join(@nix_socket, "socket")),
          nix when is_binary(nix) <- Keyword.get(config(), :nix, "nix"),
-         {:ok, %{"trusted" => trusted}} when trusted in [false, 0] <- nix_info(nix) do
+         %{"trusted" => trusted, "url" => url}
+         when trusted in [false, 0] and url in ["daemon", @nix_store] <- nix_info(nix) do
       [@nix_socket]
     else
       _ -> []
     end
   end
 
+  # What `nix store info` says of the daemon behind the socket, or nil.
+  # Nix calls that store "daemon" when the socket is where it looks by
+  # default, and by its address otherwise. A warning Nix writes beside
+  # its answer is read with it and passed over, so it stays out of the
+  # server's log.
   defp nix_info(nix) do
-    args = ~w(--extra-experimental-features nix-command store info --json)
+    args =
+      ~w(--extra-experimental-features nix-command store info --json --store) ++ [@nix_store]
 
-    case Command.run(nix, args, timeout: @probe_timeout, cd: "/") do
-      {output, 0} -> Jason.decode(output)
-      {_output, _status} -> :error
-      :timeout -> :error
+    case Command.run(nix, args, timeout: @probe_timeout, cd: "/", stderr_to_stdout: true) do
+      {output, 0} -> output |> String.split("\n", trim: true) |> Enum.find_value(&nix_answer/1)
+      {_output, _status} -> nil
+      :timeout -> nil
     end
   rescue
-    ErlangError -> :error
+    ErlangError -> nil
+  end
+
+  defp nix_answer(line) do
+    case Jason.decode(line) do
+      {:ok, %{} = answer} -> answer
+      _ -> nil
+    end
   end
 
   @doc """
