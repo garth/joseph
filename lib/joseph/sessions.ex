@@ -711,12 +711,17 @@ defmodule Joseph.Sessions do
 
   @doc """
   Changes a task's wait for a usage limit to reset (`Joseph.Tasks.Resets`),
-  in the session's own process: `{:until, at, basis}` sets or moves the
-  time it is tried again, `{:resume, seen}` ends the wait because the
-  limit has reset (an idle task is told to carry on, a queued one is left
-  to start) and `{:cancel, meta}` ends it with nothing sent, which lets a
-  queued task start. `seen` is the time the caller read: a wait that has
-  another by now is left as it is, with `{:error, :wait_moved}`. Returns
+  in the session's own process: `{:until, at, basis}` or `{:until, at,
+  basis, seen}` sets or moves the time it is tried again, `{:resume,
+  seen, now}` ends the wait because the limit has reset (an idle task is
+  told to carry on, a queued one is left to start) and `{:cancel, meta}`
+  ends it with nothing sent, which lets a queued task start. `seen` is
+  the time the caller read, nil for none: a wait that has another by now
+  is left as it is, with `{:error, :wait_moved}`. `now` is the time of
+  the caller's pass: when the harness is busy as at `now`
+  (`Joseph.Tasks.Resets.busy?/2`), because the answer came late and
+  another task was let go meanwhile, the wait stays, with `{:error,
+  :busy}`. Returns
   `{:ok, session}`, or `{:error, :not_waiting}` for a session that does
   not wait, which is left as it is.
   """

@@ -373,16 +373,30 @@ defmodule Joseph.Sessions.Server do
     reply({:ok, state.session}, state)
   end
 
-  # The pass names the time it saw. A wait that has been moved since, or
-  # ended and begun again, is not the one it meant to end.
-  def handle_call({:limit_wait, {:resume, seen}}, _from, state) do
-    known = state.session.wait_until
+  # The caller names the time it saw, nil for none. A wait that has been
+  # moved since, or ended and begun again, is not the one it meant to
+  # change.
+  def handle_call({:limit_wait, {:until, at, basis, seen}}, from, state) do
+    if same_time?(state.session.wait_until, seen),
+      do: handle_call({:limit_wait, {:until, at, basis}}, from, state),
+      else: reply({:error, :wait_moved}, state)
+  end
 
-    if known && seen && DateTime.compare(known, seen) == :eq do
-      state = resume_after_reset(state)
-      reply({:ok, state.session}, state)
-    else
-      reply({:error, :wait_moved}, state)
+  # `now` is the time of the pass. A request that was answered late, after
+  # the pass let another task go in this one's place, is refused.
+  def handle_call({:limit_wait, {:resume, seen, now}}, _from, state) do
+    %Session{wait_for: harness, wait_until: known} = state.session
+
+    cond do
+      known == nil or not same_time?(known, seen) ->
+        reply({:error, :wait_moved}, state)
+
+      Joseph.Tasks.Resets.busy?(harness, now) ->
+        reply({:error, :busy}, state)
+
+      true ->
+        state = resume_after_reset(state)
+        reply({:ok, state.session}, state)
     end
   end
 
@@ -668,7 +682,7 @@ defmodule Joseph.Sessions.Server do
 
       %Input{state: waiting} = input when waiting in ["queued", "unconfirmed"] ->
         {input, state} = transact(state, &calm(cancel_input!(&1, input, meta)))
-        reply({:ok, input}, maybe_deliver(state))
+        reply({:ok, input}, state |> rest_without_carry_on(input) |> maybe_deliver())
 
       input ->
         reply({:ok, input}, state)
@@ -685,6 +699,7 @@ defmodule Joseph.Sessions.Server do
            Repo.get_by(Input, session_id: state.session.id, seq: input_seq),
          false <- launched_with?(state, input) do
       {input, state} = transact(state, &cancel_input!(&1, input, meta))
+      state = rest_without_carry_on(state, input)
       # The messages behind it go on.
       state = %{state | held: nil, waiting_since: nil} |> maybe_deliver() |> check_waiting()
       reply({:ok, input}, state)
@@ -2071,7 +2086,7 @@ defmodule Joseph.Sessions.Server do
     # that none of them is let go in between.
     if limit? and (not wait? or state.session.wait_released_at != nil) do
       %Session{harness: harness, model_in_use: in_use, model: model} = state.session
-      Joseph.Tasks.Resets.put_off(harness, in_use || model, reset)
+      Joseph.Tasks.Resets.put_off(harness, in_use || model, reset, failure.message)
     end
 
     payload = %{
@@ -2160,6 +2175,9 @@ defmodule Joseph.Sessions.Server do
     known = state.session.wait_until
     first? = known == nil
     harness = state.session.wait_for
+    # Against the time last reported, so that small moves add up.
+    told = if not first?, do: last_told(state)
+    tell? = told == nil or abs(DateTime.diff(at, told)) > @retold
 
     {event, state} =
       transact(state, fn state ->
@@ -2171,12 +2189,12 @@ defmodule Joseph.Sessions.Server do
             action: if(first?, do: "waiting", else: "moved"),
             harness: harness,
             until: DateTime.to_iso8601(at),
-            basis: basis
+            basis: basis,
+            told: tell?
           }
         })
       end)
 
-    tell? = first? or abs(DateTime.diff(at, known)) > @retold
     failed = tell? && state.session.status == "idle" && last_turn_failed(state)
 
     if failed do
@@ -2235,6 +2253,31 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # An idle task whose word to carry on was cancelled, with no other
+  # message to work on, has no turn coming, so it no longer counts as busy
+  # with the new allowance.
+  defp rest_without_carry_on(state, %Input{
+         sender: "server",
+         idempotency_key: "limit_resume:" <> _
+       }) do
+    session = state.session
+
+    if session.status == "idle" and session.wait_released_at != nil and
+         not Repo.exists?(queued_inputs(session.id)) do
+      session = session |> Ecto.Changeset.change(wait_released_at: nil) |> Repo.update!()
+      Joseph.Tasks.Resets.kick()
+      %{state | session: session}
+    else
+      state
+    end
+  end
+
+  defp rest_without_carry_on(state, _input), do: state
+
+  defp same_time?(nil, nil), do: true
+  defp same_time?(%DateTime{} = one, %DateTime{} = other), do: DateTime.compare(one, other) == :eq
+  defp same_time?(_one, _other), do: false
+
   # Takes back the word to carry on that the agent has not been given.
   defp drop_carry_on(state, sender) do
     held =
@@ -2249,6 +2292,21 @@ defmodule Joseph.Sessions.Server do
 
       state
     end)
+  end
+
+  # The time in the last record of the wait that was reported upstream.
+  defp last_told(state) do
+    until =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^state.session.id and e.type == "limit_wait",
+          where: fragment("json_extract(?, '$.told')", e.payload) == 1,
+          order_by: [desc: e.seq],
+          limit: 1,
+          select: fragment("json_extract(?, '$.until')", e.payload)
+      )
+
+    with true <- is_binary(until), {:ok, at, _offset} <- DateTime.from_iso8601(until), do: at
   end
 
   defp last_turn_failed(state) do

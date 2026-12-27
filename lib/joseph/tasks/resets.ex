@@ -22,7 +22,8 @@ defmodule Joseph.Tasks.Resets do
   A task that was let go and is stopped by the limit again shows that the
   reset had not come. Its session calls `put_off/4` before it goes idle,
   which moves the harness's other waiting tasks, so that a wrong time
-  costs one task its try and not all of them.
+  costs one task its try and not all of them. Those of another model
+  keep their time only when the error names the stopped task's model.
 
   Everything is read from the database, so a restart loses nothing. The
   process runs a pass every `config :joseph, :limit_resume, tick:`
@@ -168,19 +169,22 @@ defmodule Joseph.Tasks.Resets do
   that was let go has just been stopped by the limit again: to `at`, the
   reset its error names, with the margin, or by `:unknown_pause` from
   `now` when it names none that is still to come. A task that already
-  waits for a later time keeps it, and so does one whose model has
-  another limit than `model`.
+  waits for a later time keeps it. So does one of another model than
+  `model`, but only when `text`, the error's own, names `model`: the
+  limits that name no model are shared by all of a plan's models.
   """
-  def put_off(harness, model, at, now \\ DateTime.utc_now()) do
+  def put_off(harness, model, at, text, now \\ DateTime.utc_now()) do
     {at, basis} =
       if at && DateTime.compare(at, now) == :gt,
         do: {with_margin(at), "error"},
         else: {later(now, :unknown_pause), "assumed"}
 
+    shared? = not names?(text, model, harness)
+
     for task <- waiting(harness),
-        same_limit?(model(task), model),
+        shared? or same_limit?(model(task), model),
         task.wait_until == nil or DateTime.compare(task.wait_until, at) == :lt,
-        do: change(task, {:until, at, basis})
+        do: change(task, {:until, at, basis, task.wait_until})
 
     :ok
   end
@@ -211,7 +215,7 @@ defmodule Joseph.Tasks.Resets do
           full -> {with_margin(full), "usage"}
         end
 
-      change(task, {:until, at, basis})
+      change(task, {:until, at, basis, nil})
     end
 
     # One at a time. A task that could not be let go leaves the turn to
@@ -219,10 +223,10 @@ defmodule Joseph.Tasks.Resets do
     Enum.reduce(due, due != [] and busy?(harness, now), fn task, busy? ->
       case Usage.full_until(harness, model(task), now) do
         nil ->
-          busy? or match?({:ok, _session}, change(task, {:resume, task.wait_until}))
+          busy? or match?({:ok, _session}, change(task, {:resume, task.wait_until, now}))
 
         full ->
-          change(task, {:until, with_margin(full), "usage"})
+          change(task, {:until, with_margin(full), "usage", task.wait_until})
           busy?
       end
     end)
@@ -255,6 +259,17 @@ defmodule Joseph.Tasks.Resets do
     {one, other} = {String.downcase(one), String.downcase(other)}
     String.contains?(one, other) or String.contains?(other, one)
   end
+
+  # Whether an error's text names the model: one of the words of the
+  # model's name that are not the harness's own, such as "opus" in
+  # "claude-opus-4-7".
+  defp names?(text, model, harness) when is_binary(text) and is_binary(model) do
+    words = &(&1 |> String.downcase() |> String.split(~r/[^a-z]+/, trim: true))
+    said = words.(text)
+    Enum.any?(words.(model) -- words.(harness), &(String.length(&1) > 3 and &1 in said))
+  end
+
+  defp names?(_text, _model, _harness), do: false
 
   defp with_margin(at), do: DateTime.add(at, setting(:margin), :millisecond)
 

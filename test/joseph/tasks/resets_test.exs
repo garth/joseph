@@ -276,7 +276,10 @@ defmodule Joseph.Tasks.ResetsTest do
       assert actions(task, "limit_resumed") == [nil]
 
       Resets.run(later(now, 700))
-      assert {:error, :not_waiting} = Sessions.limit_wait(task.id, {:resume, later(now, 600)})
+
+      assert {:error, :not_waiting} =
+               Sessions.limit_wait(task.id, {:resume, later(now, 600), later(now, 700)})
+
       refute_receive {:harness, :send, _, _}, 50
       assert [_one] = reports(coordinator)
     end
@@ -529,9 +532,37 @@ defmodule Joseph.Tasks.ResetsTest do
 
       Resets.run(later(now, 600))
       assert carried_on() == [first.id]
-      :ok = Sessions.signal(first.id, "turn_failed", resets_at(later(now, 7200)))
+      error = resets_at(later(now, 7200))
+
+      :ok =
+        Sessions.signal(
+          first.id,
+          "turn_failed",
+          Map.update!(error, "last_assistant_message", &("Opus limit. " <> &1))
+        )
 
       assert DateTime.compare(session(other).wait_until, later(now, 900)) == :eq
+    end
+
+    test "puts off the tasks of every model when its error names none",
+         %{coordinator: coordinator} do
+      now = now()
+      first = waiting(coordinator, "first", later(now, 600), %{priority: 5, model: "opus"})
+
+      others =
+        for model <- ~w(sonnet haiku),
+            do: waiting(coordinator, model, later(now, 600), %{model: model})
+
+      Resets.run(later(now, 600))
+      assert carried_on() == [first.id]
+      reset = %{later(now, 7200) | second: 0}
+      :ok = Sessions.signal(first.id, "turn_failed", resets_at(reset))
+
+      for task <- others,
+          do: assert(DateTime.compare(session(task).wait_until, later(reset, @margin)) == :eq)
+
+      Resets.run(later(now, 660))
+      assert carried_on() == []
     end
 
     test "does the same when it had waited in the queue", %{coordinator: coordinator} do
@@ -685,9 +716,82 @@ defmodule Joseph.Tasks.ResetsTest do
       :ok = Sessions.signal(task.id, "turn_failed", @limit)
       {:ok, _} = Sessions.limit_wait(task.id, {:until, later(now, 36_000), "error"})
 
-      assert {:error, :wait_moved} = Sessions.limit_wait(task.id, {:resume, seen})
+      assert {:error, :wait_moved} = Sessions.limit_wait(task.id, {:resume, seen, now})
       assert carried_on() == []
       assert session(task).wait_for == @harness
+    end
+
+    test "a pass moves only the wait it saw", %{coordinator: coordinator} do
+      now = now()
+      task = start(coordinator, "unknown")
+      :ok = Sessions.signal(task.id, "turn_failed", @limit)
+      assert session(task).wait_until == nil
+
+      # While the pass reads the figures, the wait gets a time of its own.
+      {:ok, _} = Sessions.limit_wait(task.id, {:until, later(now, 7200), "error"})
+
+      assert {:error, :wait_moved} =
+               Sessions.limit_wait(task.id, {:until, later(now, 900), "assumed", nil})
+
+      assert DateTime.compare(session(task).wait_until, later(now, 7200)) == :eq
+    end
+
+    test "moves that are each under an hour are reported once they add up",
+         %{coordinator: coordinator} do
+      now = now()
+      task = waiting(coordinator, "creep", later(now, 600))
+
+      for n <- 1..3,
+          do:
+            {:ok, _} = Sessions.limit_wait(task.id, {:until, later(now, 600 + n * 3000), "usage"})
+
+      # 50 minutes says nothing, 100 does, and the next 50 again nothing.
+      assert [_first, %{"moved" => true, "resumes_at" => resumes_at}] = reports(coordinator)
+      {:ok, resumes_at, 0} = DateTime.from_iso8601(resumes_at)
+      assert DateTime.compare(resumes_at, later(now, 6600)) == :eq
+    end
+
+    test "a session that answers late is not let go beside the next one",
+         %{coordinator: coordinator} do
+      now = now()
+      late = waiting(coordinator, "late", later(now, 600), %{priority: 5})
+      next = waiting(coordinator, "next", later(now, 600))
+      seen = session(late).wait_until
+
+      # The pass gave up on the first and let the second go.
+      {:ok, _} =
+        Sessions.limit_wait(next.id, {:resume, session(next).wait_until, later(now, 600)})
+
+      assert carried_on() == [next.id]
+
+      assert {:error, :busy} = Sessions.limit_wait(late.id, {:resume, seen, later(now, 600)})
+      assert carried_on() == []
+      assert %Session{wait_for: @harness, wait_released_at: nil} = session(late)
+    end
+
+    test "a task whose word to carry on is cancelled holds the others no longer",
+         %{coordinator: coordinator} do
+      now = now()
+      first = waiting(coordinator, "first", later(now, 600), %{priority: 5})
+      second = waiting(coordinator, "second", later(now, 600))
+
+      Fake.hold_send(:typing)
+      Resets.run(later(now, 600))
+      assert Resets.busy?(@harness)
+      # The harness was asked to type it, and could not.
+      assert carried_on() == [first.id]
+
+      [input] =
+        for %{sender: "server", state: "queued"} = input <- Sessions.list_inputs(first.id),
+            do: input
+
+      {:ok, _} = Sessions.cancel_input(first.id, input.seq, %{sender: "user"})
+      assert %Session{status: "idle", wait_released_at: nil} = session(first)
+      refute Resets.busy?(@harness)
+
+      Fake.hold_send(nil)
+      Resets.run(later(now, 660))
+      assert carried_on() == [second.id]
     end
   end
 
