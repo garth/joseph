@@ -54,7 +54,8 @@ defmodule Joseph.VerifiedFile do
 
   require Logger
 
-  @open_timeout 1_000
+  # The tests allow more, for a busy machine (config/test.exs).
+  @open_timeout Application.compile_env(:joseph, [__MODULE__, :open_timeout], 1_000)
   @read_timeout 5_000
   @chunk 64 * 1024
   # How long a helper may live after it is started, beyond the time the

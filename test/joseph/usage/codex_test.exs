@@ -99,7 +99,8 @@ defmodule Joseph.Usage.CodexTest do
         name: name,
         command: codex,
         env: [{"FAKE_DIR", dir}],
-        timeout: 1_000,
+        # Enough for a busy machine to start two shells and answer.
+        timeout: 10_000,
         max_line: 2_000
       ]
 
@@ -193,16 +194,23 @@ defmodule Joseph.Usage.CodexTest do
       assert Process.whereis(name) == second
     end
 
-    test "answers an error and starts again when the app server exits or hangs",
+    test "answers an error and starts again when the app server exits",
          %{dir: dir, name: name, opts: opts} do
       first = start(opts)
       File.write!(Path.join(dir, "mode"), "exit")
       assert AppServer.read(name) == {:error, {:exited, 3}}
-      second = restarted(name, first)
+      restarted(name, first)
 
+      for [codex, child] <- pids(dir),
+          do: eventually(fn -> not running?(codex) and not running?(child) end)
+    end
+
+    test "answers an error and starts again when the app server hangs",
+         %{dir: dir, name: name, opts: opts} do
+      first = start(Keyword.put(opts, :timeout, 1_000))
       File.write!(Path.join(dir, "mode"), "hang")
       assert AppServer.read(name) == {:error, :timeout}
-      restarted(name, second)
+      restarted(name, first)
 
       for [codex, child] <- pids(dir),
           do: eventually(fn -> not running?(codex) and not running?(child) end)

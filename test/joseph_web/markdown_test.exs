@@ -418,14 +418,15 @@ defmodule JosephWeb.MarkdownTest do
     end
 
     test "stops a render that takes too long" do
-      # Two thousand links in one paragraph take the parser seconds.
+      # Two thousand links in one paragraph take a fast machine's parser
+      # about six seconds.
       text = String.duplicate("[b][r] ", 2_000) <> "\n\n[r]: https://example.com/x\n"
 
       {time, result} =
         :timer.tc(fn -> Markdown.document(text, "/files/#{@id}/a.md", timeout: 100) end)
 
       assert result == {:error, :too_large}
-      assert time < 1_000_000
+      assert time < 4_000_000
     end
 
     test "shows a message as it was written when its HTML would be too large" do

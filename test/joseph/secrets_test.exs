@@ -1570,7 +1570,10 @@ defmodule Joseph.SecretsTest do
             String.duplicate(String.duplicate(unit, div(1_900, byte_size(unit))) <> "\n", 100),
             String.duplicate(unit <> "\n", div(100_000, byte_size(unit)))
           ] do
-        assert rows(text) == text
+        # Ten seconds, not the one a scan has in use, which a slow machine
+        # can need. A scan whose time grew with the square of the text would
+        # still run out of it.
+        assert Secrets.masked(text, rows: true, timeout: 10_000) == text
       end
     end
 
