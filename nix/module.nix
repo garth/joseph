@@ -860,7 +860,10 @@ in
           Where the home folder of each task that runs in the sandbox is
           made (`sandbox.enable`), with its own `/tmp` beside it. It must
           be outside every other location here and every repository. It is
-          removed with the task's other files.
+          removed with the task's other files, which is why the server is
+          told of this folder with `sandbox.enable` off too: turning the
+          sandbox off leaves the homes of earlier tasks to be removed. The
+          folder itself is made only with `sandbox.enable` on.
         '';
       };
     };
@@ -2007,6 +2010,10 @@ in
             JOSEPH_UPLOADS_DIR = cfg.paths.uploads;
             JOSEPH_VAULT_DIR = cfg.paths.vault;
             JOSEPH_CONFIG_DIR = cfg.paths.config;
+            # Named with the sandbox off as well: the homes of tasks that
+            # ran in it are still there, and are removed with their files.
+            # Nothing is made there until the sandbox is on.
+            JOSEPH_SANDBOXES_DIR = cfg.paths.sandboxes;
             JOSEPH_RUNTIME_DIR = "/run/joseph/sessions";
             JOSEPH_MCP_SOCKET = "/run/joseph/mcp.sock";
             JOSEPH_CLI = "${cfg.package}/bin/joseph";
@@ -2024,7 +2031,6 @@ in
               # The sandbox for tasks. Which tasks run in it is the
               # policy's to say (AGENTS.md).
               JOSEPH_TASK_SANDBOX = lib.getExe cfg.sandbox.package;
-              JOSEPH_SANDBOXES_DIR = cfg.paths.sandboxes;
             }
             // lib.optionalAttrs (cfg.sandbox.claudeTokenFile != null) {
               JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE = cfg.sandbox.claudeTokenFile;
