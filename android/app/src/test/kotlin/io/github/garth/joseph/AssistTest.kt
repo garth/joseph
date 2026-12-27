@@ -25,6 +25,17 @@ class AssistTest {
     }
 
     @Test
+    fun aSendCountsOnceForEachGestureTheAppSaw() {
+        assertFalse(assist.sends())
+        assist.requested()
+        assist.taken()
+        assertTrue(assist.sends())
+        assertFalse(assist.sends())
+        assist.requested()
+        assertTrue(assist.sends())
+    }
+
+    @Test
     fun aRequestTooOldIsDropped() {
         assist.requested()
         now += Assist.WAIT_MS + 1

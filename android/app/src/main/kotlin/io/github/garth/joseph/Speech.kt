@@ -19,8 +19,9 @@ import org.json.JSONObject
  *
  * While it reads it holds the audio focus for a moment, so that music
  * playing goes quieter, and gives it back at the end. TextToSpeech itself
- * goes on with the screen off; MainActivity stops it then, unless it is
- * the reply to the assistant gesture.
+ * goes on with the screen off, and is heard there while ReadingService
+ * runs; MainActivity stops it then, unless it is the reply to the assistant
+ * gesture.
  *
  * The engine starts the first time it is needed, which takes a moment, and
  * what was asked for meanwhile waits for it ([Waiting]): the latest reading
@@ -37,6 +38,9 @@ class Speech(private val context: Context, private val tell: (JSONObject) -> Uni
 
     /** The page's id for what is being read. */
     private var current: String? = null
+
+    /** Whether a reading is going on, or waits for the engine to start. */
+    val reading: Boolean get() = current != null || waiting.reads
 
     private val audio = context.getSystemService(AudioManager::class.java)
     private val attributes = ReadingSound.attributes()
@@ -142,6 +146,8 @@ class Speech(private val context: Context, private val tell: (JSONObject) -> Uni
     class Waiting {
         private var reading: Pair<String, List<String>>? = null
         private var info = false
+
+        val reads: Boolean get() = reading != null
 
         fun speak(id: String, chunks: List<String>): String? {
             val was = reading?.first

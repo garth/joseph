@@ -18,6 +18,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.VibratorManager
 import android.provider.MediaStore
@@ -247,7 +248,34 @@ class MainActivity : ComponentActivity() {
     private val unlockKey = UnlockKey()
 
     /** When read-aloud may read with the phone locked. */
-    private val lockedReading = LockedReading()
+    private val lockedReading = LockedReading(SystemClock::elapsedRealtime)
+
+    /** Whether the reading's service is wanted (holdReading). */
+    private var holding = false
+
+    /** Looks again at whether the reading's service is needed, once the time for the next reply or for the gesture's is over. */
+    private val holdAgain = Runnable { holdReading() }
+
+    /** Keeps the page going while something is read, or waited for, out of sight. */
+    private val pageAwake = PageAwake(SystemClock::uptimeMillis)
+    private val stirPage = Runnable {
+        // The page is told first, so that it does not take this for the
+        // user coming back (assets/js/stir.js).
+        tellPage(JSONObject().put("type", "stir"))
+        web.postDelayed({
+            if (isDestroyed) return@postDelayed
+            web.stir()
+            pageAwake.stirred()
+            keepPageAwake()
+        }, STIR_AFTER_MS)
+    }
+
+    /** Stops the reading, and the wait for the gesture's reply too: the notification's button, and the page when the user stops it there. */
+    private val stopAllReading: () -> Unit = {
+        lockedReading.replyUnwanted()
+        stopReading()
+        holdReading()
+    }
 
     /** Whether a quick answer has been read aloud and may still be going on. */
     private var answerRead = false
@@ -263,9 +291,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Stops what is read when headphones are taken out or lose their connection. */
+    /** Looks again at the wait for the gesture's reply, which may have run out while the phone slept (lookAgain). */
+    private val screenOn = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = lookAgain()
+    }
+
+    /** Stops what is read when headphones are taken out or lose their connection, and the wait for the gesture's reply. */
     private val headphonesOut = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = stopReading()
+        override fun onReceive(context: Context, intent: Intent) = stopAllReading()
     }
 
     /** Gives up on a page that has said nothing of the gesture's dictation, so the cover is never left without a way out. */
@@ -274,13 +307,21 @@ class MainActivity : ComponentActivity() {
     /** The phone's text-to-speech, started the first time the page asks for it. */
     private var speechStarted: Speech? = null
     private val speech: Speech
-        get() = speechStarted ?: Speech(this) { page?.postMessage(it.toString()) }.also { speechStarted = it }
+        get() = speechStarted ?: Speech(this) {
+            page?.postMessage(it.toString())
+            readingSaid(it)
+        }.also { speechStarted = it }
 
     /**
      * Plays replies in the server's voice. What the server could not make
      * goes on in the phone's own, if the page sends it.
      */
-    private val player by lazy { Player(this, ::playerSays) { id, rest -> speech.speak(id, rest) } }
+    private val player: Player by lazy {
+        Player(this, ::playerSays) { id, rest ->
+            speech.speak(id, rest)
+            holdReading()
+        }
+    }
 
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = goBack()
@@ -300,6 +341,7 @@ class MainActivity : ComponentActivity() {
         // The volume keys change the volume replies are read at, whether or
         // not one is being read.
         volumeControlStream = ReadingSound.STREAM
+        ReadingService.open(this, stopAllReading)
 
         web = PageView(this, ::released)
         unreachable = unreachableView()
@@ -344,6 +386,7 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, back)
         clearOldPhotos()
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+        registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON), RECEIVER_NOT_EXPORTED)
         registerReceiver(headphonesOut, IntentFilter(ReadingSound.ENDS), RECEIVER_NOT_EXPORTED)
 
         // Android started the activity again (the theme changed, say) and
@@ -401,12 +444,17 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         ConnectionService.start(this)
+        pageAwake.shown()
+        keepPageAwake()
+        lookAgain()
     }
 
     // Once the app is out of sight it no longer opens over the lock screen
     // by itself: only the next gesture does that.
     override fun onStop() {
         super.onStop()
+        pageAwake.hidden()
+        keepPageAwake()
         if (unlockGivenUp()) tellPage(JSONObject().put("type", "unlock-failed"))
         if (!overLock) return
         // A stop that Android sends late can come after a new gesture. The
@@ -446,10 +494,14 @@ class MainActivity : ComponentActivity() {
         Connection.unlisten(connectionChanged)
         if (presentWatched) unregisterReceiver(present)
         unregisterReceiver(screenOff)
+        unregisterReceiver(screenOn)
         unregisterReceiver(headphonesOut)
         web.removeCallbacks(unanswered)
         player.stop()
         speechStarted?.shutdown()
+        web.removeCallbacks(holdAgain)
+        web.removeCallbacks(stirPage)
+        ReadingService.close(stopAllReading)
         web.destroy()
         super.onDestroy()
     }
@@ -564,7 +616,10 @@ class MainActivity : ComponentActivity() {
                 page = reply
                 val state = message.optString("state")
                 val text = Assist.textOf(message)
-                if (state == "sent") lockedReading.assistSent()
+                if (state == "sent") {
+                    lockedReading.assistSent(aloud = assist.sends() && message.optBoolean("aloud"))
+                    holdReading()
+                }
                 if (assist.buzz(state)) buzz()
                 // A quick answer is for the cover. If the phone was
                 // unlocked while the server worked it out there is none,
@@ -579,6 +634,7 @@ class MainActivity : ComponentActivity() {
                     answerRead = true
                     player.stop()
                     speech.speak(Assist.ANSWER_ID, Speech.pieces(listOf(text)))
+                    holdReading()
                 }
                 if (Assist.silent(state, message)) answerSilent(Assist.ANSWER_ID, R.string.assist_answer_no_voice)
             }
@@ -599,6 +655,7 @@ class MainActivity : ComponentActivity() {
                 if (!lockedReading.mayStart(locked)) return tellPage(Speech.state(id, "stopped"))
                 player.stop()
                 speech.speak(id, Speech.pieces(List(chunks.length()) { chunks.opt(it) }))
+                holdReading()
             }
             "play-start" -> {
                 page = reply
@@ -606,6 +663,7 @@ class MainActivity : ComponentActivity() {
                 if (!mayPlay(id)) return tellPage(Speech.state(id, "stopped"))
                 speechStarted?.stop()
                 player.start(id)
+                holdReading()
             }
             "play" -> player.play(message.optString("id"), message.optInt("index", -1), message.optString("audio"))
             "play-end" -> {
@@ -614,7 +672,8 @@ class MainActivity : ComponentActivity() {
                 val pieces = Speech.pieces(List(rest?.length() ?: 0) { rest?.opt(it) })
                 if (player.end(id, pieces) && message.optBoolean("failed")) answerSilent(id)
             }
-            "speak-stop" -> stopReading()
+            // With "due" the user wants the reply that is still to come not read either.
+            "speak-stop" -> if (message.optBoolean("due")) stopAllReading() else stopReading()
             "speech-info" -> {
                 page = reply
                 speech.info()
@@ -1252,6 +1311,44 @@ class MainActivity : ComponentActivity() {
     private fun playerSays(message: JSONObject) {
         tellPage(message)
         if (message.optString("state") == "error") answerSilent(message.optString("id"))
+        readingSaid(message)
+    }
+
+    // Runs the service that lets a reading be heard out of sight for as
+    // long as there is a reading or the gesture's reply is due (ReadingHold).
+    private fun holdReading() {
+        web.removeCallbacks(holdAgain)
+        val due = lockedReading.dueFor()
+        val what = ReadingHold.what(player.reading || speechStarted?.reading == true, due)
+        if (what == ReadingHold.For.REPLY) web.postDelayed(holdAgain, due)
+        ReadingService.want(stopAllReading, what)
+        holding = what != null
+        keepPageAwake()
+    }
+
+    private fun keepPageAwake() {
+        web.removeCallbacks(stirPage)
+        pageAwake.dueIn(holding)?.let { web.postDelayed(stirPage, it) }
+    }
+
+    // holdAgain runs on a clock that stops while the phone sleeps, so a wait
+    // that is over by then ends once the phone is awake. It takes the
+    // moment that a reading's end leaves for the next one, so as not to cut
+    // that short.
+    private fun lookAgain() {
+        web.postDelayed(holdAgain, ReadingHold.NEXT_MS)
+    }
+
+    // A reading has begun or ended. One that came to its end keeps the
+    // service for a moment, for the next reply the page has waiting; one
+    // that was stopped or failed does not. Even then the look comes after
+    // what is going on now, which may be the start of the reading that takes
+    // its place.
+    private fun readingSaid(message: JSONObject) {
+        if (message.optString("type") != "speech") return
+        val next = message.optString("state") == "done"
+        web.removeCallbacks(holdAgain)
+        web.postDelayed(holdAgain, if (next) ReadingHold.NEXT_MS else 0)
     }
 
     // The page and its notice are covered, so the cover itself says that
@@ -1598,5 +1695,8 @@ class MainActivity : ComponentActivity() {
 
         /** How long the unlock waits for the cover to be drawn, at most. */
         const val DRAWN_WAIT_MS = 250L
+
+        /** How long the page has to hear that it is about to be stirred. */
+        const val STIR_AFTER_MS = 100L
     }
 }

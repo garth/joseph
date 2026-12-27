@@ -51,6 +51,20 @@ class SpeechTest {
     }
 
     @Test
+    fun aReadingThatWaitsForTheEngineCountsAsOneUntilItIsTakenOrStopped() {
+        val waiting = Speech.Waiting()
+        waiting.info()
+        assertFalse(waiting.reads)
+        waiting.speak("r1", listOf("One."))
+        assertTrue(waiting.reads)
+        waiting.take()
+        assertFalse(waiting.reads)
+        waiting.speak("r2", listOf("Two."))
+        waiting.stop()
+        assertFalse(waiting.reads)
+    }
+
+    @Test
     fun aReadingAskedForMeanwhileReplacesTheOneBefore() {
         val waiting = Speech.Waiting()
         waiting.speak("r1", listOf("One."))

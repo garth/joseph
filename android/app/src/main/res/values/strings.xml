@@ -18,6 +18,11 @@
     <string name="connection_replace_yes">Connect again</string>
     <string name="connection_stop">Disconnect this phone? The app will stop running in the background.</string>
     <string name="connection_stop_yes">Disconnect</string>
+    <string name="reading_channel">Reading aloud</string>
+    <string name="reading_channel_about">Shown while a reply is read aloud, so that it goes on with the screen off</string>
+    <string name="reading_now">Reading a reply aloud</string>
+    <string name="reading_due">Waiting to read Joseph\'s reply aloud</string>
+    <string name="reading_stop">Stop reading</string>
     <string name="notices_messages">Messages from Joseph</string>
     <string name="notices_messages_about">What Joseph has to tell you</string>
     <string name="notices_decisions">Decisions</string>

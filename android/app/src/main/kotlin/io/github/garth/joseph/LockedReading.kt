@@ -16,17 +16,37 @@ package io.github.garth.joseph
  * too ([answer]). It holds nothing of the conversation, and it stops when
  * the screen goes off.
  *
- * Nothing here needs Android, so it is tested on its own.
+ * Nothing here needs Android, so it is tested on its own. The clock must be
+ * one that nobody can set and that goes on while the phone sleeps
+ * (SystemClock.elapsedRealtime), or the time could last longer.
  */
-class LockedReading(private val clock: () -> Long = System::currentTimeMillis) {
+class LockedReading(private val clock: () -> Long) {
     private var sentAt: Long? = null
+
+    /** Whether the page said it would read the reply to those words. */
+    private var aloud = false
 
     /** Whether the reading going on now is the reply to the gesture. */
     private var reply = false
 
-    /** The page sent the words of an assistant gesture. */
-    fun assistSent() {
+    /** The page sent the words of an assistant gesture. `aloud` is whether it will read the reply. */
+    fun assistSent(aloud: Boolean = false) {
         sentAt = clock()
+        this.aloud = aloud
+    }
+
+    /**
+     * How much longer the reply to the gesture may still come and be read,
+     * in milliseconds: 0 when none is due or the page will not read it.
+     */
+    fun dueFor(): Long {
+        val at = sentAt ?: return 0
+        return if (aloud) (at + REPLY_MS - clock()).coerceIn(0, REPLY_MS) else 0
+    }
+
+    /** The user does not want the reply read that is still due. With the phone locked, nothing is then. */
+    fun replyUnwanted() {
+        sentAt = null
     }
 
     /** Whether a reading may start, with the phone locked or not. The first one after a send uses it up. */

@@ -407,6 +407,17 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     await settle(page)
     await clear()
     await page.click("#read-aloud-stop")
+    // The second is for the gesture's reply, should that still be waited for.
+    assert.deepEqual((await state()).said, [{type: "speak-stop"}, {type: "speak-stop", due: true}])
+  })
+
+  await t.test("a reading that gives way to the microphone leaves the wait for the gesture's reply alone", async () => {
+    await add(22, "<p>Another reply</p>")
+    await settle(page)
+    await clear()
+    await page.evaluate(() => {
+      for (const state of ["listening", "idle"]) window.dispatchEvent(new CustomEvent("joseph:dictation", {detail: {state}}))
+    })
     assert.deepEqual((await state()).said, [{type: "speak-stop"}])
   })
 
@@ -429,7 +440,8 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     await page.waitForFunction(() => window.state().submits === 1, null, {timeout: 4_500})
     now = await state()
     assert.equal(now.counting, false)
-    assert.ok(now.said.some(m => m.type === "assist-state" && m.state === "sent"))
+    // Read-aloud is on, so the app is told that the reply will be read.
+    assert.deepEqual(now.said.at(-1), {type: "assist-state", state: "sent", aloud: true})
   })
 
   await t.test("Don't send leaves the words in the box", async () => {
@@ -510,6 +522,20 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     const now = await state()
     assert.deepEqual(now.said, [{type: "assist-state", state: "draft"}])
     assert.equal(now.submits, 4)
+  })
+
+  await t.test("with read-aloud off, the app is told that the reply will not be read", async () => {
+    await clear()
+    await page.uncheck("#settings-read-aloud-on")
+    // Nothing is being read, but the reply to the words just sent may be waited for.
+    assert.deepEqual((await state()).said, [{type: "speak-stop", due: true}])
+    await clear()
+    await page.evaluate(() => window.finished("Book a table", true))
+    await fromApp({type: "unlocked", was: "open"})
+    await page.click("#message-assist-send")
+    const now = await state()
+    assert.equal(now.submits, 5)
+    assert.deepEqual(now.said.at(-1), {type: "assist-state", state: "sent", aloud: false})
   })
 })
 

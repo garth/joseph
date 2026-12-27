@@ -64,7 +64,8 @@
 //
 // The phone's assistant gesture has messages of its own, listed in
 // assist.js, and so does reading replies aloud, in read_aloud.js and
-// server_voice.js.
+// server_voice.js. stir.js has the one that keeps the page from being
+// frozen meanwhile.
 //
 // A file's url is an address on this server that the app answers itself,
 // so the bytes come straight from the phone and are then uploaded like

@@ -74,6 +74,9 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
     /** Whether the page may send the quick answer's speech to be played. */
     private var playOwed = false
 
+    /** Whether the gesture's words may still be sent, and their reply waited for. */
+    private var sendOwed = false
+
     /** The gesture came. */
     fun requested() {
         since = clock()
@@ -83,7 +86,15 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         buzzOwed = true
         answerOwed = true
         playOwed = false
+        sendOwed = true
     }
+
+    /**
+     * Whether the page's "sent" is about a gesture the app saw: once for
+     * each. Any page of the server's origin can send the state, and could
+     * otherwise keep the app waiting for a reply for as long as it liked.
+     */
+    fun sends(): Boolean = sendOwed.also { sendOwed = false }
 
     /**
      * Whether to read a quick answer aloud, in the phone's own voice, for
