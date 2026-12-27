@@ -52,15 +52,32 @@ defmodule Joseph.Harness.Fake do
   def shows(nil), do: put(:screen, nil)
   def shows(text, state \\ "prompt"), do: put(:screen, %{text: text, state: state})
 
+  @doc """
+  Makes the adapter one that can start its agent in the sandbox
+  (`Joseph.Sandbox`). A launch in one is then sent to the observer as
+  `{:harness, :sandboxed, session_id, sandbox}`, before the launch itself.
+  """
+  def sandbox(sandbox?), do: put(:sandbox, sandbox?)
+
   @impl true
-  def start(session, brief, _context) do
+  def start(session, brief, context) do
     Process.sleep(config()[:slow_start] || 0)
+    sandboxed(session, context)
 
     with :ok <- record(:start, session, brief), do: {:ok, "native-" <> session.id}
   end
 
   @impl true
-  def resume(session, input, _context), do: record(:resume, session, input)
+  def resume(session, input, context) do
+    sandboxed(session, context)
+    record(:resume, session, input)
+  end
+
+  defp sandboxed(session, context) do
+    with %Joseph.Sandbox{} = sandbox <- context[:sandbox],
+         observer when is_pid(observer) <- config()[:observer],
+         do: Kernel.send(observer, {:harness, :sandboxed, session.id, sandbox})
+  end
 
   @impl true
   def send(session, input, opts) do
@@ -118,7 +135,8 @@ defmodule Joseph.Harness.Fake do
       mcp: true,
       resume: true,
       structured_output: false,
-      mid_turn_input: config()[:mid_turn] == true
+      mid_turn_input: config()[:mid_turn] == true,
+      sandbox: config()[:sandbox] == true
     }
   end
 

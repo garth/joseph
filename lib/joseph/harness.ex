@@ -42,18 +42,25 @@ defmodule Joseph.Harness do
       it, if any (`Joseph.Attachments.folders_for/2`), for an adapter that
       limits the folders its agent may reach. A message still queued is
       left out: it may be cancelled before the agent gets it
+    * `:sandbox`, only in the context `launch_context/3` gives for a
+      session that runs in the sandbox, is the `Joseph.Sandbox` to start
+      the agent in. `Joseph.Harness.Tmux.launcher/4` takes it from the
+      context it is given as its note. An adapter that says it can
+      sandbox (`capabilities/0`) keeps its agent's login and state out
+      of the user's home, which is not there
   """
   @type context :: %{
-          cwd: String.t(),
-          trust_dir: String.t(),
-          runtime_dir: String.t(),
-          input_seq: integer() | nil,
-          env: %{String.t() => String.t()},
-          cli: String.t(),
-          instructions: String.t(),
-          role: :coordinator | :worker | :ops,
-          memory: boolean(),
-          attachments: [String.t()]
+          :cwd => String.t(),
+          :trust_dir => String.t(),
+          :runtime_dir => String.t(),
+          :input_seq => integer() | nil,
+          :env => %{String.t() => String.t()},
+          :cli => String.t(),
+          :instructions => String.t(),
+          :role => :coordinator | :worker | :ops,
+          :memory => boolean(),
+          :attachments => [String.t()],
+          optional(:sandbox) => Joseph.Sandbox.t()
         }
 
   @doc "Launches the agent, with `brief` as its first message if given."
@@ -157,8 +164,22 @@ defmodule Joseph.Harness do
               required(:mcp) => boolean(),
               required(:resume) => boolean(),
               required(:structured_output) => boolean(),
-              optional(:mid_turn_input) => boolean()
+              optional(:mid_turn_input) => boolean(),
+              optional(:sandbox) => boolean()
             }
+
+  @doc """
+  What the harness's agent needs of the user's inside the sandbox, such
+  as its sign-in and the user's instructions: `{:ok, needs}` with the
+  folders and files to read (`:read`) and to write to (`:write`), each
+  mounted at its own path, or `{:error, reason}` for
+  `Joseph.Sandbox.explain/1` when the agent could not sign in there. For
+  an adapter whose `capabilities/0` has `sandbox: true`.
+  """
+  @callback sandbox_needs() ::
+              {:ok, %{optional(:read) => [String.t()], optional(:write) => [String.t()]}}
+              | {:error, term()}
+  @optional_callbacks sandbox_needs: 0
 
   @doc """
   A window of the log the harness keeps of the session's conversation:
@@ -359,6 +380,13 @@ defmodule Joseph.Harness do
 
   @doc "Whether `adapter` can give its agent a message in the middle of a turn."
   def mid_turn_input?(adapter), do: Map.get(adapter.capabilities(), :mid_turn_input, false)
+
+  @doc """
+  Whether `adapter` can start its agent in the sandbox (`Joseph.Sandbox`).
+  One that does not say so cannot, so a task that must be sandboxed does
+  not start with it.
+  """
+  def sandbox?(adapter), do: Map.get(adapter.capabilities(), :sandbox, false) == true
 
   @doc "What became of the last launch, as the `last_launch/1` callback says."
   def last_launch(%Session{harness: harness} = session) do
@@ -739,6 +767,38 @@ defmodule Joseph.Harness do
     }
   end
 
+  @doc """
+  The context to start or resume `session`'s agent with, through
+  `adapter`: `{:ok, context}`, or `{:error, {:sandbox, reason}}` for a
+  session that runs in the sandbox when no sandbox can be made for it
+  (`Joseph.Sandbox.explain/1` puts the reason in words). Nothing may be
+  started then.
+
+  For a sandboxed session the context has the sandbox under `:sandbox`,
+  and names the tasks' MCP socket, which is the only one mounted there.
+  """
+  @spec launch_context(Session.t(), module(), keyword()) ::
+          {:ok, context()} | {:error, {:sandbox, term()}}
+  def launch_context(%Session{sandbox: true} = session, adapter, opts) do
+    with :ok <- Joseph.Sandbox.check(session, adapter),
+         {:ok, needs} <- sandbox_needs(adapter),
+         context = context(session, opts),
+         context = put_in(context.env["JOSEPH_MCP_SOCKET"], MCP.tasks_socket_path()),
+         {:ok, sandbox} <- Joseph.Sandbox.plan(session, context, needs) do
+      {:ok, Map.put(context, :sandbox, sandbox)}
+    else
+      {:error, reason} -> {:error, {:sandbox, reason}}
+    end
+  end
+
+  def launch_context(%Session{} = session, _adapter, opts), do: {:ok, context(session, opts)}
+
+  defp sandbox_needs(adapter) do
+    if Code.ensure_loaded?(adapter) and function_exported?(adapter, :sandbox_needs, 0),
+      do: adapter.sandbox_needs(),
+      else: {:ok, %{}}
+  end
+
   # A session works in its workspace. One without a workspace, or with
   # one of type `none`, gets a directory of its own under the scratch
   # location.
@@ -842,7 +902,7 @@ defmodule Joseph.Harness do
     directory on purpose, so do not copy one into a repository or commit it unless the \
     brief says to.
     #{peer_rules()}
-    #{repo_finish(session)}#{repo_memory(session)}
+    #{sandbox_rules(session)}#{repo_finish(session)}#{repo_memory(session)}
     You can show the user files: an image, a screenshot, a report, a web page to preview, \
     something to download. Copy the file into your files folder:
 
@@ -868,6 +928,29 @@ defmodule Joseph.Harness do
     once, and after that passes what you wrote last upstream as it stands.
     """
   end
+
+  # What an agent in the sandbox (Joseph.Sandbox) is told: what it has,
+  # what is missing on purpose, and that a missing thing is something to
+  # report at the end, not to stop for.
+  defp sandbox_rules(%Session{sandbox: true}) do
+    """
+
+    You run in a sandbox: a view of this machine made for this task alone. It holds your \
+    working directory, a home folder of your own, your files folder, the files attached to \
+    your messages, the installed programs, the network, and the user's instructions, skills \
+    and settings for you to read. Where the machine's Nix daemon is in it, a Nix shell can \
+    build and fetch as usual. The user's own home folder, keys, other logins and other \
+    projects are not in it, and neither are the machine's services. So a program that needs \
+    one of the user's logins does not work, and you have no sign-in for a git remote: the \
+    server pushes your branch for you when you call push_branch. This is on purpose. It is \
+    not a fault to repair, so do not look for a way round it. When something you need is \
+    missing, do the rest of the work without it, and say plainly in your report what you \
+    could not do and what it would have needed. Do not stop or ask for it unless the task \
+    cannot be done at all without it.
+    """
+  end
+
+  defp sandbox_rules(%Session{}), do: ""
 
   # How to work with the tasks Joseph links this one to
   # (Joseph.Messages). Links can be made after a task starts, so every
@@ -939,10 +1022,47 @@ defmodule Joseph.Harness do
   defp repo_finish(%Session{} = session) do
     with %Workspace{type: "repo"} = workspace <- Workspaces.get(session.workspace_id),
          finish when finish != "none" <- Joseph.Policy.repo_finish() do
-      lane_finish(workspace, finish)
+      if session.sandbox, do: sandbox_finish(workspace), else: lane_finish(workspace, finish)
     else
       _ -> ""
     end
+  end
+
+  # A task in the sandbox has no key or login to push with, so the server
+  # pushes its branch (Joseph.Workspaces.Push), unless the policy keeps
+  # the repository's work on the machine.
+  defp sandbox_finish(%Workspace{branch: branch, repo: repo}) do
+    push? =
+      case Joseph.Policy.load() do
+        {:ok, policy} -> Joseph.Policy.push?(policy, repo)
+        _ -> true
+      end
+
+    """
+
+    You are working in a git worktree of a repository, on the branch #{branch}, which is \
+    yours for this task. If you changed anything, commit all of your work on #{branch}. \
+    #{sandbox_push(push?)} Do not merge into the default branch.
+
+    complete_task checks the worktree. If it holds changes that are not committed#{if push?, do: " or commits that are not pushed", else: ""}, the task \
+    is not completed and the answer says what is left. A task that changed nothing needs no \
+    commit.
+    """
+  end
+
+  defp sandbox_push(true) do
+    "You cannot push from the sandbox, so do not try: call push_branch with a title and a " <>
+      "text for the pull request, and the server pushes the branch and opens the pull " <>
+      "request against the default branch. It never forces a push. Give the address it " <>
+      "answers with to complete_task as pr_url. If push_branch refuses, say why in " <>
+      "complete_task's unpushed_reason."
+  end
+
+  defp sandbox_push(false) do
+    "Work on this repository is not pushed without the user's word, so do not try: the " <>
+      "commits are kept in the repository on this machine. Call complete_task with " <>
+      "unpushed_reason saying that this repository's work stays on the machine until the " <>
+      "user says otherwise."
   end
 
   # The direct lane: the task works on the default branch and pushes to it.

@@ -52,7 +52,8 @@ config :joseph, :paths,
   files: Path.join(System.tmp_dir!(), "joseph-test/files"),
   uploads: Path.join(System.tmp_dir!(), "joseph-test/uploads"),
   config: Path.join(System.tmp_dir!(), "joseph-test/config"),
-  vault: Path.join(System.tmp_dir!(), "joseph-test/vault")
+  vault: Path.join(System.tmp_dir!(), "joseph-test/vault"),
+  sandboxes: Path.join(System.tmp_dir!(), "joseph-test/sandboxes")
 
 # Tests call the sweep and the check on an agent themselves.
 # Most tests run git without a sandbox; those that need one set it.

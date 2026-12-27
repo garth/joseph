@@ -177,6 +177,39 @@ let
       ok = (environment { services.joseph.environment.JOSEPH_GIT_JAIL = ""; }).JOSEPH_GIT_JAIL == "";
     }
     {
+      name = "no task sandbox unless turned on";
+      ok =
+        !(environment { } ? JOSEPH_TASK_SANDBOX)
+        && !(environment { } ? JOSEPH_SANDBOXES_DIR)
+        && !(environment { } ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE);
+    }
+    {
+      name = "sandbox.enable names bubblewrap and the homes' folder";
+      ok =
+        let
+          env = environment { services.joseph.sandbox.enable = true; };
+        in
+        env.JOSEPH_TASK_SANDBOX == "${pkgs.bubblewrap}/bin/bwrap"
+        && env.JOSEPH_SANDBOXES_DIR == "/var/lib/joseph/sandboxes"
+        && !(env ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)
+        && !(env ? JOSEPH_CLAUDE_LOGIN_DIR);
+    }
+    {
+      name = "the sandbox's settings reach the server";
+      ok =
+        let
+          env = environment {
+            services.joseph.sandbox = {
+              enable = true;
+              claudeTokenFile = "/run/keys/claude-token";
+            };
+            services.joseph.claude.loginDir = "/var/lib/joseph/claude-login";
+          };
+        in
+        env.JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE == "/run/keys/claude-token"
+        && env.JOSEPH_CLAUDE_LOGIN_DIR == "/var/lib/joseph/claude-login";
+    }
+    {
       name = "claude.package names the command";
       ok = (environment withClaude).JOSEPH_CLAUDE_COMMAND == "${claude}/bin/claude";
     }

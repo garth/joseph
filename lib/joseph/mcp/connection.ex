@@ -14,6 +14,11 @@ defmodule Joseph.MCP.Connection do
   way a call it is in the middle of is finished and answered before the
   socket closes.
 
+  A connection to the tasks' socket (`Joseph.MCP.tasks_socket_path/0`,
+  started with `{:tasks, socket}`) serves a session that runs in the
+  sandbox and nobody else: a caller with no token, and a session that is
+  not sandboxed, are refused, whatever they ask.
+
   Its state and the messages it is sent hold the token and the text of
   requests, so nothing here may crash with them in hand: a request that
   fails is answered with an error (`Joseph.MCP.Protocol`), and
@@ -35,14 +40,19 @@ defmodule Joseph.MCP.Connection do
 
   def start_link(socket), do: GenServer.start_link(__MODULE__, socket)
 
-  @doc "Called by the listener once it has handed the socket to this process."
-  def activate(pid), do: GenServer.cast(pid, :activate)
-
   @impl true
+  def init({:tasks, socket}) do
+    Process.flag(:trap_exit, true)
+    {:ok, %{socket: socket, buffer: "", phase: :token, caller: nil, tasks: true}}
+  end
+
   def init(socket) do
     Process.flag(:trap_exit, true)
-    {:ok, %{socket: socket, buffer: "", phase: :token, caller: nil}}
+    {:ok, %{socket: socket, buffer: "", phase: :token, caller: nil, tasks: false}}
   end
+
+  @doc "Called by the listener once it has handed the socket to this process."
+  def activate(pid), do: GenServer.cast(pid, :activate)
 
   @impl true
   def handle_cast(:activate, state), do: listen(state)
@@ -86,10 +96,10 @@ defmodule Joseph.MCP.Connection do
   defp handle_line("", state), do: state
 
   defp handle_line(line, %{phase: :token} = state),
-    do: %{state | phase: :rpc, caller: check(line)}
+    do: %{state | phase: :rpc, caller: check(line, state.tasks)}
 
   defp handle_line(line, %{caller: {:unchecked, hello}} = state) do
-    caller = check(hello)
+    caller = check(hello, state.tasks)
     Protocol.serve(line, with({:unchecked, _hello} <- caller, do: :unchecked), &reply(state, &1))
     %{state | caller: caller}
   end
@@ -106,8 +116,8 @@ defmodule Joseph.MCP.Connection do
   # before it could be is answered that nothing was done. Closing the
   # connection would leave a hook, which has sent its one request by then,
   # with no word of what became of it.
-  defp check(hello) do
-    caller(hello)
+  defp check(hello, tasks?) do
+    hello |> caller() |> admit(tasks?)
   catch
     kind, reason ->
       Logger.warning(
@@ -117,6 +127,15 @@ defmodule Joseph.MCP.Connection do
 
       {:unchecked, hello}
   end
+
+  # The tasks' socket is the one a sandboxed task can reach, so it takes
+  # that task's session and nothing else. A session that has ended is
+  # still told so.
+  defp admit(caller, false), do: caller
+  defp admit(%Session{sandbox: true} = session, true), do: session
+  defp admit(:ended, true), do: :ended
+  defp admit({:ended, _id} = ended, true), do: ended
+  defp admit(_other, true), do: :refused
 
   defp caller(line) do
     case Jason.decode(line) do

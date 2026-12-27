@@ -7,6 +7,7 @@ These are build notes for people and agents changing the code: what each part do
 ## The MCP server and the bridge: `Joseph.MCP`
 
 `Joseph.MCP`: the JSON-RPC server on a Unix socket, tools by role, and the stdio bridge.
+A tool can also depend on the caller itself (`available?/3` in `Joseph.MCP.Tools`): `push_branch` is listed for a session that runs in the sandbox and is an unknown tool to any other ([sandbox.md](sandbox.md#the-push)).
 Tools only, no resources.
 The bridge (`Joseph.MCP.Bridge`) sets its standard input and output to `latin1` so that bytes pass through unchanged; without that a character outside Latin-1 in a tool call ended the bridge and cut the agent off from the server for the rest of its session.
 The bridge outlives the server, because Claude Code does not start an exited stdio MCP server again in an interactive session: when the socket goes it reconnects with a backoff of two seconds at most, as the same session (the token and the socket path do not change).

@@ -5,7 +5,9 @@ defmodule Joseph.Usage.ClaudeApi do
   is not documented, so `parse/3` refuses any answer it cannot read whole.
 
   The endpoint is asked with Claude Code's own sign-in: the access token
-  in `.credentials.json` in Claude Code's folder (`CLAUDE_CONFIG_DIR`, or
+  in `.credentials.json` in the folder the server keeps Claude Code's
+  sign-in in (`Joseph.Harness.ClaudeCode.login_dir/0`) when it has one,
+  and otherwise in Claude Code's own folder (`CLAUDE_CONFIG_DIR`, or
   `~/.claude`). The file is only read. Of it, only `claudeAiOauth`'s
   token, its expiry and the expiry of the refresh token, and the
   account's ID and plan are taken. The token is never refreshed: Claude
@@ -28,6 +30,8 @@ defmodule Joseph.Usage.ClaudeApi do
   followed: some setups link Claude Code's folder or its files into a
   dotfiles store, the file is only read, and it is read as the server's
   own user, so a link reaches nothing that user could not read anyway.
+  In the folder the server keeps the sign-in in, a link is not followed:
+  sandboxed tasks write to that folder, and they are not that user.
 
   `Joseph.Usage.Collector` asks at most every 15 minutes, one request at
   a time, and later still when Anthropic says to wait.
@@ -41,8 +45,8 @@ defmodule Joseph.Usage.ClaudeApi do
   @doc "Claude Code's credentials file."
   def credentials_file do
     dir =
-      Application.get_env(:joseph, :claude_config_dir) || System.get_env("CLAUDE_CONFIG_DIR") ||
-        Path.expand("~/.claude")
+      Joseph.Harness.ClaudeCode.login_dir() || Application.get_env(:joseph, :claude_config_dir) ||
+        System.get_env("CLAUDE_CONFIG_DIR") || Path.expand("~/.claude")
 
     Path.join(dir, ".credentials.json")
   end
@@ -74,7 +78,7 @@ defmodule Joseph.Usage.ClaudeApi do
   # file's time says from when its account can have been in use.
   defp login(path) do
     with {:ok, %File.Stat{type: :regular, size: size, mtime: mtime}} when size <= @max_file_bytes <-
-           File.stat(path, time: :posix),
+           stat(path),
          {:ok, text} <- File.read(path),
          {:ok, %{} = file} <- decode(text),
          %{} = oauth <- file["claudeAiOauth"],
@@ -111,6 +115,16 @@ defmodule Joseph.Usage.ClaudeApi do
       {:error, _reason} -> {:error, :unreadable}
       _ -> {:error, :not_signed_in}
     end
+  end
+
+  # In the folder the server keeps the sign-in in, the file itself has to
+  # be a plain one: sandboxed tasks write to that folder.
+  defp stat(path) do
+    shared = Joseph.Harness.ClaudeCode.login_dir()
+
+    if shared && Path.dirname(path) == Path.expand(shared),
+      do: File.lstat(path, time: :posix),
+      else: File.stat(path, time: :posix)
   end
 
   # "max" and "default_claude_max_20x" make "Max 20x".

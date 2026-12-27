@@ -182,6 +182,103 @@ defmodule Joseph.PolicyTest do
     end
   end
 
+  describe "the sandbox section" do
+    defp sandbox(yaml) do
+      {:ok, policy} = Policy.parse("---\n#{yaml}\n---\n")
+      policy
+    end
+
+    test "is off for every task when the policy says nothing" do
+      {:ok, policy} = Policy.parse("Just guidance.\n")
+
+      for {type, repo} <- [{"repo", "app"}, {"scratch", nil}, {"named", nil}, {"none", nil}] do
+        assert Policy.sandboxed?(policy, type, repo) == {:off, "sandbox.default=off"}
+      end
+    end
+
+    test "a repository's entry decides before its workspace type, and that before the default" do
+      policy =
+        sandbox("""
+        sandbox:
+          default: off
+          workspaces:
+            repo: on
+            scratch: on
+          repos:
+            app: on
+            other: off
+        """)
+
+      assert Policy.sandboxed?(policy, "repo", "app") == {:on, "sandbox.repos.app=on"}
+      assert Policy.sandboxed?(policy, "repo", "other") == {:off, "sandbox.repos.other=off"}
+      assert Policy.sandboxed?(policy, "repo", "third") == {:on, "sandbox.workspaces.repo=on"}
+      assert Policy.sandboxed?(policy, "scratch", nil) == {:on, "sandbox.workspaces.scratch=on"}
+      assert Policy.sandboxed?(policy, "none", nil) == {:off, "sandbox.default=off"}
+      # A repository's entry is for its worktrees alone.
+      assert Policy.sandboxed?(policy, "scratch", "app") == {:on, "sandbox.workspaces.scratch=on"}
+    end
+
+    test "takes true and false for on and off" do
+      policy = sandbox("sandbox:\n  default: true\n  workspaces:\n    none: false\n")
+      assert Policy.sandboxed?(policy, "scratch", nil) == {:on, "sandbox.default=on"}
+      assert Policy.sandboxed?(policy, "none", nil) == {:off, "sandbox.workspaces.none=off"}
+    end
+
+    test "refuses a slip, which must not read as off" do
+      for {yaml, problem} <- [
+            {"sandbox: on", "sandbox must be a mapping"},
+            {"sandbox:\n  default: yes please", "sandbox.default must be on or off"},
+            {"sandbox:\n  default: record", "sandbox.default must be on or off"},
+            {"sandbox:\n  defualt: on", "sandbox does not take \"defualt\""},
+            {"sandbox:\n  workspaces:\n    repos: on",
+             "sandbox.workspaces does not take \"repos\""},
+            {"sandbox:\n  repos:\n    app: enforce", "sandbox.repos.app must be on or off"},
+            {"sandbox:\n  repos: on", "sandbox.repos must be a mapping"},
+            {"sandbox:\n  folders:\n    app: /opt/tools", "sandbox.folders.app must be a list"},
+            {"sandbox:\n  folders:\n    app:\n      - tools", "sandbox.folders.app"},
+            {"sandbox:\n  folders:\n    app:\n      - /opt/../home", "sandbox.folders.app"},
+            {"sandbox:\n  folders:\n    app:\n      - path: /opt/tools\n        write: perhaps",
+             "sandbox.folders.app"},
+            {"sandbox:\n  folders:\n    app:\n      - path: /opt/tools\n        mode: rw",
+             "sandbox.folders.app"},
+            {"sandbox:\n  no_push: app", "sandbox.no_push must be a list"},
+            {"sandbox:\n  no_push:\n    - 3", "sandbox.no_push must be a list"}
+          ] do
+        assert {:error, {:invalid_policy, problems}} = Policy.parse("---\n#{yaml}\n---\n")
+        assert Enum.any?(problems, &(&1 =~ problem)), inspect(problems)
+      end
+    end
+
+    test "names the folders a sandboxed task is given, for all and for its repository" do
+      policy =
+        sandbox("""
+        sandbox:
+          folders:
+            all:
+              - /opt/tools
+            app:
+              - path: /var/cache/app
+                write: true
+              - path: /opt/sdk
+        """)
+
+      assert Policy.sandbox_folders(policy, nil) == [{"/opt/tools", :read}]
+      assert Policy.sandbox_folders(policy, "other") == [{"/opt/tools", :read}]
+
+      assert Policy.sandbox_folders(policy, "app") ==
+               [{"/opt/tools", :read}, {"/var/cache/app", :write}, {"/opt/sdk", :read}]
+
+      assert Policy.sandbox_folders(sandbox("sandbox:\n  default: on\n"), "app") == []
+    end
+
+    test "names the repositories whose branches the server does not push" do
+      policy = sandbox("sandbox:\n  no_push:\n    - app\n")
+      refute Policy.push?(policy, "app")
+      assert Policy.push?(policy, "other")
+      assert Policy.push?(sandbox("sandbox:\n  default: on\n"), "app")
+    end
+  end
+
   describe "a new task" do
     test "starts, records its decision and the policy version", %{coordinator: coordinator} do
       {:ok, policy} = Policy.load()

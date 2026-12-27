@@ -44,6 +44,8 @@ A task's agent runs as the user the server runs as. It can read and write whatev
 
 Two things narrow the gap without closing it. An agent's environment holds none of the server's own variables, so the key is not in a log because something printed its environment ([What agents get of the environment](configuration.md#what-agents-get-of-the-environment)). And every new login is told to the devices already logged in ([When a new device logs in](using.md#when-a-new-device-logs-in)), so a login you did not make is seen. Running tasks as a user of their own is proposed in [issue #198](https://github.com/garth/joseph/issues/198).
 
+A task that runs in the sandbox is the exception: it sees its own folders and the system's programs, and none of the above. [Running tasks in a sandbox](#running-tasks-in-a-sandbox) says what it has and how to turn it on.
+
 ## Install on NixOS
 
 Everything here comes from the flake and the module. Nothing has to be added to the host's configuration by hand beyond the options below, the certificate and the logins.
@@ -399,6 +401,69 @@ The server runs git itself, to make and remove worktrees, to see what a task has
 - A remote's host has ten seconds to take the connection, for each of its addresses, and a fetch has a minute in all. A `ConnectTimeout` in the SSH configuration replaces the ten seconds. When the SSH configuration reaches the host through a `ProxyCommand` or a `ProxyJump`, only the minute applies, unless you set a `ConnectTimeout`.
 - When the files that join a worktree to its repository do not agree, the server does not run git there. The journal has a line that begins "Git was not run in", which says which file is wrong. A refusal's reason, in a task's brief or what Joseph is told, is in the server's own words and never quotes the repository; the journal has the detail.
 - Every git command of the server runs through `sh` with `set -o pipefail`. The NixOS module puts bash on the service's path. Without it, the `sh` on the server's path must have `pipefail` (dash has it from 0.5.12, which Ubuntu 22.04 does not ship), or every git command of the server fails with status 125.
+
+## Running tasks in a sandbox
+
+A task can run in a sandbox made with [bubblewrap](https://github.com/containers/bubblewrap): a view of the machine that holds the task's own folders and the system's programs, as the same user and with no extra privilege. It is off until you turn it on, in two places.
+
+1. On the server: `services.joseph.sandbox.enable = true;`, and one of the two sign-ins under [Claude Code's sign-in](#claude-codes-sign-in). This alone changes no task.
+2. In the policy: the [`sandbox` section](configuration.md#the-sandbox-for-tasks) of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. To try it on one repository, write `sandbox: {repos: {<name>: on}}`. To turn it off again, take the entry out or write `off`. Tasks started after the change follow it, and a task that is running stays as it started.
+
+What a sandboxed task has:
+
+- Its workspace, its files area and the files attached to its messages. In a worktree it can commit, branch, fetch from the repository's own objects and rebase, and it cannot change the repository's configuration or hooks.
+- A home folder and a `/tmp` of its own, kept until the task's files are removed.
+- The system's programs: `/nix/store`, `/run/current-system` and the usual paths. A Nix shell works where the Nix daemon does not trust the server's user (see below).
+- The network, as outside. The sandbox does not limit what a task connects to.
+- A few of your git settings, to read: the name and address for its commits, and plain choices such as `pull.rebase` and `init.defaultBranch`. The server copies those into a file of its own for the task. Your settings files themselves are not there, so an address with a token in it, a credential helper, an alias or an included file stays outside. Your `ignore` and `attributes` in `.config/git` are there to read.
+- For Claude Code, your own instructions for it, to read: `CLAUDE.md`, `rules`, `skills`, `commands`, `agents` and `settings.json` in `~/.claude`. A hook the settings name runs inside the sandbox.
+- The folders the policy gives it (`sandbox.folders`).
+- Its tools for Joseph, through a socket of the server's that serves sandboxed tasks only.
+
+What it does not have: the rest of your home (keys, logins, shell history, other programs' settings), other tasks' folders, other repositories, the vault, the server's database, key and sockets, `/run/secrets` and the like, your session's runtime folder (tmux, D-Bus, systemd), and any process outside it.
+
+So nothing you would not hand to a task belongs in the files it can read. Keep tokens out of Claude Code's `settings.json`: use a file elsewhere.
+
+**Pushing.** A sandboxed task has no key or login for a remote. It commits, and asks the server to push its branch and open the pull request (`push_branch`). The server pushes that branch only, never with force and never the default branch, the way it fetches ([How the server uses git](#how-the-server-uses-git)): to an allowed host, with none of the repository's own settings or hooks. Where it pushes is read in the server's own checkout of the repository, the one `repos` lists, and nothing in the task's folder changes it. The pull request is opened with `gh` as the server's user. List a repository under `sandbox.no_push` in the policy and nothing of its sandboxed tasks is pushed.
+
+**Nix.** The daemon's socket is in the sandbox only when Nix does not trust the user the server runs as (`nix store info --json` says `"trusted": false`). A trusted user can have the daemon run anything, so for one the socket is left out and Nix does not work inside. Keep the server's user out of `nix.settings.trusted-users`.
+
+**What is not there yet.** Only Claude Code can be sandboxed. A task in another harness, or on the direct lane of a repository, does not start when the policy says it must be sandboxed, and says why. The status line's usage figures and Claude Code's plugins are not inside, and browser tests have not been tried there.
+
+A task's card and page say **In the sandbox** or **Outside the sandbox**, with the setting that decided.
+
+### Claude Code's sign-in
+
+A sandboxed Claude Code needs a sign-in, and your `~/.claude` is not in its view. There are two ways to give it one.
+
+**A folder for the sign-in** (`services.joseph.claude.loginDir`). Claude Code keeps its sign-in in one file, `.credentials.json`, and renews it by writing that file again. With a folder set, the server tells every Claude Code session it starts to keep the sign-in there, and a sandboxed session gets that folder and nothing else of Claude Code's. The account, the plan's allowance and your claude.ai connectors are the same as outside.
+
+Every Claude Code that runs as the server's user must use the same folder, your own shells included. Two that keep the sign-in in different places each renew their own copy, and the first renewal signs the other out. So:
+
+1. Stop the server and every Claude Code that runs as its user.
+2. Make the folder, closed to others, and move the sign-in into it. Move it, do not copy it:
+
+   ```sh
+   install -d -m 0700 /var/lib/joseph/claude-login
+   mv ~/.claude/.credentials.json /var/lib/joseph/claude-login/
+   ```
+
+3. Set `services.joseph.claude.loginDir = "/var/lib/joseph/claude-login";` and, for your own shells, the same value as `CLAUDE_SECURESTORAGE_CONFIG_DIR` (in NixOS, `environment.sessionVariables` or your shell's profile).
+4. Rebuild, start the server, and check with `claude auth status` in a new shell.
+
+To go back, stop everything again, move the file back to `~/.claude`, and take out the option and the variable. If a session says it is signed out, run `claude` and `/login` once in a shell that has the variable. Every session then finds the new sign-in in the folder.
+
+The file also holds the sign-ins of connectors you added from Claude Code. Every sandboxed Claude Code task can read and write the folder, so it holds what you would let any such task use. In plain terms:
+
+- A task can read the sign-in, and the sandbox does not limit the network. A task that follows instructions hidden in something it reads could use your account or send the sign-in elsewhere.
+- A task can change or remove the file. Every Claude Code session on the server, Joseph's included, is then signed out until you run `/login` once, as above.
+- If you think a sign-in was copied, sign that session out on claude.ai as well. A new `/login` on the machine does not end a copy's use.
+
+The token file below keeps your own sign-in out of the tasks' reach, at the cost of the connectors.
+
+**A token file** (`services.joseph.sandbox.claudeTokenFile`), used when there is no folder. `claude setup-token` prints a token that lasts a year. Put it alone in a file only the server's user can read. Nothing else needs to change, and a sandboxed task then has no part in your own sign-in. A session signed in this way does not get the connectors of your claude.ai account.
+
+With neither, a Claude Code task that must be sandboxed does not start.
 
 ## Where things are kept
 

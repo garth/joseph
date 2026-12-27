@@ -325,19 +325,26 @@ defmodule Joseph.Workspaces do
   the remote `upstream`, `github` or the one pushed to, in the order `gh`
   itself prefers them.
 
+  The remotes, and whether the branch was pushed, are read in the listed
+  checkout (`repo_path/1`) and not in the worktree. A worktree shares
+  both with it, and a task can write the files in its worktree's folder
+  that say which repository it belongs to. A repository that is no
+  longer listed has no pull request to find.
+
   `config :joseph, :gh` names the command, and `false` turns the lookup
   off.
   """
   def pull_request(%Workspace{lane: "direct"}), do: nil
 
-  def pull_request(%Workspace{type: "repo", removed_at: nil, path: path, branch: branch})
+  def pull_request(%Workspace{type: "repo", removed_at: nil, path: path, branch: branch} = ws)
       when is_binary(branch) do
     with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
          gh when is_binary(gh) <- System.find_executable(command),
          true <- File.dir?(path),
+         source when is_binary(source) <- repo_path(ws.repo),
          # A branch that was never pushed has no pull request to find.
-         true <- Git.pushed?(path, branch),
-         repo when is_binary(repo) <- github_repo(path) do
+         true <- Git.pushed?(source, branch),
+         repo when is_binary(repo) <- github_repo(source) do
       case gh_pr_url(gh, repo, branch) do
         {output, 0} -> web_address(String.trim(output))
         _ -> nil
@@ -348,6 +355,55 @@ defmodule Joseph.Workspaces do
   end
 
   def pull_request(_workspace), do: nil
+
+  @doc """
+  Opens a pull request for the workspace's branch against `base`, with
+  `gh` as `pull_request/1` runs it, and gives `{:ok, url}`. `:none` when
+  there is nothing to open one with or on: `gh` turned off or missing, or
+  a remote that is not a repository `gh` knows. `:failed` when `gh` did
+  not open it or gave no answer.
+
+  The title and the text are the task's. They go to `gh` as values of
+  their options, so neither is read as an option. The repository's name
+  is read in the listed checkout, as `pull_request/1` reads it.
+  """
+  def open_pull_request(
+        %Workspace{type: "repo", repo: listed, branch: branch},
+        remote,
+        base,
+        title,
+        body
+      )
+      when is_binary(branch) do
+    with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
+         gh when is_binary(gh) <- System.find_executable(command),
+         source when is_binary(source) <- repo_path(listed),
+         repo when is_binary(repo) <- github_repo(source) do
+      # A branch pushed to a fork is named with the fork's owner.
+      pushed = repo_name(Git.remote_url(source, remote) || "")
+      head = if pushed in [nil, repo], do: branch, else: owner(pushed) <> ":" <> branch
+
+      args =
+        ["pr", "create", "--repo", repo, "--head", head, "--base", base] ++
+          ["--title=" <> title, "--body=" <> body]
+
+      case gh(gh, args, Application.get_env(:joseph, :gh_create_timeout, 30_000)) do
+        {output, 0} ->
+          output
+          |> String.split("\n", trim: true)
+          |> Enum.find_value(:failed, fn line ->
+            if url = web_address(String.trim(line)), do: {:ok, url}
+          end)
+
+        _ ->
+          :failed
+      end
+    else
+      _ -> :none
+    end
+  end
+
+  defp owner(repo), do: repo |> String.split("/") |> Enum.at(-2)
 
   defp github_repo(path) do
     ["upstream", "github", Git.remote(path)]
@@ -391,14 +447,23 @@ defmodule Joseph.Workspaces do
   end
 
   defp gh_pr_url(gh, repo, branch) do
-    Joseph.Command.run(
+    gh(
       gh,
       ["pr", "view", branch, "--repo", repo, "--json", "url", "--jq", ".url"],
-      cd: "/",
-      stderr_to_stdout: true,
-      env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
-      timeout: Application.get_env(:joseph, :gh_timeout, 10_000)
+      Application.get_env(:joseph, :gh_timeout, 10_000)
     )
+  end
+
+  defp gh(gh, args, timeout) do
+    case Joseph.Command.run(gh, args,
+           cd: "/",
+           stderr_to_stdout: true,
+           env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
+           timeout: timeout
+         ) do
+      :timeout -> {"", 1}
+      {output, status} -> {output, status}
+    end
   rescue
     error in ErlangError -> {Exception.message(error), 1}
   end

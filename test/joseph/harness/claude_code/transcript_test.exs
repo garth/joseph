@@ -234,6 +234,25 @@ defmodule Joseph.Harness.ClaudeCode.TranscriptTest do
       assert {:error, :missing} = Transcript.read(session)
     end
 
+    test "a sandboxed agent's transcript is one in its own home alone",
+         %{session: session, dir: dir} do
+      session = %{session | sandbox: true}
+      projects = Transcript.projects_dir(session)
+      on_exit(fn -> Joseph.Sandbox.remove(session.id) end)
+      name = session.native_session_id <> ".jsonl"
+
+      # A folder of transcripts that is a link out of the home is not read.
+      File.mkdir_p!(Path.join(dir, "elsewhere"))
+      File.cp!(@fixture, Path.join([dir, "elsewhere", name]))
+      File.mkdir_p!(projects)
+      File.ln_s!(Path.join(dir, "elsewhere"), Path.join(projects, "linked"))
+      assert {:error, :missing} = Transcript.read(session)
+
+      File.mkdir_p!(Path.join(projects, "own"))
+      File.cp!(@fixture, Path.join([projects, "own", name]))
+      assert {:ok, %{total: 11}} = Transcript.read(session)
+    end
+
     test "the latest is read when two folders hold one", %{session: session, path: path, dir: dir} do
       File.cp!(@fixture, path)
       File.touch!(path, System.os_time(:second) - 60)

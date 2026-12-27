@@ -67,6 +67,7 @@ for i in $(seq 60); do curl -sf localhost:$PORT/health && break; sleep 1; done
 - The seed writes the ids of a few sessions to `$ISOLATED_ROOT/ids.env`. The task `PRICING_ID` is at `/sessions/<that id>`.
 - The browser logs a 404 for `pricing-draft.png`, which only `run.sh` draws.
 - Code changes reload by themselves. Restart after a change to `config/` or to a supervised process.
+- To try a sandboxed task, also set `JOSEPH_TASK_SANDBOX` to bubblewrap's path and `JOSEPH_CLI` to a built release's `joseph` command, and turn the sandbox on in `$JOSEPH_CONFIG_DIR/AGENTS.md`. [sandbox.md](../../../docs/architecture/sandbox.md) says why the checkout's own `bin/joseph` will not do.
 
 ## Log in
 

@@ -72,12 +72,12 @@ defmodule Joseph.Harness.ClaudeCode.Transcript do
   Where the session's transcript is: `{:ok, path}`, or an error as for
   `read/2`.
   """
-  def path(%Session{native_session_id: native_id}) do
+  def path(%Session{native_session_id: native_id} = session) do
     # The ID goes into a file name, so it has to be the kind the server
     # makes and nothing else.
     with true <- is_binary(native_id),
          {:ok, id} <- Ecto.UUID.cast(native_id) do
-      projects = projects_dir()
+      projects = projects_dir(session)
 
       projects
       |> File.ls()
@@ -87,9 +87,12 @@ defmodule Joseph.Harness.ClaudeCode.Transcript do
       end
       |> Enum.map(&Path.join([projects, &1, id <> ".jsonl"]))
       |> Enum.flat_map(fn path ->
-        # A link could point anywhere, so only a plain file counts.
-        case File.lstat(path, time: :posix) do
-          {:ok, %File.Stat{type: :regular, mtime: mtime}} -> [{mtime, path}]
+        # A link could point anywhere, so only a plain file counts, and
+        # for an agent in the sandbox only one that is in its own home.
+        with {:ok, %File.Stat{type: :regular, mtime: mtime}} <- File.lstat(path, time: :posix),
+             true <- own?(session, path) do
+          [{mtime, path}]
+        else
           _ -> []
         end
       end)
@@ -102,6 +105,25 @@ defmodule Joseph.Harness.ClaudeCode.Transcript do
       _ -> {:error, :not_started}
     end
   end
+
+  # A sandboxed agent can write to its home, so a folder on the way to
+  # the file may be a link it made.
+  defp own?(%Session{sandbox: true, id: id}, path) do
+    home = Joseph.Workspaces.Git.Dirs.real(Joseph.Sandbox.home(id))
+    String.starts_with?(Joseph.Workspaces.Git.Dirs.real(path), home <> "/")
+  end
+
+  defp own?(%Session{}, _path), do: true
+
+  @doc """
+  The folder Claude Code keeps `session`'s transcript under. An agent in
+  the sandbox has a home of its own (`Joseph.Sandbox.home/1`), and its
+  transcript is there.
+  """
+  def projects_dir(%Session{sandbox: true, id: id}),
+    do: Path.join([Joseph.Sandbox.home(id), ".claude", "projects"])
+
+  def projects_dir(%Session{}), do: projects_dir()
 
   @doc "The folder Claude Code keeps its transcripts under."
   def projects_dir do

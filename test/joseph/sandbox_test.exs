@@ -1,0 +1,524 @@
+defmodule Joseph.SandboxTest do
+  use Joseph.DataCase
+
+  import Joseph.SandboxHelpers
+  import Joseph.SessionHelpers
+
+  alias Joseph.Harness
+  alias Joseph.Harness.Fake
+  alias Joseph.Sandbox
+  alias Joseph.Workspaces
+
+  # Tests that make a sandbox need bubblewrap, and a machine that lets it
+  # make one.
+  @usable usable?()
+
+  setup do
+    on_exit(fn -> Application.delete_env(:joseph, Fake) end)
+    :ok
+  end
+
+  defp task(type \\ "scratch") do
+    {:ok, workspace} = Workspaces.create(%{type: type})
+    on_exit(fn -> if workspace.path, do: File.rm_rf!(workspace.path) end)
+    create_session(%{workspace_id: workspace.id})
+  end
+
+  defp repository do
+    source = Path.join(System.tmp_dir!(), "joseph-test/sb-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(source)
+    git!(source, ["init", "--quiet", "--initial-branch", "main"])
+
+    git!(
+      source,
+      ~w(-c user.name=Test -c user.email=test@example.com commit --quiet) ++
+        ["--allow-empty", "-m", "first"]
+    )
+
+    Application.put_env(:joseph, :repos, %{"app" => source})
+
+    on_exit(fn ->
+      Application.delete_env(:joseph, :repos)
+      File.rm_rf!(source)
+      File.rm_rf!(Path.join(Joseph.Paths.get(:workspaces), "app"))
+    end)
+
+    source
+  end
+
+  defp git!(dir, args), do: {_, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)
+
+  # A program that answers as `nix store info --json` would, with `script`.
+  defp stand_in_nix(script) do
+    path = Path.join(System.tmp_dir!(), "joseph-test/nix-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "#!/bin/sh\n#{script}\n")
+    File.chmod!(path, 0o755)
+    on_exit(fn -> File.rm(path) end)
+    path
+  end
+
+  describe "decide/1" do
+    test "no task is sandboxed until the policy says so" do
+      assert {:ok, :off, "sandbox.default=off"} = Sandbox.decide(task())
+      set_up()
+      assert {:ok, :off, "sandbox.default=off"} = Sandbox.decide(task())
+    end
+
+    test "follows the policy for the task's workspace" do
+      write_policy("sandbox:\n  default: off\n  workspaces:\n    scratch: on\n")
+      assert {:ok, :on, "sandbox.workspaces.scratch=on"} = Sandbox.decide(task("scratch"))
+      assert {:ok, :off, "sandbox.default=off"} = Sandbox.decide(task("none"))
+    end
+
+    test "follows the policy's entry for the task's repository" do
+      repository()
+      write_policy("sandbox:\n  repos:\n    app: on\n")
+      {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-a"})
+      session = create_session(%{workspace_id: workspace.id})
+      assert {:ok, :on, "sandbox.repos.app=on"} = Sandbox.decide(session)
+      assert {:ok, :off, _} = Sandbox.decide(task("scratch"))
+    end
+
+    test "Joseph's own agent is never sandboxed" do
+      write_policy("sandbox:\n  default: on\n")
+      joseph = create_session(%{kind: "coordinator", name: "coordinator"})
+      assert {:ok, :off, _} = Sandbox.decide(joseph)
+    end
+
+    test "a session that started in the sandbox stays in it, whatever the policy says now" do
+      session = %{task() | sandbox: true}
+      assert {:ok, :on, _} = Sandbox.decide(session)
+    end
+
+    test "a policy that cannot be read starts nothing where a sandbox is set up" do
+      write_policy("sandbox:\n  default: perhaps\n")
+      assert {:ok, :off, "no sandbox is set up"} = Sandbox.decide(task())
+      set_up(command: "/somewhere/bwrap")
+      assert Sandbox.decide(task()) == {:error, :policy_unreadable}
+    end
+  end
+
+  describe "check/2, for a task that has to be sandboxed" do
+    test "says that no sandbox is set up" do
+      assert Sandbox.check(task(), Fake) == {:error, :not_set_up}
+    end
+
+    test "says that the harness cannot run in one" do
+      set_up(command: "/somewhere/bwrap")
+      session = task()
+      assert Sandbox.check(session, Fake) == {:error, {:harness, session.harness}}
+      refute Harness.sandbox?(Joseph.Harness.Bare)
+    end
+
+    test "says that bubblewrap cannot make one" do
+      Fake.sandbox(true)
+
+      for command <- ["/somewhere/bwrap", System.find_executable("false")] do
+        set_up(command: command)
+        assert Sandbox.check(task(), Fake) == {:error, :unusable}
+      end
+    end
+
+    test "says that a task on the default branch's own checkout cannot be" do
+      source = repository()
+      Fake.sandbox(true)
+      set_up(command: System.find_executable("true"))
+
+      workspace =
+        Repo.insert!(%Workspaces.Workspace{
+          type: "repo",
+          repo: "app",
+          lane: "direct",
+          path: source
+        })
+
+      session = create_session(%{workspace_id: workspace.id})
+      assert Sandbox.check(session, Fake) == {:error, :direct_lane}
+    end
+
+    @tag skip: !@usable && "bubblewrap cannot make a sandbox here"
+    test "passes where one can be made" do
+      Fake.sandbox(true)
+      set_up()
+      assert Sandbox.check(task(), Fake) == :ok
+    end
+  end
+
+  describe "explain/1" do
+    test "says in plain words why, and that nothing was started" do
+      for reason <- [
+            :not_set_up,
+            :unusable,
+            {:harness, "codex"},
+            :direct_lane,
+            :policy_unreadable,
+            :no_claude_login,
+            {:folder, "/opt/tools"},
+            :no_socket,
+            {:home, :eacces},
+            {:workspace, "it is not a git checkout"},
+            :something_else
+          ] do
+        text = Sandbox.explain(reason)
+        assert String.starts_with?(text, "This task has to run in the sandbox, and ")
+        assert String.ends_with?(text, ". Nothing was started.")
+        refute text =~ "{" or text =~ ":e", text
+      end
+
+      assert Sandbox.explain({:harness, "codex"}) =~ "codex"
+    end
+  end
+
+  describe "plan/2" do
+    setup do
+      set_up(command: "/somewhere/bwrap")
+    end
+
+    test "gives the task a home of its own where the user's is, and its own folders" do
+      session = task()
+      context = Harness.context(session)
+      assert {:ok, %Sandbox{} = sandbox} = Sandbox.plan(session, context)
+
+      assert sandbox.command == "/somewhere/bwrap"
+      assert sandbox.home == Sandbox.home(session.id)
+      assert File.stat!(sandbox.home).mode |> Bitwise.band(0o777) == 0o700
+
+      writable = pairs(sandbox.args, "--bind")
+      readable = pairs(sandbox.args, "--ro-bind")
+
+      assert {sandbox.home, System.user_home!()} in writable
+      assert {context.cwd, context.cwd} in writable
+      assert {Joseph.Files.dir(session.id), Joseph.Files.dir(session.id)} in writable
+      assert {context.runtime_dir, context.runtime_dir} in readable
+
+      tasks = Path.dirname(Joseph.MCP.tasks_socket_path())
+      assert {tasks, tasks} in readable
+
+      # Nothing of the server's or of another task's is a source.
+      for {from, _to} <- writable ++ readable do
+        refute from == System.user_home!()
+        refute from == Joseph.Paths.get(:sandboxes)
+        refute from == Joseph.Paths.get(:scratch)
+        refute from == Joseph.Paths.get(:files)
+        refute from == Joseph.Attachments.root()
+      end
+
+      assert sandbox.env["HOME"] == System.user_home!()
+      assert sandbox.env["GIT_CONFIG_COUNT"]
+      assert "PATH" in sandbox.pass
+      refute Enum.any?(sandbox.pass, &Joseph.ServerEnv.own?/1)
+    end
+
+    test "gives the folders the policy names, to read unless it says otherwise" do
+      [tools, cache, other] =
+        for name <- ~w(tools cache other) do
+          dir =
+            Path.join(
+              System.tmp_dir!(),
+              "joseph-test/#{name}-#{System.unique_integer([:positive])}"
+            )
+
+          File.mkdir_p!(dir)
+          on_exit(fn -> File.rm_rf!(dir) end)
+          dir
+        end
+
+      source = repository()
+
+      write_policy("""
+      sandbox:
+        folders:
+          all:
+            - #{tools}
+          app:
+            - path: #{cache}
+              write: true
+          elsewhere:
+            - #{other}
+      """)
+
+      {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-f"})
+      session = create_session(%{workspace_id: workspace.id})
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      assert {tools, tools} in pairs(sandbox.args, "--ro-bind")
+      assert {cache, cache} in pairs(sandbox.args, "--bind")
+      refute Enum.any?(sandbox.args, &(&1 == other))
+      assert File.dir?(source)
+
+      # A task outside that repository has the folders for all and no more.
+      session = task()
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      assert {tools, tools} in pairs(sandbox.args, "--ro-bind")
+      refute Enum.any?(sandbox.args, &(&1 == cache))
+    end
+
+    test "starts nothing for a folder that is missing, or that would show the user's files or other tasks" do
+      session = task()
+
+      for folder <- [
+            "/nowhere/at/all",
+            System.user_home!(),
+            Path.dirname(System.user_home!()),
+            "/",
+            Joseph.Paths.get(:sandboxes),
+            Path.dirname(Joseph.Paths.get(:sandboxes)),
+            Path.join(Joseph.Paths.get(:sandboxes), session.id)
+          ] do
+        write_policy("sandbox:\n  folders:\n    all:\n      - #{folder}\n")
+        assert Sandbox.plan(session, Harness.context(session)) == {:error, {:folder, folder}}
+      end
+    end
+
+    test "judges a folder by where it is, with the links in its path followed" do
+      session = task()
+
+      base =
+        Path.join(System.tmp_dir!(), "joseph-test/links-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(Path.join(base, "tools"))
+      on_exit(fn -> File.rm_rf!(base) end)
+
+      for {name, target} <- [
+            {"home", System.user_home!()},
+            {"above", Path.dirname(System.user_home!())},
+            {"files", Joseph.Paths.get(:files)},
+            {"homes", Joseph.Paths.get(:sandboxes)}
+          ] do
+        link = Path.join(base, name)
+        File.ln_s!(target, link)
+        write_policy("sandbox:\n  folders:\n    all:\n      - #{link}\n")
+        assert Sandbox.plan(session, Harness.context(session)) == {:error, {:folder, link}}
+
+        # And so is a path that goes through the link.
+        through = Path.join(link, ".")
+        write_policy("sandbox:\n  folders:\n    all:\n      - #{through}\n")
+        assert Sandbox.plan(session, Harness.context(session)) == {:error, {:folder, through}}
+      end
+
+      # A link to a folder a task may have is mounted at the link's path.
+      link = Path.join(base, "linked-tools")
+      File.ln_s!(Path.join(base, "tools"), link)
+      write_policy("sandbox:\n  folders:\n    all:\n      - #{link}\n")
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      assert {link, link} in pairs(sandbox.args, "--ro-bind")
+    end
+
+    test "starts nothing for a folder that is, holds or lies in one of the server's own" do
+      session = task()
+      other = task()
+
+      login =
+        Path.join(System.tmp_dir!(), "joseph-test/login-#{System.unique_integer([:positive])}")
+
+      database = Path.dirname(Application.get_env(:joseph, Joseph.Repo)[:database])
+
+      for folder <- [login, Path.join(login, "inside"), Joseph.Files.dir(other.id)] do
+        File.mkdir_p!(folder)
+        on_exit(fn -> File.rm_rf!(folder) end)
+      end
+
+      for key <- ~w(runtime files uploads config vault)a, do: File.mkdir_p!(Joseph.Paths.get(key))
+
+      refused =
+        for(
+          key <- ~w(runtime files uploads config vault workspaces scratch)a,
+          do: Joseph.Paths.get(key)
+        ) ++
+          [
+            Joseph.Files.dir(other.id),
+            database,
+            Path.dirname(database),
+            login,
+            Path.join(login, "inside"),
+            Path.dirname(login)
+          ]
+
+      for folder <- refused, write <- [false, true] do
+        write_policy("""
+        sandbox:
+          folders:
+            all:
+              - path: #{folder}
+                write: #{write}
+        """)
+
+        assert Sandbox.plan(session, Harness.context(session), %{write: [login]}) ==
+                 {:error, {:folder, folder}}
+      end
+
+      # Another task's workspace is the policy's to give.
+      folder = Joseph.Workspaces.get(other.workspace_id).path
+      write_policy("sandbox:\n  folders:\n    all:\n      - #{folder}\n")
+      assert {:ok, sandbox} = Sandbox.plan(session, Harness.context(session), %{write: [login]})
+      assert {folder, folder} in pairs(sandbox.args, "--ro-bind")
+    end
+
+    test "gives git a few of the user's settings and none of the user's files" do
+      session = task()
+
+      home =
+        Path.join(System.tmp_dir!(), "joseph-test/home-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(Path.join(home, ".config/git"))
+      on_exit(fn -> File.rm_rf!(home) end)
+      set_up(user_home: home)
+      at = Path.join(home, ".gitconfig")
+
+      # With no settings of the user's there is nothing to give.
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      refute Enum.any?(pairs(sandbox.args, "--ro-bind"), fn {_from, to} -> to == at end)
+
+      File.write!(Path.join(home, ".config/git/config"), """
+      [user]
+      \tname = Earlier Name
+      \temail = task@example.com
+      [credential]
+      \thelper = store
+      [core]
+      \tsshCommand = ssh -i /an/invented/key
+      \tautocrlf = input
+      """)
+
+      File.write!(at, """
+      [user]
+      \tname = A \\"Quoted\\" Task \\\\ Co
+      [include]
+      \tpath = #{Path.join(home, "more")}
+      [http]
+      \textraHeader = Authorization: Bearer an-invented-secret
+      [url "https://user:an-invented-secret@example.com/"]
+      \tinsteadOf = https://example.com/
+      [remote "origin"]
+      \turl = https://user:an-invented-secret@example.com/app.git
+      """)
+
+      File.write!(Path.join(home, "more"), "[pull]\n\trebase = true\n")
+
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      file = Path.join([Joseph.Paths.get(:sandboxes), session.id, "gitconfig"])
+      assert {file, at} in pairs(sandbox.args, "--ro-bind")
+      refute Enum.any?(sandbox.args, &(&1 == Path.join(home, ".config/git/config")))
+      refute String.starts_with?(file, Sandbox.home(session.id))
+      refute File.read!(file) =~ "invented"
+
+      {listing, 0} = System.cmd("git", ["config", "--file", file, "--list"])
+
+      assert listing |> String.split("\n", trim: true) |> Enum.sort() == [
+               "core.autocrlf=input",
+               "pull.rebase=true",
+               "user.email=task@example.com",
+               ~S(user.name=A "Quoted" Task \ Co)
+             ]
+    end
+
+    test "mounts what the harness needs, to read or to write" do
+      session = task()
+      needs = %{read: ["/etc/ssl"], write: [System.tmp_dir!()]}
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session), needs)
+      assert {"/etc/ssl", "/etc/ssl"} in pairs(sandbox.args, "--ro-bind")
+      assert {System.tmp_dir!(), System.tmp_dir!()} in pairs(sandbox.args, "--bind")
+    end
+
+    test "gives the Nix daemon's socket only when the daemon does not trust the user" do
+      socket = "/nix/var/nix/daemon-socket"
+      session = task()
+
+      answers = %{
+        ~s({"trusted":false,"url":"daemon"}) => File.exists?(Path.join(socket, "socket")),
+        ~s({"trusted":true,"url":"daemon"}) => false,
+        ~s({"url":"daemon"}) => false,
+        "not json" => false
+      }
+
+      for {answer, given?} <- answers do
+        set_up(command: "/somewhere/bwrap", nix: stand_in_nix("printf '%s' '#{answer}'"))
+        {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+        assert {socket, socket} in pairs(sandbox.args, "--ro-bind") == given?, answer
+        assert sandbox.env["NIX_REMOTE"] == "daemon" == given?, answer
+      end
+
+      set_up(command: "/somewhere/bwrap", nix: stand_in_nix("exit 1"))
+      assert Sandbox.nix_socket() == []
+      set_up(command: "/somewhere/bwrap", nix: "/nowhere/nix")
+      assert Sandbox.nix_socket() == []
+    end
+
+    test "a task branch's worktree gets the repository's git folder read-only, less what a commit writes" do
+      source = repository()
+      {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-b"})
+      session = create_session(%{workspace_id: workspace.id})
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+
+      common = Path.join(source, ".git")
+      writable = pairs(sandbox.args, "--bind")
+      readable = pairs(sandbox.args, "--ro-bind")
+
+      assert {common, common} in readable
+      assert {workspace.path, workspace.path} in writable
+
+      for name <- ~w(objects refs),
+          do: assert({Path.join(common, name), Path.join(common, name)} in writable)
+
+      assert Enum.any?(writable, fn {from, _} ->
+               Path.dirname(from) == Path.join(common, "worktrees")
+             end)
+
+      # The repository's own checkout, its configuration and its hooks are
+      # not among what the task may write to.
+      for {from, _to} <- writable do
+        refute from == source
+        refute from == common
+        refute from in [Path.join(common, "config"), Path.join(common, "hooks")]
+      end
+
+      refute Enum.any?(writable ++ readable, fn {from, _} -> from == source end)
+    end
+
+    test "a worktree whose files point at another repository is not mounted" do
+      source = repository()
+      {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-c"})
+      session = create_session(%{workspace_id: workspace.id})
+
+      other = source <> "-other"
+      File.mkdir_p!(other)
+      git!(other, ["init", "--quiet"])
+      on_exit(fn -> File.rm_rf!(other) end)
+      # What a task could write in its own worktree.
+      File.write!(Path.join(workspace.path, ".git"), "gitdir: #{other}/.git\n")
+
+      assert {:error, {:workspace, text}} = Sandbox.plan(session, Harness.context(session))
+      assert Sandbox.explain({:workspace, text}) =~ "Nothing was started."
+      refute text =~ other
+    end
+  end
+
+  describe "attach/2 and remove/1" do
+    test "puts a task's attachments in a folder of its own, and removes it with the home" do
+      set_up(command: "/somewhere/bwrap")
+      session = task()
+      folder = Path.join(Joseph.Attachments.root(), Ecto.UUID.generate())
+      File.mkdir_p!(folder)
+      File.write!(Path.join(folder, "notes.txt"), "an invented note")
+      File.ln_s!("/etc/hostname", Path.join(folder, "link"))
+      on_exit(fn -> File.rm_rf!(folder) end)
+
+      assert {:ok, dir} = Sandbox.attach(session.id, [folder, folder <> "-gone"])
+
+      assert File.read!(Path.join([dir, Path.basename(folder), "notes.txt"])) ==
+               "an invented note"
+
+      # Only plain files are given.
+      refute File.exists?(Path.join([dir, Path.basename(folder), "link"]))
+      assert {:ok, ^dir} = Sandbox.attach(session.id, [folder])
+
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      assert {dir, Joseph.Attachments.root()} in pairs(sandbox.args, "--ro-bind")
+
+      assert Sandbox.remove(session.id) == :ok
+      refute File.exists?(Path.dirname(dir))
+      # The attachment itself is the server's and stays.
+      assert File.exists?(Path.join(folder, "notes.txt"))
+    end
+  end
+end

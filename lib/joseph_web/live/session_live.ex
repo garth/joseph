@@ -198,6 +198,8 @@ defmodule JosephWeb.SessionLive do
             <% end %>
           </p>
 
+          <.sandbox_mark id="session-sandbox" session={@session} rule />
+
           <p :if={@session.pr_url} class="flex">
             <.pr_link id="pull-request" url={@session.pr_url} />
           </p>

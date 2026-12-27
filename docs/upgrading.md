@@ -10,6 +10,15 @@ The notes are kept as they were written, so an older one can name a page that ha
 - With the phone's keyboard open the box stops growing at four of these longer lines and then scrolls. With more of the page in view it still grows to six.
 - The update needs no step.
 
+## 26 December 2026: a sandbox for tasks
+
+- Nothing changes until you turn it on. `services.joseph.sandbox.enable` gives the server a sandbox, and the new `sandbox` section of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) says what a sandboxed task sees and what it does not.
+- A sandboxed task needs a sign-in for Claude Code: a folder for the sign-in (`services.joseph.claude.loginDir`), which every Claude Code of the server's user must then share, or a token file (`services.joseph.sandbox.claudeTokenFile`). Follow the steps under [Claude Code's sign-in](setup.md#claude-codes-sign-in) in order: a sign-in copied to the folder in place of moved, or a shell left without the variable, signs sessions out.
+- Only Claude Code tasks can be sandboxed so far. A task in another harness, or on a repository's direct lane, that the policy says must be sandboxed does not start and says why. Leave those out of the policy's `sandbox` section until they can be.
+- A sandboxed task does not push. It asks the server to, with a new tool, `push_branch`: the server pushes the task's own branch, never with force and never the default branch, and opens the pull request. `sandbox.no_push` lists repositories that get no push at all.
+- With a sandbox set up, a task's card and page say whether it runs inside or outside, and which setting decided.
+- A new location, `paths.sandboxes` (`/var/lib/joseph/sandboxes`), holds each sandboxed task's home. It is removed with the task's files.
+
 ## 26 December 2026: permission requests show the whole command
 
 - A permission request shows its command at once, whole, with its lines and indentation. Until now a command over 8 lines or 360 characters was folded, some fields and spaces were dropped without a word, and the task's log showed the command in a proportional font, where a wrapped row looked like a new line. The directory the command runs in is shown above it when the server knows it. For Copilot that row is the session's directory. For half a second after the page changes under your finger, **Allow** and **Deny** are dimmed and take no press. A long request scrolls in its panel, a button opens it full screen, and one of more than about 500 lines comes in parts. [Using Joseph](using.md) describes the marks and notes in it.

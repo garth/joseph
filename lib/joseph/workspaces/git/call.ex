@@ -120,6 +120,32 @@ defmodule Joseph.Workspaces.Git.Call do
   end
 
   @doc """
+  The settings in `file`, a configuration file of the user's own, with
+  those of the files it includes: `{:ok, [{key, value}]}` in the order
+  git reads them, none for a file that is not there, or `:error`. Git
+  starts no program to read a file's settings.
+  """
+  @spec file_settings(String.t(), pos_integer()) :: {:ok, [{String.t(), String.t()}]} | :error
+  def file_settings(file, timeout) do
+    if File.regular?(file) do
+      # Without `:stderr_to_stdout`, so that no warning is read as a setting.
+      case Command.run("git", ["config", "--file", file, "--includes", "--list", "-z"],
+             cd: "/",
+             env: @variables,
+             timeout: timeout
+           ) do
+        {output, 0} -> {:ok, output |> String.split("\0", trim: true) |> Enum.map(&setting/1)}
+        _failed_or_timeout -> :error
+      end
+    else
+      {:ok, []}
+    end
+  rescue
+    # Git is not there, or cannot be run.
+    ErlangError -> :error
+  end
+
+  @doc """
   What a command does, which decides how it runs: `:read` and `:write` in
   the sandbox, `:move` and `:network` outside it. Moving a worktree is a
   rename, which a sandbox made of separate mounts cannot do, and it reads
@@ -133,7 +159,7 @@ defmodule Joseph.Workspaces.Git.Call do
   def kind(["remote"]), do: :read
   def kind(["remote", "get-url" | _]), do: :read
   def kind(["merge" | _]), do: :write
-  def kind([name | _]) when name in ~w(fetch ls-remote), do: :network
+  def kind([name | _]) when name in ~w(fetch ls-remote push), do: :network
 
   def kind([name | _])
       when name in ~w(check-ref-format for-each-ref rev-list rev-parse show-ref status
@@ -251,22 +277,27 @@ defmodule Joseph.Workspaces.Git.Call do
     |> String.split("\0", trim: true)
     |> Enum.chunk_every(2, 2, :discard)
     |> Enum.map(fn [scope, setting] ->
-      # A name with no value at all means "true".
-      case String.split(setting, "\n", parts: 2) do
-        [key, value] -> {scope, key, value}
-        [key] -> {scope, key, "true"}
-      end
+      {key, value} = setting(setting)
+      {scope, key, value}
     end)
+  end
+
+  # A name with no value at all means "true".
+  defp setting(setting) do
+    case String.split(setting, "\n", parts: 2) do
+      [key, value] -> {key, value}
+      [key] -> {key, "true"}
+    end
   end
 
   # `remotes.<name>` makes one name stand for several remotes, each of
   # which git fetches from in a command of its own, without the options
   # this one was given.
-  defp allowed([name | _] = args, config) when name in ~w(fetch ls-remote) do
+  defp allowed([name | _] = args, config) when name in ~w(fetch ls-remote push) do
     groups = for {_scope, "remotes." <> group, _value} <- config, do: group
 
     if Enum.any?(groups, &(&1 in args)),
-      do: {:refused, "the remote is a group of remotes, which the server does not fetch from"},
+      do: {:refused, "the remote is a group of remotes, which the server does not talk to"},
       else: :ok
   end
 
@@ -410,8 +441,9 @@ defmodule Joseph.Workspaces.Git.Call do
     {own, theirs} = Enum.split_with(config, &planted?/1)
 
     with {:ok, options, remote, rest} <- remote_args(args),
-         {:ok, url} <- remote_url(config, remote, dirs),
+         {:ok, url} <- remote_url(config, remote, dirs, command),
          {:ok, url} <- Hosts.check(url),
+         :ok <- receiver(command, url, dirs.common_dir),
          :ok <- unlinked(dirs.common_dir),
          {:ok, text} <- private_config(own, config, remote, url) do
       args =
@@ -423,6 +455,15 @@ defmodule Joseph.Workspaces.Git.Call do
 
           "ls-remote" ->
             ["ls-remote", "--upload-pack=git-upload-pack" | options] ++ ["--", remote | rest]
+
+          "push" ->
+            # The one branch, to the branch of the same name, and with no
+            # `+`: the remote refuses a push that would take commits away.
+            [branch] = rest
+
+            ["push", "--receive-pack=git-receive-pack", "--recurse-submodules=no"] ++
+              ["--no-verify", "--porcelain", "--", remote] ++
+              ["refs/heads/#{branch}:refs/heads/#{branch}"]
         end
 
       links =
@@ -511,6 +552,31 @@ defmodule Joseph.Workspaces.Git.Call do
 
   defp refspec(remote), do: "+refs/heads/*:refs/remotes/#{remote}/*"
 
+  # A repository on this machine that takes a push runs its own hooks to
+  # do so, as the server's user and outside any sandbox, and whoever can
+  # write to that repository wrote them. So the server pushes to a host
+  # and never to a path. `config :joseph, :git_push_local` lets the tests
+  # push to one.
+  #
+  # Nor does it push from a repository that borrows objects from another
+  # place: the branch could then name a commit of some other repository on
+  # the machine, which the push would send.
+  defp receiver("push", url, common_dir) do
+    cond do
+      Hosts.host(url) == :local and not Application.get_env(:joseph, :git_push_local, false) ->
+        {:refused, "the server does not push to a repository on this machine"}
+
+      exists?(Path.join(common_dir, "objects/info/alternates")) ->
+        {:refused,
+         "the repository borrows objects from another, and the server does not push those"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp receiver(_command, _url, _common_dir), do: :ok
+
   # A fetch writes the repository's objects, its remote-tracking refs and
   # their logs, through the links above, and git follows a link it finds
   # on the way, out of the repository and anywhere the server can write.
@@ -587,32 +653,55 @@ defmodule Joseph.Workspaces.Git.Call do
   end
 
   # The options, the remote's name and what follows it. A fetch takes the
-  # remote's name alone.
+  # remote's name alone. A push takes no option of the caller's, and the
+  # remote's name and one branch's, which is all it pushes.
+  defp remote_args(["push", "--", remote, branch]) do
+    if name?(remote) and name?(branch) and not String.ends_with?(branch, ".lock"),
+      do: {:ok, [], remote, [branch]},
+      else: {:refused, "the server does not push a branch, or to a remote, with such a name"}
+  end
+
+  defp remote_args(["push" | _]),
+    do: raise(ArgumentError, "git push takes --, the remote and one branch, and nothing else")
+
   defp remote_args([command | args]) do
     case Enum.split_while(args, &(&1 != "--")) do
       {options, ["--", remote | rest]} when command == "ls-remote" or rest == [] ->
-        if remote =~ ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\z/ and
-             not String.contains?(remote, ".."),
-           do: {:ok, options, remote, rest},
-           else: {:refused, "the server does not fetch from a remote with such a name"}
+        if name?(remote),
+          do: {:ok, options, remote, rest},
+          else: {:refused, "the server does not fetch from a remote with such a name"}
 
       _ ->
         raise ArgumentError, "git #{command} takes the remote after --"
     end
   end
 
+  defp name?(name) do
+    name =~ ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\z/ and
+      not String.contains?(name, "..")
+  end
+
   # The address a fetch uses, which is the remote's first. An empty one
   # takes back those before it. A path is taken from the top of the
   # checkout, as git does, since the command does not run there.
-  defp remote_url(config, remote, dirs) do
+  #
+  # A push goes to the remote's address for pushes when it has one, as
+  # git's own does, so a remote that was given one to keep pushes away
+  # keeps them away from the server's too. Git pushes to each of several,
+  # and the server to none.
+  defp remote_url(config, remote, dirs, command) do
     key = "remote.#{remote}."
 
-    urls =
+    addresses = fn name ->
       Enum.reduce(config, [], fn
-        {_scope, ^key <> "url", ""}, _urls -> []
-        {_scope, ^key <> "url", url}, urls -> urls ++ [url]
+        {_scope, ^name, ""}, _urls -> []
+        {_scope, ^name, url}, urls -> urls ++ [url]
         _setting, urls -> urls
       end)
+    end
+
+    pushes = if command == "push", do: addresses.(key <> "pushurl"), else: []
+    urls = if pushes == [], do: addresses.(key <> "url"), else: pushes
 
     cond do
       last(config, key <> "vcs") ->
@@ -620,6 +709,9 @@ defmodule Joseph.Workspaces.Git.Call do
 
       urls == [] ->
         {:refused, "the remote has no address"}
+
+      length(pushes) > 1 ->
+        {:refused, "the remote has several addresses to push to, and the server pushes to one"}
 
       true ->
         url = hd(urls)

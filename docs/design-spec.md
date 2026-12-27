@@ -364,7 +364,7 @@ AGENTS.md is not in the vault. It is in the config location (see [Where the file
 
 - **Paths:** set per directory in the service config (`services.joseph.paths.*` on NixOS, a config file elsewhere). So far the vault has one setting, `paths.vault` (`JOSEPH_VAULT_DIR`), and its folders are made inside it as they are first used.
 - **Kept out of the vault by default:** repo worktrees (git syncs them), the live database file, scratch space and secrets.
-- **Sync-friendly writes:** atomic (temp file, then rename) and one writer per folder, so external sync tools never see half-written files or create conflict copies. Workers run as the server's user, so nothing but their instructions keeps them to their own folder.
+- **Sync-friendly writes:** atomic (temp file, then rename) and one writer per folder, so external sync tools never see half-written files or create conflict copies. Workers run as the server's user, so outside [the sandbox](#the-sandbox-for-tasks) nothing but their instructions keeps them to their own folder.
 - **External events** come in through MQTT subscriptions (see [subscriptions-plan.md](subscriptions-plan.md)), not through a watched folder.
 
 ## Joseph and the delegation policy
@@ -657,6 +657,7 @@ No token, `Authorization` header or request body is written to the log. The serv
 | Tasks | `start_task`, `list_tasks`, `get_task`, `read_task_log`, `send_to_task`, `cancel_task`, `archive_task`, `list_repos` | Joseph | Yes |
 | User | `notify_user`, `react_to_user` | Joseph only | Yes |
 | Worker reporting | `report_progress`, `request_input`, `complete_task`, `fail_task` | Workers | Yes |
+| Push for a sandboxed task | `push_branch` | Workers in the sandbox | Yes |
 | Workspaces | `promote_workspace`, `list_artefacts`, `set_workspace_icon`, `clear_workspace_icon` | Joseph | Yes |
 | Usage | `get_usage` | Joseph | Yes |
 | The phone | `get_phone_location` | Joseph | Yes |
@@ -786,6 +787,22 @@ The restart ends what is in the editor's control group. It does not contain some
 **One origin.** The editor is served from the app's own origin, so the login cookie works and the Android app keeps it in its WebView. A host of its own for the editor was weighed and turned down: the editor's origin is a shell as the server's account wherever it is served, so a second origin would not contain a script that got to run in it, and the same rules would be needed there. The proxy protects the app's origin by denying by default: nothing another site starts is passed, two pages open as documents, and the editor's address takes one parameter. VS Code's webviews load from `vscode-cdn.net`, an origin of their own. Two things follow that a user notices. A sign-in from inside the editor that returns from another site to `callback` does not complete, because that return is a request another site starts (and the page hands the editor an address under a request number that counts up from one). And an action of the editor that reloads it with a `payload`, such as starting an extension under development, is refused.
 
 **Agents.** Joseph and workers get nothing from this: there is no tool for it, and a link is only useful to a logged-in browser.
+
+## The sandbox for tasks
+
+A task's agent runs as the server's user, so without more it can read whatever that user can: keys, logins, other projects, the server's own data. The sandbox is there so that a task works with what it was given and nothing else, and so that text an agent reads in a repository or on the web cannot reach the rest of the machine through it.
+
+The measure of it is two things, of equal weight. It protects private data and stops unauthorised use. And work the user asked for runs from start to end without a question: reading, building, testing, pushing its own branch and opening its pull request, with the tools that kind of work uses. What a task is given is set once, by repository or by kind of workspace, in the policy. A task is not asked about again for what the policy gives, and what the policy does not give is refused with a plain reason, so that the task carries on with the rest.
+
+- **What a task sees.** Its workspace, its files area, its attachments, a home and a `/tmp` of its own, the system's programs, and what the policy names. The view is built as a list of what is in, never as the whole machine with parts hidden. It is made with bubblewrap, as the same user, with no privilege.
+- **Who decides.** The policy's `sandbox` section, by repository, then by kind of workspace, then a default. The server enforces it. The answer is taken when a task starts and kept for the task's life.
+- **Failing closed.** A task that must be sandboxed and cannot be does not start, and says why. It is never run outside in that case.
+- **Sign-ins.** A sandboxed agent gets the sign-in of its own harness and no other: for Claude Code a folder that holds the sign-in alone, shared by every Claude Code session so that one renewal serves all. Every sandboxed Claude Code task can read and change that sign-in, which is accepted for the sake of the account's connectors and allowance; [the setup guide](setup.md#claude-codes-sign-in) says what follows from it, and the token file is the choice that keeps the user's sign-in out.
+- **Pushing.** No key or login for a remote goes inside. The server pushes the task's own branch, never with force and never the default branch, and opens the pull request, with the protections of its own git. Where it pushes comes from the server's own checkout of the repository, and nothing a task can write changes it.
+- **The server's socket.** Sandboxed tasks reach the server through a socket that serves them alone, so that the main socket, which trusts a caller with no token as the server's user, stays out of their view.
+- **Seen by the user.** A task's card and page say whether it runs inside or outside, and which setting decided.
+
+Three phases, and then it stops: A, files, the sign-in and the push for Claude Code; B, the other harnesses and a limit on memory; C, a network of its own for a task, so that the policy can say what it connects to. [MVP scope and roadmap](#mvp-scope-and-roadmap) says which are built. Until C a sandboxed task has the machine's network, so the sandbox keeps a task from reading what it was not given and does not keep it from sending what it has.
 
 ## Self-configuration and safety
 
@@ -959,6 +976,7 @@ Much of what is built was not in any phase and was added as daily use asked for 
 - Joseph's replies read aloud in a voice made on the server with Piper (24 December 2026), off until `services.joseph.speech` is turned on.
 - The wrapper of the [Android app](#android-app).
 - The health check, LiveDashboard and the server's meters (see [Host: NixOS reference platform](#host-nixos-reference-platform)).
+- [The sandbox for tasks](#the-sandbox-for-tasks), phase A: Claude Code tasks in a view of their own, off until the server's setting and the policy turn it on, with the sign-in's folder, the push by the server and the mark on a task. Phases B and C are not built.
 - The first slice of [subscriptions](subscriptions-plan.md): an MQTT broker on the same machine, and subscriptions that turn NUT's UPS events into notifications, each state told once (see [Messaging and scheduling](#messaging-and-scheduling)).
 
 Not built, beyond what the phases' status lines name: for schedules, a queue of their own for `overlap: queue` and the record in `config_changes`; the rest of the Android app (issues #53 to #56, less the adb address and "where am I now"); resuming dictation after a dropped connection, auto-stop on silence outside the assistant gesture, and the opt-in Claude pass; input from a widget (phases 5 to 7 of [widgets-plan.md](widgets-plan.md)); subscriptions that start a task or send a message, and Joseph's tools for them ([subscriptions-plan.md](subscriptions-plan.md)); the burn rate and scheduling by usage; plan usage for OpenCode; and everything in Phases 3 and 4 that their status lines do not say is built.

@@ -27,11 +27,13 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `paths.uploads` | `/var/lib/joseph/uploads` | Where the files you attach to messages are kept. The web app serves them at `/uploads`. Keep it outside `paths.workspaces`, `paths.scratch` and every repository. See [Attaching files](using.md#attaching-files). |
 | `paths.vault` | `/var/lib/joseph/vault` | The vault: what is worth keeping, each kind in a folder of its own. Point a sync or backup tool at it. |
 | `paths.config` | `/var/lib/joseph/config` | The folder that holds Joseph's `AGENTS.md`. |
+| `paths.sandboxes` | `/var/lib/joseph/sandboxes` | Where the home folder of each task that runs in the sandbox is made, with its own `/tmp` beside it. Keep it outside the vault, the workspaces and every repository. |
 | `repos` | `{ }` | The repositories tasks may work on, by name. Each is the path of a checkout the user can write to, or a set with that `path` and a `mode`: `branch`, `direct` or `mixed`. Under `direct` and `mixed`, tasks on the direct lane work in that checkout itself. See [Git modes](#git-modes). |
 | `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
 | `pushContact` | `null` | A `mailto:` or `https:` address sent with notifications, so a push service can reach whoever runs the server. Some services refuse a made-up one. |
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
 | `claude.autoCompactWindow` | `233000` | The auto-compact window in tokens for Claude Code sessions, passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Claude Code compacts 33000 tokens below the window (20000 kept for the reply, a 13000 margin), so 233000 compacts at about 200000. Claude Code 2.1.331 sends no window for Opus 5.5 and Haiku 5.5, so without this they use the whole 1M window and compact at 967000. The least Claude Code accepts is 100000. The variable overrides `autoCompactWindow` in any settings file, `/autocompact` and `--autocompact`. `null` sets nothing. See [Compaction of Claude Code sessions](#compaction-of-claude-code-sessions). |
+| `claude.loginDir` | `null` | A folder that holds Claude Code's sign-in and nothing else. The server tells every Claude Code session it starts to keep the sign-in there, and a sandboxed one is given that folder and no other part of Claude Code's own. Sets `JOSEPH_CLAUDE_LOGIN_DIR`. The folder has to be made and filled by hand: see [Claude Code's sign-in](setup.md#claude-codes-sign-in). |
 | `codex.enable` | `true` | Offer OpenAI's Codex CLI as the harness `codex` when it is found. `false` never offers it. See [Codex](harnesses.md#codex). |
 | `codex.package` | the flake's `codex` | The Codex package, added to the `PATH` and run as the harness's command. The flake pins a newer release than nixpkgs has. `null` looks for `codex` on the `PATH`, and is the default when `nix/module.nix` is imported without the flake. |
 | `codex.models`, `codex.efforts` | `[ ]` | The models and effort levels a Codex session may ask for. Empty, they come from Codex's own catalogue for the account it is logged in with. |
@@ -56,6 +58,9 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `speech.threads` | `4` | CPU threads used while speech is made. |
 | `sshDestination` | `null` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host`. Unset, it is `user` at `host`. See [Opening a workspace in a terminal](using.md#opening-a-workspace-in-a-terminal). |
 | `gitHosts` | `[ ]` | Hosts the server's own git may fetch from, besides github.com, gitlab.com, codeberg.org and bitbucket.org, such as `[ "git.example.com" ]`. A repository whose remote is on another host needs it here. Sets `JOSEPH_GIT_HOSTS`. See [How the server uses git](setup.md#how-the-server-uses-git). |
+| `sandbox.enable` | `false` | Whether tasks can be run in a sandbox. By itself it changes nothing: the `sandbox` section of `AGENTS.md` says which tasks are. See [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox). |
+| `sandbox.package` | `pkgs.bubblewrap` | The bubblewrap that makes the sandbox. |
+| `sandbox.claudeTokenFile` | `null` | A file holding a token that a sandboxed Claude Code signs in with (`claude setup-token` makes one) when there is no `claude.loginDir`. Such a token does not reach the connectors of your claude.ai account. Sets `JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE`. |
 | `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](setup.md#running-the-editor). |
 | `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
 | `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
@@ -98,6 +103,10 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_SSH_DESTINATION` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host` or a host alone. The NixOS module sets it from `sshDestination`. Unset, the command names the app's host (`PHX_HOST`, or the host of `JOSEPH_URL`) and SSH logs in as the user's own name. |
 | `JOSEPH_GIT_JAIL` | The path of bubblewrap (`bwrap`), in which the server runs its own git commands on local files. The NixOS module sets it. Unset or empty, they run without a sandbox, still with the repository's hooks and filters turned off, and the server logs a warning at start. See [How the server uses git](setup.md#how-the-server-uses-git). |
 | `JOSEPH_GIT_HOSTS` | The hosts, separated by commas, that the server's own git may fetch from besides github.com, gitlab.com, codeberg.org and bitbucket.org. The NixOS module sets it from `gitHosts`. |
+| `JOSEPH_TASK_SANDBOX` | The path of bubblewrap (`bwrap`) for the sandbox that tasks can run in. Unset or empty, there is none, and a task that the policy says must be sandboxed does not start. See [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox). |
+| `JOSEPH_SANDBOXES_DIR` | Where the home folder of each sandboxed task is made. |
+| `JOSEPH_CLAUDE_LOGIN_DIR` | The folder that holds Claude Code's sign-in. Set, every Claude Code session the server starts gets `CLAUDE_SECURESTORAGE_CONFIG_DIR` with this value. See [Claude Code's sign-in](setup.md#claude-codes-sign-in). |
+| `JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE` | The file with the token a sandboxed Claude Code signs in with when there is no sign-in folder. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_FILES_URL` | Not one you set: the server gives each agent the address of its own files area under this name, made from `JOSEPH_URL` (or `PHX_HOST` and `PORT`). Behind a proxy, a wrong `JOSEPH_URL` gives agents addresses that browsers cannot open. |
 | `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
@@ -284,6 +293,41 @@ Joseph chooses where each task works:
 A name for a named workspace is one or more parts joined by `/`. Each part begins with a letter or a digit and goes on with letters, digits, `.`, `_` and `-`. One named workspace cannot be inside another. A request for a named workspace that a task is already working in goes to that task, as it does for a repository and branch.
 
 If a task's scratch area turns out to be worth keeping, ask Joseph to keep it. Once the task has finished, and while its area is still there, Joseph can move the area into the vault as a named workspace (`promote_workspace`). That includes an archived task whose area has not been removed yet.
+
+### The sandbox for tasks
+
+Where the server has a sandbox ([Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox)), the `sandbox` section of the front matter says which tasks run in it. Without the section none does.
+
+```yaml
+sandbox:
+  default: off             # off | on
+  workspaces:              # by kind of workspace: repo, scratch, named, none
+    scratch: on
+  repos:                   # by repository, which comes before the kind
+    app: on
+    legacy: off
+  folders:                 # more folders for a sandboxed task
+    all:                   # for every sandboxed task
+      - /srv/reference
+    app:                   # for tasks on the repository app
+      - /srv/fixtures
+      - path: /srv/cache/app
+        write: true
+  no_push:                 # repositories the server pushes nothing for
+    - legacy
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `sandbox.default` | Whether a task runs in the sandbox when nothing below says: `off` (the default) or `on`. |
+| `sandbox.workspaces.<kind>` | The same for one kind of workspace: `repo`, `scratch`, `named` or `none`. |
+| `sandbox.repos.<name>` | The same for one listed repository. It comes before the kind's setting. |
+| `sandbox.folders.<name>`, `sandbox.folders.all` | Folders a sandboxed task on that repository, or every sandboxed task, sees besides its own. Each is an absolute path, read-only, or a mapping with `path` and `write: true`. Each is judged by where it really is, with links followed. A folder that is missing, that is or holds the home of the server's user or one of the server's own folders (`paths.*`, the database's folder, Claude Code's sign-in), or that is inside the server's runtime folder, files, attachments, configuration, vault, `paths.sandboxes` or the sign-in's folder stops the task from starting. |
+| `sandbox.no_push` | Repositories whose sandboxed tasks may not have their branch pushed by the server. Such a task commits and leaves its work on the machine. |
+
+The setting is read when a task first starts, and the task keeps the answer: a change applies to tasks started after it. A task that must be sandboxed and cannot be does not start, and its failure says why. It never runs outside the sandbox in that case. Joseph's own agent is not sandboxed, as it has no tools but Joseph's.
+
+Everything under `sandbox.folders` is given to the tasks, to read or to change as it says, so name nothing there that holds a key or a login.
 
 ## Work on a repository
 

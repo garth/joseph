@@ -786,6 +786,25 @@ defmodule Joseph.MCP.Tools do
       }
     },
     %{
+      name: "push_branch",
+      roles: [:worker],
+      description:
+        "Have the server push your task's branch and open its pull request. You run in a " <>
+          "sandbox with no sign-in for the remote, so this is the only way your commits " <>
+          "leave the machine. Commit first. Only your task's own branch is pushed, never " <>
+          "with force and never the default branch. Call it again after later commits: " <>
+          "the pull request stays the same. The answer has the pull request's address, " <>
+          "which you give to complete_task as pr_url.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          title: %{type: "string", description: "The pull request's title."},
+          body: %{type: "string", description: "The pull request's text, in Markdown."}
+        },
+        required: ["title"]
+      }
+    },
+    %{
       name: "fail_task",
       roles: [:worker],
       description: "End your task as failed, with the reason.",
@@ -830,6 +849,8 @@ defmodule Joseph.MCP.Tools do
   # The memory tool is there only while memory is on, and for a worker
   # only on a repository.
   defp available?(%{name: "memory"}, caller, role), do: MemoryTools.available?(caller, role)
+  # A task outside the sandbox pushes for itself.
+  defp available?(%{name: "push_branch"}, caller, _role), do: caller.sandbox == true
   defp available?(_tool, _caller, _role), do: true
 
   # The harnesses are configuration, so what start_task may be given is
@@ -1083,6 +1104,11 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "fail_task", args), do: Tasks.fail_task(caller, args["reason"])
 
+  defp run(caller, "push_branch", args) do
+    with {:ok, pushed} <- Joseph.Workspaces.Push.run(caller, args["title"], args["body"]),
+         do: {:ok, {:pushed, pushed}}
+  end
+
   defp run(caller, "memory", args) do
     with {:ok, text} <- MemoryTools.run(caller, MCP.role(caller), args),
          do: {:ok, {:memory, text}}
@@ -1270,6 +1296,13 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: Secrets.masked(text)}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
+
+  defp result({:ok, {:pushed, pushed}}) do
+    {:ok,
+     %{pushed: true, branch: pushed.branch, remote: pushed.remote}
+     |> then(&if(pushed.pr_url, do: Map.put(&1, :pr_url, pushed.pr_url), else: &1))
+     |> then(&if(pushed.note, do: Map.put(&1, :note, pushed.note), else: &1))}
+  end
 
   defp result({:ok, {:phone_location, fix}}) do
     {:ok,
@@ -1660,6 +1693,7 @@ defmodule Joseph.MCP.Tools do
     do: "a workspace for #{branch} in #{repo} was created at the same moment; try again"
 
   defp message({:git, output}), do: "git failed: #{output}"
+  defp message({:push, reason}), do: "the branch was not pushed: #{reason}"
   defp message(:already_delivered), do: "the input has already been delivered"
 
   defp message(:unanswered),

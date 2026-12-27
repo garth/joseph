@@ -51,6 +51,24 @@ defmodule Joseph.Usage.ClaudeApiTest do
     end)
   end
 
+  test "the sign-in is read from the folder the server keeps it in, when it has one",
+       %{tmp_dir: dir} do
+    refute ClaudeApi.credentials_file() == Path.join(dir, ".credentials.json")
+
+    Application.put_env(:joseph, :claude_login_dir, dir)
+    on_exit(fn -> Application.delete_env(:joseph, :claude_login_dir) end)
+
+    assert ClaudeApi.credentials_file() == Path.join(dir, ".credentials.json")
+    answer()
+    assert {:ok, _reading} = ClaudeApi.fetch()
+
+    # Sandboxed tasks write to that folder, so a link there is not followed.
+    elsewhere = Path.join(dir, "elsewhere.json")
+    File.rename!(Path.join(dir, ".credentials.json"), elsewhere)
+    File.ln_s!(elsewhere, Path.join(dir, ".credentials.json"))
+    assert ClaudeApi.fetch() == {:error, :unreadable}
+  end
+
   test "reads each model's limit with the account and plan", %{credentials: path} do
     answer()
     assert {:ok, reading} = ClaudeApi.fetch(credentials: path)
