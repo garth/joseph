@@ -39,12 +39,34 @@ defmodule Joseph.Workspaces.IconSvg do
       what it leads to, with that part's own references followed in turn,
       and from the second level down everything counts `@nested` times.
       So a `use`, a mask, a clip path, a marker, a pattern or a filter
-      inside another is counted at every level, and a small file cannot
-      ask for more shapes than a browser draws in about a second. A
-      reference in a style sheet counts for every element a selector of
-      the sheets could name.
+      inside another is counted at every level. A reference to a gradient
+      counts one and is not followed, because a gradient draws no
+      elements. A reference in a style sheet counts for every element a
+      selector of the sheets could name.
 
   A side the root gives that is over `@max_side` counts as not given.
+
+  ## What the count is for
+
+  The count is a guard against a file that is slow by accident or by
+  simple design: a drawing program's export that repeats a part far too
+  often, or references nested level upon level. It is not a promise that
+  every file it passes draws quickly. It counts elements and the
+  references between them, and leaves out the rest of what drawing costs:
+
+    * how long a path is, and how large a blur or another filter is;
+    * that a marker is drawn at each point of its path, where the count
+      takes it once;
+    * a reference an element inherits from the group or the root it is
+      in, or is given through a variable, which the count takes once
+      where it is written.
+
+  A file built on purpose to be slow can therefore still pass. That is
+  accepted. An icon comes from a repository the user chose to work in,
+  the cost of a slow one is a slow page, which the user mends by setting
+  another icon, and each further rule has refused honest icons before.
+  The allow-lists above are what keep a file from doing harm, and they
+  do not depend on the count.
 
   A deny-list of patterns, as the first version had, misses what it does
   not foresee: `<s:script>` under another prefix, `&#104;ref`, `u\\72l()`,
@@ -97,6 +119,7 @@ defmodule Joseph.Workspaces.IconSvg do
   ))
 
   @animations ~w(animate animateTransform animateMotion)
+  @gradients ~w(linearGradient radialGradient)
 
   @attributes MapSet.new(~w(
     id class style lang tabindex role focusable version baseProfile zoomAndPan
@@ -282,12 +305,13 @@ defmodule Joseph.Workspaces.IconSvg do
     id = id(attributes)
     part = part(state, id)
     names = [local, id | classes(attributes)]
+    kind = if uri == @svg_ns and local in @gradients, do: :gradient, else: :drawn
 
     %{
       state
       | stack: [{uri, local, part} | state.stack],
         elements: state.elements + 1,
-        parts: count(state, part, names, targets(attributes))
+        parts: count(state, part, kind, names, targets(attributes))
     }
   end
 
@@ -314,9 +338,10 @@ defmodule Joseph.Workspaces.IconSvg do
 
   defp event(_event, _location, state), do: state
 
+  # The id as it is written: a browser takes ` a` and `a` for two names.
   defp id(attributes) do
     Enum.find_value(attributes, fn
-      {"", "id", value} -> String.trim(value)
+      {"", "id", value} -> value
       _ -> nil
     end)
   end
@@ -326,7 +351,8 @@ defmodule Joseph.Workspaces.IconSvg do
   # The file is kept as parts: each element with an id is one, with the
   # elements inside it that belong to no nearer one, and the rest of the
   # file is the part `:root`. A part knows how many elements it has, the
-  # places their references lead to and the parts inside it.
+  # places their references lead to, the parts inside it and whether the
+  # element that began it is a gradient.
 
   # The part a new element belongs to: its own when it has an id no part
   # has yet (a browser takes the first of two), or else its parent's.
@@ -340,12 +366,13 @@ defmodule Joseph.Workspaces.IconSvg do
 
   defp parent(%{stack: [{_uri, _local, part} | _]}), do: part
 
-  defp count(state, part, names, targets) do
+  defp count(state, part, kind, names, targets) do
     parts =
       if is_map_key(state.parts, part) do
         state.parts
       else
-        parts = Map.put(state.parts, part, %{elements: [], targets: [], inside: []})
+        parts =
+          Map.put(state.parts, part, %{kind: kind, elements: [], targets: [], inside: []})
 
         if part == :root,
           do: parts,
@@ -365,7 +392,7 @@ defmodule Joseph.Workspaces.IconSvg do
 
   # Every place in the file that an element's attributes lead to: a link,
   # or a `url()` in any other attribute. They are read as a browser reads
-  # them, with `%61` for `a`.
+  # them: a tab or a line break inside one is dropped, and `%61` is `a`.
   defp targets(attributes) do
     Enum.flat_map(attributes, fn
       {uri, "href", value} when uri in ["", @xlink_ns] -> target(value)
@@ -380,8 +407,8 @@ defmodule Joseph.Workspaces.IconSvg do
   end
 
   defp target(value) do
-    case String.trim(value) do
-      "#" <> name -> Enum.uniq([name, name |> URI.decode() |> String.trim()])
+    case value |> String.replace(["\t", "\n", "\r"], "") |> String.trim() do
+      "#" <> name -> Enum.uniq([name, URI.decode(name)])
       _other -> []
     end
   end
@@ -452,14 +479,25 @@ defmodule Joseph.Workspaces.IconSvg do
 
   # A reference counts one, and then what it leads to, unless that is
   # missing or is being drawn already: a browser draws nothing for a
-  # reference that leads back to where it is.
+  # reference that leads back to where it is. A gradient is a paint and
+  # draws no elements, so a reference to one counts one and is followed
+  # no further, however the gradients share their stops.
   defp follow(targets, open, depth, state, left) do
     Enum.reduce(targets, left, fn target, left ->
       left = spend(left, weight(depth + 1))
 
-      if is_map_key(state.parts, target) and not MapSet.member?(open, target),
-        do: drawn(target, open, depth + 1, state, left),
-        else: left
+      case state.parts do
+        %{^target => %{kind: :gradient}} ->
+          left
+
+        %{^target => _part} ->
+          if MapSet.member?(open, target),
+            do: left,
+            else: drawn(target, open, depth + 1, state, left)
+
+        _missing ->
+          left
+      end
     end)
   end
 

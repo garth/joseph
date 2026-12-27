@@ -315,9 +315,15 @@ defmodule Joseph.Widgets do
 
     # A write may have replaced a picture after data.json was read, so a
     # picture that does not match is looked at once more, data.json with it.
-    if opts[:again] != false and Enum.any?(loaded.problems, &(&1.message == @image_changed)),
-      do: load_files(widget, Keyword.put(opts, :again, false)),
-      else: loaded
+    # The second look is kept unless it found something wrong that the
+    # first did not: a read that ran out of time, or met a write of its
+    # own, must not take away what the first one had.
+    if opts[:again] != false and Enum.any?(loaded.problems, &(&1.message == @image_changed)) do
+      again = load_files(widget, Keyword.put(opts, :again, false))
+      if again.problems -- loaded.problems == [], do: again, else: loaded
+    else
+      loaded
+    end
   end
 
   defp load_files(other, _opts), do: other

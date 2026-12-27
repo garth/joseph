@@ -66,9 +66,15 @@ defmodule Joseph.Dictation.Matcher do
   them too often.
   """
   def candidates(raw, terms, unsure \\ []) do
-    # A word that is an unsure term as it stands is right already. The full
-    # list would have protected it, so no change is made from it here.
-    sure = raw |> correct(terms -- unsure) |> Enum.reject(&(&1.from in unsure))
+    # A word that is an unsure term as it stands is right already, so it is
+    # not changed into another word like it. A change that keeps its letters
+    # and only joins the words, or puts an accent or a capital back, is
+    # still made.
+    sure =
+      raw
+      |> correct(terms -- unsure)
+      |> Enum.reject(&(&1.from in unsure and Phonetic.squash(&1.from) != Phonetic.squash(&1.to)))
+
     words = words(raw)
     prepared = prepare(terms)
 

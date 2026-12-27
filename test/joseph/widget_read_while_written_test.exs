@@ -120,6 +120,31 @@ defmodule Joseph.WidgetReadWhileWrittenTest do
     assert bytes == png(40, 30)
   end
 
+  # Second review of PR #272, finding 5: the second look at a widget whose
+  # picture does not match was kept even when it had read less than the
+  # first. Here the picture is gone for good, and data.json opens only the
+  # first time.
+  test "a second look that reads less than the first does not replace it" do
+    folder = Application.get_env(:joseph, :vault_folders)[:widgets]
+    File.rm!(Path.join(folder, "p/images/radar.png"))
+
+    opened = :counters.new(1, [])
+
+    Process.put(@hook, fn path ->
+      if String.ends_with?(path, "/p/data.json") do
+        File.chmod!(path, if(:counters.get(opened, 1) == 0, do: 0o600, else: 0o000))
+        :counters.add(opened, 1, 1)
+      end
+    end)
+
+    assert {:ok, widget} = Widgets.get("p")
+    assert :counters.get(opened, 1) > 1
+    assert widget.data_problem == nil
+    assert widget.values == %{"radar" => "radar.png"}
+    assert [_point] = widget.series["w"]
+    assert [%{path: "images/radar.png"}] = widget.problems
+  end
+
   test "a widget whose picture is replaced as it is read has no problem" do
     replaced("/p/series/w.csv")
     assert {:ok, widget} = Widgets.get("p")

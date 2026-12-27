@@ -174,6 +174,50 @@ defmodule Joseph.Workspaces.IconImageTest do
       end
     end
 
+    # Second review of PR #272, finding 1: a reference to a gradient was
+    # followed like one to a shape, so an icon as a drawing program writes
+    # it, one class and one gradient for each shape and the stops shared,
+    # was refused.
+    test "shapes with a gradient each, the gradients sharing their stops, are no fault" do
+      icon = fn count, font ->
+        gradients =
+          for i <- 1..count, into: "" do
+            ~s|<linearGradient id="g#{i}" xlink:href="#stops" x1="#{i}" x2="#{i + 1}"/>|
+          end
+
+        rules = for i <- 1..count, into: "", do: ".s#{i}{fill:url(#g#{i})}"
+        shapes = for i <- 1..count, into: "", do: ~s|<rect class="s#{i}" x="#{i}" width="1"/>|
+
+        ~s|<svg #{@ns} xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64">| <>
+          ~s|<defs><linearGradient id="stops"><stop offset="0" stop-color="#fff"/>| <>
+          ~s|<stop offset="1" stop-color="#000"/></linearGradient>#{gradients}</defs>| <>
+          ~s|<style>#{font}#{rules}</style>#{shapes}</svg>|
+      end
+
+      for {count, font} <- [{20, "text{font-family:'Arial'}"}, {40, ""}, {160, ""}] do
+        assert {:ok, %{type: "image/svg+xml"}} = IconImage.check(icon.(count, font))
+      end
+    end
+
+    # Second review of PR #272, finding 2: the check trimmed an id, which
+    # a browser does not, and kept a line break in a link, which a browser
+    # drops. Either hid every level of the references from the count.
+    test "an id is taken as written, and a link without its tabs and line breaks" do
+      decoy = fn id -> ~s|<g id=" #{id}"/>| <> used(id) end
+      assert {:error, text} = IconImage.check(nested(&group/2, &used/1, decoy))
+      assert text =~ "references that draw too much"
+
+      # An id that only looks like the one a link names is another name.
+      spaced = &~s|<g id=" #{&1}">#{&2}</g>|
+      assert {:ok, _} = IconImage.check(nested(spaced, &used/1, &used/1))
+
+      for gap <- ["&#10;", "&#13;", "&#9;"] do
+        broken = &~s|<use href="#a#{gap}#{String.trim_leading(&1, "a")}"/>|
+        assert {:error, text} = IconImage.check(nested(&group/2, broken, broken))
+        assert text =~ "references that draw too much"
+      end
+    end
+
     test "a use that draws uses, level upon level, is refused" do
       for refer <- [&used/1, &~s|<use xlink:href="##{&1}"/>|] do
         assert {:error, text} = IconImage.check(nested(&group/2, refer, &used/1))

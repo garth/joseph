@@ -47,4 +47,20 @@ defmodule Joseph.Dictation.MatcherTest do
     assert {[%{from: "Postgras", to: "Postgres"}], _} =
              Matcher.candidates("restart Postgras now", terms, unsure)
   end
+
+  # Second review of PR #272, finding 4: that rule also dropped a change
+  # that keeps the letters, when a task or a file had the misheard form.
+  test "an unsure term that differs only in spacing or an accent is still corrected" do
+    terms = ["LiveView", "tailnet", "Glühwein", "live view", "tail net", "Gluhwein"]
+    unsure = ["live view", "tail net", "Gluhwein"]
+
+    assert {[%{from: "live view", to: "LiveView"}], []} =
+             Matcher.candidates("open the live view page", terms, unsure)
+
+    assert {[%{from: "tail net", to: "tailnet"}], []} =
+             Matcher.candidates("on the tail net today", terms, unsure)
+
+    assert {[%{from: "Gluhwein", to: "Glühwein"}], []} =
+             Matcher.candidates("add Gluhwein to the list", terms, unsure)
+  end
 end
