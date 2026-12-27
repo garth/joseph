@@ -241,21 +241,24 @@ defmodule Joseph.Sandbox do
          {:ok, home, tmp} <- folders(session.id),
          {:ok, attachments} <- attach(session.id, Map.get(context, :attachments, [])),
          :ok <- own_repository(workspace),
-         {:ok, granted} <- granted(workspace, needs) do
+         {:ok, granted} <- granted(workspace, needs),
+         write =
+           [context.cwd] ++
+             List.wrap(context.env["JOSEPH_FILES_DIR"]) ++ Map.get(needs, :write, []),
+         :ok <- apart(write) do
       nix = nix_socket()
 
       spec = %{
         home: {home, user_home()},
         tmp: tmp,
         cwd: context.cwd,
-        write:
-          [context.cwd] ++
-            List.wrap(context.env["JOSEPH_FILES_DIR"]) ++
-            granted.write ++ Map.get(needs, :write, []),
+        write: write,
+        write_at: granted.write,
         read:
           [context.runtime_dir, Path.dirname(socket)] ++
-            git_files() ++ nix ++ granted.read ++ Map.get(needs, :read, []),
-        read_at: [{attachments, Joseph.Attachments.root()}] ++ git_settings(session.id)
+            git_files() ++ nix ++ Map.get(needs, :read, []),
+        read_at:
+          [{attachments, Joseph.Attachments.root()}] ++ git_settings(session.id) ++ granted.read
       }
 
       # The settings the server's own environment gives git pass the same
@@ -273,36 +276,107 @@ defmodule Joseph.Sandbox do
     end
   end
 
-  # The folders the policy gives the task's workspace. One that is not
-  # there, or that would bring in the user's home or the server's own
-  # folders, stops the task: it was asked for, so the task is not to run
-  # without it, and a slip in the policy is not to undo the sandbox.
+  # The folders the policy gives the task's workspace, each as
+  # `{real, path}`: the folder it really is, which is the one that was
+  # judged and so the one that is mounted, and the path the policy names,
+  # which is where the task finds it. One that is not there, or that
+  # would bring in the user's home or the server's own folders, stops the
+  # task: it was asked for, so the task is not to run without it, and a
+  # slip in the policy is not to undo the sandbox.
   defp granted(workspace, needs) do
-    with {:ok, policy} <- Policy.load_own(),
-         folders = Policy.sandbox_folders(policy, repo(workspace)),
-         kept = kept(needs),
-         nil <- Enum.find(folders, fn {path, _access} -> not grantable?(path, kept) end) do
-      {:ok,
-       %{
-         read: for({path, :read} <- folders, do: path),
-         write: for({path, :write} <- folders, do: path)
-       }}
+    with {:ok, policy} <- Policy.load_own() do
+      kept = kept(needs)
+      written = written(policy)
+
+      policy
+      |> Policy.sandbox_folders(repo(workspace))
+      |> Enum.reduce_while({:ok, %{read: [], write: []}}, fn {path, access}, {:ok, found} ->
+        case grant(path, kept, written) do
+          {:ok, real} -> {:cont, {:ok, Map.update!(found, access, &(&1 ++ [{real, path}]))}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
     else
       {:error, _reason} -> {:error, :policy_unreadable}
-      {path, _access} -> {:error, {:folder, path}}
     end
   end
 
   # A folder is judged by where it really is, with every link in its
-  # path followed. It may not be one of the folders kept from a task, or
-  # hold one. Nor may it lie inside one of those in `:closed`. A folder
-  # inside the user's home, or beside the workspaces, is the policy's to
-  # give.
-  defp grantable?(path, kept) do
+  # path followed, and that place is what the task is given. A name on
+  # the way to it that is in a folder tasks write to could be made to
+  # lead somewhere else by the next start, so such a folder is not given.
+  defp grant(path, kept, written) do
     real = Dirs.real(path)
 
+    cond do
+      not grantable?(real, kept) -> {:error, {:folder, path}}
+      Enum.any?(passed(path), &inside?(&1, written)) -> {:error, {:folder_through, path}}
+      true -> {:ok, real}
+    end
+  end
+
+  # The folder may not be one of the folders kept from a task, or hold
+  # one. Nor may it lie inside one of those in `:closed`. A folder inside
+  # the user's home, or beside the workspaces, is the policy's to give.
+  defp grantable?(real, kept) do
     File.dir?(real) and not Enum.any?(kept.all, &within?(&1, real)) and
       not Enum.any?(kept.closed, &within?(real, &1))
+  end
+
+  # The folders in which a sandboxed task can change what a name leads
+  # to, by where they really are: every folder the policy gives to write
+  # to, whichever tasks have it, and every task's workspace. The checkout
+  # of a direct lane is not one, since no sandboxed task works in it.
+  defp written(%Policy{sandbox: %{folders: folders}}) do
+    grants = for {_name, entries} <- folders, {path, :write} <- entries, do: path
+
+    workspaces =
+      for %Workspace{path: path, lane: lane} <- Workspaces.list(),
+          is_binary(path) and lane != "direct",
+          do: path
+
+    Enum.map(grants ++ workspaces, &Dirs.real/1)
+  end
+
+  defp inside?(place, folders),
+    do: Enum.any?(folders, &(place != &1 and within?(place, &1)))
+
+  # Every name the way to `path` passes, the links among them, each in
+  # the folder that really holds it. It follows links as
+  # `Joseph.Workspaces.Git.Dirs.real/1` does.
+  defp passed(path), do: path |> Path.expand() |> Path.split() |> passed("/", 0, [])
+
+  defp passed([], _done, _links, places), do: places
+  defp passed(["/" | rest], _done, links, places), do: passed(rest, "/", links, places)
+
+  defp passed([name | rest], done, links, places) do
+    here = Path.join(done, name)
+
+    case File.read_link(here) do
+      {:ok, target} when links < 40 ->
+        (Path.split(Path.expand(target, done)) ++ rest)
+        |> passed("/", links + 1, [here | places])
+
+      _ ->
+        passed(rest, here, links, [here | places])
+    end
+  end
+
+  # The folder of the sandboxes' homes has to lie apart from everything
+  # this task may write to. Inside such a folder, the task would have
+  # every other task's home. Around one, the task's files would be among
+  # the homes. The policy's folders are held apart from it by
+  # `grantable?/2`.
+  defp apart(write) do
+    root = Dirs.real(Paths.get(:sandboxes))
+
+    shared? =
+      Enum.any?(write, fn path ->
+        real = Dirs.real(path)
+        within?(root, real) or within?(real, root)
+      end)
+
+    if shared?, do: {:error, :sandboxes_shared}, else: :ok
   end
 
   # What a sandbox is there to keep from a task, by real paths. `:closed`
@@ -590,6 +664,20 @@ defmodule Joseph.Sandbox do
     do:
       "its workspace is a worktree of the listed checkout, made before the sandbox was " <>
         "turned on for it. Start the task again, so that it gets a repository of its own"
+
+  defp why({:folder_through, path}),
+    do:
+      "the folder #{path}, which AGENTS.md gives this task (sandbox.folders), is reached " <>
+        "through a folder that tasks can write to: one that AGENTS.md gives to write to, or " <>
+        "a task's workspace. A task could put another folder in its place. Give the folder " <>
+        "that holds it, or keep it somewhere else"
+
+  defp why(:sandboxes_shared),
+    do:
+      "the folder of the sandboxes' homes (services.joseph.paths.sandboxes, or " <>
+        "JOSEPH_SANDBOXES_DIR) is inside a folder this task may write to, or holds one, so " <>
+        "the task would have other tasks' homes. Move it apart from the workspaces, the " <>
+        "files and the repositories"
 
   defp why(_other), do: "the server could not make one: its log says why"
 

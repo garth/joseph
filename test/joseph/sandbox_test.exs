@@ -8,6 +8,7 @@ defmodule Joseph.SandboxTest do
   alias Joseph.Harness.Fake
   alias Joseph.Sandbox
   alias Joseph.Workspaces
+  alias Joseph.Workspaces.Git.Dirs
 
   # Tests that make a sandbox need bubblewrap, and a machine that lets it
   # make one.
@@ -158,6 +159,8 @@ defmodule Joseph.SandboxTest do
             :no_socket,
             {:home, :eacces},
             {:workspace, "it is not a git checkout"},
+            {:folder_through, "/opt/tools/inner"},
+            :sandboxes_shared,
             :something_else
           ] do
         text = Sandbox.explain(reason)
@@ -167,6 +170,8 @@ defmodule Joseph.SandboxTest do
       end
 
       assert Sandbox.explain({:harness, "codex"}) =~ "codex"
+      assert Sandbox.explain({:folder_through, "/opt/tools/inner"}) =~ "/opt/tools/inner"
+      assert Sandbox.explain(:sandboxes_shared) =~ "JOSEPH_SANDBOXES_DIR"
     end
   end
 
@@ -296,12 +301,121 @@ defmodule Joseph.SandboxTest do
         assert Sandbox.plan(session, Harness.context(session)) == {:error, {:folder, through}}
       end
 
-      # A link to a folder a task may have is mounted at the link's path.
+      # A link to a folder a task may have: the folder that was judged is
+      # what is mounted, at the link's path, so a link that leads
+      # elsewhere by the time the agent starts changes nothing.
       link = Path.join(base, "linked-tools")
       File.ln_s!(Path.join(base, "tools"), link)
       write_policy("sandbox:\n  folders:\n    all:\n      - #{link}\n")
       {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
-      assert {link, link} in pairs(sandbox.args, "--ro-bind")
+      sources = for {from, _to} <- pairs(sandbox.args, "--ro-bind"), do: from
+      assert {Dirs.real(Path.join(base, "tools")), link} in pairs(sandbox.args, "--ro-bind")
+      refute link in sources
+
+      # The same for a folder the task may write to.
+      write_policy("sandbox:\n  folders:\n    all:\n      - path: #{link}\n        write: true\n")
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      assert {Dirs.real(Path.join(base, "tools")), link} in pairs(sandbox.args, "--bind")
+    end
+
+    test "starts nothing for a folder that is reached through one tasks write to" do
+      session = task()
+      other = task()
+
+      base =
+        Path.join(System.tmp_dir!(), "joseph-test/through-#{System.unique_integer([:positive])}")
+
+      shared = Path.join(base, "shared")
+      tools = Path.join(base, "tools")
+      for dir <- [Path.join(shared, "inner"), tools], do: File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(base) end)
+
+      # A link in the shared folder that leads out of it, a link beside
+      # it that leads into it, and one that gets out by way of the first.
+      File.ln_s!(tools, Path.join(shared, "out"))
+      File.ln_s!(Path.join(shared, "inner"), Path.join(base, "in"))
+      File.ln_s!(Path.join(shared, "out"), Path.join(base, "hop"))
+
+      policy = fn section, folder ->
+        between = if section == "all", do: "", else: "    all:\n"
+
+        write_policy(
+          "sandbox:\n  folders:\n    #{section}:\n" <>
+            "      - path: #{shared}\n        write: true\n" <>
+            between <> "      - #{folder}\n"
+        )
+      end
+
+      # Whichever tasks the policy lets write to the shared folder.
+      for section <- ["all", "elsewhere"],
+          folder <- [
+            Path.join(shared, "inner"),
+            Path.join(shared, "out"),
+            Path.join(base, "in"),
+            Path.join(base, "hop")
+          ] do
+        policy.(section, folder)
+
+        assert Sandbox.plan(session, Harness.context(session)) ==
+                 {:error, {:folder_through, folder}}
+      end
+
+      # A folder beside the shared one is given, and so is the shared one.
+      policy.("all", tools)
+      assert {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      assert {Dirs.real(tools), tools} in pairs(sandbox.args, "--ro-bind")
+      assert {Dirs.real(shared), shared} in pairs(sandbox.args, "--bind")
+
+      # A folder in another task's workspace is in a folder a task writes
+      # to as well.
+      folder = Path.join(Workspaces.get(other.workspace_id).path, "inner")
+      File.mkdir_p!(folder)
+      write_policy("sandbox:\n  folders:\n    all:\n      - #{folder}\n")
+
+      assert Sandbox.plan(session, Harness.context(session)) ==
+               {:error, {:folder_through, folder}}
+    end
+
+    test "starts nothing where the sandboxes' homes are not apart from what the task writes to" do
+      session = task()
+      context = Harness.context(session)
+      paths = Application.get_env(:joseph, :paths)
+      on_exit(fn -> Application.put_env(:joseph, :paths, paths) end)
+
+      homes = fn dir ->
+        File.mkdir_p!(dir)
+        on_exit(fn -> File.rm_rf!(dir) end)
+        Application.put_env(:joseph, :paths, Keyword.put(paths, :sandboxes, dir))
+      end
+
+      # Inside the task's workspace, the task would have every home.
+      homes.(Path.join(context.cwd, "homes"))
+      assert Sandbox.plan(session, context) == {:error, :sandboxes_shared}
+
+      # Around it, the workspace would be among the homes.
+      around = Path.dirname(context.cwd)
+      Application.put_env(:joseph, :paths, Keyword.put(paths, :sandboxes, around))
+      on_exit(fn -> File.rm_rf!(Path.join(around, session.id)) end)
+      assert Sandbox.plan(session, context) == {:error, :sandboxes_shared}
+
+      # A folder the harness writes to counts too, and so does a link.
+      apart =
+        Path.join(System.tmp_dir!(), "joseph-test/apart-#{System.unique_integer([:positive])}")
+
+      homes.(Path.join(apart, "login/homes"))
+      File.ln_s!(Path.join(apart, "login"), Path.join(apart, "link"))
+
+      for folder <- [Path.join(apart, "login"), Path.join(apart, "link")] do
+        assert Sandbox.plan(session, context, %{write: [folder]}) == {:error, :sandboxes_shared}
+      end
+
+      on_exit(fn -> File.rm_rf!(apart) end)
+
+      # Beside all of them it starts.
+      homes.(Path.join(apart, "homes"))
+
+      assert {:ok, _sandbox} =
+               Sandbox.plan(session, context, %{write: [Path.join(apart, "login")]})
     end
 
     test "starts nothing for a folder that is, holds or lies in one of the server's own" do
@@ -414,10 +528,16 @@ defmodule Joseph.SandboxTest do
 
     test "mounts what the harness needs, to read or to write" do
       session = task()
-      needs = %{read: ["/etc/ssl"], write: [System.tmp_dir!()]}
+
+      login =
+        Path.join(System.tmp_dir!(), "joseph-test/needs-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(login)
+      on_exit(fn -> File.rm_rf!(login) end)
+      needs = %{read: ["/etc/ssl"], write: [login]}
       {:ok, sandbox} = Sandbox.plan(session, Harness.context(session), needs)
       assert {"/etc/ssl", "/etc/ssl"} in pairs(sandbox.args, "--ro-bind")
-      assert {System.tmp_dir!(), System.tmp_dir!()} in pairs(sandbox.args, "--bind")
+      assert {login, login} in pairs(sandbox.args, "--bind")
     end
 
     test "gives the Nix daemon's socket only when the daemon does not trust the user" do

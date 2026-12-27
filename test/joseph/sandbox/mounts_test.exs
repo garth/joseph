@@ -53,6 +53,18 @@ defmodule Joseph.Sandbox.MountsTest do
     assert tmpfs(args) == ["--tmpfs", "/run"]
   end
 
+  test "a folder can be mounted at another path than its own, to read or to write" do
+    args =
+      args(%{
+        write_at: [{"/srv/real/cache", "/opt/cache"}],
+        read_at: [{"/srv/real/tools", "/opt/tools"}]
+      })
+
+    assert {"/srv/real/cache", "/opt/cache"} in pairs(args, "--bind")
+    assert {"/srv/real/tools", "/opt/tools"} in pairs(args, "--ro-bind")
+    refute "/srv/real/cache" in for({_from, to} <- pairs(args, "--bind"), do: to)
+  end
+
   defp tmpfs(args) do
     index = Enum.find_index(args, &(&1 == "--tmpfs"))
     Enum.slice(args, index, 2)

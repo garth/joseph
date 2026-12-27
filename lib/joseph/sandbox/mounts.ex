@@ -11,6 +11,11 @@ defmodule Joseph.Sandbox.Mounts do
     * `:tmp`, the task's own temporary folder, which goes at `/tmp`
     * `:write`, the folders the task may change
     * `:read`, the folders and files it may only read
+    * `:write_at` and `:read_at`, the same as `{from, to}` pairs, for a
+      folder or file that is mounted at another path than its own: the
+      task's view of the attachments, and a folder of the policy's, which
+      is taken from where it really is and put at the path the policy
+      names
     * `:cwd`, where its agent starts
 
   and adds what every task gets from the system, read-only: the Nix
@@ -22,8 +27,8 @@ defmodule Joseph.Sandbox.Mounts do
   `/proc` shows the task's own processes and `/dev` is a small one of its
   own.
 
-  Every path is mounted where it is outside, so a path in a brief, a log
-  or an error means the same inside. What the task writes to is mounted
+  Every other path is mounted where it is outside, so a path in a brief,
+  a log or an error means the same inside. What the task writes to is mounted
   as a folder and never as a single file in it that a program replaces by
   renaming, since the mount would go on showing the old file. A single
   file it only reads, such as the user's settings, shows what the file
@@ -56,6 +61,7 @@ defmodule Joseph.Sandbox.Mounts do
     folders =
       [{:write, home, at}, {:write, tmp, "/tmp"}] ++
         for(path <- Map.get(spec, :write, []), do: {:write, path, path}) ++
+        for({from, to} <- Map.get(spec, :write_at, []), do: {:write, from, to}) ++
         for(path <- Map.get(spec, :read, []), do: {:read, path, path}) ++
         for({from, to} <- Map.get(spec, :read_at, []), do: {:read, from, to})
 
