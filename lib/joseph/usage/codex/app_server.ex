@@ -14,10 +14,14 @@ defmodule Joseph.Usage.Codex.AppServer do
   Restarts therefore come at most once a poll, well inside the
   supervisor's limits.
 
-  Codex runs in a process group of its own, started through `sh` with job
-  control on, so that it and anything it starts can be stopped together: when this process stops, the group is sent
-  TERM and then KILL. Codex also leaves by itself when its input closes,
-  which covers this process being killed outright.
+  Codex runs in a process group of its own, started through `bash` with
+  job control on, so that it and anything it starts can be stopped
+  together: when this process stops, the group is sent TERM and then
+  KILL. The process that becomes Codex checks that it leads a group and
+  says so before Codex starts. Codex is not started with no group, or
+  with no `bash` on the path: `sh` cannot stand in for it, because dash
+  has no job control away from a terminal. Codex also leaves by itself
+  when its input closes, which covers this process being killed outright.
   """
 
   use GenServer
@@ -30,26 +34,37 @@ defmodule Joseph.Usage.Codex.AppServer do
   # few hundred bytes; anything this long without an end is not one.
   @max_line 1_048_576
 
-  # Starts Codex in a group of its own on the port's input, says which
-  # process it is, and waits for it. With job control the shell puts the
-  # job in its group before `$!` is known, so the group is there when the
-  # line arrives. Codex's standard error is dropped.
+  # Starts Codex in a group of its own on the port's input and waits for
+  # it. With job control the shell puts the job in a group of its own. The
+  # job reads its own line of /proc to see that it leads one (the third
+  # field after the name is the group), says which process it is and only
+  # then becomes Codex, so the line comes before anything of Codex's and
+  # names a group that is there. With no group it exits with @no_group and
+  # Codex is not started. Codex's standard error is dropped.
   @script """
   exec 2>/dev/null
   exec 3<&0 0</dev/null
   set -m
-  "$0" app-server <&3 3<&- &
+  (
+    IFS= read -r stat </proc/self/stat || exit 125
+    pid=${stat%% *}
+    set -- ${stat##*) }
+    [ "$3" = "$pid" ] || exit 125
+    echo "joseph-pid $pid"
+    exec "$0" app-server
+  ) <&3 3<&- &
   exec 3<&-
-  echo "joseph-pid $!"
   wait "$!"
   """
+  @no_group 125
 
   @doc """
   Options: `:name`, `:command` (the Codex command; by default the
   harness's), `:env` (extra environment), `:timeout` for an answer,
   `:max_line`, the longest line taken, in bytes, `:idle`, how long the
   app server is kept with no request, and `:folder`, the folder Codex runs
-  in (by default `usage-codex` in the runtime location; a test's own).
+  in (by default `usage-codex` in the runtime location; a test's own), and
+  `:shell`, the shell that starts it (by default the `bash` on the path).
   """
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -82,13 +97,13 @@ defmodule Joseph.Usage.Codex.AppServer do
        # Without the server's own variables, as an agent is started.
        env: Joseph.ServerEnv.port(env ++ Keyword.get(opts, :env, [])),
        folder: Keyword.get(opts, :folder),
+       shell: Keyword.get(opts, :shell),
        timeout: Keyword.get(opts, :timeout, @timeout),
        max_line: Keyword.get(opts, :max_line, @max_line),
        idle: Keyword.get_lazy(opts, :idle, fn -> Joseph.Usage.setting(:app_server_idle) end),
        idle_timer: nil,
        port: nil,
        os_pid: nil,
-       group?: false,
        first_line?: true,
        buffer: "",
        next_id: 1,
@@ -132,6 +147,11 @@ defmodule Joseph.Usage.Codex.AppServer do
     end
   end
 
+  def handle_info({port, {:exit_status, @no_group}}, %{port: port, os_pid: nil} = state) do
+    Logger.error("Codex's usage is not polled: bash gave Codex no process group")
+    stop(%{state | port: nil}, :no_process_group)
+  end
+
   def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
     Logger.warning("Codex's app server exited with status #{status}; it is started again")
     stop(%{state | port: nil}, {:exited, status})
@@ -158,7 +178,7 @@ defmodule Joseph.Usage.Codex.AppServer do
         close(state.port)
         if state.os_pid, do: kill_group(state)
 
-        {:noreply, %{state | port: nil, os_pid: nil, group?: false, buffer: "", idle_timer: nil}}
+        {:noreply, %{state | port: nil, os_pid: nil, buffer: "", idle_timer: nil}}
 
       true ->
         {:noreply, %{state | idle_timer: nil}}
@@ -199,7 +219,7 @@ defmodule Joseph.Usage.Codex.AppServer do
   defp open(state) do
     with codex when is_binary(codex) <-
            System.find_executable(state.command) || {:error, :codex_not_found},
-         sh when is_binary(sh) <- System.find_executable("sh") || {:error, :sh_not_found},
+         sh when is_binary(sh) <- shell(state.shell),
          {:ok, home} <- home(state.folder) do
       port =
         Port.open({:spawn_executable, sh}, [
@@ -222,6 +242,15 @@ defmodule Joseph.Usage.Codex.AppServer do
     end
   end
 
+  defp shell(nil) do
+    with nil <- System.find_executable("bash") do
+      Logger.error("Codex's usage is not polled: there is no bash on the path")
+      {:error, :bash_not_found}
+    end
+  end
+
+  defp shell(shell), do: shell
+
   # Codex starts in a folder of the server's own (0700) under the runtime
   # location, not in the shared temporary directory, where another user
   # could have put files for it to find. Codex reads the configuration of
@@ -242,7 +271,8 @@ defmodule Joseph.Usage.Codex.AppServer do
   end
 
   # The first line is the wrapper's, and only the first: a `joseph-pid`
-  # line from Codex later on is not believed. The rest are Codex's, and
+  # line from Codex later on is not believed. It names the group that the
+  # process which became Codex saw itself lead. The rest are Codex's, and
   # only an answer to a pending request is taken: a message with `id` and
   # `result` or `error` and no `method`. A request from Codex (`id` and
   # `method`) and a notification (no `id`) are passed over. An error
@@ -252,7 +282,7 @@ defmodule Joseph.Usage.Codex.AppServer do
 
     with "joseph-pid " <> pid <- text,
          {os_pid, ""} when os_pid > 1 <- Integer.parse(pid) do
-      %{state | os_pid: os_pid, group?: group_leader?(os_pid)}
+      %{state | os_pid: os_pid}
     else
       _ -> line(text, state)
     end
@@ -293,24 +323,16 @@ defmodule Joseph.Usage.Codex.AppServer do
   end
 
   # Codex has a moment to leave once its input has closed; a group still
-  # there is sent TERM and then KILL. Only a group Codex was seen to lead
-  # is signalled as a group, so that no other group is ever touched.
+  # there is sent TERM and then KILL. Only the group is signalled, never
+  # the process by its own ID: the group is there while anything Codex
+  # started is, whether or not Codex is, and its ID goes to nothing else
+  # until the last of them has gone.
   defp kill_group(state) do
-    target = if state.group?, do: "-#{state.os_pid}", else: "#{state.os_pid}"
+    target = "-#{state.os_pid}"
 
     unless gone?(target, @grace) do
       signal("TERM", target)
       unless gone?(target, @grace * 2), do: signal("KILL", target)
-    end
-  end
-
-  defp group_leader?(os_pid) do
-    with {:ok, stat} <- File.read("/proc/#{os_pid}/stat"),
-         [_state, _parent, group | _] <-
-           stat |> String.split(") ") |> List.last() |> String.split(" ") do
-      group == Integer.to_string(os_pid)
-    else
-      _ -> false
     end
   end
 
@@ -322,12 +344,13 @@ defmodule Joseph.Usage.Codex.AppServer do
     end
   end
 
-  # The shell's own `kill`, since not every system has the program.
+  # The shell's own `kill`, since not every system has the program. The
+  # signal goes after `-s`, since dash refuses a `--` that follows `-TERM`.
   defp signal(name, target) do
     sh = System.find_executable("sh") || "/bin/sh"
 
     {_out, status} =
-      System.cmd(sh, ["-c", ~s(kill -#{name} -- "$1" 2>/dev/null), "sh", target],
+      System.cmd(sh, ["-c", ~s(kill -s #{name} -- "$1" 2>/dev/null), "sh", target],
         env: Joseph.ServerEnv.child()
       )
 

@@ -92,6 +92,8 @@ defmodule Joseph.Harness.Copilot.HeadlessTest do
     assert received > 0
   end
 
+  # ExUnit's own limit is a minute, less than the call is given below.
+  @tag timeout: 150_000
   test "leaves nothing from the server in the caller's mailbox", %{dir: dir, command: command} do
     # A server gone wrong, sending notification after notification, more
     # than the limit on the whole, faster than they are read.

@@ -46,7 +46,9 @@ defmodule Joseph.Harness.ClaudeCodeTest do
   setup do
     dir = Path.join(System.tmp_dir!(), "joseph-cc-#{System.unique_integer([:positive])}")
     File.mkdir_p!(Path.join(dir, "cwd"))
+    # As Joseph.Paths.session_dir/2 makes it, whatever the umask is.
     File.mkdir_p!(Path.join(dir, "runtime"))
+    File.chmod!(Path.join(dir, "runtime"), 0o700)
 
     command = Path.join(dir, "claude")
     File.write!(command, @stand_in)

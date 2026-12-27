@@ -45,6 +45,18 @@ When a session gives no answer in time (`{:error, :unanswered}`, see [sessions.m
 Those files are listed in the box (`#attachments-pending-<file id>`, `data-state="unconfirmed"`) and go only with a send that has the same key. A message with another key is held, with a notice that says why, until the first is sent again unchanged or the files are taken off the box with their own button. The hook keeps the first message's key meanwhile. A file taken off stays stored and has to be attached again to go with another message. A reload forgets the files, as it does any that are not sent.
 Keys belong to a session, so a message sent again after Joseph's conversation was reset can be in both. The tests are `test/joseph_web/live/slow_send_test.exs` and `assets/test/composer_key_dom.test.mjs`.
 
+## The message box on a narrow screen
+
+Under 40rem the send button is inside the box's outline (`#<id>-box`, `.composer-box` in `assets/css/app.css`) with the others, at the bottom right.
+Text that fits on one line stays beside the buttons. Longer text goes above them across the whole width: `place()` in the `Composer` hook puts `stacked` on `#<id>-composer`, which the server leaves alone.
+The hook measures the text beside the buttons at each change, so only the text decides, and focus changes nothing.
+On the dashboard the box grows upwards from its foot, so no button moves when the text goes above them.
+The send button still follows the box in the page, so the focus order is what is seen: the box reaches under it with a negative margin, and `::after` keeps its place in the row. Neither `.composer-box` nor `#<id>-composer` may be positioned, because the panels above the box are placed against the form.
+The box grows to six lines (`data-max-lines`). With the buttons beneath and under 480 pixels of the page in view, as with the keyboard open, it stops at four, which is no taller than six lines beside the buttons were.
+On a touch screen every button in the box is 44 pixels each way. The discs of the send button and of a microphone that is recording are drawn smaller, by a transparent border.
+A press in the button row beside the buttons focuses the box.
+`assets/test/composer_layout_dom.test.mjs` checks the layout in Chromium, and in WebKit with `DOM_TEST_BROWSER=webkit`.
+
 ## Attachments: `Joseph.Attachments`
 
 `Joseph.Attachments`: files the user attaches to a message, on the dashboard and on a session's page.

@@ -4,6 +4,9 @@ How secrets are found in text and replaced, and how to add a rule.
 
 These are build notes for people and agents changing the code: what each part does, why it is the way it is, and what to check when it changes. Each sentence is on a line of its own, so that a change shows as one line in a diff. The moduledocs are the first reference for a single module, and the [design spec](../design-spec.md) says what the design is and why.
 
+This code changes only to fix faults, such as a secret it lets through, ordinary text it hides, or a scan that is too slow (Garth's decision, 27 December 2026).
+It gets no new features.
+
 The masking was planned and reviewed in [history-masking-plan.md](../history-masking-plan.md).
 
 ## Secrets: `Joseph.Secrets`

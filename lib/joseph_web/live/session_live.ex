@@ -388,6 +388,7 @@ defmodule JosephWeb.SessionLive do
                 unconfirmed={@unconfirmed_files}
                 session={@session.id}
                 data-keep={"joseph:input:#{@session.id}"}
+                aria-label="Message to the agent"
                 aria-describedby="input-help"
                 placeholder="Message the agent: logged, and delivered when it is ready"
               />

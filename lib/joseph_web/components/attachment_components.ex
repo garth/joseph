@@ -59,8 +59,8 @@ defmodule JosephWeb.AttachmentComponents do
   The button that opens the file chooser of the `attach_form/1` named by
   `for`. Beside the box it is 44 pixels each way, for a finger, and takes
   no more room in its row than a 40 pixel one. With `inline` it sits inside
-  the box's outline at 32 pixels, the size of the stash button beside it,
-  so that the box keeps its height and the text gets the width.
+  the box's outline at 32 pixels, or 44 on a touch screen, the size of the
+  other buttons there, so that the box keeps its height.
   """
   attr :id, :string, required: true
   attr :for, :string, required: true
@@ -80,7 +80,10 @@ defmodule JosephWeb.AttachmentComponents do
         "hover:bg-fill hover:text-ink active:scale-[0.95] focus-visible:outline-2",
         "focus-visible:outline-primary",
         if(@inline,
-          do: "my-1 me-1 size-8 focus-visible:outline-offset-1",
+          do: [
+            "my-1 me-1 size-8 focus-visible:outline-offset-1",
+            "pointer-coarse:my-0 pointer-coarse:size-11 pointer-coarse:max-sm:me-0"
+          ],
           else: "-my-0.5 size-11 focus-visible:outline-offset-2"
         ),
         @class

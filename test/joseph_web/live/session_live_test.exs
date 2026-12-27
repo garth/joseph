@@ -74,7 +74,7 @@ defmodule JosephWeb.SessionLiveTest do
 
     assert has_element?(
              view,
-             "#input-composer > textarea#input-body[phx-hook=Composer][rows='1'][name='message[body]']"
+             "#input-composer > textarea#input-body[phx-hook=Composer][rows='1'][name='message[body]'][aria-label]"
            )
 
     refute has_element?(view, "#input-form [data-stash]")

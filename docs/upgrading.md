@@ -4,7 +4,7 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 26 December 2026: a sandbox for tasks
+## 27 December 2026: a sandbox for tasks
 
 - Nothing changes until you turn it on. `services.joseph.sandbox.enable` gives the server a sandbox, and the new `sandbox` section of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) says what a sandboxed task sees and what it does not.
 - A sandboxed task needs a sign-in for Claude Code: a folder for the sign-in (`services.joseph.claude.loginDir`), which every Claude Code of the server's user must then share, or a token file (`services.joseph.sandbox.claudeTokenFile`). Follow the steps under [Claude Code's sign-in](setup.md#claude-codes-sign-in) in order: a sign-in copied to the folder in place of moved, or a shell left without the variable, signs sessions out.
@@ -12,6 +12,28 @@ The notes are kept as they were written, so an older one can name a page that ha
 - A sandboxed task does not push. It asks the server to, with a new tool, `push_branch`: the server pushes the task's own branch, never with force and never the default branch, and opens the pull request. `sandbox.no_push` lists repositories that get no push at all.
 - With a sandbox set up, a task's card and page say whether it runs inside or outside, and which setting decided.
 - A new location, `paths.sandboxes` (`/var/lib/joseph/sandboxes`), holds each sandboxed task's home. It is removed with the task's files.
+
+## 27 December 2026: stopping programs where `sh` is dash
+
+- On Debian, Ubuntu and other systems whose `sh` is dash, the server now stops everything a program started when it stops that program: a command that ran out of time, a session's agent, or Codex's app server. Until now dash refused the command, and what they had started could stay behind. NixOS, where `sh` is bash, was not affected.
+- Codex's app server, which the usage panel asks for Codex's limits, is now started through `bash`, and only once it is in a process group of its own, so that what it started can always be stopped with it. A server you run without the NixOS module needs `bash` on its `PATH` for those figures: without it the panel shows none for Codex and the log says why. The module has it.
+- A server you run without the NixOS module needs tmux 3.7 or later. An older one does not tell the server that a program takes bracketed pastes. The module brings its own.
+- GitHub now runs the tests on every pull request ([ci.md](ci.md)).
+- The update needs no step on NixOS.
+
+## 27 December 2026: finished tasks are archived by themselves
+
+- A task that completed or was cancelled is now archived by the server once it has been finished for 14 days. Until now a task stayed in the Finished group until you or Joseph archived it. **Settings**, under **Archived tasks**, has the number of days, and 0 turns this off. See [Archived tasks](using.md#archived-tasks).
+- The archive is the same as one made by hand, so it starts the days an archived task's files are kept (7 unless you chose otherwise). After them the task's worktree is removed and its branch stays. Unarchive a task within those days and everything is back, and the task then waits another 14 days.
+- A task is never archived this way if it failed or is marked as needing a look, if its worktree has work that is not committed or not pushed, if it has a pull request that is open or that `gh` cannot tell the state of, or while its scratch area is still there. A named workspace's files and the files a task put out for you are kept, as before.
+- At the first sweep after the update, a minute after the server starts, the old finished tasks begin to go: 25 are looked at each hour, oldest first, so a few hundred take most of a day, and their worktrees go 7 days after that. To keep them all as they are, set the days to 0 in **Settings** before that sweep, or put `config :joseph, :archive, after_days: 0` in the server's configuration.
+- The update needs no other step.
+
+## 27 December 2026: more room for text in the phone's message box
+
+- On a narrow screen the message box gives text its whole width once it is more than one line, with the buttons in a row beneath it. The send button is now inside the box's outline there. On a touch screen the paperclip and the stash button are 44 pixels each way, where they were 32. The desktop's layout is as it was.
+- With the phone's keyboard open the box stops growing at four of these longer lines and then scrolls. With more of the page in view it still grows to six.
+- The update needs no step.
 
 ## 26 December 2026: permission requests show the whole command
 

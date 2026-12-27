@@ -223,4 +223,4 @@ The page says `stopping` when the user stops, a pass running at `stop` is killed
 The hook shows it in `<id>-dictation-live` (`assets/js/live_text.js`), never in the box.
 Live passes must not go to the final pass's `whisper-server`, which finishes a pass whose caller has gone.
 `test/joseph/dictation/live_interim_test.exs` (tag `:whisper`) measures it on real engines.
-Not built: resuming after a dropped connection and auto-stop on silence (the rest of phase C), and the opt-in Claude pass.
+A dropped connection ends a dictation, one started with the microphone button does not stop on silence, and the switch for a Claude pass (`JOSEPH_DICTATION_CLAUDE`) does nothing.

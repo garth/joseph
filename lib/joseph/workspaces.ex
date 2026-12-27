@@ -468,6 +468,49 @@ defmodule Joseph.Workspaces do
     error in ErlangError -> {Exception.message(error), 1}
   end
 
+  @doc """
+  Whether the pull request at `url` is `:open`, `:merged` or `:closed`, as
+  the `gh` command reports it, or `:unknown` when no answer comes: no
+  `gh`, `gh` not logged in, an address that is not a pull request's, or
+  no reply within a few seconds.
+
+  The address is a task's own word (`complete_task`), so it is never
+  handed to `gh` as it is. `gh` is given the pull request's number and
+  the repository's name, and only for a host `repo_name/1` allows.
+  """
+  def pull_request_state(url) when is_binary(url) do
+    with [_, base, number] <-
+           Regex.run(~r{\A(https://[^/\s]+/[^/\s]+/[^/\s]+)/pull/(\d+)(?:[/?#]\S*)?\z}, url),
+         repo when is_binary(repo) <- repo_name(base),
+         command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
+         gh when is_binary(gh) <- System.find_executable(command),
+         {output, 0} <- gh_pr_state(gh, repo, number) do
+      case String.trim(output) do
+        "OPEN" -> :open
+        "MERGED" -> :merged
+        "CLOSED" -> :closed
+        _ -> :unknown
+      end
+    else
+      _ -> :unknown
+    end
+  end
+
+  def pull_request_state(_url), do: :unknown
+
+  defp gh_pr_state(gh, repo, number) do
+    Joseph.Command.run(
+      gh,
+      ["pr", "view", number, "--repo", repo, "--json", "state", "--jq", ".state"],
+      cd: "/",
+      stderr_to_stdout: true,
+      env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
+      timeout: Application.get_env(:joseph, :gh_timeout, 10_000)
+    )
+  rescue
+    error in ErlangError -> {Exception.message(error), 1}
+  end
+
   @doc "`url` if it is an `http` or `https` address, or `nil`."
   def web_address(url) when is_binary(url) do
     case URI.parse(url) do

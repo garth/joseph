@@ -1223,6 +1223,49 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 #message-composer:not(.has-text) ~ #drafts [data-stash],
 #message-composer:not(.has-text) ~ #drafts[data-empty] { display: none; }
 
+/* The message box on a narrow screen. All its buttons are inside the
+   outline, in a row at the bottom right, and the text is beside them for as
+   long as it fits on one line there. When it does not, the Composer hook
+   puts `stacked` on the text's wrapper, and the text gets the box's whole
+   width with the buttons in the row beneath it. The box grows upwards from
+   its foot, so that change moves the text and never a button.
+
+   The send button comes after the box in the page. The box reaches under it
+   (the negative margin is the button and the form's gap), and `::after`
+   keeps its place in the row. The hook reads `flex-wrap` to know that this
+   layout applies. */
+@media (width < 40rem) {
+  .composer-box {
+    --composer-send: 2.5rem;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-inline-end: calc(-0.5rem - var(--composer-send));
+    /* As wide as the form, so that the row above it cannot take it in. The
+       pixel is for rounding, and is given back by growing. */
+    flex-basis: calc(100% - 1px);
+  }
+  .composer-box::after { content: ""; flex: none; width: var(--composer-send); }
+  .composer-box > .stacked { flex-basis: 100%; }
+  .composer-box > .stacked textarea { min-height: 0; padding-bottom: 0.125rem; padding-inline-end: 0.875rem; }
+  /* An empty box is one line high, however long its placeholder. */
+  .composer-box textarea:placeholder-shown { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .composer-box textarea::placeholder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The disc is drawn a little smaller than the button, which keeps its
+     size as a target, so that it clears the box's outline. */
+  .composer-send { --_accent-lift: 0 0 transparent; border: 0.25rem solid transparent; background-clip: padding-box; }
+  .composer-send:focus-visible { outline-offset: -2px; }
+}
+@media (width < 40rem) and (pointer: coarse) {
+  .composer-box { --composer-send: 2.75rem; }
+  /* So is the red disc of a dictation, which would touch the send button.
+     The panel over the box shows the level, so the disc has no ring. */
+  .composer-box .dictation-button:is([data-state="listening"], [data-state="starting"]) {
+    border: 0.25rem solid transparent;
+    background-clip: padding-box;
+    box-shadow: none;
+  }
+}
+
 /* While the task list is searched, the line for an empty list stays hidden:
    another says that nothing matches. */
 #tasks[data-searching] > #tasks-empty { display: none; }

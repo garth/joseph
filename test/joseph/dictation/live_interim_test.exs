@@ -31,7 +31,10 @@ defmodule Joseph.Dictation.LiveInterimTest do
         ownership_timeout: 900_000
       )
 
-    on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(owner) end)
+    on_exit(fn ->
+      Ecto.Adapters.SQL.Sandbox.stop_owner(owner)
+      Joseph.DataCase.await_write_lock()
+    end)
 
     before = Application.get_env(:joseph, :dictation, [])
     on_exit(fn -> Application.put_env(:joseph, :dictation, before) end)
