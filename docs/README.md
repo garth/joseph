@@ -60,13 +60,8 @@ Records of how a feature was planned, kept as they were written. Each begins wit
 | [topic-filter-plan.md](topic-filter-plan.md) | Phases 1, 2 and 4 built; phase 3 built and then removed on 13 December 2026 |
 | [history-masking-plan.md](history-masking-plan.md) | Built and merged, with the security review that followed |
 | [push-to-talk-plan.md](push-to-talk-plan.md) | Phase 1 (a key in the page) and the app's bridge built; the Flic Duo planned, waiting for the button |
-<<<<<<< HEAD
-| [android-phone-plan.md](android-phone-plan.md) | The connection, notifications, the adb address and "where am I now" are built; the location track is deferred |
-| [subscriptions-plan.md](subscriptions-plan.md) | Proposal of 16 December 2026 for subscriptions: an MQTT topic filter plus an action, so a message can start a task or wake Joseph. Notifications (19 December 2026) and starting a task (27 December 2026) are built |
-=======
 | [android-phone-plan.md](android-phone-plan.md) | The connection, notifications, the adb address and "where am I now" are built; the location track was dropped on 27 December 2026 |
-| [subscriptions-plan.md](subscriptions-plan.md) | Proposal of 16 December 2026 for subscriptions: an MQTT topic filter plus an action, so a message can start a task or wake Joseph. Only notifications are built (19 December 2026) |
->>>>>>> origin/master
+| [subscriptions-plan.md](subscriptions-plan.md) | Proposal of 16 December 2026 for subscriptions: an MQTT topic filter plus an action, so a message can start a task or wake Joseph. Notifications (19 December 2026) and starting a task (27 December 2026) are built |
 | [agent-usage-sources.md](agent-usage-sources.md) | Research of 11 December 2026 into where each harness's usage figures can be read; phase 1 of plan usage is built on it |
 | [inter-session-messaging-plan.md](inter-session-messaging-plan.md) | Proposal of 23 December 2026 for messages between tasks: links that Joseph grants, chains with limits that pause them, and a first phase for an author and a reviewer on one repository. Accepted by Garth on 23 December 2026. Phase 1 built on 23 December 2026 ([messages.md](architecture/messages.md)); the later phases dropped on 27 December 2026 |
 
