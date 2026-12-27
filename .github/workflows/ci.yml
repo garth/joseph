@@ -119,12 +119,12 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ env.ImageOS }}-${{ hashFiles('dev/screenshots/package.json') }}
-      - name: Playwright and its Chromium
+          key: playwright-all-${{ env.ImageOS }}-${{ hashFiles('dev/screenshots/package.json') }}
+      - name: Playwright and its browsers
         working-directory: dev/screenshots
         run: |
           npm install --no-audit --no-fund --ignore-scripts
-          npx playwright-core install --with-deps chromium
+          npx playwright-core install --with-deps chromium firefox webkit
       - name: The tests, none of them skipped
         run: .github/javascript-tests.sh
 

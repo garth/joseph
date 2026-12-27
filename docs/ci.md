@@ -9,7 +9,7 @@ Every pull request, and `master` after each merge, runs what `mix precommit` run
 | What changed | [.github/changes.sh](../.github/changes.sh), which decides whether the jobs below have anything to test | always |
 | Compile, format, lock file, docs | `mix compile --warnings-as-errors`, `mix deps.unlock --check-unused`, `mix format --check-formatted`, and the test that the names and paths in the documentation exist | always |
 | Tests (1 to 4 of 4) | `mix test` in four parts, with tmux, bubblewrap and jq installed | unless only documentation changed |
-| JavaScript and browser tests | `node --test assets/test/` with a Chromium. It fails when a test was skipped | unless only documentation changed |
+| JavaScript and browser tests | `node --test assets/test/` with Chromium, Firefox and WebKit. It fails when a test was skipped | unless only documentation changed |
 | Nix (module checks), Nix (a machine installed from the module) | the flake's checks | when `nix/`, `flake.nix`, `flake.lock`, `mix.exs`, `mix.lock` or the workflow itself changed |
 | CI passed | nothing. It passes when every job above passed, or was skipped because it had nothing to test | always |
 
@@ -30,10 +30,12 @@ runs everything but the Nix checks. The skill [finish-joseph-change](../.claude/
 ```sh
 MIX_ENV=test mix compile --warnings-as-errors
 MIX_TEST_PARTITION=2 mix test --partitions 4 --exclude node   # "Tests (2 of 4)"
-.github/javascript-tests.sh                                   # needs Node 26, and npm install in dev/screenshots
+.github/javascript-tests.sh                                   # needs Node 26 and the browsers, below
 .github/changes.sh origin/master                              # which jobs a branch would run
 nix build --no-link .#checks.x86_64-linux.module
 ```
+
+The browser tests want `npm install` in `dev/screenshots`, and then `npx playwright-core install chromium firefox webkit` there.
 
 Each part has a database of its own (`joseph_test2.db` for part 2), so parts can run side by side in one checkout.
 
