@@ -903,7 +903,8 @@ defmodule Joseph.ServerEnvTest do
         runtime_dir: runtime,
         env: Map.put(@agent, "OUT", dir),
         cli: "/opt/joseph/bin/joseph",
-        instructions: "Be a worker."
+        instructions: "Be a worker.",
+        connectors: {:ok, []}
       }
 
       assert {:ok, _native_id} = ClaudeCode.start(session, "Do the task.", context)

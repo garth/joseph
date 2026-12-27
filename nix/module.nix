@@ -1078,6 +1078,24 @@ in
           wins over this option.
         '';
       };
+
+      guardRefusals = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether to load Claude Code's own guard for mods,
+          `sec-default@builtin`, with a file of managed settings in
+          `/etc/claude-code/managed-settings.d`. With the guard, a call to
+          a connector that you refuse stays refused when a mod (a plugin
+          that hooks into Claude Code itself) would allow it. Turn it on
+          when the policy in AGENTS.md has `connectors`.
+
+          Managed settings hold for every user of the machine, and the
+          guard passes over some hooks of the mods they install, such as
+          those on the system prompt. Hooks in settings files, skills and
+          subagents work as before.
+        '';
+      };
     };
 
     codex = {
@@ -2110,6 +2128,12 @@ in
           };
         };
       }
+
+      (lib.mkIf cfg.claude.guardRefusals {
+        environment.etc."claude-code/managed-settings.d/50-joseph.json".text = builtins.toJSON {
+          prependPlugins = [ "sec-default@builtin" ];
+        };
+      })
 
       {
         warnings =
