@@ -15,6 +15,9 @@
       name="joseph-origins"
       content={origins}
     />
+    <%!-- There when the server has a voice to read replies in
+    (assets/js/server_voice.js). --%>
+    <meta :if={Joseph.Speech.available?()} name="joseph-speech" content="on" />
     <.live_title default="Joseph" suffix=" · Joseph">
       {assigns[:page_title]}
     </.live_title>

@@ -45,7 +45,7 @@ Build notes for people and agents changing the code, one file for each area in [
 | [schedules.md](architecture/schedules.md) | Schedules and time zones |
 | [subscriptions.md](architecture/subscriptions.md) | MQTT subscriptions and the notifications they send |
 | [editor.md](architecture/editor.md) | The editor's proxy and guard |
-| [dictation.md](architecture/dictation.md) | Dictation |
+| [dictation.md](architecture/dictation.md) | Dictation, and reading replies aloud |
 | [android.md](architecture/android.md) | The Android app and the connection it keeps to the server |
 | [usage.md](architecture/usage.md) | Plan usage |
 | [messages.md](architecture/messages.md) | Messages between linked tasks: links, chains, limits, delivery |

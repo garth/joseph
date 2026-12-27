@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import {test} from "node:test"
 import {displacement, isChromium} from "../js/glass.js"
-import {edgeIndex, floatRoom, measured} from "../js/underlay.js"
+import {edgeIndex, floatRoom, lifts, measured} from "../js/underlay.js"
 
 const nav = (userAgent, brands) => ({userAgent, userAgentData: brands && {brands}})
 
@@ -77,4 +77,15 @@ test("the list keeps room for what floats beside a stack", () => {
   assert.equal(floatRoom([26, 10], 8), 52)
   // Something floating that is not shown takes no room.
   assert.equal(floatRoom([0], 8), 0)
+})
+
+test("what comes before a float as wide as the stack stands above it", () => {
+  const jump = {height: 0}
+  const line = {height: 26}
+  const box = {height: 60}
+  assert.deepEqual(lifts([jump, line, {height: 120, wide: true}, box], 8), [128, 128, 0, 0])
+  // One that is hidden has no height, and lifts nothing.
+  assert.deepEqual(lifts([jump, line, {height: 0, wide: true}, box], 8), [0, 0, 0, 0])
+  // The line is not as wide as the stack, so the button stays beside it.
+  assert.deepEqual(lifts([jump, line, box], 8), [0, 0, 0])
 })

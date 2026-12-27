@@ -4,7 +4,7 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 27 December 2026: a sandbox for tasks
+## 26 December 2026: a sandbox for tasks
 
 - Nothing changes until you turn it on. `services.joseph.sandbox.enable` gives the server a sandbox, and the new `sandbox` section of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) says what a sandboxed task sees and what it does not.
 - A sandboxed task needs a sign-in for Claude Code: a folder for the sign-in (`services.joseph.claude.loginDir`), which every Claude Code of the server's user must then share, or a token file (`services.joseph.sandbox.claudeTokenFile`). Follow the steps under [Claude Code's sign-in](setup.md#claude-codes-sign-in) in order: a sign-in copied to the folder in place of moved, or a shell left without the variable, signs sessions out.
@@ -12,6 +12,35 @@ The notes are kept as they were written, so an older one can name a page that ha
 - A sandboxed task does not push. It asks the server to, with a new tool, `push_branch`: the server pushes the task's own branch, never with force and never the default branch, and opens the pull request. `sandbox.no_push` lists repositories that get no push at all.
 - With a sandbox set up, a task's card and page say whether it runs inside or outside, and which setting decided.
 - A new location, `paths.sandboxes` (`/var/lib/joseph/sandboxes`), holds each sandboxed task's home. It is removed with the task's files.
+
+## 26 December 2026: misheard sums at the lock screen, and the gesture's sends in the log
+
+- A quick answer is now given to a sum heard as "That's 15% of 240" or "Was 12 times 12?", which the server reads once more as "What is …?" for its calculator alone.
+- The server's log has one line for each message the assistant gesture sends, saying whether it was signed and what the app reported of the lock, with none of the words. See [the assistant gesture](android.md#joseph-as-the-phones-assistant).
+- No new app and no step is needed: the app already tells the page what the line says.
+
+## 26 December 2026: replies read aloud in a voice made on the server
+
+- Joseph's replies and the quick answers at the lock screen are now read in a voice made on the server, the same on every device, and the words no longer go to the phone's or the browser's speech service. It is off until you set `services.joseph.speech.enable = true;`, which adds the unit `joseph-speech` (Piper on the CPU, on `127.0.0.1:8785`). It takes about 1 GB of disk and up to 600 MB of memory. See [Reading aloud](setup.md#reading-aloud).
+- Until you turn it on, a device with read-aloud on reads nothing and says why. To go on hearing the device's own voice, tick **Use this device's own voice when the server's cannot be used** in that device's settings.
+- The Android app must be built and installed again, at version 0.6.0. An older app reads nothing in the server's voice and says that it needs an update. Over the lock screen it shows a quick answer without a word about the voice, while 0.6.0 says there when no voice is set up.
+- While it reads a reply the app shows a silent notification with a **Stop reading** button. Android 17 would otherwise silence the reading with the screen off or another app in front, unless the phone was connected under **This phone**. The app has a new permission for this, to run a media playback service, which Android grants at install without asking.
+
+## 26 December 2026: smarter push-to-talk
+
+- A turn model can judge the end of speech in a dictation started with the phone's assistant gesture, so that a finished sentence is sent sooner and a pause in the middle of one does not cut it off. It is off until you set `services.joseph.dictation.turn.enable = true;`, which adds the unit `joseph-voice` (Smart Turn v3.2 on the CPU, 8.7 MB, on `127.0.0.1:8784`). Its mode is `shadow` at first: the server logs each verdict and what you did next, and dictations end as they did before. A sentence that stops where another word has to follow ("remind me to buy") is held for three seconds whatever the model says. Set `services.joseph.dictation.turn.mode = "on";` once the log lines read well. See [The end of speech](dictation.md#the-end-of-speech).
+- A short request spoken at the locked phone can be answered on the lock screen, with no unlock and without Joseph: a sum, a conversion, the time, the date, the weather or a question of general knowledge. Anything else waits for the unlock as before. It is off until you set `services.joseph.dictation.quick.enable = true;`. The weather is asked of Open-Meteo, for a town the request names or for where the phone is. A town is looked up in a list on the server, so its name is not sent; the list adds about 3.3 MB to the package. For the weather where the phone is, connect the phone under **This phone** in the app's settings and turn on **Let Joseph ask**. `quick.place` (a name and coordinates) is optional, for when the phone cannot say where it is. General questions are answered by the local model, or by Anthropic's with `quick.answers = "anthropic"` and `quick.keyFile`, a file holding an API key that you make for this, with a spending limit. It needs the app built and installed again, at version 0.5.0; with an older app every locked request goes to the unlock. See [Quick answers at the lock screen](dictation.md#quick-answers-at-the-lock-screen).
+- **Let Joseph ask** covers more than it did. If it is already on, then with quick answers enabled and the app at 0.5.0 a question about the weather at the locked phone reads the location, to about a kilometre and for the forecast only. The phone shows no notification for this read, and does it with notifications blocked. Nobody is asked again, so turn the switch off under **This phone** if you do not want it. Joseph's own requests for the location still show a notification each time. See [Where the phone is](android.md#where-the-phone-is).
+- The server now checks that the phone is unlocked before words spoken with the power button go to Joseph. It needs the app at version 0.5.0, Android 15 or later, and the phone connected under **This phone** in the settings, where a new line says whether the phone does this. Open the app once after installing it, so that it hands its unlock key to the server. A phone that cannot do it sends as before. If the check fails, the words stay in the message box with "Not sent"; disconnecting and connecting the phone again under **This phone** makes a new key. See [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant).
+- Pressing the power button stops words that are about to be sent at any moment of the countdown, on every phone. With no connection to the server they stay in the message box, and the phone no longer says that they were sent. This too needs the app built and installed again.
+- A lock screen that asks for nothing, one a swipe dismisses or that a trusted place or watch holds open, now counts as an unlocked phone: the gesture's words are sent after the three-second countdown, and no quick answer is given there.
+
+## 26 December 2026: Joseph as the phone's assistant, and replies read aloud
+
+- Each device can have Joseph's replies read aloud. It is off until you turn on "Read replies aloud on this device" in the settings; see [Reading replies aloud](using.md#reading-replies-aloud). Nothing needs doing on the server.
+- The Android app can be the phone's digital assistant, so that holding the power button starts a dictation in the conversation. It needs the app built and installed again, at version 0.4.1, and then Joseph chosen as the assistant on the phone: see [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant). An older app reads replies with the WebView's own speech, if it has any, and is not offered as an assistant. With the phone locked, your words show as you speak, and are sent three seconds after you unlock unless you stop them. The app reads nothing aloud while the phone is locked, except the reply to words just sent with the power button.
+- After a dictation, sending a message now clears the strip of corrections and learns from words you retyped just before sending. A slip in the page had stopped both, so the strip stayed after sending, and a word retyped less than two seconds before sending was not learnt.
+- A debug build of the app is now called "Joseph debug" on the phone (or "Joseph dev", after its `joseph.debug.suffix`), and a release is still "Joseph", so the copies can be told apart.
 
 ## 26 December 2026: fetching over SSH in the sandbox
 
@@ -53,6 +82,10 @@ The notes are kept as they were written, so an older one can name a page that ha
 - The update adds an index on `events`, which the server creates when it starts.
 - A browser notification that its push service did not take is sent again after 2, 10 and 30 seconds, so one can arrive up to about a minute late. A request you have decided or a message you have read in the meantime is not sent again.
 
+## 24 December 2026: overlays close without waiting for the server
+
+- The settings, memory, history, schedules and workspaces overlays close at once when you press Close, press Esc or tap outside, on a phone whose connection has not come back yet as well. One that was left on the screen after the server had closed it can now be closed too; before, only closing and opening the app again got rid of it. The update needs no step.
+
 ## 24 December 2026: logging out closes terminals, tasks end whole, and tokens stay out of the log
 
 - Logging a device out closes its open terminals and any dictation at once, and stops a file it is being sent. A terminal now needs a logged-in device as well as its token. A task page that was open during the update cannot open its terminal with the token it holds; it reloads by itself when it connects to the new server, and gets another.
@@ -74,7 +107,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 24 December 2026: keeping the screen on is a setting
 
 - Joseph no longer keeps the screen on by itself. Until now every page asked the browser to, with no switch. It is now a setting for each device, off by default, devices already in use included: to have it back, tick **Keep the screen on while Joseph is open** under **Screen on this device** in **Settings**. See [Keeping the screen on](using.md#keeping-the-screen-on).
-- The screen still stays on while you dictate, whichever way the setting is.
+- The screen still stays on while you dictate and while a reply is read aloud, whichever way the setting is.
 - The Android app needs no new build.
 
 ## 24 December 2026: scan the login QR code
