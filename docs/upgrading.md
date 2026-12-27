@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: answered questions leave Needs you at once
+
+- A question you answer, with a button or a reply, now leaves **Needs you** at once on the page you answered it on. That page used to keep the row, with a tick, until you folded the group, closed the panel on a phone or turned the list's page, so on a computer a page left open collected every question answered on it. The number in the heading never counted those rows.
+- For a second after an answer in the list, a tap on a button of another row that was already unfolded does nothing, because the rows have just moved up. Unfolding a row ends that second.
+- The update needs no step. An open page changes when it reloads after the update.
+
 ## 27 December 2026: what the editor is sent, and nginx's log of it
 
 - The editor is sent only the request headers it reads and one cookie, `vscode.nls.locale`, which is the only one its server reads. The proxy looks a request's device up again as it passes each piece on, and an open connection's before a frame when its last look is more than a second old, and once more when the editor has answered a new connection. Each answer of the editor's asks nginx not to buffer it, so an answer cut off by a logout stops at the browser too. The editor works as it did.

@@ -4,15 +4,13 @@ defmodule JosephWeb.NeedsComponents do
   (`Joseph.Needs`): what the page keeps for it, and how it is drawn.
 
   The page keeps the rows (`:needs`), how many are open (`:needs_count`),
-  which rows are unfolded (`:needs_open`), whether the group is folded
-  (`:needs_collapsed`) and the questions this page answered
-  (`:needs_kept`). `:needs_open` is `:auto` while the group is empty. When
-  its first rows come, the newest is unfolded if there are three at most,
-  and that choice stays: a row that comes later is folded, and never
-  folds the one being read. An answered question stays where it was,
-  ticked, until the reader folds the group, closes the phone's tasks
-  panel or goes elsewhere in the list, so that nothing moves under a
-  finger. Every other page drops the row at once.
+  which rows are unfolded (`:needs_open`) and whether the group is folded
+  (`:needs_collapsed`). `:needs_open` is `:auto` while the group is empty.
+  When its first rows come, the newest is unfolded if there are three at
+  most, and that choice stays: a row that comes later is folded, and never
+  folds the one being read. An answered question leaves at once, on the
+  page that answered it as on every other: the conversation keeps the
+  question with its answer.
 
   The rows in Later (`:needs_later`, soonest first, those with no date
   last) are kept apart: they are under a line of their own, folded until
@@ -26,7 +24,6 @@ defmodule JosephWeb.NeedsComponents do
   use Phoenix.Component
 
   import JosephWeb.CoreComponents, only: [icon: 1]
-  import Phoenix.LiveView, only: [push_event: 3]
 
   import JosephWeb.JosephComponents,
     only: [attention_label: 1, clock: 1, elapsed: 1, pr_label: 1, pr_link: 1]
@@ -42,7 +39,7 @@ defmodule JosephWeb.NeedsComponents do
   @doc "The page's assigns for the group, with the rows as they stand."
   def init(socket) do
     socket
-    |> assign(needs_open: :auto, needs_kept: MapSet.new(), needs_collapsed: false)
+    |> assign(needs_open: :auto, needs_collapsed: false)
     |> assign(:needs_later_open, false)
     |> load(false)
   end
@@ -53,22 +50,12 @@ defmodule JosephWeb.NeedsComponents do
   """
   def load(socket, motion \\ true) do
     open = Needs.list()
-    listed = MapSet.new(open, &{&1[:session_id], &1[:seq]})
-
-    kept =
-      for {session, seq} = key <- socket.assigns.needs_kept,
-          not MapSet.member?(listed, key),
-          row = Needs.get(session, seq),
-          row.settled != nil,
-          do: row
-
-    # An answered row stays where it was, in Later too.
-    {later, now} = Enum.split_with(open ++ kept, & &1.later)
+    {later, now} = Enum.split_with(open, & &1.later)
 
     socket
     |> assign(:needs, now |> shared() |> Enum.sort_by(& &1.at, {:desc, DateTime}))
     |> assign(:needs_later, Enum.sort_by(later, &(&1.later.until || @no_date), DateTime))
-    |> assign(:needs_count, Enum.count(open, &(&1.later == nil)))
+    |> assign(:needs_count, length(now))
     |> assign(:needs_motion, motion)
     |> unfold()
   end
@@ -102,8 +89,7 @@ defmodule JosephWeb.NeedsComponents do
   defp unfold(%{assigns: %{needs: []}} = socket), do: assign(socket, :needs_open, :auto)
 
   defp unfold(%{assigns: %{needs_open: :auto, needs: rows}} = socket) when length(rows) <= 3 do
-    first = rows |> Enum.reject(& &1[:settled]) |> Enum.take(1) |> MapSet.new(& &1.id)
-    assign(socket, :needs_open, first)
+    assign(socket, :needs_open, MapSet.new(Enum.take(rows, 1), & &1.id))
   end
 
   defp unfold(%{assigns: %{needs_open: :auto}} = socket),
@@ -122,50 +108,33 @@ defmodule JosephWeb.NeedsComponents do
     )
   end
 
-  @doc "Folds the group, or unfolds it. Folding lets the answered rows go."
-  def collapse(socket) do
-    socket |> update(:needs_collapsed, &(not &1)) |> seen()
-  end
-
-  @doc "This page answered message `seq` of `session_id`: its row stays, ticked."
-  def keep(socket, session_id, seq) do
-    socket
-    |> assign(:needs_open, opened(socket.assigns))
-    |> update(:needs_kept, &MapSet.put(&1, {session_id, seq}))
-  end
-
-  @doc "The reader has left the list: the answered rows go."
-  def seen(socket) do
-    if MapSet.size(socket.assigns.needs_kept) == 0,
-      do: socket,
-      else: socket |> assign(:needs_kept, MapSet.new()) |> load()
-  end
+  @doc "Folds the group, or unfolds it."
+  def collapse(socket), do: update(socket, :needs_collapsed, &(not &1))
 
   @doc """
-  Moves the keyboard's focus to the row of message `seq` of `session_id`,
-  which this page has just answered from the list: the button that was
-  pressed is disabled by then, and the focus would be lost with it.
+  What the page reads out when message `seq` of `session_id` was answered
+  from the list, since its row goes: the question's title and the answer.
   """
-  def focus(socket, session_id, seq) do
+  def answered(session_id, seq) do
     case Needs.get(session_id, seq) do
-      %{id: id} -> push_event(socket, "needs:focus", %{id: "need-" <> id, part: "answer"})
-      nil -> socket
+      %{title: title, settled: %{answer: answer}} when is_binary(answer) ->
+        "Answered “#{title || "Untitled question"}”: #{answer}"
+
+      _ ->
+        "Answered."
     end
   end
 
   @doc """
   The reader says that what the row `id` in Later waits for has come
-  about (its Now button). The row goes back into the list and takes the
-  focus, which its button would lose by going. Returns `{:ok, title,
-  socket}`, with the row's title for what the page reads out, or `:error`
-  for a row that was not waiting.
+  about (its Now button). The row goes back into the list. Returns `{:ok,
+  title, socket}`, with the row's title for what the page reads out, or
+  `:error` for a row that was not waiting.
   """
   def now(socket, id) do
     with %{title: title} <- Enum.find(socket.assigns.needs_later, &(&1.id == id)),
          :ok <- Needs.now(id) do
-      # A folded group has no row to take the focus, so its heading does.
-      row = if socket.assigns.needs_collapsed, do: "needs", else: "need-" <> id
-      {:ok, title, socket |> load() |> push_event("needs:focus", %{id: row, part: "toggle"})}
+      {:ok, title, load(socket)}
     else
       _ -> :error
     end
@@ -178,6 +147,8 @@ defmodule JosephWeb.NeedsComponents do
   The group: its heading with the number of open rows, then a row for each
   thing that waits. It is always on the page, empty when nothing waits, so
   that the first row can grow in and the last shrink away (`TaskMotion`).
+  When the row that has the keyboard's focus leaves, the focus goes to the
+  row after it, or the one before, or to what `data-keep-focus` names.
 
   A row's heading is a button that unfolds it. Unfolded, a question shows
   the whole message and its buttons, which send `react` as the message's
@@ -205,6 +176,7 @@ defmodule JosephWeb.NeedsComponents do
       id="needs"
       phx-hook="TaskMotion"
       data-motion={if(@motion, do: "on", else: "off")}
+      data-keep-focus="tasks-heading tasks-search-input"
       class={["space-y-2", @rows == [] && @later == [] && "!mb-0"]}
     >
       <h3
@@ -275,47 +247,20 @@ defmodule JosephWeb.NeedsComponents do
   attr :open?, :boolean, required: true
 
   defp need(%{row: row} = assigns) do
-    settled = row[:settled]
-
     assigns =
       assign(assigns,
         id: "need-" <> row.id,
-        settled: settled,
-        open?: assigns.open? and settled == nil,
-        pulls: row[:rows] || if(row.kind == :pull_request, do: [row], else: []),
-        chosen: settled && settled.chosen
+        pulls: row[:rows] || if(row.kind == :pull_request, do: [row], else: [])
       )
 
     ~H"""
     <div
       id={@id}
       data-need={@row.kind}
-      data-state={
-        cond do
-          @settled -> "settled"
-          @open? -> "open"
-          true -> "closed"
-        end
-      }
+      data-state={if(@open?, do: "open", else: "closed")}
       class="glass glass-card"
     >
-      <%!-- A settled row has nothing to unfold: it says what the answer
-      was, and goes when the reader leaves the list. It takes the focus
-      from the button that answered it (`focus/3`). --%>
-      <div
-        :if={@settled}
-        id={"#{@id}-answer"}
-        role={!@chosen && "status"}
-        tabindex="-1"
-        class="flex items-start gap-2.5 rounded-2xl p-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
-      >
-        <.icon
-          name="hero-check-mini"
-          class="mt-0.5 size-5 shrink-0 text-[color:var(--glass-success)]"
-        />
-        <.summary id={@id} row={@row} settled={@settled} />
-      </div>
-      <div :if={!@settled} class="flex items-center">
+      <div class="flex items-center">
         <button
           type="button"
           id={"#{@id}-toggle"}
@@ -354,12 +299,12 @@ defmodule JosephWeb.NeedsComponents do
           Now
         </button>
       </div>
-      <div :if={@open? or @chosen} id={"#{@id}-body"} class="px-3 pb-3">
-        <div :if={@open? and @row.text} id={"#{@id}-text"} class="markdown break-words text-sm">
+      <div :if={@open?} id={"#{@id}-body"} class="px-3 pb-3">
+        <div :if={@row.text} id={"#{@id}-text"} class="markdown break-words text-sm">
           {JosephWeb.Markdown.to_html(@row.text)}
         </div>
         <p
-          :if={@open? and !@row.text and @row.kind == :task}
+          :if={!@row.text and @row.kind == :task}
           id={"#{@id}-text"}
           class="text-sm text-ink-muted"
         >
@@ -367,7 +312,7 @@ defmodule JosephWeb.NeedsComponents do
         </p>
         <%!-- A pull request's row, or each of those that share one. It
         leaves when GitHub says the pull request is merged or closed. --%>
-        <ul :if={@open? and @pulls != []} id={"#{@id}-pulls"} class="space-y-2 text-sm">
+        <ul :if={@pulls != []} id={"#{@id}-pulls"} class="space-y-2 text-sm">
           <li
             :for={pull <- @pulls}
             id={"need-#{pull.id}-pull"}
@@ -394,13 +339,9 @@ defmodule JosephWeb.NeedsComponents do
           message={@row.seq}
           session={@row.session_id}
           options={@row.options}
-          chosen={@chosen}
           labelled
         />
-        <div
-          :if={@open?}
-          class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[color:var(--glass-line)] pt-2 text-xs text-ink-muted"
-        >
+        <div class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[color:var(--glass-line)] pt-2 text-xs text-ink-muted">
           <p id={"#{@id}-asked"} class="min-w-0 flex-[1_1_100%] break-words">
             {if @row.kind == :question, do: "Asked by Joseph at", else: "Waiting since"}
             <.clock id={"#{@id}-at"} at={@row.at} /><span :if={@row.kind == :question and @row.task}>, for the task {@row.task.name ||
@@ -413,11 +354,10 @@ defmodule JosephWeb.NeedsComponents do
     """
   end
 
-  # The title and the line under it: the project, why the row is there or
-  # what the answer was, and how long it has waited.
+  # The title and the line under it: the project, why the row is there and
+  # how long it has waited.
   attr :id, :string, required: true
   attr :row, :map, required: true
-  attr :settled, :map, default: nil
 
   defp summary(assigns) do
     ~H"""
@@ -429,17 +369,12 @@ defmodule JosephWeb.NeedsComponents do
         <span :if={@row.project} class="inline-flex min-w-0 items-center gap-1.5 font-medium">
           <.icon name="hero-folder-mini" class="size-3.5 shrink-0" />
           <span class="truncate">{@row.project}</span>
-          <span :if={@settled || !@row.later || why(@row)} aria-hidden="true">·</span>
+          <span :if={!@row.later || why(@row)} aria-hidden="true">·</span>
         </span>
-        <span :if={@settled} id={"#{@id}-settled"} class="min-w-0 break-words">
-          {settled_label(@settled)}
-          <.clock id={"#{@id}-settled-at"} at={@settled.settled_at} />{if @settled.answer,
-            do: ": " <> @settled.answer}
-        </span>
-        <span :if={!@settled and why(@row)}>{why(@row)}</span>
-        <span :if={!@settled and !@row.later and why(@row)} aria-hidden="true">·</span>
+        <span :if={why(@row)}>{why(@row)}</span>
+        <span :if={!@row.later and why(@row)} aria-hidden="true">·</span>
         <span
-          :if={!@settled and @row.later}
+          :if={@row.later}
           id={"#{@id}-until"}
           class="flex min-w-0 basis-full items-start gap-1.5"
         >
@@ -456,7 +391,7 @@ defmodule JosephWeb.NeedsComponents do
             <% end %>
           </span>
         </span>
-        <span :if={!@settled and !@row.later}>
+        <span :if={!@row.later}>
           <span class="sr-only">waiting for</span>
           <.elapsed id={"#{@id}-age"} from={@row.at} />
         </span>
@@ -563,10 +498,4 @@ defmodule JosephWeb.NeedsComponents do
   defp checks("pending"), do: "checks running"
   defp checks("draft"), do: "draft"
   defp checks(_open), do: "no checks"
-
-  defp settled_label(%{settled_how: "answered"}), do: "answered at"
-  defp settled_label(%{settled_how: "replied"}), do: "replied at"
-  defp settled_label(%{settled_how: "withdrawn"}), do: "withdrawn at"
-  defp settled_label(%{settled_how: "replaced"}), do: "asked again at"
-  defp settled_label(_settled), do: "settled at"
 end

@@ -47,6 +47,8 @@ const PAGE = `<!doctype html>
   #tasks > :not(:last-child) { margin-bottom: 8px; }
   [data-motion-skip] { display: none; }
 </style></head><body>
+<h2 id="hidden" style="visibility: hidden" tabindex="-1">Hidden</h2>
+<h2 id="outside" tabindex="-1">Outside</h2>
 <div id="tasks" data-motion="on"><div id="tasks-empty" data-motion-skip>No tasks yet.</div></div>
 <script type="module">
   import {TaskMotion} from "/js/task_motion.js"
@@ -247,5 +249,64 @@ test("the task list's motion in a browser", {skip}, async t => {
     await page.waitForTimeout(50)
     await patch(["h-active", "b:active", "a:active"])
     assert.equal(await page.evaluate(() => document.activeElement === document.body), true)
+  })
+
+  // The "Needs you" group has `data-keep-focus`: a row that is answered,
+  // here or elsewhere, leaves with the focus in it.
+  const keeping = async specs => {
+    await fresh([])
+    await page.evaluate(() => (document.getElementById("tasks").dataset.keepFocus = "hidden outside"))
+    await page.evaluate(specs => window.load(specs), specs)
+  }
+  const focused = () => page.evaluate(() => document.activeElement.id || document.activeElement.tagName)
+
+  await t.test("the focus of a row that left goes to the next one, then back up", async () => {
+    await keeping(["heading", "a", "b", "c"])
+    await page.focus("#b-button")
+    await patch(["heading", "a", "c"])
+    assert.equal(await focused(), "c-button")
+    await patch(["heading", "a"])
+    assert.equal(await focused(), "a-button")
+    // The ghosts are copies that cannot take it.
+    await settle()
+    assert.equal(await focused(), "a-button")
+  })
+
+  await t.test("the last row of all gives the focus to what is shown outside", async () => {
+    await keeping(["heading", "a"])
+    await page.focus("#a-button")
+    await patch([])
+    assert.equal(await focused(), "outside")
+  })
+
+  await t.test("a row that left without the focus leaves it where it is", async () => {
+    await keeping(["heading", "a", "b"])
+    await page.focus("#outside")
+    await patch(["heading", "b"])
+    assert.equal(await focused(), "outside")
+    await page.focus("#b-button")
+    await page.focus("#outside")
+    await patch(["heading"])
+    assert.equal(await focused(), "outside")
+  })
+
+  await t.test("a pressed button that goes leaves the focus with its row", async () => {
+    await keeping(["heading", "a", "later", "b"])
+    await page.evaluate(() => {
+      const now = document.createElement("button")
+      now.id = "b-now"
+      window.kept.get("b").append(now)
+      now.focus()
+      now.remove()
+    })
+    await patch(["heading", "b", "a", "later"])
+    assert.equal(await focused(), "b-button")
+  })
+
+  await t.test("a list that does not keep the focus leaves it to others", async () => {
+    await fresh(["h-active", "a:active", "b:active"])
+    await page.focus("#a-button")
+    await patch(["h-active", "b:active"])
+    assert.equal(await focused(), "BODY")
   })
 })

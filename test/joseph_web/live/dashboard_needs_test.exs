@@ -93,7 +93,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "#tasks-attention", "4")
   end
 
-  test "a tap in the row answers the message too, once, and other pages drop the row", %{
+  test "a tap in the row answers the message too, once, and every page drops the row", %{
     conn: conn,
     session: session
   } do
@@ -104,24 +104,94 @@ defmodule JosephWeb.DashboardNeedsTest do
 
     view |> element("#{row}-reactions-0") |> render_click()
 
-    # Here the row stays, ticked, with the chosen button filled.
-    assert has_element?(view, "#{row}[data-state=settled] #{row}-settled", "32 MB for both")
-    assert has_element?(view, "#{row}-reactions-0[data-state=chosen][disabled]")
-    refute has_element?(view, "#{row}-toggle")
-    refute has_element?(view, "#needs-count", "1")
-    refute has_element?(view, "#tasks-attention")
-    # The message in the conversation shows the same answer.
-    assert has_element?(view, "#messages-#{seq}-reactions-0[data-state=chosen]")
+    # The row goes, and the message in the conversation keeps the answer.
+    for page <- [view, other] do
+      refute has_element?(page, row)
+      refute has_element?(page, "#needs-heading")
+      refute has_element?(page, "#tasks-attention")
+      assert has_element?(page, "#messages-#{seq}-reactions-0[data-state=chosen]")
+    end
 
-    refute has_element?(other, row)
-    refute has_element?(other, "#needs-heading")
-    assert has_element?(other, "#messages-#{seq}-reactions-0[data-state=chosen]")
+    # The page it was answered on reads out what became of it.
+    status = "Answered “Which upload limit?”: 32 MB for both"
+    assert has_element?(view, "#tasks-action-status[role=status]", status)
+    refute has_element?(other, "#tasks-action-status", "Answered")
 
     assert [%{payload: %{"reaction" => %{"emoji" => "📦"}}}] = inputs(session)
+  end
 
-    # The ticked row goes when the phone's panel is closed.
-    view |> element("#tasks-close") |> render_click()
-    refute has_element?(view, row)
+  test "answered questions never pile up in the list, and the open ones all stay", %{
+    conn: conn,
+    session: session
+  } do
+    titles = for n <- 1..6, do: "Title #{n}"
+    seqs = for title <- titles, do: {title, ask(session, "About #{title}?", title)}
+    later = %{later: %{"when" => "you have headphones"}, title: "Listen"}
+    {:ok, _} = Tasks.notify_user(session, "Listen to it.", [], @options, nil, later)
+    {:ok, view, _html} = live(conn, ~p"/")
+    view |> element("#needs-later-toggle") |> render_click()
+    rows = Map.new(titles ++ ["Listen"], &{&1, row(&1)})
+
+    # Two in their rows, one on its message, one with a reply, and one in
+    # Later.
+    for title <- ["Title 1", "Title 4"] do
+      view |> element("#{rows[title]}-toggle") |> render_click()
+      view |> element("#{rows[title]}-reactions-0") |> render_click()
+    end
+
+    {_, seq} = List.keyfind(seqs, "Title 2", 0)
+    view |> element("#messages-#{seq}-reactions-1") |> render_click()
+    view |> element("#{rows["Title 5"]}-toggle") |> render_click()
+    view |> element("#{rows["Title 5"]}-reply") |> render_click()
+    view |> form("#message-form", message: %{body: "Neither"}) |> render_submit()
+    view |> element("#{rows["Listen"]}-toggle") |> render_click()
+    view |> element("#{rows["Listen"]}-reactions-0") |> render_click()
+
+    for title <- ["Title 1", "Title 2", "Title 4", "Title 5", "Listen"],
+        do: refute(has_element?(view, rows[title]), "#{title} is still in the list")
+
+    for title <- ["Title 3", "Title 6"],
+        do: assert(has_element?(view, "#{rows[title]}[data-state=closed]"))
+
+    assert has_element?(view, "#needs-count", "2")
+    assert has_element?(view, "#tasks-attention", "2")
+    refute has_element?(view, "#needs-later-heading")
+  end
+
+  # The next row moves up under the finger as the answered one goes.
+  test "a second tap at once does not answer the question that moved up", %{
+    conn: conn,
+    session: session
+  } do
+    Application.put_env(:joseph, :card_action_bounce_ms, 60_000)
+    on_exit(fn -> Application.put_env(:joseph, :card_action_bounce_ms, 0) end)
+
+    ask(session, "And the timeout?", "Which timeout?")
+    ask(session, "Merge the pull request?", "Merge")
+    ask(session, "Which should stay?", "Which upload limit?")
+    {first, second} = {row("Which upload limit?"), row("Merge")}
+    third = row("Which timeout?")
+    {:ok, view, _html} = live(conn, ~p"/")
+    view |> element("#{second}-toggle") |> render_click()
+
+    view |> element("#{first}-reactions-0") |> render_click()
+    view |> element("#{second}-reactions-0") |> render_click()
+
+    assert [%{payload: %{"reaction" => %{"emoji" => "📦"}}}] = inputs(session)
+    refute has_element?(view, first)
+    assert has_element?(view, "#{second}[data-state=open]")
+
+    # A row the reader unfolds is answered at once.
+    view |> element("#{third}-toggle") |> render_click()
+    view |> element("#{third}-reactions-0") |> render_click()
+    assert [_, _] = inputs(session)
+    refute has_element?(view, third)
+
+    # A moment later the other can be answered too.
+    Application.put_env(:joseph, :card_action_bounce_ms, 0)
+    view |> element("#{second}-reactions-0") |> render_click()
+    assert [_, _, _] = inputs(session)
+    refute has_element?(view, second)
   end
 
   test "Reply in a row makes the next message a reply to it, which settles it", %{
@@ -138,8 +208,9 @@ defmodule JosephWeb.DashboardNeedsTest do
     view |> form("#message-form", message: %{body: "Neither: 64 MB"}) |> render_submit()
 
     assert [%{payload: %{"reply_to" => %{"message" => ^seq}}}] = inputs(session)
-    assert has_element?(view, "#{row}[data-state=settled] #{row}-settled", "Neither: 64 MB")
-    assert has_element?(view, "#{row}-settled", "replied at")
+    refute has_element?(view, row)
+    refute has_element?(view, "#tasks-attention")
+    assert has_element?(view, "#messages-#{seq}-closed", "Answered with a reply")
   end
 
   test "a question of a conversation that has ended is still answered from its row", %{
@@ -162,7 +233,7 @@ defmodule JosephWeb.DashboardNeedsTest do
 
     assert [%{seq: answer, payload: %{"text" => "📎 20 MB", "reply_to" => reply}}] = inputs(next)
     assert %{"session" => session.id, "message" => seq} == Map.take(reply, ["session", "message"])
-    assert has_element?(view, "#{row}[data-state=settled] #{row}-reactions-1[data-state=chosen]")
+    refute has_element?(view, row)
     refute has_element?(view, "#tasks-attention")
 
     # The answer is a message of the conversation in use, whose quote
@@ -233,26 +304,19 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(other, "#{first}[data-state=closed]")
   end
 
-  # Finding 14.
-  test "a tap in the row moves the focus to the row, which can take it", %{
+  # Finding 14: the focus of a row that goes is kept by `keep_focus.js`,
+  # which is tested in a browser (task_motion_dom.test.mjs). These are the
+  # elements it is told to use.
+  test "the group names what takes the focus when its last row goes", %{
     conn: conn,
     session: session
   } do
-    seq = ask(session, "Which should stay?", "Which upload limit?")
-    row = row("Which upload limit?")
-    "#" <> id = row
+    ask(session, "Which should stay?", "Which upload limit?")
     {:ok, view, _html} = live(conn, ~p"/")
 
-    view |> element("#{row}-reactions-0") |> render_click()
-
-    assert_push_event(view, "needs:focus", %{id: ^id, part: "answer"})
-    assert has_element?(view, "#{row}-answer[tabindex='-1']")
-
-    # A tap on the message's own button leaves the focus where it is.
-    again = ask(session, "And the timeout?", "Which timeout?")
-    assert again != seq
-    view |> element("#messages-#{again}-reactions-0") |> render_click()
-    refute_push_event(view, "needs:focus", %{}, 50)
+    assert has_element?(view, ~s|#needs[data-keep-focus="tasks-heading tasks-search-input"]|)
+    assert has_element?(view, "#tasks-heading[tabindex='-1']")
+    assert has_element?(view, "input#tasks-search-input")
   end
 
   # Finding 5: the buttons of a question that was settled without one of
@@ -440,24 +504,6 @@ defmodule JosephWeb.DashboardNeedsTest do
     Task.shutdown(asking, :brutal_kill)
   end
 
-  # Finding 13: an answered row goes when the group is folded.
-  test "an answered row goes when the group is folded", %{conn: conn, session: session} do
-    ask(session, "Which should stay?", "Which upload limit?")
-    ask(session, "Merge the pull request?", "Merge")
-    row = row("Which upload limit?")
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    view |> element("#{row}-toggle") |> render_click()
-    view |> element("#{row}-reactions-0") |> render_click()
-    assert has_element?(view, "#{row}[data-state=settled]")
-
-    view |> element("#needs-toggle") |> render_click()
-    view |> element("#needs-toggle") |> render_click()
-
-    refute has_element?(view, row)
-    assert has_element?(view, row("Merge"))
-  end
-
   defp mark(task, attention) do
     task.id
     |> Sessions.get_session()
@@ -528,10 +574,8 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "#{listen}-age")
     refute has_element?(view, "#{listen}-now")
 
-    # Finding 9 of the review of PR #275: the row takes the focus that its
-    # Now button lost by going, and the move is read out.
-    assert_push_event(view, "needs:focus", %{id: id, part: "toggle"})
-    assert "#" <> id == listen
+    # Finding 9 of the review of PR #275: the move is read out, and the row
+    # keeps the focus its Now button lost by going (`keep_focus.js`).
     assert has_element?(view, "#{listen}-toggle")
 
     assert has_element?(
@@ -540,12 +584,15 @@ defmodule JosephWeb.DashboardNeedsTest do
              "Listen to the import is back in Needs you."
            )
 
-    assert has_element?(view, "#needs-toggle[aria-controls='#{id}']")
+    assert has_element?(
+             view,
+             "#needs-toggle[aria-controls='#{String.trim_leading(listen, "#")}']"
+           )
+
     refute has_element?(view, "[aria-controls=needs]")
   end
 
-  # Finding 9: a folded group has no row to take the focus.
-  test "Now on a row gives the focus to the heading of a folded group", %{
+  test "Now on a row counts it in a group that is folded", %{
     conn: conn,
     session: session
   } do
@@ -559,7 +606,6 @@ defmodule JosephWeb.DashboardNeedsTest do
     view |> element("#needs-later-toggle") |> render_click()
     view |> element("#{row("Listen to the import")}-now") |> render_click()
 
-    assert_push_event(view, "needs:focus", %{id: "needs", part: "toggle"})
     assert has_element?(view, "#needs-toggle #needs-count", "2")
   end
 
