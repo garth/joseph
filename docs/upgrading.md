@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: pull requests in Needs you
+
+- An open pull request of a finished task now has a row in **Needs you**, and the row goes by itself when the pull request is merged or closed. A draft, and one whose checks still run, waits under **Later**. More than two share one row. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- The server asks GitHub about each such pull request every five minutes, with `gh` and the sign-in it has. That is one request for each open pull request, against the 5,000 an hour GitHub allows a signed-in user. Without a sign-in no pull request has a row. Only github.com is asked, or the host `GH_HOST` names.
+- The pull requests of tasks that are finished and not archived have rows from the start. Those that are already merged or closed go at the first look, within a minute.
+- A message that Joseph sends straight to Later no longer notifies your phone. The notification comes when the row comes back. An optional question therefore sends none.
+- Joseph's instructions tell it not to send a message only to say that a pull request is open. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server.
+- The update needs no step. The `needs` table gains two columns.
+
 ## 27 December 2026: Later, and questions that lapse
 
 - Under the rows of **Needs you** there is now one folded line, **Later**, for what comes back at a date, when a task ends or when you press **Now**. It is outside the count. Say "remind me when …" or "later" to Joseph and it puts the thing there. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).

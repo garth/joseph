@@ -55,6 +55,18 @@ A move to Later or back, a lapse and a `settle` are written straight to the tabl
 `closed/2` tells `JosephWeb.ConversationComponents.message/2` how an unanswered question closed, and the bubble then draws its buttons flat and grey (`reaction_options/1` with `closed`) with `#messages-<seq>-closed` under them, in the dashboard and in the history reader.
 `Joseph.History.Masks` does not project `later`.
 
+A pull request is a row of kind `pull_request`, which `project/2` writes for a task's `pr_recorded` event: the task as `session_id`, 0 as `seq` and the address as `title`, so a task has one, for the newest address it reported.
+Only an address `Joseph.Workspaces.github_pull_request?/1` allows gets one (github.com, or the host `GH_HOST` names), because `gh` would connect to any host it is given.
+`pull_requests/3` asks about each open row with `Joseph.Workspaces.pull_request_review/1`, four at a time, and keeps the answer in `state` (`draft`, `pending`, `failed`, `passed`, `open`); `:merged` and `:closed` settle the row (`settled_how` `merged`, `closed`) and set `until` on the rows whose `until_pr` is its task, and `:unknown` changes nothing.
+`Joseph.Needs.Watch` calls it before each `check/2`, with `new: true` (only the rows with no `state` yet) except at every fifth look, so GitHub is asked about each pull request every five minutes and there is no timer or setting of its own.
+One lookup is one GraphQL request that costs one point of the 5,000 an hour GitHub gives a signed-in user (measured from the response's `X-RateLimit-Used` on 27 December 2026), so an open pull request takes twelve an hour.
+`list/1` leaves a pull request out until GitHub has answered and its task has ended, and while another row covers it (`uncovered/2`): a row of the task, an open question whose `task` it is or whose text has the address (`names?/2`), or a question about the task answered in the last ten minutes (`@passing_on`).
+A `draft` or `pending` row with no `until` is listed with `:later` and no date (`later.github`), and `check/2` sends no notification for a row that comes back in such a state.
+`count/0` counts the rows of `list/1` that are not in Later.
+`later/4` takes `pr`, a task with an open pull request row, kept as `until_pr`; `find/1` takes `p-` ids, so `needs_you` moves and settles a pull request's row as it does a question's, and `room/3`, the weekly reminder and `hand_over/1` read questions only.
+The migration that adds `state` and `until_pr` also inserts a row for each task that has ended, is not archived and has such an address, since no `pr_recorded` event will come for those.
+A test gives `pull_requests/3` a function in place of GitHub, and `config :joseph, :gh` names a stand-in script for `pull_request_review/1`.
+
 A question outlasts its conversation.
 `Joseph.Reactions.choose/4` on a conversation that has ended (`choose_earlier/4`) and a reply from the row both go through `Joseph.Coordinator.send_message/2` with `reply_to` as a map (`session`, `message` and, for a button, `chosen`); `Joseph.Replies.resolve/2` accepts it only while `Joseph.Needs.open?/2` holds, and `send_message/2` answers `{:error, :question_settled}` otherwise.
 The idempotency key of such a button is `reaction:<session>:<seq>`, so a second tap anywhere is refused.
@@ -62,7 +74,7 @@ The idempotency key of such a button is `reaction:<session>:<seq>`, so a second 
 
 The page's part is `JosephWeb.NeedsComponents`, described in [web-ui.md](web-ui.md#the-needs-you-group).
 The tests are `test/joseph/needs_test.exs` and `test/joseph_web/live/dashboard_needs_test.exs`.
-`dev/screenshots/seed.exs` inserts its events itself, which runs no projection, so it also inserts the one `Joseph.Needs.Need` of its demo.
+`dev/screenshots/seed.exs` inserts its events itself, which runs no projection, so it also inserts the one `Joseph.Needs.Need` of its demo. Its pull requests are on another host than github.com and have no rows.
 
 ## Stashed drafts: `Joseph.Drafts`
 

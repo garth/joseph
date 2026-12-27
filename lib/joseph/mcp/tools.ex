@@ -469,15 +469,18 @@ defmodule Joseph.MCP.Tools do
           },
           later: %{
             type: "object",
-            properties: %{at: @string, task: @string, when: @string},
+            properties: %{at: @string, task: @string, pr: @string, when: @string},
             description:
               "For a message with reactions that the user cannot act on yet, and for " <>
                 "anything they ask to be reminded of: it waits under Later in their Needs " <>
                 "you list, outside the count, and comes back by itself. Give what brings " <>
                 "it back: at, a date and time on the user's clock such as " <>
                 "2027-01-04T09:00; task, the task_id of a task to wait for until it ends; " <>
-                "when, a condition only the user can see, such as you have headphones, " <>
-                "which gives the row a Now button. Without at it comes back after 14 days."
+                "pr, the task_id of a task whose pull request is in the list, to wait " <>
+                "until that is merged or closed; when, a condition only the user can " <>
+                "see, such as you have headphones, which gives the row a Now button. " <>
+                "Without at it comes back after 14 days. The user's phone is not " <>
+                "notified of a message sent with later until its row comes back."
           },
           default: %{
             type: "string",
@@ -485,7 +488,8 @@ defmodule Joseph.MCP.Tools do
               "For a question the user need not answer: what you will do without an " <>
                 "answer, in words that follow \"then\", such as it stays blue. The " <>
                 "question waits under Later and lapses after seven days: you are told, " <>
-                "and go on with the default. A question with no default never lapses."
+                "and go on with the default. A question with no default never lapses. " <>
+                "The user's phone is not notified of it."
           }
         },
         required: ["message"]
@@ -497,14 +501,19 @@ defmodule Joseph.MCP.Tools do
       description:
         "The questions of yours in the user's Needs you list, from every conversation: " <>
           "those that are open, those in Later and those that lapsed in the last 14 " <>
-          "days. With no arguments it lists them, each with its id. With id and settle " <>
-          "it closes one: use it when the user answered in words without pressing a " <>
-          "button, and to withdraw a question that is over. With id and later it moves " <>
+          "days. It has the open pull requests of tasks too, which the server lists " <>
+          "and takes off by itself. With no arguments it lists them, each with its id. " <>
+          "With id and settle it closes one: use it when the user answered in words " <>
+          "without pressing a button, to withdraw a question that is over, and to take " <>
+          "off a pull request the user will not decide on. With id and later it moves " <>
           "one to Later or back. The result is the list as it then stands.",
       inputSchema: %{
         type: "object",
         properties: %{
-          id: %{type: "string", description: "The id of a question, such as q-1f0c…."},
+          id: %{
+            type: "string",
+            description: "The id of a question, such as q-1f0c…, or of a pull request (p-…)."
+          },
           settle: %{
             type: "string",
             description: "A few words on how it ended, such as what the user said."

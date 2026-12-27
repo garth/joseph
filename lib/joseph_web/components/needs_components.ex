@@ -12,19 +12,29 @@ defmodule JosephWeb.NeedsComponents do
   panel or goes elsewhere in the list, so that nothing moves under a
   finger. Every other page drops the row at once.
 
-  The rows in Later (`:needs_later`, soonest first) are kept apart: they
-  are under a line of their own, folded until the reader unfolds it
-  (`:needs_later_open`), and are not in the count.
+  The rows in Later (`:needs_later`, soonest first, those with no date
+  last) are kept apart: they are under a line of their own, folded until
+  the reader unfolds it (`:needs_later_open`), and are not in the count.
+
+  More than two pull requests share one row (`p-all`, of kind
+  `:pull_requests`), which unfolds to a line for each. The count still has
+  each of them.
   """
 
   use Phoenix.Component
 
   import JosephWeb.CoreComponents, only: [icon: 1]
-  import JosephWeb.JosephComponents, only: [attention_label: 1, clock: 1, elapsed: 1]
+
+  import JosephWeb.JosephComponents,
+    only: [attention_label: 1, clock: 1, elapsed: 1, pr_label: 1, pr_link: 1]
+
   import JosephWeb.ReactionComponents, only: [reaction_options: 1]
 
   alias Joseph.Needs
   alias Phoenix.LiveView.JS
+
+  # Where a row in Later with no date is sorted: after those with one.
+  @no_date ~U[9999-12-31 23:59:59Z]
 
   @doc "The page's assigns for the group, with the rows as they stand."
   def init(socket) do
@@ -53,10 +63,34 @@ defmodule JosephWeb.NeedsComponents do
     {later, now} = Enum.split_with(open ++ kept, & &1.later)
 
     socket
-    |> assign(:needs, Enum.sort_by(now, & &1.at, {:desc, DateTime}))
-    |> assign(:needs_later, Enum.sort_by(later, & &1.later.until, DateTime))
+    |> assign(:needs, now |> shared() |> Enum.sort_by(& &1.at, {:desc, DateTime}))
+    |> assign(:needs_later, Enum.sort_by(later, &(&1.later.until || @no_date), DateTime))
     |> assign(:needs_count, Enum.count(open, &(&1.later == nil)))
     |> assign(:needs_motion, motion)
+  end
+
+  # More than two pull requests are one row, as old as the oldest.
+  defp shared(rows) do
+    case Enum.split_with(rows, &(&1.kind == :pull_request)) do
+      {[_, _, _ | _] = pulls, others} ->
+        projects = pulls |> Enum.map(& &1.project) |> Enum.filter(& &1) |> Enum.uniq()
+
+        row = %{
+          id: "p-all",
+          kind: :pull_requests,
+          title: "#{length(pulls)} pull requests wait for a yes",
+          project: if(projects != [], do: Enum.join(projects, ", ")),
+          at: pulls |> Enum.map(& &1.at) |> Enum.min(DateTime),
+          rows: pulls,
+          text: nil,
+          later: nil
+        }
+
+        [row | others]
+
+      _ ->
+        rows
+    end
   end
 
   @doc "Unfolds the row `id`, or folds it."
@@ -170,7 +204,7 @@ defmodule JosephWeb.NeedsComponents do
         >
           <span>
             Later <span class="tabular-nums" id="needs-later-count">{length(@later)}</span>
-            <span class="ml-2 font-normal">
+            <span :if={hd(@later).later.until} class="ml-2 font-normal">
               next: <.clock id="needs-later-next" at={hd(@later).later.until} />
             </span>
           </span>
@@ -200,6 +234,7 @@ defmodule JosephWeb.NeedsComponents do
         id: "need-" <> row.id,
         settled: settled,
         open?: assigns.open? and settled == nil,
+        pulls: row[:rows] || if(row.kind == :pull_request, do: [row], else: []),
         chosen: settled && settled.chosen
       )
 
@@ -241,7 +276,13 @@ defmodule JosephWeb.NeedsComponents do
           class="flex w-full cursor-pointer items-start gap-2.5 rounded-2xl p-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         >
           <.icon
-            name={if(@row.kind == :question, do: "hero-question-mark-circle", else: "hero-user")}
+            name={
+              case @row.kind do
+                :question -> "hero-question-mark-circle"
+                :task -> "hero-user"
+                _pull_request -> "app-pull-request"
+              end
+            }
             class={"mt-0.5 size-5 shrink-0 " <> if(@row.later, do: "text-ink-muted", else: "text-[color:var(--glass-warning)]")}
           />
           <.summary id={@id} row={@row} />
@@ -267,9 +308,36 @@ defmodule JosephWeb.NeedsComponents do
         <div :if={@open? and @row.text} id={"#{@id}-text"} class="markdown break-words text-sm">
           {JosephWeb.Markdown.to_html(@row.text)}
         </div>
-        <p :if={@open? and !@row.text} id={"#{@id}-text"} class="text-sm text-ink-muted">
+        <p
+          :if={@open? and !@row.text and @row.kind == :task}
+          id={"#{@id}-text"}
+          class="text-sm text-ink-muted"
+        >
           The task asked nothing. Its page shows where it stands.
         </p>
+        <%!-- A pull request's row, or each of those that share one. It
+        leaves when GitHub says the pull request is merged or closed. --%>
+        <ul :if={@open? and @pulls != []} id={"#{@id}-pulls"} class="space-y-2 text-sm">
+          <li
+            :for={pull <- @pulls}
+            id={"need-#{pull.id}-pull"}
+            class="flex flex-wrap items-center gap-x-2 gap-y-0.5"
+          >
+            <span :if={@row.kind == :pull_requests} class="basis-full font-medium break-words">
+              {pull.title || "Untitled task"}
+            </span>
+            <.pr_link id={"need-#{pull.id}-link"} url={pull.url} />
+            <span class="text-xs text-ink-muted">{checks(pull.state)}</span>
+            <.link
+              :if={@row.kind == :pull_requests}
+              id={"need-#{pull.id}-task"}
+              navigate={"/sessions/#{pull.task.id}"}
+              class={[link_class(), "ml-auto text-xs"]}
+            >
+              Open task <.icon name="hero-chevron-right-micro" class="size-3.5" />
+            </.link>
+          </li>
+        </ul>
         <.reaction_options
           :if={@row.kind == :question}
           id={"#{@id}-reactions"}
@@ -311,7 +379,7 @@ defmodule JosephWeb.NeedsComponents do
         <span :if={@row.project} class="inline-flex min-w-0 items-center gap-1.5 font-medium">
           <.icon name="hero-folder-mini" class="size-3.5 shrink-0" />
           <span class="truncate">{@row.project}</span>
-          <span :if={@settled || !@row.later} aria-hidden="true">·</span>
+          <span :if={@settled || !@row.later || why(@row)} aria-hidden="true">·</span>
         </span>
         <span :if={@settled} id={"#{@id}-settled"} class="min-w-0 break-words">
           {settled_label(@settled)}
@@ -319,7 +387,7 @@ defmodule JosephWeb.NeedsComponents do
             do: ": " <> @settled.answer}
         </span>
         <span :if={!@settled and why(@row)}>{why(@row)}</span>
-        <span :if={!@settled and why(@row)} aria-hidden="true">·</span>
+        <span :if={!@settled and !@row.later and why(@row)} aria-hidden="true">·</span>
         <span
           :if={!@settled and @row.later}
           id={"#{@id}-until"}
@@ -333,6 +401,10 @@ defmodule JosephWeb.NeedsComponents do
                 <.clock id={"#{@id}-until-at"} at={@row.later.until} />, then {@row.later.default}
               <% @row.later.words -> %>
                 when {@row.later.words}
+              <% @row.later.github -> %>
+                when {@row.later.github}
+              <% @row.later.pr -> %>
+                when the pull request of {@row.later.pr} is merged or closed
               <% @row.later.task -> %>
                 when the task {@row.later.task} finishes
               <% true -> %>
@@ -389,6 +461,8 @@ defmodule JosephWeb.NeedsComponents do
     """
   end
 
+  defp need_links(%{row: %{kind: :pull_requests}} = assigns), do: ~H""
+
   defp need_links(assigns) do
     ~H"""
     <.link id={"#{@id}-task"} navigate={"/sessions/#{@row.task.id}"} class={[link_class(), "ml-auto"]}>
@@ -406,6 +480,25 @@ defmodule JosephWeb.NeedsComponents do
   defp why(%{kind: :question}), do: nil
   defp why(%{kind: :task, waits: true}), do: "waits for your answer"
   defp why(%{kind: :task, task: task}), do: attention_label(task.attention) || "needs a look"
+  # A draft, and one whose checks run, says so in what it waits for.
+  defp why(%{kind: :pull_request, later: %{github: words}} = row) when is_binary(words),
+    do: pr_label(row.url)
+
+  defp why(%{kind: :pull_request} = row), do: "#{pr_label(row.url)}, #{checks(row.state)}"
+
+  defp why(%{kind: :pull_requests, rows: rows}) do
+    case rows |> Enum.frequencies_by(&checks(&1.state)) |> Enum.sort_by(&elem(&1, 1), :desc) do
+      [{words, _count}] -> words
+      several -> Enum.map_join(several, ", ", fn {words, count} -> "#{count} #{words}" end)
+    end
+  end
+
+  # What GitHub last said of a pull request, in the row's words.
+  defp checks("passed"), do: "checks passed"
+  defp checks("failed"), do: "checks failed"
+  defp checks("pending"), do: "checks running"
+  defp checks("draft"), do: "draft"
+  defp checks(_open), do: "no checks"
 
   defp settled_label(%{settled_how: "answered"}), do: "answered at"
   defp settled_label(%{settled_how: "replied"}), do: "replied at"

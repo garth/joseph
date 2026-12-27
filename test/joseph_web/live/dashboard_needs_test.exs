@@ -276,4 +276,58 @@ defmodule JosephWeb.DashboardNeedsTest do
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, "#messages-#{seq}-closed", "Lapsed")
   end
+
+  test "pull requests are rows, more than two share one, and a draft waits under Later", %{
+    conn: conn,
+    session: session
+  } do
+    urls = for number <- 1..4, do: "https://github.com/example/songs/pull/#{number}"
+
+    for {url, number} <- Enum.with_index(urls, 1) do
+      {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "import-#{number}"})
+      {:ok, _} = Sessions.set_pr_url(task.id, url)
+      {:ok, _} = Tasks.cancel_task(session, task.id)
+    end
+
+    github = fn states ->
+      answers = Map.new(Enum.zip(urls, states))
+      Needs.pull_requests(DateTime.utc_now(), [], &answers[&1])
+    end
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#needs-heading")
+
+    github.([{:open, "passed"}, {:open, "failed"}, {:open, "draft"}, :unknown])
+    one = row("import-1")
+    [first | _] = urls
+
+    assert has_element?(view, "#needs-count", "2")
+    assert has_element?(view, "#tasks-open #tasks-attention", "2")
+    assert has_element?(view, "#{one}[data-need=pull_request] #{one}-title", "import-1")
+    assert has_element?(view, one, "Pull request #1, checks passed")
+    view |> element("#{one}-toggle") |> render_click()
+    assert has_element?(view, "#{one}-link[href='#{first}'][target=_blank]")
+    assert has_element?(view, "a#{one}-task", "Open task")
+
+    # The draft has no date, so the Later line names no next time.
+    assert has_element?(view, "#needs-later-count", "1")
+    refute has_element?(view, "#needs-later-next")
+    view |> element("#needs-later-toggle") |> render_click()
+    draft = row("import-3")
+    assert has_element?(view, "#{draft}-until", "when it is no longer a draft")
+    refute has_element?(view, "#{draft}-now")
+
+    github.([{:open, "passed"}, {:open, "failed"}, {:open, "draft"}, {:open, "passed"}])
+    assert has_element?(view, "#needs-count", "3")
+    assert has_element?(view, "#need-p-all[data-need=pull_requests] #need-p-all-title", "3 pull")
+    assert has_element?(view, "#need-p-all", "2 checks passed, 1 checks failed")
+    refute has_element?(view, one)
+    view |> element("#need-p-all-toggle") |> render_click()
+    assert has_element?(view, "#need-p-all-pulls #{one}-link[href='#{first}']")
+    assert has_element?(view, "#need-p-all-pulls a#{one}-task", "Open task")
+
+    github.([:merged, :closed, :merged, :merged])
+    refute has_element?(view, "#needs-heading")
+    refute has_element?(view, "#tasks-attention")
+  end
 end

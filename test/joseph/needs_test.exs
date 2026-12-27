@@ -321,6 +321,7 @@ defmodule Joseph.NeedsTest do
             {%{"later" => %{"at" => "tomorrow"}}, "later.at must be"},
             {%{"later" => %{"at" => "2020-01-04T09:00"}}, "later.at must be"},
             {%{"later" => %{"task" => joseph.id}}, "later.task is not"},
+            {%{"later" => %{"pr" => joseph.id}}, "later.pr is not"},
             {%{"later" => %{}}, "later must be an object"},
             {%{"later" => %{"when" => "it rains"}, "default" => "wait"},
              "cannot be given with default"},
@@ -478,6 +479,203 @@ defmodule Joseph.NeedsTest do
         assert {:error, message} = Tools.call(next, "needs_you", args)
         assert message =~ "Nothing was changed."
       end
+    end
+  end
+
+  @pr "https://github.com/example/songs/pull/12"
+
+  # A task of Joseph's that has ended and reported a pull request.
+  defp task_with_pr(joseph, name, url \\ @pr) do
+    {:ok, task} = Tasks.start_task(joseph, %{brief: "Import the songs", name: name})
+    {:ok, _} = Sessions.set_pr_url(task.id, url)
+    {:ok, _} = Tasks.cancel_task(joseph, task.id)
+    task
+  end
+
+  # A look at GitHub, which says `answers` of each address and nothing of
+  # any other.
+  defp github(answers, opts \\ []) do
+    test = self()
+
+    Needs.pull_requests(DateTime.utc_now(), opts, fn url ->
+      send(test, {:asked, url})
+      Map.get(answers, url, :unknown)
+    end)
+  end
+
+  describe "a pull request" do
+    test "is a row once GitHub has answered, and leaves when it is merged or closed", %{
+      joseph: joseph
+    } do
+      task = task_with_pr(joseph, "song-import")
+      closed = "https://github.com/example/songs/pull/13"
+      task_with_pr(joseph, "song-export", closed)
+      # A repository on another host is never asked about.
+      task_with_pr(joseph, "elsewhere", "https://git.example.com/example/songs/pull/3")
+
+      assert Needs.list() == []
+      Needs.subscribe()
+      github(%{@pr => {:open, "passed"}, closed => {:open, "failed"}})
+      assert_received {:needs_changed, []}
+      assert_received {:asked, @pr}
+      assert_received {:asked, ^closed}
+      refute_received {:asked, _}
+
+      assert [%{title: "song-export", state: "failed"}, %{id: "p-" <> _} = row] = Needs.list()
+      assert %{kind: :pull_request, title: "song-import", url: @pr, state: "passed"} = row
+      assert %{later: nil, task: %{id: id}} = row
+      assert id == task.id
+      assert Needs.count() == 2
+
+      # GitHub cannot be reached: the rows stay as they were, and only
+      # the ones it never answered about are asked about each minute.
+      github(%{})
+      assert [_, ^row] = Needs.list()
+      assert_received {:asked, @pr}
+      assert_received {:asked, ^closed}
+      github(%{}, new: true)
+      refute_received {:asked, _}
+
+      github(%{@pr => :merged, closed => :closed})
+      assert Needs.list() == []
+      assert Needs.count() == 0
+      for url <- [@pr, closed], do: assert_received({:asked, ^url})
+      github(%{})
+      refute_received {:asked, _}
+
+      # A task whose pull request was merged opens another: a row again.
+      {:ok, again} = Tasks.start_task(joseph, %{brief: "More songs", name: "more-songs"})
+      {:ok, _} = Sessions.set_pr_url(again.id, @pr)
+      github(%{@pr => :merged})
+      {:ok, _} = Sessions.set_pr_url(again.id, closed)
+      {:ok, _} = Tasks.cancel_task(joseph, again.id)
+      github(%{closed => {:open, "open"}})
+      assert [%{url: ^closed, state: "open", title: "more-songs"}] = Needs.list()
+    end
+
+    test "that is a draft, or whose checks run, waits under Later with no date", %{
+      joseph: joseph
+    } do
+      task_with_pr(joseph, "song-import")
+
+      for {state, words} <- [
+            {"draft", "it is no longer a draft"},
+            {"pending", "its checks have run"}
+          ] do
+        github(%{@pr => {:open, state}})
+        assert [%{later: %{until: nil, github: ^words, words: nil}}] = Needs.list()
+        assert Needs.count() == 0
+      end
+
+      github(%{@pr => {:open, "passed"}})
+      assert [%{later: nil}] = Needs.list()
+      assert Needs.count() == 1
+    end
+
+    test "has no row of its own beside a question or a task that covers it", %{joseph: joseph} do
+      task = task_with_pr(joseph, "song-import")
+      github(%{@pr => {:open, "passed"}})
+
+      # A question about the task, then for ten minutes its answer.
+      seq = ask(joseph, "Merge it?", %{title: "Merge the song import?"}, [task.id])
+      assert titles() == ["Merge the song import?"]
+      assert Needs.count() == 1
+      {:ok, _input} = Reactions.choose(joseph, seq, "📦")
+      assert Needs.list() == []
+      assert [%{kind: :pull_request}] = Needs.list(DateTime.add(DateTime.utc_now(), 11, :minute))
+
+      # A question with the address in it, and not one with a longer number.
+      ask(joseph, "Merge #{@pr}3?", %{title: "Another"})
+      ask(joseph, "Merge #{@pr}? It is reviewed.", %{title: "Merge?"})
+      later = DateTime.add(DateTime.utc_now(), 11, :minute)
+      assert Enum.sort(Enum.map(Needs.list(later), & &1.title)) == ["Another", "Merge?"]
+
+      # A task that waits for an answer is its own row.
+      waiting = waiting_task(joseph, "limits")
+      url = "https://github.com/example/songs/pull/14"
+      {:ok, _} = Sessions.set_pr_url(waiting.id, url)
+      github(%{url => {:open, "passed"}})
+
+      assert [%{kind: :task, title: "limits"}] =
+               Enum.reject(Needs.list(), &(&1.kind == :question))
+    end
+
+    test "is moved to Later by Joseph, and its merge brings another row back", %{joseph: joseph} do
+      task = task_with_pr(joseph, "song-import")
+      github(%{@pr => {:open, "passed"}})
+      [%{id: id}] = Needs.list()
+
+      assert {:ok, %{list: list}} = Tools.call(joseph, "needs_you", %{})
+      assert list =~ "- #{id}: pull request #{@pr} of task #{task.id}, GitHub says passed (since"
+
+      {:ok, review} = Tasks.start_task(joseph, %{brief: "Review it", name: "review"})
+      later = %{"id" => id, "later" => %{"task" => review.id}}
+      assert {:ok, %{list: list}} = Tools.call(joseph, "needs_you", later)
+      assert list =~ "or until task #{review.id} ends"
+      assert [%{later: %{task: "review"}}] = Needs.list()
+      assert Needs.count() == 0
+
+      {:ok, _} = Tasks.cancel_task(joseph, review.id)
+      check(DateTime.utc_now())
+      assert [%{id: ^id, later: nil}] = Needs.list()
+      assert_received {:pushed, %{title: "Back in Needs you", body: @pr}}
+
+      # A question waits for the pull request, and is not one of the twelve.
+      ask(joseph, "Announce it.", %{title: "Announce the import", later: %{"pr" => task.id}})
+      assert %{later: %{pr: "song-import"}} = Enum.find(Needs.list(), &(&1.kind == :question))
+      assert Needs.room(joseph.id, [], nil) == :ok
+
+      github(%{@pr => :unknown})
+      check(DateTime.utc_now())
+      refute_received {:pushed, _}
+
+      github(%{@pr => :merged})
+      check(DateTime.utc_now())
+      assert [%{title: "Announce the import", later: nil}] = Needs.list()
+      assert_received {:pushed, %{body: "Announce the import"}}
+    end
+
+    @tag :tmp_dir
+    test "is asked about through gh, and never on another host", %{tmp_dir: dir} do
+      gh = Path.join(dir, "gh")
+
+      File.write!(gh, """
+      #!/bin/sh
+      echo "$@" >> "#{dir}/args"
+      cat "#{dir}/answer"
+      """)
+
+      File.chmod!(gh, 0o755)
+      Application.put_env(:joseph, :gh, gh)
+      on_exit(fn -> Application.put_env(:joseph, :gh, false) end)
+      run = ~s({"status":"COMPLETED","conclusion":"SUCCESS"})
+
+      for {answer, review} <- [
+            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[#{run}]}),
+             {:open, "passed"}},
+            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[#{run},{"status":"IN_PROGRESS","conclusion":""}]}),
+             {:open, "pending"}},
+            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[#{run},{"state":"FAILURE"}]}),
+             {:open, "failed"}},
+            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[{"state":"PENDING"}]}),
+             {:open, "pending"}},
+            {~s({"state":"OPEN","isDraft":true,"statusCheckRollup":[]}), {:open, "draft"}},
+            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[]}), {:open, "open"}},
+            {~s({"state":"MERGED","isDraft":false,"statusCheckRollup":[#{run}]}), :merged},
+            {~s({"state":"CLOSED","isDraft":false,"statusCheckRollup":null}), :closed},
+            {"error connecting to api.github.com", :unknown}
+          ] do
+        File.write!(Path.join(dir, "answer"), answer)
+        assert Joseph.Workspaces.pull_request_review(@pr <> "/files") == review
+      end
+
+      assert File.read!(Path.join(dir, "args")) =~
+               "pr view 12 --repo example/songs --json state,isDraft,statusCheckRollup\n"
+
+      File.rm!(Path.join(dir, "args"))
+      elsewhere = "https://git.example.com/example/songs/pull/3"
+      assert Joseph.Workspaces.pull_request_review(elsewhere) == :unknown
+      refute File.exists?(Path.join(dir, "args"))
     end
   end
 end

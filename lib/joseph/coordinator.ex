@@ -402,7 +402,20 @@ defmodule Joseph.Coordinator do
     A question the user need not answer gets a default, which is what you will do without \
     an answer. It waits under Later and lapses after seven days. The server then tells \
     you, and you go on with the default. Leave default out only when you cannot go on \
-    without the answer.
+    without the answer. The user's phone is not notified of a message that goes straight \
+    to Later, with later or with default. It is notified when the row comes back.
+
+    The server also puts the open pull request of each finished task in the list, by \
+    itself, and takes it off when GitHub says it is merged or closed, so never send a \
+    message only to say that a pull request is open. While a question of yours about the \
+    task, or with the pull request's address in it, is open, the user sees your question \
+    and not a second row. A draft and a pull request whose checks still run wait under \
+    Later until GitHub says otherwise. needs_you lists the pull requests with your \
+    questions, under ids that begin p-. When one cannot be decided yet, for example while \
+    a review task runs, move its row to Later: needs_you with its id and later, with task \
+    set to the review task. To hold a question until a pull request is merged or closed, \
+    give later pr, the task_id of the task that opened it. Settle a pull request's row \
+    only when the user says they will not decide on it.
 
     The list holds twelve of your questions at most, without those in Later and those a \
     task waits for. A thirteenth is refused, with the twelve listed: settle what is over, \

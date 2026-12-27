@@ -1,7 +1,7 @@
 defmodule Joseph.Needs.Need do
   @moduledoc """
-  A row of the "Needs you" list that the server keeps: a message of
-  Joseph's with buttons (`Joseph.Needs`).
+  A row of the "Needs you" list that the server keeps (`Joseph.Needs`): a
+  message of Joseph's with buttons, or the pull request of a task.
   """
 
   use Ecto.Schema
@@ -11,6 +11,8 @@ defmodule Joseph.Needs.Need do
   schema "needs" do
     field :kind, :string, default: "question"
     # The message: the conversation it is in and the number of its event.
+    # A row of kind `pull_request` has the task and 0 here, the address as
+    # its title and GitHub's last word in `state`.
     field :session_id, :binary_id
     field :seq, :integer
     field :title, :string
@@ -30,11 +32,14 @@ defmodule Joseph.Needs.Need do
     field :answer, :string
     field :chosen, :string
     # A row with a date in `until` is in Later: it comes back then, sooner
-    # when the task `until_task` ends, and for a condition in words
+    # when the task `until_task` ends or the pull request of the task
+    # `until_pr` is merged or closed, and for a condition in words
     # (`until_words`) when the user says so. A row with a `default`, what
     # Joseph does without an answer, is optional and lapses at `until`.
     field :until, :utc_datetime_usec
     field :until_task, :binary_id
+    field :until_pr, :binary_id
+    field :state, :string
     field :until_words, :string
     field :default, :string
     # When it came back from Later, which its age is counted from.

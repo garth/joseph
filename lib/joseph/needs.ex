@@ -41,6 +41,25 @@ defmodule Joseph.Needs do
   question lapses instead, seven days after it was asked: it is settled as
   `lapsed` and Joseph is told to go on with the default.
 
+  ## Pull requests
+
+  A row of kind `pull_request` is the pull request of a task, on
+  github.com or the host `GH_HOST` names: a `pr_recorded` event adds it,
+  with the task as its `session_id`, 0 as its `seq` and the address as its
+  `title`. `pull_requests/3` asks GitHub about each
+  (`Joseph.Workspaces.pull_request_review/1`) and keeps the answer in
+  `state`: the watch asks about a new one within a minute and about all of
+  them every five. A merged or closed one is settled (`merged`, `closed`),
+  which makes the rows that wait for it (`until_pr`) due. No answer
+  changes nothing.
+
+  `list/1` shows one once GitHub has answered and its task has ended, and
+  not when another row covers it: the task's own row, an open question
+  about the task or with the address in its text, or a question about the
+  task that the user answered in the last ten minutes, while Joseph acts
+  on the answer. A draft, and one whose checks still run, is in Later with
+  no date, and so not counted.
+
   The user's Now button (`now/2`), what Joseph changes with `needs_you`
   (`change/5`) and what `check/2` does are written to the table as they
   happen and are in no log. `subscribe/0` gives a page
@@ -152,6 +171,7 @@ defmodule Joseph.Needs do
           waits: task != nil and task.status == "waiting_input",
           until: instant(later["until"]),
           until_task: later["task"],
+          until_pr: later["pr"],
           until_words: later["when"],
           default: later["default"],
           inserted_at: at
@@ -209,6 +229,30 @@ defmodule Joseph.Needs do
     :ok
   end
 
+  # The task's pull request, which is the newest address it reported. One
+  # on another host has no row.
+  def project(
+        %Event{type: "pr_recorded", session_id: id, payload: %{"pr_url" => url}} = event,
+        %Session{kind: kind}
+      )
+      when kind != "coordinator" do
+    at = event.inserted_at || DateTime.utc_now()
+    fresh = [settled_at: nil, settled_how: nil, answer: nil, state: nil, until: nil]
+    fresh = fresh ++ [until_task: nil, until_pr: nil, until_words: nil, back_at: nil]
+
+    if Joseph.Workspaces.github_pull_request?(url) do
+      Repo.insert!(
+        %Need{kind: "pull_request", session_id: id, seq: 0, title: url, inserted_at: at},
+        on_conflict: [set: [title: url, inserted_at: at] ++ fresh],
+        conflict_target: [:session_id, :seq]
+      )
+    else
+      settle(open(id, 0), "replaced", at)
+    end
+
+    :ok
+  end
+
   def project(_event, _session), do: :ok
 
   # The task has its answer: the questions asked while it waited are over,
@@ -230,6 +274,8 @@ defmodule Joseph.Needs do
   defp said(_text, chosen), do: chosen
 
   defp open, do: from(n in Need, where: is_nil(n.settled_at))
+  defp questions, do: where(open(), [n], n.kind == "question")
+  defp pulls, do: where(open(), [n], n.kind == "pull_request")
 
   defp open(session_id, seq),
     do: where(open(), [n], n.session_id == ^session_id and n.seq == ^seq)
@@ -252,7 +298,9 @@ defmodule Joseph.Needs do
   @doc """
   Checks what Joseph (`caller`) gave to put a question in Later: `later`,
   a map with any of `at` (a date and time on the user's clock), `task`
-  (the ID of a task to wait for) and `when` (a condition in words), or
+  (the ID of a task to wait for), `pr` (the ID of a task whose pull request
+  is in the list, to wait for it to be merged or closed) and `when` (a
+  condition in words), or
   `default`, what Joseph does when nobody answers. Returns `{:ok, stored}`,
   the map kept in the message's event, with `nil` for a question that
   stays in the list, or `{:error, message}`.
@@ -266,14 +314,18 @@ defmodule Joseph.Needs do
 
   def later(%{} = later, nil, caller, now) do
     task = later["task"]
+    pr = later["pr"]
 
     with {:ok, at} <- at(later["at"], caller, now),
          true <-
            (task == nil or waiting_for?(task)) ||
              {:error, "later.task is not a task that is still going."},
-         true <- at != nil or task != nil or words(later["when"]) != nil do
+         true <-
+           (pr == nil or (is_binary(pr) and Repo.exists?(where(pulls(), session_id: ^pr)))) ||
+             {:error, "later.pr is not a task with a pull request in the list."},
+         true <- at != nil or task != nil or pr != nil or words(later["when"]) != nil do
       at = at || DateTime.add(now, @look_again_days, :day)
-      stored = %{"until" => iso(at), "task" => task, "when" => words(later["when"])}
+      stored = %{"until" => iso(at), "task" => task, "pr" => pr, "when" => words(later["when"])}
       {:ok, Map.reject(stored, fn {_key, value} -> value == nil end)}
     else
       false -> later(:invalid, nil, caller, now)
@@ -283,7 +335,7 @@ defmodule Joseph.Needs do
 
   def later(_later, _default, _caller, _now) do
     {:error,
-     "later must be an object with at, task or when, which say what brings the question " <>
+     "later must be an object with at, task, pr or when, which say what brings the row " <>
        "back. It cannot be given with default: an optional question waits in Later until " <>
        "it lapses."}
   end
@@ -341,7 +393,7 @@ defmodule Joseph.Needs do
     task = tasks |> List.wrap() |> Enum.find(&is_binary/1) |> task()
 
     own =
-      from(n in open(), where: is_nil(n.until) and not n.waits, order_by: n.inserted_at)
+      from(n in questions(), where: is_nil(n.until) and not n.waits, order_by: n.inserted_at)
       |> Repo.all()
       |> Enum.reject(
         &((&1.session_id == session_id and &1.seq == replaces) or
@@ -365,12 +417,14 @@ defmodule Joseph.Needs do
   defp line(%Need{} = need) do
     notes =
       [
-        "asked #{Calendar.strftime(need.inserted_at, "%-d %b %Y")}",
+        "#{if(need.kind == "question", do: "asked", else: "since")} " <>
+          Calendar.strftime(need.inserted_at, "%-d %b %Y"),
         need.task_id && "about task #{need.task_id}",
         need.settled_how in ["answered", "replied"] && "the user said: #{need.answer}",
         need.settled_how == "lapsed" && "lapsed #{iso(need.settled_at)}",
         need.until && is_nil(need.default) && "in Later until #{iso(need.until)}",
         need.until_task && "or until task #{need.until_task} ends",
+        need.until_pr && "or until the pull request of task #{need.until_pr} is merged or closed",
         need.until_words && "or when #{need.until_words}",
         need.until && need.default && "lapses #{iso(need.until)}",
         need.default && "then #{need.default}"
@@ -378,13 +432,21 @@ defmodule Joseph.Needs do
       |> Enum.filter(& &1)
       |> Enum.join(", ")
 
-    Joseph.Secrets.masked("- q-#{need.id}: #{need.title} (#{notes})")
+    Joseph.Secrets.masked("- #{name(need)} (#{notes})")
   end
+
+  defp name(%Need{kind: "pull_request"} = need) do
+    "p-#{need.id}: pull request #{need.title} of task #{need.session_id}, " <>
+      "GitHub says #{need.state || "nothing yet"}"
+  end
+
+  defp name(need), do: "q-#{need.id}: #{need.title}"
 
   @doc """
   The list as `needs_you` gives it to Joseph, at `now`: its questions that
   are open, those in Later and those that lapsed in the last
-  #{@look_again_days} days, from every conversation, oldest first.
+  #{@look_again_days} days, from every conversation, and the pull requests
+  of tasks, oldest first.
   """
   def report(now \\ DateTime.utc_now()) do
     since = DateTime.add(now, -@look_again_days, :day)
@@ -395,13 +457,14 @@ defmodule Joseph.Needs do
         order_by: n.inserted_at
     )
     |> case do
-      [] -> "The user's Needs you list holds no question of yours."
+      [] -> "The user's Needs you list holds no question of yours and no pull request."
       needs -> lines(needs)
     end
   end
 
   @doc """
-  What Joseph (`caller`) changes about the question `id` with `needs_you`:
+  What Joseph (`caller`) changes about the question or pull request `id`
+  with `needs_you`:
   `settle`, a few words on how it ended, closes it, and `later`, as
   `later/4` takes it or `"now"`, moves it to Later or back. Returns
   `{:ok, report}`, the list as it then stands, or `{:error, message}`.
@@ -417,7 +480,7 @@ defmodule Joseph.Needs do
 
       _ ->
         {:error,
-         "Give the id of an open question of yours, as needs_you lists them, with either " <>
+         "Give the id of an open question or pull request, as needs_you lists them, with either " <>
            "settle or later. An optional question cannot be moved: it lapses by itself. " <>
            "Nothing was changed."}
     end
@@ -434,13 +497,14 @@ defmodule Joseph.Needs do
     move(need,
       until: instant(later["until"]),
       until_task: later["task"],
+      until_pr: later["pr"],
       until_words: later["when"]
     )
   end
 
   defp alter(_need, _settle, _later, _now), do: nil
 
-  defp find("q-" <> id) do
+  defp find(<<kind, "-", id::binary>>) when kind in ~c"qp" do
     with {:ok, id} <- Ecto.UUID.cast(id), %Need{settled_at: nil} = need <- Repo.get(Need, id) do
       need
     else
@@ -456,7 +520,7 @@ defmodule Joseph.Needs do
   end
 
   defp back(need, at),
-    do: move(need, until: nil, until_task: nil, until_words: nil, back_at: at)
+    do: move(need, until: nil, until_task: nil, until_pr: nil, until_words: nil, back_at: at)
 
   @doc """
   Brings the row `id` back from Later because the user says its condition
@@ -482,8 +546,8 @@ defmodule Joseph.Needs do
   def check(now \\ DateTime.utc_now(), notify \\ &Joseph.Push.notify/2) do
     {lapsed, back} = Enum.split_with(Repo.all(where(open(), [n], n.until <= ^now)), & &1.default)
 
-    for need <- back do
-      back(need, now)
+    # A pull request that still cannot be acted on comes back unannounced.
+    for need <- back, back(need, now), need.state not in ["draft", "pending"] do
       body = Joseph.Secrets.masked(need.title)
 
       notify.(
@@ -526,7 +590,7 @@ defmodule Joseph.Needs do
     old = DateTime.add(now, -@look_again_days, :day)
 
     unless reminded? do
-      open()
+      questions()
       |> where([n], is_nil(n.until) and coalesce(n.back_at, n.inserted_at) < ^old)
       |> Repo.all()
       |> tell("needs-old:", now, """
@@ -559,7 +623,7 @@ defmodule Joseph.Needs do
   of the open questions that earlier conversations left in the list.
   """
   def hand_over(%Session{kind: "coordinator", id: id}) do
-    from(n in open(), where: n.session_id != ^id, order_by: n.inserted_at)
+    from(n in questions(), where: n.session_id != ^id, order_by: n.inserted_at)
     |> Repo.all()
     |> tell("needs-open:", DateTime.utc_now(), """
     Earlier conversations left these questions of yours in the user's Needs you list. \
@@ -593,14 +657,11 @@ defmodule Joseph.Needs do
   def open?(_session_id, _seq), do: false
 
   @doc """
-  How many rows `list/0` would give: the number beside the group's
-  heading and, with the open permission requests, the yellow number.
+  How many rows of `list/1` are not in Later: the number beside the
+  group's heading and, with the open permission requests, the yellow
+  number.
   """
-  def count do
-    covered = covered()
-    waiting = [attention: true] |> Tasks.list_tasks() |> Enum.count(&(&1.id not in covered))
-    Repo.aggregate(where(open(), [n], is_nil(n.until)), :count) + waiting
-  end
+  def count, do: Enum.count(list(), &(&1.later == nil))
 
   # The tasks with no row of their own: one that an open question is about,
   # and one that still waits while the user's answer is on its way to it.
@@ -615,11 +676,11 @@ defmodule Joseph.Needs do
   end
 
   @doc """
-  The rows, newest first. Each is a map with:
+  The rows at `now`, newest first. Each is a map with:
 
-    * `:id`, which is the row's for good (`q-` and the question's ID, or
-      `t-` and the task's);
-    * `:kind`, `:question` or `:task`;
+    * `:id`, which is the row's for good (`q-` and the question's ID,
+      `t-` and the task's, or `p-` and the pull request row's);
+    * `:kind`, `:question`, `:task` or `:pull_request`;
     * `:title`, `:project` (a name or `nil`) and `:at`, when it was asked
       or the task last changed;
     * `:task`, the task it is about, as a session, or `nil`;
@@ -629,12 +690,17 @@ defmodule Joseph.Needs do
     * for a question, `:session_id` and `:seq` of the message,
       `:options` (its buttons, as `Joseph.Reactions.offered/1` gives
       them), `:conversation` (the number of the conversation it is in when
-      that has ended, `nil` for the one in use), `:settled`, `nil`
-      while it is open, and `:later`, `nil` for a row that is not in
-      Later and otherwise a map with `:until`, `:words`, `:task` (the
-      name of the task it waits for) and `:default`.
+      that has ended, `nil` for the one in use) and `:settled`, `nil`
+      while it is open;
+    * for a pull request, `:url` and `:state`, GitHub's last word, with
+      the task's name as the title;
+    * `:later`, `nil` for a row that is not in Later and otherwise a
+      map with `:until`, `:words`, `:task` and `:pr` (the name of the
+      task it waits for, or whose pull request it waits for), `:default`
+      and `:github`, what GitHub has to say before a pull request can be
+      acted on (it then has no date).
   """
-  def list do
+  def list(now \\ DateTime.utc_now()) do
     covered = covered()
 
     tasks =
@@ -654,7 +720,100 @@ defmodule Joseph.Needs do
         }
       end
 
-    Enum.sort_by(rows(Repo.all(open())) ++ tasks, & &1.at, {:desc, DateTime})
+    rows = rows(Repo.all(questions())) ++ tasks
+    Enum.sort_by(rows ++ uncovered(rows, now), & &1.at, {:desc, DateTime})
+  end
+
+  # The pull requests that no row of `rows` covers: see the moduledoc.
+  defp uncovered(rows, now) do
+    needs = Repo.all(where(pulls(), [n], not is_nil(n.state)))
+    ids = Enum.flat_map(needs, &[&1.session_id, &1.until_task, &1.until_pr])
+    sessions = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
+
+    answered =
+      Repo.all(
+        from n in Need,
+          where:
+            n.task_id in ^ids and n.settled_how in ["answered", "replied"] and
+              n.settled_at > ^DateTime.add(now, -@passing_on, :second),
+          select: n.task_id
+      )
+
+    for need <- needs,
+        task = sessions[need.session_id],
+        task.status in @ended and task.id not in answered,
+        not Enum.any?(rows, &((&1.task && &1.task.id == task.id) || names?(&1.text, need.title))) do
+      %{
+        id: "p-" <> need.id,
+        kind: :pull_request,
+        title: task.name,
+        project: Projects.of(task),
+        at: need.back_at || need.inserted_at,
+        task: task,
+        waits: false,
+        text: nil,
+        url: need.title,
+        state: need.state,
+        later: later(need, sessions)
+      }
+    end
+  end
+
+  # Whether a message has the address of a pull request, and not that of
+  # one whose number only starts the same.
+  defp names?(text, url),
+    do: is_binary(text) and Regex.match?(~r/#{Regex.escape(url)}(?!\d)/, text)
+
+  defp later(%Need{until: nil, state: state}, _sessions) when state in ["draft", "pending"] do
+    waits = if state == "draft", do: "it is no longer a draft", else: "its checks have run"
+    %{until: nil, words: nil, task: nil, pr: nil, default: nil, github: waits}
+  end
+
+  defp later(%Need{until: nil}, _sessions), do: nil
+
+  defp later(need, sessions) do
+    %{
+      until: need.until,
+      words: need.until_words,
+      task: sessions[need.until_task] && sessions[need.until_task].name,
+      pr: sessions[need.until_pr] && sessions[need.until_pr].name,
+      default: need.default,
+      github: nil
+    }
+  end
+
+  @doc """
+  Asks GitHub, with `ask`, about the pull requests in the list, or with
+  `new: true` only about those it has not answered about yet. An open
+  one keeps what GitHub said; a merged or closed one is settled, and the
+  rows that wait for it are due. No answer (`:unknown`) changes nothing.
+  """
+  def pull_requests(now \\ DateTime.utc_now(), opts \\ [], ask \\ nil) do
+    ask = ask || (&Joseph.Workspaces.pull_request_review/1)
+    query = if opts[:new], do: where(pulls(), [n], is_nil(n.state)), else: pulls()
+    needs = Repo.all(query)
+
+    needs
+    |> Task.async_stream(&ask.(&1.title), max_concurrency: 4, timeout: :infinity)
+    |> Enum.zip(needs)
+    |> Enum.each(fn {{:ok, answer}, need} ->
+      row = where(open(), [n], n.id == ^need.id and n.title == ^need.title)
+
+      case answer do
+        {:open, state} ->
+          Repo.update_all(row, set: [state: state])
+
+        gone when gone in [:merged, :closed] ->
+          settle(row, to_string(gone), now)
+          Repo.update_all(where(open(), [n], n.until_pr == ^need.session_id), set: [until: now])
+
+        _unknown ->
+          :ok
+      end
+    end)
+
+    if needs != [], do: changed()
+    :ok
   end
 
   @doc """
@@ -673,7 +832,7 @@ defmodule Joseph.Needs do
   defp rows([]), do: []
 
   defp rows(needs) do
-    ids = needs |> Enum.flat_map(&[&1.session_id, &1.task_id, &1.until_task]) |> Enum.uniq()
+    ids = Enum.flat_map(needs, &[&1.session_id, &1.task_id, &1.until_task, &1.until_pr])
     sessions = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
 
     events =
@@ -704,14 +863,7 @@ defmodule Joseph.Needs do
         options: Joseph.Reactions.offered(event),
         conversation: if(asked_in && Session.closed?(asked_in), do: asked_in.conversation),
         settled: need.settled_at && Map.take(need, [:settled_at, :settled_how, :answer, :chosen]),
-        later:
-          need.until &&
-            %{
-              until: need.until,
-              words: need.until_words,
-              task: sessions[need.until_task] && sessions[need.until_task].name,
-              default: need.default
-            }
+        later: later(need, sessions)
       }
     end
   end

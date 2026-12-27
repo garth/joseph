@@ -417,9 +417,7 @@ defmodule Joseph.Workspaces do
     with [_, base, number] <-
            Regex.run(~r{\A(https://[^/\s]+/[^/\s]+/[^/\s]+)/pull/(\d+)(?:[/?#]\S*)?\z}, url),
          repo when is_binary(repo) <- repo_name(base),
-         command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
-         gh when is_binary(gh) <- System.find_executable(command),
-         {output, 0} <- gh_pr_state(gh, repo, number) do
+         {output, 0} <- gh_pr_view(repo, number, ["--json", "state", "--jq", ".state"]) do
       case String.trim(output) do
         "OPEN" -> :open
         "MERGED" -> :merged
@@ -433,15 +431,76 @@ defmodule Joseph.Workspaces do
 
   def pull_request_state(_url), do: :unknown
 
-  defp gh_pr_state(gh, repo, number) do
-    Joseph.Command.run(
-      gh,
-      ["pr", "view", number, "--repo", repo, "--json", "state", "--jq", ".state"],
-      cd: "/",
-      stderr_to_stdout: true,
-      env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
-      timeout: Application.get_env(:joseph, :gh_timeout, 10_000)
-    )
+  @doc """
+  Whether the "Needs you" list may ask about the pull request at `url`:
+  only one on github.com, or on the host `GH_HOST` names. `gh` connects
+  to any host it is given, so a repository elsewhere is never asked
+  about.
+  """
+  def github_pull_request?(url) when is_binary(url) do
+    case Regex.run(~r{\Ahttps://([^/\s]+)/[^/\s]+/[^/\s]+/pull/\d+(?:[/?#]\S*)?\z}, url) do
+      [_, host] -> String.downcase(host) in ["github.com", System.get_env("GH_HOST")]
+      _ -> false
+    end
+  end
+
+  def github_pull_request?(_url), do: false
+
+  @doc """
+  What GitHub says of the pull request at `url`, for the "Needs you"
+  list: `:merged`, `:closed`, or `{:open, word}`, where the word is
+  `draft`, `pending` (a check is still running), `failed` (a check
+  failed), `passed` or `open` (it has no checks). `:unknown` when no
+  answer comes, as for `pull_request_state/1`, and for an address
+  `github_pull_request?/1` refuses.
+  """
+  def pull_request_review(url) do
+    with true <- github_pull_request?(url),
+         [_, base, number] <- Regex.run(~r{\A(.+)/pull/(\d+)}, url),
+         repo when is_binary(repo) <- repo_name(base),
+         {output, 0} <- gh_pr_view(repo, number, ["--json", "state,isDraft,statusCheckRollup"]),
+         # The answer is the first line; gh can add a hint after it.
+         {:ok, %{"state" => state} = pull} <- Jason.decode(hd(String.split(output, "\n"))) do
+      checks = pull["statusCheckRollup"] |> List.wrap() |> Enum.map(&check/1)
+
+      cond do
+        state == "MERGED" -> :merged
+        state == "CLOSED" -> :closed
+        state != "OPEN" -> :unknown
+        pull["isDraft"] == true -> {:open, "draft"}
+        :running in checks -> {:open, "pending"}
+        :failed in checks -> {:open, "failed"}
+        checks != [] -> {:open, "passed"}
+        true -> {:open, "open"}
+      end
+    else
+      _ -> :unknown
+    end
+  end
+
+  # A check run has a status and then a conclusion; a commit status has
+  # only a state.
+  defp check(%{"status" => status}) when status not in [nil, "", "COMPLETED"], do: :running
+  defp check(%{"state" => state}) when state in ["PENDING", "EXPECTED"], do: :running
+
+  defp check(check) do
+    if (check["conclusion"] || check["state"]) in ~w(SUCCESS NEUTRAL SKIPPED),
+      do: :passed,
+      else: :failed
+  end
+
+  defp gh_pr_view(repo, number, query) do
+    with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
+         gh when is_binary(gh) <- System.find_executable(command) do
+      Joseph.Command.run(
+        gh,
+        ["pr", "view", number, "--repo", repo] ++ query,
+        cd: "/",
+        stderr_to_stdout: true,
+        env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
+        timeout: Application.get_env(:joseph, :gh_timeout, 10_000)
+      )
+    end
   rescue
     error in ErlangError -> {Exception.message(error), 1}
   end
