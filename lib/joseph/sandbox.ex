@@ -81,6 +81,10 @@ defmodule Joseph.Sandbox do
     * `:claude_token_file` is the file that holds the token a sandboxed
       Claude Code signs in with when the sign-in has no folder of its own
       (`Joseph.Harness.ClaudeCode`).
+    * `:copilot_token_file` is the file that holds the token a sandboxed
+      Copilot signs in with (`Joseph.Harness.Copilot`).
+    * `:opencode_auth_file` is the file that holds the sign-in a sandboxed
+      OpenCode imports at each start (`Joseph.Harness.OpenCode`).
     * `:nix` is the `nix` program that is asked whether the daemon trusts
       the server's user, `"nix"` by default, or `false` to leave the
       socket out.
@@ -637,6 +641,56 @@ defmodule Joseph.Sandbox do
   def pass, do: @pass
 
   @doc """
+  The token in the file `key` names under `config :joseph,
+  Joseph.Sandbox`, which a sandboxed agent signs in with: `{:ok, token}`,
+  or `:error` when no file is named or it does not hold one line of
+  printable characters. It is read at each start, so a new token needs
+  no restart.
+  """
+  def token(key) when is_atom(key) do
+    file = config()[key]
+
+    with true <- is_binary(file) and file != "",
+         {:ok, %File.Stat{type: :regular, size: size}} when size in 1..4096 <- File.stat(file),
+         {:ok, text} <- File.read(file),
+         token = String.trim(text),
+         true <- token =~ ~r/\A[\x21-\x7e]+\z/ do
+      {:ok, token}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc """
+  Runs a program of the server's over what a sandboxed task left in its
+  home, such as its agent's own database, and gives what
+  `Joseph.Command.run/3` gives, or `{:error, reason}` when no sandbox can
+  be made. What is in that home is the task's to write, settings and
+  plugins among it, so a program that reads it runs where the task's own
+  programs run and never outside: it sees the task's home and temporary
+  folder and the system's programs, and nothing else of the task's, the
+  user's or the server's. It has no network, and of the server's
+  environment only the names in `pass/0`.
+  """
+  def run_in_home(%Session{sandbox: true, id: id}, program, args, opts \\ []) do
+    with command when is_binary(command) <- command() || {:error, :not_set_up},
+         {:ok, home, tmp} <- folders(id) do
+      at = user_home()
+
+      env = [{"HOME", at} | for(name <- pass(), value = System.get_env(name), do: {name, value})]
+
+      Joseph.Command.run(
+        command,
+        Mounts.args(%{home: {home, at}, tmp: tmp, cwd: at}) ++
+          ["--unshare-net", "--clearenv"] ++
+          Enum.flat_map(env, fn {name, value} -> ["--setenv", name, value] end) ++
+          ["--", program | args],
+        opts
+      )
+    end
+  end
+
+  @doc """
   The reason a task could not be sandboxed, in words for the user. Each
   says that nothing was started, since that is what the user needs to
   know first.
@@ -654,8 +708,8 @@ defmodule Joseph.Sandbox do
 
   defp why({:harness, harness}),
     do:
-      "the harness #{harness} cannot run in it yet. Claude Code and Codex can. Start the " <>
-        "task with one of them, or turn the sandbox off for this kind of task in AGENTS.md"
+      "the harness #{harness} cannot run in it. Start the task with one that can, or turn " <>
+        "the sandbox off for this kind of task in AGENTS.md"
 
   defp why(:direct_lane),
     do:
@@ -678,6 +732,16 @@ defmodule Joseph.Sandbox do
       "Codex has no sign-in to use there: the sign-in's own folder " <>
         "(services.joseph.codex.loginDir, or JOSEPH_CODEX_LOGIN_DIR) is not set or holds " <>
         "no auth.json"
+
+  defp why(:no_copilot_token),
+    do:
+      "a sandboxed Copilot has nothing to sign in with: no file holds a token for it " <>
+        "(services.joseph.sandbox.copilotTokenFile, or JOSEPH_SANDBOX_COPILOT_TOKEN_FILE)"
+
+  defp why(:no_opencode_login),
+    do:
+      "a sandboxed OpenCode has nothing to sign in with: no file holds a sign-in exported " <>
+        "for it (services.joseph.sandbox.opencodeAuthFile, or JOSEPH_SANDBOX_OPENCODE_AUTH_FILE)"
 
   defp why(:no_memory_limit),
     do:

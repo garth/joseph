@@ -267,6 +267,12 @@ if config_env() != :test do
   # JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE names the file that holds the token a
   # sandboxed Claude Code signs in with (`claude setup-token` makes one)
   # when its sign-in has no folder of its own (JOSEPH_CLAUDE_LOGIN_DIR).
+  # JOSEPH_SANDBOX_COPILOT_TOKEN_FILE names the file that holds the token a
+  # sandboxed Copilot signs in with: a fine-grained personal access token
+  # with the Copilot Requests permission and nothing else.
+  # JOSEPH_SANDBOX_OPENCODE_AUTH_FILE names the file that holds the sign-in
+  # a sandboxed OpenCode imports at each start: what `opencode auth export`
+  # printed.
   #
   # JOSEPH_SANDBOX_MEMORY_MAX is the most memory one sandbox may hold, as
   # systemd writes it (50%, 8G). Without it there is no limit.
@@ -275,6 +281,8 @@ if config_env() != :test do
   config :joseph, Joseph.Sandbox,
     command: System.get_env("JOSEPH_TASK_SANDBOX"),
     claude_token_file: System.get_env("JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE"),
+    copilot_token_file: System.get_env("JOSEPH_SANDBOX_COPILOT_TOKEN_FILE"),
+    opencode_auth_file: System.get_env("JOSEPH_SANDBOX_OPENCODE_AUTH_FILE"),
     memory_max: System.get_env("JOSEPH_SANDBOX_MEMORY_MAX"),
     scope: System.get_env("JOSEPH_SANDBOX_SCOPE")
 

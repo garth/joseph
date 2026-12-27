@@ -182,6 +182,8 @@ let
         !(environment { } ? JOSEPH_TASK_SANDBOX)
         && !(environment { } ? JOSEPH_SANDBOXES_DIR)
         && !(environment { } ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)
+        && !(environment { } ? JOSEPH_SANDBOX_COPILOT_TOKEN_FILE)
+        && !(environment { } ? JOSEPH_SANDBOX_OPENCODE_AUTH_FILE)
         && !(environment { } ? JOSEPH_SANDBOX_MEMORY_MAX)
         && !(environment { } ? JOSEPH_SANDBOX_SCOPE)
         && !(environment { } ? JOSEPH_CODEX_LOGIN_DIR)
@@ -196,6 +198,8 @@ let
         env.JOSEPH_TASK_SANDBOX == "${pkgs.bubblewrap}/bin/bwrap"
         && env.JOSEPH_SANDBOXES_DIR == "/var/lib/joseph/sandboxes"
         && !(env ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)
+        && !(env ? JOSEPH_SANDBOX_COPILOT_TOKEN_FILE)
+        && !(env ? JOSEPH_SANDBOX_OPENCODE_AUTH_FILE)
         && !(env ? JOSEPH_CLAUDE_LOGIN_DIR)
         && !(env ? JOSEPH_CODEX_LOGIN_DIR);
     }
@@ -240,12 +244,16 @@ let
             services.joseph.sandbox = {
               enable = true;
               claudeTokenFile = "/run/keys/claude-token";
+              copilotTokenFile = "/run/keys/copilot-token";
+              opencodeAuthFile = "/run/keys/opencode-auth";
             };
             services.joseph.claude.loginDir = "/var/lib/joseph/claude-login";
             services.joseph.codex.loginDir = "/var/lib/joseph/codex-login";
           };
         in
         env.JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE == "/run/keys/claude-token"
+        && env.JOSEPH_SANDBOX_COPILOT_TOKEN_FILE == "/run/keys/copilot-token"
+        && env.JOSEPH_SANDBOX_OPENCODE_AUTH_FILE == "/run/keys/opencode-auth"
         && env.JOSEPH_CLAUDE_LOGIN_DIR == "/var/lib/joseph/claude-login"
         && env.JOSEPH_CODEX_LOGIN_DIR == "/var/lib/joseph/codex-login";
     }

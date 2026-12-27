@@ -10,6 +10,9 @@ defmodule Joseph.Harness.Copilot.Transcript do
   and no path from the agent or from a hook is ever followed.
   `<COPILOT_HOME>` is `COPILOT_HOME`, or `.copilot` in the home directory,
   unless `:home` under `config :joseph, Joseph.Harness.Copilot` names it.
+  A session in the sandbox (`Joseph.Sandbox`) has its Copilot folder in
+  its own home, which the task can write to: its log is read only when it
+  is a plain file whose real path is inside that home.
 
   The format has a schema in the CLI's package
   (`schemas/session-events.schema.json`) but is not a documented
@@ -71,15 +74,24 @@ defmodule Joseph.Harness.Copilot.Transcript do
   Where the session's log is: `{:ok, path}`, `{:error, :not_started}` for
   a session with no session ID, or `{:error, :missing}`.
   """
-  def path(%Session{native_session_id: native_id}) do
+  def path(%Session{native_session_id: native_id} = session) do
     with true <- is_binary(native_id),
          {:ok, id} <- Ecto.UUID.cast(native_id) do
-      path = Path.join([home(), "session-state", id, "events.jsonl"])
-      if regular?(path), do: {:ok, path}, else: {:error, :missing}
+      path = Path.join([home(session), "session-state", id, "events.jsonl"])
+      if own?(session, path), do: {:ok, path}, else: {:error, :missing}
     else
       _ -> {:error, :not_started}
     end
   end
+
+  defp home(%Session{sandbox: true, id: id}), do: Path.join(Joseph.Sandbox.home(id), ".copilot")
+  defp home(%Session{}), do: home()
+
+  # A sandboxed task can make a link at any place in its home.
+  defp own?(%Session{sandbox: true, id: id}, path),
+    do: regular?(path) and Joseph.Sandbox.inside_home?(id, path)
+
+  defp own?(%Session{}, path), do: regular?(path)
 
   # A link could point anywhere, so only a plain file counts.
   defp regular?(path), do: match?({:ok, %File.Stat{type: :regular}}, File.lstat(path))

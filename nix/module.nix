@@ -904,6 +904,39 @@ in
           runs as and nobody else.
         '';
       };
+      copilotTokenFile = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/run/secrets/joseph-copilot-token";
+        description = ''
+          A file holding the token a sandboxed GitHub Copilot CLI signs in
+          with: a fine-grained personal access token of the user's GitHub
+          account whose only permission is Copilot Requests, so it can
+          ask Copilot and can do nothing to a repository. A sandboxed task
+          has no view of the user's own Copilot or GitHub login, so
+          without the file a Copilot task that must be sandboxed does not
+          start. docs/setup.md says how to make the token. Give a path as
+          a string, so that the file is not copied into the Nix store, and
+          make it readable by the user the server runs as and nobody else.
+        '';
+      };
+      opencodeAuthFile = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/run/secrets/joseph-opencode-auth";
+        description = ''
+          A file holding the sign-in a sandboxed OpenCode starts with:
+          what `opencode auth export` printed. OpenCode keeps its sign-ins
+          in the database that holds its conversations, and a sandboxed
+          task has a database of its own, so each start imports the file
+          into it. Without the file an OpenCode task that must be
+          sandboxed does not start. This suits API keys and tokens that
+          stay as they are: a sign-in that OpenCode renews by replacing it
+          goes stale in the copies. Give a path as a string, so that the
+          file is not copied into the Nix store, and make it readable by
+          the user the server runs as and nobody else.
+        '';
+      };
       memoryMax = mkOption {
         type = types.nullOr types.str;
         default = "50%";
@@ -2065,6 +2098,12 @@ in
             // lib.optionalAttrs (cfg.sandbox.claudeTokenFile != null) {
               JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE = cfg.sandbox.claudeTokenFile;
             }
+            // lib.optionalAttrs (cfg.sandbox.copilotTokenFile != null) {
+              JOSEPH_SANDBOX_COPILOT_TOKEN_FILE = cfg.sandbox.copilotTokenFile;
+            }
+            // lib.optionalAttrs (cfg.sandbox.opencodeAuthFile != null) {
+              JOSEPH_SANDBOX_OPENCODE_AUTH_FILE = cfg.sandbox.opencodeAuthFile;
+            }
             // lib.optionalAttrs (cfg.sandbox.memoryMax != null) {
               # Each sandbox starts in a scope of the user's systemd
               # manager, which holds the limit.
@@ -2199,6 +2238,26 @@ in
             task that the policy says must be sandboxed will not start.
             docs/setup.md says how to make a sign-in for sandboxed tasks.
           ''
+          ++
+            lib.optional
+              (cfg.sandbox.enable && cfg.copilot.enable && cfg.sandbox.copilotTokenFile == null)
+              ''
+                services.joseph.sandbox.enable is on without
+                services.joseph.sandbox.copilotTokenFile. A sandboxed task has no view of
+                the user's own Copilot or GitHub login, so a Copilot task that the policy
+                says must be sandboxed will not start. docs/setup.md says how to make a
+                token for sandboxed tasks.
+              ''
+          ++
+            lib.optional
+              (cfg.sandbox.enable && cfg.opencode.enable && cfg.sandbox.opencodeAuthFile == null)
+              ''
+                services.joseph.sandbox.enable is on without
+                services.joseph.sandbox.opencodeAuthFile. A sandboxed task has no view of
+                the user's own OpenCode sign-ins, so an OpenCode task that the policy says
+                must be sandboxed will not start. docs/setup.md says how to export a
+                sign-in for sandboxed tasks.
+              ''
           ++ lib.optional (!loopback && !lib.hasPrefix "https://" (toString cfg.url)) ''
             services.joseph listens on ${cfg.listenAddress}, which is not a loopback
             address, and `url` is not an https:// address. The web app speaks plain

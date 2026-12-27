@@ -75,6 +75,30 @@ defmodule Joseph.Harness.OpenCode do
   `OPENCODE_DISABLE_CLAUDE_CODE`, so that it reads no `CLAUDE.md` or
   Claude Code skills.
 
+  ## In the sandbox
+
+  An agent in the sandbox (`Joseph.Sandbox`) has a home of its own, so
+  its OpenCode database, where OpenCode keeps both its conversations and
+  its sign-ins, is a new one that holds neither the user's conversations
+  nor their sign-ins. The sign-in comes from a file the user makes once
+  with `opencode auth export` (`:opencode_auth_file` under `config
+  :joseph, Joseph.Sandbox`). The server reads it at each start and gives
+  it to the launch in its environment, and the launch has OpenCode import
+  it (`opencode auth import`) before the agent starts, inside the
+  sandbox, into the task's own database. Without the file nothing is
+  started. A sign-in that OpenCode renews by replacing it, as some
+  account logins are, goes stale in the copies, so this suits API keys
+  and tokens that stay as they are. The user's instructions, settings,
+  agents, commands and skills in `~/.config/opencode` are there to read
+  (`sandbox_needs/0`).
+
+  The task can write its database, its settings and its plugins, so the
+  server never runs OpenCode over them outside: a sandboxed session's
+  transcript is exported by an OpenCode that itself runs in the sandbox,
+  with no network (`Joseph.Sandbox.run_in_home/4`). The git hooks against
+  a force push are left out, as a sandboxed task has nothing to push
+  with; the plugin's refusal stays.
+
   ## Models
 
   A model is named as OpenCode names it, `<provider>/<model>`, such as
@@ -232,7 +256,71 @@ defmodule Joseph.Harness.OpenCode do
 
   @impl true
   def capabilities,
-    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
+    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
+
+  @user_files ~w(AGENTS.md opencode.json opencode.jsonc agents commands skills)
+
+  # The most a sign-in file may hold: it goes in one environment variable.
+  @sign_in_max 64_000
+
+  @doc """
+  What an agent needs of the user's inside the sandbox
+  (`c:Joseph.Harness.sandbox_needs/0`): a sign-in to import, or the
+  answer is `{:error, :no_opencode_login}`, and the user's own
+  instructions, settings, agents, commands and skills in
+  `~/.config/opencode`, each mounted to read at its own path. The user's
+  database, with their conversations and sign-ins, is not among them.
+  """
+  @impl true
+  def sandbox_needs do
+    with {:ok, _sign_in} <- sandbox_sign_in() do
+      folder = Path.join([Joseph.Sandbox.user_home(), ".config", "opencode"])
+
+      {:ok,
+       %{
+         read:
+           for(name <- @user_files, path = Path.join(folder, name), File.exists?(path), do: path)
+       }}
+    end
+  end
+
+  # What `opencode auth export` printed: a list with at least one sign-in.
+  defp sandbox_sign_in do
+    file = Application.get_env(:joseph, Joseph.Sandbox, [])[:opencode_auth_file]
+
+    with true <- is_binary(file) and file != "",
+         {:ok, %File.Stat{type: :regular, size: size}} when size in 1..@sign_in_max <-
+           File.stat(file),
+         {:ok, text} <- File.read(file),
+         {:ok, [_ | _]} <- Jason.decode(text) do
+      {:ok, text}
+    else
+      _ -> {:error, :no_opencode_login}
+    end
+  end
+
+  # Run in the sandbox before the agent: OpenCode imports the sign-in
+  # into the task's own database, and the agent starts without the
+  # variable that held it. One that is there already is left as it is.
+  @import_sign_in """
+  printf '%s' "$JOSEPH_OPENCODE_SIGN_IN" | "$1" auth import --standalone >/dev/null || {
+    echo "OpenCode could not import the sign-in for sandboxed tasks."
+    exit 1
+  }
+  unset JOSEPH_OPENCODE_SIGN_IN
+  exec "$@"
+  """
+
+  defp sandboxed(argv, env, %{sandbox: %Joseph.Sandbox{}}) do
+    with {:ok, sign_in} <- sandbox_sign_in() do
+      {:ok, ["/bin/sh", "-c", @import_sign_in, "sh" | argv],
+       Map.put(env, "JOSEPH_OPENCODE_SIGN_IN", sign_in)}
+    else
+      {:error, reason} -> {:error, {:sandbox, reason}}
+    end
+  end
+
+  defp sandboxed(argv, env, _context), do: {:ok, argv, env}
 
   @impl true
   def transcript(session, opts), do: Transcript.read(session, opts)
@@ -410,12 +498,15 @@ defmodule Joseph.Harness.OpenCode do
       |> Map.put("OPENCODE_CONFIG_CONTENT", Jason.encode!(settings))
       |> then(&if(worker?, do: &1, else: Map.put(&1, "OPENCODE_DISABLE_CLAUDE_CODE", "1")))
       |> then(fn env ->
-        if force_push?,
+        # In the sandbox git keeps the sandbox's own settings.
+        if force_push? and not match?(%{sandbox: %Joseph.Sandbox{}}, context),
           do: Map.merge(env, Copilot.git_hooks_env(write_git_hooks(context))),
           else: env
       end)
 
-    Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
+    with {:ok, argv, env} <- sandboxed(argv, env, context) do
+      Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
+    end
   end
 
   @doc """
