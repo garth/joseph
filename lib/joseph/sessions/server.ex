@@ -162,7 +162,8 @@ defmodule Joseph.Sessions.Server do
   end
 
   @impl true
-  def handle_continue(:recover, state), do: {:noreply, state |> recover() |> maybe_deliver()}
+  def handle_continue(:recover, state),
+    do: {:noreply, state |> recover() |> publish_attachments() |> maybe_deliver()}
 
   @impl true
   def handle_call({:start, meta}, _from, state) do
@@ -509,7 +510,7 @@ defmodule Joseph.Sessions.Server do
 
       inputs ->
         {_inputs, state} = transact(state, &calm(refused_completion!(&1, inputs, meta)))
-        reply(:ok, state)
+        reply(:ok, publish_attachments(state))
     end
   end
 
@@ -996,7 +997,7 @@ defmodule Joseph.Sessions.Server do
           :ok ->
             {_session, state} = transact(state, &deliver!(&1, input))
             # More can follow it, in a harness that takes input mid-turn.
-            maybe_deliver(%{state | held: nil})
+            maybe_deliver(%{publish_attachments(state) | held: nil})
 
           :unsure ->
             not_confirmed(state, input)
@@ -1029,7 +1030,7 @@ defmodule Joseph.Sessions.Server do
       case given do
         :ok ->
           {_input, state} = transact(state, &mark_sent!(&1, input))
-          maybe_deliver(%{state | held: nil})
+          maybe_deliver(%{publish_attachments(state) | held: nil})
 
         :unsure ->
           not_confirmed(state, input)
@@ -1061,7 +1062,6 @@ defmodule Joseph.Sessions.Server do
   # be empty.
   defp type_in(state, input, adapter, operation) do
     opts = [typing: fn -> set_input!(input, "unconfirmed") end]
-    sandbox_attach(state.session, input)
 
     given =
       if resent_waits?(state),
@@ -1073,14 +1073,63 @@ defmodule Joseph.Sessions.Server do
   end
 
   # An agent in the sandbox sees only the attachments put in its own
-  # folder, so the files on a message typed to it are put there first. A
-  # file that cannot be is missing for the agent, and the log says so.
-  defp sandbox_attach(%Session{sandbox: true, id: id}, %{seq: seq}) when is_integer(seq) do
-    Joseph.Sandbox.attach(id, Joseph.Attachments.folders_for(id, delivering: seq))
-    :ok
+  # folder (`Joseph.Sandbox.attach/2`). The files of a message go there
+  # only once the agent is known to have the message: one that is held,
+  # or cancelled while it waits, gives its files to nobody. This
+  # is called after each change that says the agent has a message, and
+  # after a restart, for a server that stopped between the two. A task
+  # whose files cannot be put there would work without them and say
+  # nothing, so it fails.
+  defp publish_attachments(%{session: %Session{sandbox: true} = session} = state) do
+    folders =
+      if Session.closed?(session), do: [], else: Joseph.Attachments.folders_for(session.id)
+
+    with [_ | _] <- folders,
+         {:error, reason} <- Joseph.Sandbox.attach(session.id, folders) do
+      harness_failed(state, {:attachments, reason})
+    else
+      _ -> state
+    end
   end
 
-  defp sandbox_attach(_session, _input), do: :ok
+  defp publish_attachments(state), do: state
+
+  # Before an agent is started or resumed nothing runs in its sandbox, so
+  # its folder of attachments is made to hold the files of the messages
+  # it has had and no others. An earlier launch may have put there the
+  # files of the message it was to start with (`Joseph.Sandbox.plan/3`)
+  # and then not started: that message may have been cancelled since.
+  defp reconcile_attachments(%Session{sandbox: true, id: id}) do
+    folders = Joseph.Attachments.folders_for(id)
+
+    with {:ok, dir} <- Joseph.Sandbox.attach(id, folders),
+         :ok <- clear(dir, Enum.map(folders, &Path.basename/1)) do
+      :ok
+    else
+      {:error, reason} -> {:error, {:attachments, reason}}
+    end
+  end
+
+  defp reconcile_attachments(_session), do: :ok
+
+  # Removes every folder in `dir` but those named in `keep`.
+  defp clear(dir, keep) do
+    with {:ok, names} <- File.ls(dir),
+         :ok <- Enum.find_value(names -- keep, :ok, &remove(Path.join(dir, &1))) do
+      :ok
+    else
+      {:error, reason} ->
+        Logger.error("Could not clear the attachments in #{dir}: #{Joseph.Failure.name(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp remove(path) do
+    case File.rm_rf(path) do
+      {:ok, _removed} -> nil
+      {:error, reason, _file} -> {:error, reason}
+    end
+  end
 
   # Whether an input that a person chose to send again is still to go in.
   defp resent_waits?(state), do: state |> inputs_in(["queued"]) |> Enum.any?(&sent_again?/1)
@@ -1184,7 +1233,7 @@ defmodule Joseph.Sessions.Server do
           state |> mark_delivered!(input, payload) |> calm()
         end)
 
-      %{state | unconfirmed_since: nil}
+      %{publish_attachments(state) | unconfirmed_since: nil}
     else
       _ -> state
     end
@@ -2965,7 +3014,10 @@ defmodule Joseph.Sessions.Server do
     # With no brief, a session may have something to be told first.
     prompt = (brief && brief.body) || Harness.opening(state.session)
 
+    # An earlier try that ran out of time may have left the files of a
+    # brief that has been cancelled since.
     with {:ok, state} <- sandbox_mode(state),
+         :ok <- reconcile_attachments(state.session),
          {:ok, context} <- Harness.launch_context(state.session, adapter, delivering: brief) do
       case adapter.start(state.session, prompt, context) do
         {:ok, native_id} ->
@@ -2983,7 +3035,8 @@ defmodule Joseph.Sessions.Server do
       end
     else
       # A task that has to run in the sandbox and cannot is not started.
-      {:error, {:sandbox, _why} = reason} -> harness_failed(state, reason)
+      {:error, {kind, _why} = reason} when kind in [:sandbox, :attachments] ->
+        harness_failed(state, reason)
     end
   end
 
@@ -3109,6 +3162,7 @@ defmodule Joseph.Sessions.Server do
 
             # A sandboxed agent is resumed in the sandbox or not at all.
             with :ok <- workspace_check(Workspaces.worktree_branch(workspace, session.branch)),
+                 :ok <- reconcile_attachments(session),
                  {:ok, context} <- Harness.launch_context(session, adapter, delivering: input),
                  do: adapter.resume(session, input.body, context)
 
@@ -3448,11 +3502,16 @@ defmodule Joseph.Sessions.Server do
     maybe_deliver(state)
   end
 
+  @attachments_failed "The files attached to a message could not be put in this task's sandbox, " <>
+                        "so the task was stopped: the server's log says why."
+
   defp harness_failed(state, reason) do
-    # A task that could not be sandboxed says why in words, for the user.
+    # A task that could not be sandboxed says why in words, for the user,
+    # and so does one whose attachments could not be put in its sandbox.
     {text, report} =
       case reason do
         {:sandbox, why} -> {Joseph.Sandbox.explain(why), Joseph.Sandbox.explain(why)}
+        {:attachments, _why} -> {@attachments_failed, @attachments_failed}
         _ -> {inspect(reason), "harness_error: #{inspect(reason)}"}
       end
 
