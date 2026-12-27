@@ -7,13 +7,15 @@ defmodule Joseph.TaskWaitTest do
 
   use Joseph.DataCase
 
+  import Ecto.Query
   import Joseph.SessionHelpers
 
   alias Joseph.Harness.Fake
   alias Joseph.MCP.Tools
+  alias Joseph.Messages
   alias Joseph.Needs
   alias Joseph.Sessions
-  alias Joseph.Sessions.{Server, Session}
+  alias Joseph.Sessions.{Event, Server, Session}
   alias Joseph.Tasks
 
   @reason "the first backup to finish"
@@ -86,15 +88,53 @@ defmodule Joseph.TaskWaitTest do
     refute Map.has_key?(listed, :waiting)
   end
 
-  test "the wait holds through turns the task starts by itself", %{task: task} do
+  defp requested(task) do
+    with nil <- List.last(events(task, "permission_requested")) do
+      Process.sleep(5)
+      requested(task)
+    end
+  end
+
+  # What such a turn wrote last may be a question, so it is a stop like any
+  # other until the task says again that it waits.
+  test "a turn the task starts by itself ends the wait, so what it writes is not hidden",
+       %{coordinator: coordinator, task: task} do
     {:ok, _} = declare(task)
     :ok = stop(task)
     :ok = wake(task)
     assert %Session{status: "running", attention: nil} = get(task)
-    :ok = stop(task)
+    :ok = stop(task, "The copy failed. Shall I use the other disk?")
 
+    nudge = Server.nudge()
+    assert_receive {:harness, :send, _, ^nudge}
+    {:ok, _} = declare(task)
+    :ok = stop(task)
     assert %Session{status: "idle", attention: "waiting"} = get(task)
-    assert events(task, "stopped_without_report") == []
+    assert upstream(coordinator) == []
+
+    :ok = wake(task)
+    :ok = stop(task, "Shall I use the other disk?")
+    assert_receive {:harness, :send, _, ^nudge}
+    :ok = stop(task, "Shall I use the other disk?")
+    assert %Session{attention: "stopped_without_report"} = get(task)
+    assert upstream(coordinator) == ["stopped_without_report"]
+    assert [_] = Needs.list()
+  end
+
+  test "a permission request in the turn does not end the wait it declared", %{task: task} do
+    {:ok, _} = declare(task)
+
+    # A request takes the task to `waiting_input` and back.
+    asked =
+      Elixir.Task.async(fn -> Sessions.request_permission(task.id, %{tool_name: "Bash"}) end)
+
+    %{seq: seq} = requested(task)
+    :ok = Sessions.answer_permission(task.id, seq, :allow)
+    Elixir.Task.await(asked)
+    assert %Session{status: "running"} = get(task)
+
+    :ok = stop(task)
+    assert %Session{status: "idle", attention: "waiting"} = get(task)
   end
 
   test "a message ends the wait, and a stop after it is a stop like any other",
@@ -146,8 +186,9 @@ defmodule Joseph.TaskWaitTest do
     :ok = stop(task)
     assert upstream(coordinator) == ["stopped_without_report"]
 
-    # It says what it waits for while at rest, which takes the mark away.
+    :ok = wake(task)
     {:ok, _} = declare(task, 60)
+    :ok = stop(task)
     assert %Session{status: "idle", attention: "waiting"} = get(task)
 
     :ok = Tasks.check_waits(later(61))
@@ -156,11 +197,127 @@ defmodule Joseph.TaskWaitTest do
     assert upstream(coordinator) == ["stopped_without_report", "stopped_without_report"]
   end
 
-  test "a turn that ends after the time gets the usual reminder", %{task: task} do
+  test "a job in the background cannot put a wait over a stop or a failure", %{task: task} do
+    args = %{"reason" => @reason, "minutes" => 60}
+    :ok = stop(task)
+    :ok = stop(task)
+
+    assert {:error, message} = Tools.call(get(task), "report_waiting", args)
+    assert message =~ "has already stopped"
+    assert %Session{attention: "stopped_without_report"} = get(task)
+
+    :ok = wake(task)
+    :ok = Sessions.signal(task.id, "turn_failed", %{"error" => "server_error"})
+    assert {:error, _} = Tools.call(get(task), "report_waiting", args)
+    assert %Session{status: "idle", attention: "turn_failed"} = get(task)
+    assert events(task, "wait_declared") == []
+    assert [_] = Needs.list()
+  end
+
+  test "a task at rest with nothing to look at can still say that it waits", %{task: task} do
+    Application.put_env(:joseph, :unreported_stop_grace, nil)
+    :ok = stop(task)
+    {:ok, _} = declare(task)
+    assert %Session{status: "idle", attention: "waiting"} = get(task)
+  end
+
+  test "a turn that ends after the time it gave has the task look again at once", %{task: task} do
     {:ok, _} = Tasks.declare_wait(get(task), @reason, 10, later(-20))
     :ok = stop(task)
-    nudge = Server.nudge()
-    assert_receive {:harness, :send, _, ^nudge}
+    message = Server.wait_over_message()
+    assert_receive {:harness, :send, _, ^message}
+    assert [_] = events(task, "wait_over")
+  end
+
+  test "so has one that also waits for a peer, whatever the limit on that wait",
+       %{coordinator: coordinator, task: task} do
+    File.mkdir_p!(Joseph.Paths.get(:config))
+    on_exit(fn -> File.rm(Joseph.Policy.path()) end)
+
+    for limit <- ["30m", "0"] do
+      File.write!(Joseph.Policy.path(), "---\nlimits:\n  peer_reply_wait: #{limit}\n---\n")
+      {:ok, peer} = Tasks.start_task(coordinator, %{brief: "Help", name: "peer-#{limit}"})
+      {:ok, _} = Messages.link(coordinator, task.id, peer.id, "review")
+      # The word of the link starts a turn of its own.
+      :ok = stop(task)
+      assert %Session{status: "running"} = get(task)
+      {:ok, _} = Tasks.declare_wait(get(task), @reason, 10, later(-20))
+      question = %{to: peer.id, body: "Is it right?", expects_reply: true}
+      {:ok, _} = Messages.send_message(get(task), question)
+
+      :ok = stop(task)
+      message = Server.wait_over_message()
+      assert_receive {:harness, :send, _, ^message}
+      assert %Session{status: "running", attention: nil} = get(task)
+    end
+  end
+
+  describe "a task that goes on waiting" do
+    # Moves everything in the task's log back by `minutes`.
+    defp ago(task, minutes) do
+      for e <- Sessions.list_events(task.id) do
+        at = DateTime.add(e.inserted_at, -minutes, :minute)
+        event = from(x in Event, where: x.session_id == ^task.id and x.seq == ^e.seq)
+        Repo.update_all(event, set: [inserted_at: at])
+      end
+    end
+
+    defp still_waiting(coordinator) do
+      for i <- Sessions.list_inputs(coordinator.id),
+          %{"type" => "task_still_waiting"} = report <- [Jason.decode!(i.body)],
+          do: Map.put(report["payload"], "task", report["task"])
+    end
+
+    defp renew(task, minutes) do
+      :ok = wake(task)
+      {:ok, _} = declare(task, 1440)
+      :ok = stop(task)
+      ago(task, minutes)
+    end
+
+    test "is reported once for each day it has waited, however often it says so",
+         %{coordinator: coordinator, task: task} do
+      {:ok, _} = declare(task, 1440)
+      :ok = stop(task)
+      ago(task, 700)
+      :ok = Tasks.check_waits()
+      renew(task, 700)
+      :ok = Tasks.check_waits()
+      assert still_waiting(coordinator) == []
+
+      renew(task, 60)
+      :ok = Tasks.check_waits()
+      :ok = Tasks.check_waits()
+
+      assert [%{"hours" => 24, "reason" => @reason, "until" => _, "task" => %{"id" => id}}] =
+               still_waiting(coordinator)
+
+      assert id == task.id
+      # It goes on waiting, and is nobody's to look at.
+      assert %Session{status: "idle", attention: "waiting"} = get(task)
+      assert Needs.list() == []
+
+      # The next day counts from the report.
+      ago(task, 1430)
+      :ok = Tasks.check_waits()
+      assert [_] = still_waiting(coordinator)
+      renew(task, 20)
+      :ok = Tasks.check_waits()
+      assert [_, _] = still_waiting(coordinator)
+    end
+
+    test "is not reported for the time it worked in between",
+         %{coordinator: coordinator, task: task} do
+      {:ok, _} = declare(task, 60)
+      :ok = stop(task)
+      ago(task, 60)
+      :ok = wake(task)
+      ago(task, 3000)
+      {:ok, _} = declare(task, 60)
+      :ok = stop(task)
+      :ok = Tasks.check_waits(later(30))
+      assert still_waiting(coordinator) == []
+    end
   end
 
   test "an open question stays in sight: no wait is recorded over it", %{task: task} do

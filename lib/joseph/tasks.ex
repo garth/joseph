@@ -866,15 +866,17 @@ defmodule Joseph.Tasks do
   and page say what it waits for and until when. It is not among those that
   need a look, so it is not in the Needs you list, and gets no reminder to
   report. It is in no turn, so it holds no place among the tasks that run
-  at once, and it keeps its workspace. The wait holds through turns the
-  task starts by itself. It ends with a message from anybody, a question of
-  its own, the end of the task, or its time, when the server has the task
-  look again (`check_waits/1`). From then on a turn that ends without a
-  report is a stop like any other, which Joseph hears of.
+  at once, and it keeps its workspace. The wait ends with the task's next
+  turn, whoever starts it, or with its time, when the server has the task
+  look again (`check_waits/1`). A turn that ends without a report, or a new
+  wait, is a stop like any other, which Joseph hears of.
 
-  Nobody is told of the wait. A question the task has open is refused with
-  `{:error, :question_open}`: the task then waits for a person, whatever it
-  says here.
+  Nobody is told of the wait until the task has waited for a day in all
+  (`report_still_waiting/3`). While a question of the task's is open it is
+  refused with `{:error, :question_open}`: the task then waits for a person,
+  whatever it says here. A task at rest that someone has to look at is
+  refused with `{:error, :stopped}`, so that a job it left in the background
+  cannot take a failure or a stop out of sight.
   """
   def declare_wait(%Session{} = caller, reason, minutes, now \\ DateTime.utc_now()) do
     with {:ok, reason} <- wait_reason(reason),
@@ -1380,6 +1382,18 @@ defmodule Joseph.Tasks do
   """
   def report_stopped(%Session{} = session, payload, seq) do
     notify_upstream(session, "stopped_without_report", payload, "stopped:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that the task has been waiting,
+  with `declare_wait/4`, for `payload.hours` in all since the last such
+  report, or since it started. `payload` also has the `:reason` and the
+  `:until` of the wait it is in. `seq` is the number of the event that
+  recorded it.
+  """
+  def report_still_waiting(%Session{} = session, payload, seq) do
+    notify_upstream(session, "task_still_waiting", payload, "waiting:#{session.id}:#{seq}")
     :ok
   end
 

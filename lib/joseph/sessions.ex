@@ -765,27 +765,30 @@ defmodule Joseph.Sessions do
   Records that a worker waits for `reason`, which is not a person, until
   the time `until`, a UTC `DateTime` (`Joseph.Tasks.declare_wait/4`).
   `meta` takes `:sender`. Returns `{:ok, event}`, `{:error, :question_open}`
-  while a question of the worker's own is open, or `{:error, :closed}`.
+  while a question of the worker's own is open, `{:error, :stopped}` for a
+  worker at rest that someone has to look at, or that waits for a usage
+  limit, or `{:error, :closed}`.
   """
   def declare_wait(session_id, reason, %DateTime{} = until, meta),
     do: call(session_id, {:declare_wait, reason, until, meta})
 
   @doc """
-  Has a worker that waits look again when the time it gave has come, and
-  leaves any other session as it is (`Joseph.Tasks.check_waits/1`).
+  Has a worker that waits look again when the time it gave has come, tells
+  the session upstream of one that has waited for a day in all, and leaves
+  any other session as it is (`Joseph.Tasks.check_waits/1`).
   """
   def check_wait(session_id, %DateTime{} = now), do: call(session_id, {:check_wait, now})
 
   @doc """
   The IDs of the workers at rest that have declared a wait at some time and
-  are marked as waiting, or not marked at all: those `check_wait/2` may have
-  something to do for.
+  are marked as waiting, for that or for a peer, or not marked at all:
+  those `check_wait/2` may have something to do for.
   """
   def with_waits do
     Repo.all(
       from s in Session,
         where: s.kind == "worker" and s.status == "idle" and is_nil(s.wait_for),
-        where: is_nil(s.attention) or s.attention == "waiting",
+        where: is_nil(s.attention) or s.attention in ["waiting", "awaiting_peer"],
         where:
           s.id in subquery(
             from e in Event, where: e.type == "wait_declared", select: e.session_id

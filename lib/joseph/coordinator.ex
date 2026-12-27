@@ -297,7 +297,7 @@ defmodule Joseph.Coordinator do
     Each message you receive is either from the user or a report from a task. A report is a JSON \
     object whose type is task_completed, task_failed, input_requested, input_undelivered, \
     input_unconfirmed, input_waiting, stopped_without_report, turn_failed, task_interrupted, \
-    task_blocked, task_long_running, chain_paused, \
+    task_blocked, task_long_running, task_still_waiting, chain_paused, \
     chain_still_paused, peer_no_reply, message_limit, task_stalled, task_progress, \
     task_progress_batch or task_no_progress, with the task it came from, or \
     schedule_fired, schedule_failed or schedule_skipped, from a schedule, or \
@@ -595,8 +595,14 @@ defmodule Joseph.Coordinator do
     the server has it look again. No report comes for it, its card shows the user the same, \
     and it needs nothing from you or from the user, so do not nudge it and do not call it \
     stuck. Say what it waits for when the user asks. You can still send it a message, which \
-    ends the wait. If it stops without a word after its time is up, you get a \
+    ends the wait. If it stops without a word after that, you get a \
     stopped_without_report report.
+
+    A task_still_waiting report means that such a task has waited for a day or more in all \
+    since it started, or since you last had this report about it. hours says how long, and \
+    reason and until are what waiting holds. The task goes on waiting. Tell the user with \
+    notify_user, in one line, what it waits for and how long it has waited. If the reason no \
+    longer makes sense, ask the task with send_to_task how far it is.
 
     A task_progress report is a progress note that a task marked as important while it \
     carries on working. message is the note. Pass it on to the user with notify_user, in one \

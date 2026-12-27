@@ -112,13 +112,18 @@ Tests turn both off in `config/test.exs` (`:unreported_stop_grace` and `:stall_a
 
 ### A task that waits for something other than a person
 
-`report_waiting` calls `Joseph.Tasks.declare_wait/4`, which checks the reason and the minutes and has the session's process write a `wait_declared` event (`reason`, `until`); it is refused with `:question_open` while a question of the task's own is open.
-There is no column for it: the wait is in force when the latest of `wait_declared`, `wait_over` and `input_requested` since the last input from anyone but the server is a `wait_declared` whose time is still ahead (`declared_wait/1` in `Joseph.Sessions.Server`).
-At the end of a turn, and when the process starts again, a wait in force sets `attention: waiting` and writes `wait_started`, whose only use is that the pages read the task again; it goes before `awaiting_peer`, since it has an end the worker set.
+`report_waiting` calls `Joseph.Tasks.declare_wait/4`, which checks the reason and the minutes and has the session's process write a `wait_declared` event (`reason`, `until`); it is refused with `:question_open` while a question of the task's own is open, and with `:stopped` for a task at rest that has `wait_for` or an `attention` other than `waiting` and `awaiting_peer`, so that a job in the background cannot put a wait over a failure or a stop.
+There is no column for it: the task has a wait when the latest of `wait_declared`, `wait_over`, `input_requested`, `turn_failed` and a `status_changed` to `running`, since the last input from anyone but the server, is a `wait_declared` (`declared_wait/1` in `Joseph.Sessions.Server`).
+So a wait covers the rest after the turn it was declared in, and the next turn ends it, whoever starts it.
+The way back from `waiting_input` to `running` does not count, because the same turn goes on after a permission request.
+At the end of a turn, and when the process starts again, `rest/2` looks at the wait before `awaiting_peer`, since it has an end the worker set.
+One whose time is ahead sets `attention: waiting` and writes `wait_started`, which has the pages read the task again and is where the time it has waited is counted from.
+One whose time passed during the turn has the task look again at once.
 A worker already at rest is marked at once.
 `message_unconfirmed` and `message_waiting` are never replaced by it.
 `Joseph.Tasks.check_waits/1` runs each minute from `Joseph.Messages.check/1` and takes the time as an argument, for tests.
-It asks the process of each idle worker that has declared a wait, and is marked `waiting` or not at all, to look (`Joseph.Sessions.check_wait/2`): a wait whose time has passed gets `wait_over` and the server's message `Server.wait_over_message/0`, and one in force that lost its mark gets it back.
+It asks the process of each idle worker that has declared a wait, and is marked `waiting`, `awaiting_peer` or not at all, to look (`Joseph.Sessions.check_wait/2`): a wait whose time has passed gets `wait_over` and the server's message `Server.wait_over_message/0`, and one in force that lost its mark gets it back.
+The same look adds up the time the task has been at rest with a wait since the last `still_waiting` event, and at 24 hours writes another and sends the session upstream a `task_still_waiting` report (`Joseph.Tasks.report_still_waiting/3`), so a wait that is renewed again and again is reported once a day.
 A `wait_declared` also allows a new reminder and a new `stopped_without_report` report, as a message does, so a task that waits, wakes and stops in silence is reported each time.
 `Joseph.Sessions.waits/1` reads what a page's tasks wait for in one query, for the card, the task's page and `list_tasks`.
 The tests are `test/joseph/task_wait_test.exs` and `test/joseph_web/live/task_wait_test.exs`.

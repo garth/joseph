@@ -952,6 +952,7 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "wait_declared"}), do: "Waits for something"
   defp event_title(%{type: "wait_started"}), do: "Waiting"
   defp event_title(%{type: "wait_over"}), do: "Time to look again"
+  defp event_title(%{type: "still_waiting"}), do: "Still waiting"
   defp event_title(%{type: "peer_wait_over"}), do: "No reply from its peer in time"
   defp event_title(%{type: "peer_link_refused"}), do: "A peer could not be linked"
 
@@ -1054,6 +1055,10 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp event_detail(%{type: "wait_over"}), do: "The server told the task to look again."
+
+  defp event_detail(%{type: "still_waiting"} = event),
+    do: "Joseph was told that the task has waited for #{get(event, "hours")} hours in all."
+
   defp event_detail(%{type: "limit_resumed"}), do: "The task was told to carry on, or started."
   defp event_detail(%{type: "harness_started"} = event), do: get(event, "native_session_id")
 

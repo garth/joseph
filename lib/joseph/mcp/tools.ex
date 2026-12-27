@@ -822,12 +822,11 @@ defmodule Joseph.MCP.Tools do
         "Say that you wait for something that is not a person, such as a backup, a build " <>
           "or a time of day, and end your turn: that turn needs no other report. The user " <>
           "sees what you wait for and until when on the task's card, and nobody is asked " <>
-          "anything. A job of yours in the background can still start your next turn, and " <>
-          "the wait holds if that turn ends with nothing new to say. When the time is up the " <>
-          "server sends you a message to look again: call this again if you must wait " <>
-          "longer. A message from anyone ends the wait, so once you have dealt with it, " <>
-          "call this again if you still wait. Never use it when you need an answer or a " <>
-          "decision, which is what request_input is for.",
+          "anything. Your next turn ends the wait, whether a message, a job of yours in the " <>
+          "background or the server starts it: call this again before that turn ends if " <>
+          "you still wait. When the time is up the server sends you a message to look " <>
+          "again. Joseph is told once for each day you have waited. Never use it when you " <>
+          "need an answer or a decision, which is what request_input is for.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -1463,8 +1462,8 @@ defmodule Joseph.MCP.Tools do
      %{
        waiting: Secrets.masked_strings(wait),
        note:
-         "End your turn now. The server sends you a message at that time if nothing has " <>
-           "started your next turn and ended the wait before."
+         "End your turn now. Your next turn ends the wait, so call this again in it if you " <>
+           "still wait. If nothing starts one before that time, the server does."
      }}
   end
 
@@ -1723,6 +1722,11 @@ defmodule Joseph.MCP.Tools do
     do:
       "your question to the user is still open, so the task waits for its answer and this " <>
         "was not recorded. You may end your turn."
+
+  defp message(:stopped),
+    do:
+      "the task has already stopped, and what it stopped on still has to be looked at, so " <>
+        "this was not recorded. Call it in a turn of the task's own."
 
   defp message(:invalid_wait_minutes) do
     first..last//_ = Tasks.wait_minutes()

@@ -428,7 +428,9 @@ defmodule Joseph.Sessions.Server do
   # when (`Joseph.Tasks.declare_wait/4`). It takes effect when the turn
   # ends, or now for a worker already at rest. A question that is open is
   # what the task waits for, and it must stay in sight, so nothing is
-  # recorded over it.
+  # recorded over it. The same goes for a worker at rest that someone has to
+  # look at, or that waits for a usage limit: a job it left in the
+  # background cannot say that all is well.
   def handle_call({:declare_wait, reason, until, meta}, _from, state) do
     cond do
       state.session.kind != "worker" or Session.closed?(state.session) ->
@@ -436,6 +438,11 @@ defmodule Joseph.Sessions.Server do
 
       question_open?(state) ->
         reply({:error, :question_open}, state)
+
+      state.session.status == "idle" and
+          (state.session.wait_for != nil or
+             state.session.attention not in [nil, "waiting", "awaiting_peer"]) ->
+        reply({:error, :stopped}, state)
 
       true ->
         {event, state} =
@@ -454,19 +461,15 @@ defmodule Joseph.Sessions.Server do
   # The regular look at a worker at rest with a wait on record
   # (`Joseph.Tasks.check_waits/1`). One whose time is up is told to look
   # again, once. One that lost the mark of its wait, as when a message that
-  # was held back has been dropped, gets it back.
+  # was held back has been dropped, gets it back. The session upstream is
+  # told of a worker that has waited for a day in all.
   def handle_call({:check_wait, now}, _from, state) do
     case state.session do
       %Session{kind: "worker", status: "idle", wait_for: nil, attention: attention}
-      when attention in [nil, "waiting"] ->
+      when attention in [nil, "waiting", "awaiting_peer"] ->
         case declared_wait(state) do
-          nil ->
-            reply(:ok, state)
-
-          wait ->
-            if DateTime.after?(wait.until, now),
-              do: reply(:ok, rest_waiting(state)),
-              else: reply(:ok, state |> wake_waiting(wait) |> maybe_deliver())
+          nil -> reply(:ok, state)
+          wait -> reply(:ok, state |> tell_of_long_wait(wait, now) |> rest_or_wake(wait, now))
         end
 
       _ ->
@@ -2031,18 +2034,25 @@ defmodule Joseph.Sessions.Server do
   # A worker that has sent a peer a message with `expects_reply` and has
   # not had the reply has not stopped: it waits, with `attention:
   # awaiting_peer`, and the reply starts its next turn
-  # (`Joseph.Messages.awaiting_reply?/1`). Nor has one that said it waits
-  # for something else (`report_waiting`), until the time it gave. That
-  # wait goes first of the two, since it has an end of the worker's own.
+  # (`Joseph.Messages.awaiting_reply?/1`). Nor has one that said in this
+  # turn that it waits for something else (`report_waiting`), until the
+  # time it gave, which may be over by now. That wait goes first of the
+  # two, since it has an end of the worker's own.
   defp watch_unreported_stop(%{session: %Session{kind: "worker", status: "idle"}} = state, data) do
-    cond do
-      waiting?(state) -> rest_waiting(state)
-      Joseph.Messages.awaiting_reply?(state.session.id) -> set_attention!(state, "awaiting_peer")
-      true -> schedule_stop_check(state, Harness.last_message(state.session, data))
-    end
+    rest(state, fn -> Harness.last_message(state.session, data) end)
   end
 
   defp watch_unreported_stop(state, _data), do: state
+
+  defp rest(state, last_message) do
+    wait = declared_wait(state)
+
+    cond do
+      wait != nil -> rest_or_wake(state, wait, DateTime.utc_now())
+      Joseph.Messages.awaiting_reply?(state.session.id) -> set_attention!(state, "awaiting_peer")
+      true -> schedule_stop_check(state, last_message.())
+    end
+  end
 
   defp schedule_stop_check(state, text) do
     case Application.get_env(:joseph, :unreported_stop_grace, 2_000) do
@@ -2149,18 +2159,24 @@ defmodule Joseph.Sessions.Server do
 
   ## A worker that waits for something other than a person
 
-  # The wait the worker declared last (`wait_declared`), as `%{until: time}`,
-  # or `nil`. Input from anybody but the server ends it, since the worker
-  # then has something new to do, and so does a question of its own or the
-  # server's word that the time is up. Turns the worker starts by itself, as
-  # when a job in the background reports, do not.
+  # The wait the worker declared last (`wait_declared`), as `%{reason: text,
+  # until: time}`, or `nil`. It covers the rest that follows the turn it was
+  # declared in, and no later turn: what a turn that a job in the background
+  # started ends with may be a question, so without a new wait it is a stop
+  # like any other. Input from anybody but the server ends it as well, and so
+  # does a question of the worker's own, a failed turn or the server's word
+  # that the time is up. A turn goes on after a permission request, so the
+  # way back from `waiting_input` begins none.
   defp declared_wait(state) do
     latest =
       Repo.one(
         from e in Event,
+          where: e.session_id == ^state.session.id and e.seq > ^last_input_seq(state),
           where:
-            e.session_id == ^state.session.id and e.seq > ^last_input_seq(state) and
-              e.type in ["wait_declared", "wait_over", "input_requested"],
+            e.type in ["wait_declared", "wait_over", "input_requested", "turn_failed"] or
+              (e.type == "status_changed" and
+                 fragment("json_extract(?, '$.to')", e.payload) == "running" and
+                 fragment("json_extract(?, '$.from')", e.payload) != "waiting_input"),
           order_by: [desc: e.seq],
           limit: 1
       )
@@ -2170,9 +2186,12 @@ defmodule Joseph.Sessions.Server do
          else: (_ -> nil)
   end
 
-  defp waiting?(state) do
-    wait = declared_wait(state)
-    wait != nil and DateTime.after?(wait.until, DateTime.utc_now())
+  # A worker at rest with `wait` in force is marked, and one whose time is
+  # up is told to look again.
+  defp rest_or_wake(state, wait, now) do
+    if DateTime.after?(wait.until, now),
+      do: rest_waiting(state),
+      else: state |> wake_waiting(wait) |> maybe_deliver()
   end
 
   # Marks a worker at rest as waiting. The event is what has the pages look
@@ -2188,6 +2207,51 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp rest_waiting(state), do: state
+
+  # A worker can say again and again that it waits, and nobody hears of it.
+  # So once it has waited for a day in all since it was last reported so,
+  # the session upstream is told, and may leave it at that. Time in which it
+  # worked does not count.
+  @long_wait 24 * 60 * 60
+
+  defp tell_of_long_wait(state, wait, now) do
+    waited = waited(state, now)
+
+    if waited < @long_wait do
+      state
+    else
+      payload = %{reason: wait.reason, until: wait.until, hours: div(waited, 3600)}
+
+      {event, state} =
+        transact(state, &insert_event!(&1, %{type: "still_waiting", payload: payload}))
+
+      Joseph.Tasks.report_still_waiting(state.session, payload, event.seq)
+      state
+    end
+  end
+
+  # The seconds the worker has been at rest with a wait since the last
+  # `still_waiting`, up to `now`.
+  defp waited(state, now) do
+    last = last_seq(state, "still_waiting")
+
+    {sum, since} =
+      Repo.all(
+        from e in Event,
+          where:
+            e.session_id == ^state.session.id and e.seq >= ^last and
+              e.type in ["still_waiting", "wait_started", "status_changed"],
+          order_by: e.seq,
+          select: {e.type, e.inserted_at}
+      )
+      |> Enum.reduce({0, nil}, fn
+        {"status_changed", _at}, {sum, nil} -> {sum, nil}
+        {"status_changed", at}, {sum, since} -> {sum + DateTime.diff(at, since), nil}
+        {_waits, at}, {sum, since} -> {sum, since || at}
+      end)
+
+    if since, do: sum + DateTime.diff(now, since), else: sum
+  end
 
   defp wake_waiting(state, wait) do
     changeset =
@@ -3299,16 +3363,7 @@ defmodule Joseph.Sessions.Server do
 
     case last do
       %Event{type: "status_changed", payload: %{"reason" => "turn_ended"}} ->
-        cond do
-          waiting?(state) ->
-            rest_waiting(state)
-
-          Joseph.Messages.awaiting_reply?(state.session.id) ->
-            set_attention!(state, "awaiting_peer")
-
-          true ->
-            schedule_stop_check(state, nil)
-        end
+        rest(state, fn -> nil end)
 
       _ ->
         state

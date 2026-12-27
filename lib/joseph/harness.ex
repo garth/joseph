@@ -826,12 +826,11 @@ defmodule Joseph.Harness do
     - report_waiting when you can do nothing until something happens that is not a person's \
     answer, such as a backup or a build that runs for hours. Give what you wait for, in a \
     few words, and in how many minutes you look again at the latest. Then end your turn. \
-    The user sees it on the task's card and is asked nothing. If a job of yours in the \
-    background wakes you before then, carry on: the wait still holds if that turn ends with \
-    nothing to report. When the time is up the server tells you to look again, and you call \
-    it again if you must wait longer. A message from anyone ends the wait, so call it again \
-    once you have dealt with the message, if you still wait. While a question of yours is \
-    open it is refused, as the task then waits for the answer.
+    The user sees it on the task's card and is asked nothing. When the time is up the \
+    server tells you to look again. Your next turn ends the wait, whether a message, a job \
+    of yours in the background or the server starts it, so call it again before that turn \
+    ends if you still wait. Joseph is told once for each day you have waited. While a \
+    question of yours is open it is refused, as the task then waits for the answer.
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
     anything that needs attention. The outcome is what whoever gave you the task reads, so \
     put the result itself in it: the answer, the figures, the findings and the links the \
