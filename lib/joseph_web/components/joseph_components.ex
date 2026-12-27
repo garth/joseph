@@ -385,77 +385,138 @@ defmodule JosephWeb.JosephComponents do
   @doc """
   A request from an agent to do something, with buttons to allow or refuse
   it. `event` is the `permission_requested` event.
+
+  The card is a `<dialog>` that the style sheet shows in the page while it
+  is closed (`.permission-card` in `app.css`). Opened as a modal dialog by
+  the `PermissionCard` hook, the same element fills the screen. So the two
+  views cannot differ, there is one pair of answer buttons, and a change
+  from the server reaches both. The request scrolls between the heading
+  and the buttons, which stay in reach.
   """
   attr :event, :map, required: true
   attr :session_name, :string, default: nil
   attr :topics, :list, default: [], doc: "the task's topics, each with `name` and `colour`"
 
   def permission(assigns) do
+    payload = assigns.event.payload
+
     assigns =
       assigns
       |> assign(:key, "#{assigns.event.session_id}-#{assigns.event.seq}")
       |> assign(:colour, Joseph.Topics.colour(assigns.topics))
       |> assign(
         :view,
-        JosephWeb.PermissionView.build(
-          assigns.event.payload["tool_name"],
-          assigns.event.payload["tool_input"]
+        JosephWeb.PermissionComponents.view(payload["tool_name"], payload["tool_input"],
+          screen?: payload["screen"] == true,
+          partial?: payload["partial"] == true
         )
       )
 
     ~H"""
-    <div
-      id={"permission-#{@key}"}
-      data-colour={@colour}
-      title={topic_title(@topics)}
-      style={topic_bar_style(@colour)}
-      class={[
-        "glass glass-card glass-warm space-y-2.5 p-3.5",
-        @colour && "topic-bar pl-4.5"
-      ]}
-    >
-      <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold">
-        <.icon name="hero-shield-exclamation" class="size-4 shrink-0 text-warning" />
-        <span :if={@session_name} class="truncate">{@session_name}</span>
-        <span class="font-normal text-ink-muted">
-          {if @view.title?, do: "needs a decision:", else: "wants to use"}
-        </span>
-        <code id={"permission-#{@key}-tool"} class="rounded-md bg-well px-1.5 py-0.5 text-xs">
-          {@view.tool}
-        </code>
-        <span
-          :if={@view.via}
-          id={"permission-#{@key}-via"}
-          class="text-xs font-normal text-ink-muted"
-        >
-          from {@view.via}
-        </span>
-      </div>
-      <JosephWeb.PermissionComponents.input
+    <div class="permission-slot">
+      <dialog
         id={"permission-#{@key}"}
-        tool_name={@event.payload["tool_name"]}
-        tool_input={@event.payload["tool_input"]}
-      />
-      <div class="flex gap-2">
-        <.action
-          id={"allow-#{@key}"}
-          variant="primary"
-          phx-click="allow"
-          phx-value-session={@event.session_id}
-          phx-value-request={@event.seq}
+        phx-hook="PermissionCard"
+        aria-labelledby={"permission-#{@key}-title"}
+        data-colour={@colour}
+        title={topic_title(@topics)}
+        style={topic_bar_style(@colour)}
+        class={[
+          "permission-card glass glass-card glass-warm",
+          @colour && "topic-bar"
+        ]}
+      >
+        <div class="permission-head flex shrink-0 items-start gap-2">
+          <.icon name="hero-shield-exclamation" class="my-2 size-4 shrink-0 text-warning" />
+          <div
+            id={"permission-#{@key}-title"}
+            class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-sm font-semibold"
+          >
+            <span :if={@session_name} class="min-w-0 break-words">{@session_name}</span>
+            <span class="font-normal text-ink-muted">
+              {if @view.title?, do: "needs a decision:", else: "wants to use"}
+            </span>
+            <code
+              id={"permission-#{@key}-tool"}
+              class="exact-inline min-w-0 break-words rounded-md bg-well px-1.5 py-0.5 text-xs"
+            ><JosephWeb.PermissionComponents.pieces line={@view.tool} /></code>
+            <span
+              :if={@view.via}
+              id={"permission-#{@key}-via"}
+              class="min-w-0 break-words text-xs font-normal text-ink-muted"
+            >
+              from <JosephWeb.PermissionComponents.pieces line={@view.via} />
+            </span>
+          </div>
+          <button
+            type="button"
+            id={"permission-#{@key}-expand"}
+            data-permission-expand
+            aria-haspopup="dialog"
+            aria-label="Show this request full screen"
+            title="Full screen"
+            class="glass-btn glass-btn-quiet glass-btn-icon -mr-1 shrink-0"
+          >
+            <.icon name="hero-arrows-pointing-out" class="size-5" />
+          </button>
+          <button
+            type="button"
+            id={"permission-#{@key}-collapse"}
+            data-permission-collapse
+            aria-label="Close full screen without answering"
+            title="Close full screen (Esc)"
+            class="glass-btn glass-btn-quiet glass-btn-icon min-h-11 w-11 shrink-0"
+          >
+            <.icon name="hero-x-mark" class="size-5" />
+          </button>
+        </div>
+        <JosephWeb.PermissionComponents.notice
+          id={"permission-#{@key}"}
+          view={@view}
+          class="permission-notice shrink-0"
+        />
+        <div
+          id={"permission-#{@key}-scroll"}
+          data-permission-scroll
+          tabindex="0"
+          role="region"
+          aria-label="What it asks for"
+          class="permission-scroll outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--glass-accent)]"
         >
-          <.icon name="hero-check" class="size-4" /> Allow
-        </.action>
-        <.action
-          id={"deny-#{@key}"}
-          variant="danger"
-          phx-click="deny"
-          phx-value-session={@event.session_id}
-          phx-value-request={@event.seq}
+          <JosephWeb.PermissionComponents.input id={"permission-#{@key}"} view={@view} />
+        </div>
+        <p
+          id={"permission-#{@key}-more"}
+          data-permission-more
+          phx-update="ignore"
+          aria-hidden="true"
+          class="permission-more shrink-0 text-xs text-ink-muted"
+          hidden
         >
-          <.icon name="hero-x-mark" class="size-4" /> Deny
-        </.action>
-      </div>
+        </p>
+        <div class="permission-foot flex shrink-0 gap-2">
+          <.action
+            id={"allow-#{@key}"}
+            variant="primary"
+            data-permission-answer
+            phx-click="allow"
+            phx-value-session={@event.session_id}
+            phx-value-request={@event.seq}
+          >
+            <.icon name="hero-check" class="size-4" /> Allow
+          </.action>
+          <.action
+            id={"deny-#{@key}"}
+            variant="danger"
+            data-permission-answer
+            phx-click="deny"
+            phx-value-session={@event.session_id}
+            phx-value-request={@event.seq}
+          >
+            <.icon name="hero-x-mark" class="size-4" /> Deny
+          </.action>
+        </div>
+      </dialog>
     </div>
     """
   end

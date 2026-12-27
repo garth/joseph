@@ -1,8 +1,8 @@
 defmodule JosephWeb.PermissionView do
   @moduledoc """
   What a permission request says, worked out from the tool's name and
-  input so that a person can read it. The dialog
-  (`JosephWeb.PermissionComponents`), the task's log and the push
+  input so that a person can read it. The request's card and the task's log
+  (both `JosephWeb.PermissionComponents`) and the push
   notification all take their words from here, and all of it is pure. The
   notification's words (`notice/2`), which leave the server, are the
   server's own: a label Joseph chose for the tool, and nothing from the
@@ -25,11 +25,16 @@ defmodule JosephWeb.PermissionView do
   values, with nothing printed as JSON except what lies deeper than
   `@max_depth` levels. A string that is itself JSON, as an input that was
   encoded twice is, is read first.
+
+  What a person approves is what they were shown, so every field of the
+  input is in a row: text to its last blank line, a list to its last item,
+  an empty value as "empty", and a field a layout has no place for as a row
+  of its own. Only unchanged lines in the middle of an edit are left out,
+  and a `:gap` says how many. When the request itself is short of something,
+  `build/3` puts that in `notes`.
   """
 
   @max_depth 3
-  @max_rows 30
-  @max_items 10
   @max_diff_lines 400
   @context 2
 
@@ -50,8 +55,13 @@ defmodule JosephWeb.PermissionView do
   "server", title?: false, rows: [...]}`. `via` is the MCP server of an MCP
   tool. `title?` is true when `tool_name` is a sentence (Copilot's
   notification title, "Path permission needed") and not a tool's name.
+
+  `notes` says in words what the request does not show. `:screen?` is true
+  for a prompt on the agent's own screen (Copilot's), whose request may hold
+  no more than the prompt's title, and `:partial?` for a command that
+  OpenCode gave only in parts.
   """
-  def build(tool_name, input) do
+  def build(tool_name, input, opts \\ []) do
     {tool, via} = names(tool_name)
     input = normalise(input)
 
@@ -59,8 +69,19 @@ defmodule JosephWeb.PermissionView do
       tool: tool,
       via: via,
       title?: is_binary(tool_name) and String.contains?(String.trim(tool_name), " "),
-      rows: rows(tool_name, input) |> cap()
+      rows: rows(tool_name, input),
+      notes: notes(input, opts)
     }
+  end
+
+  defp notes(input, opts) do
+    [
+      opts[:screen?] && not is_binary(input["command"]) &&
+        "This is all the agent said about its prompt. It didn't say which command it wants to run, so look at the agent's terminal before you answer.",
+      opts[:partial?] &&
+        "The agent gave only the separate commands here, one to a line. What joins them, such as pipes, conditions and redirections, may be missing. The agent's terminal has the whole command."
+    ]
+    |> Enum.filter(&is_binary/1)
   end
 
   @doc """
@@ -198,25 +219,6 @@ defmodule JosephWeb.PermissionView do
     end
   end
 
-  @doc "The request as plain lines, for a log: a label and its value on each."
-  def text(tool_name, input) do
-    %{tool: tool, rows: rows} = build(tool_name, input)
-
-    body =
-      Enum.map(rows, fn
-        {:diff, label, lines} -> "#{label}:\n" <> Enum.map_join(lines, "\n", &diff_line/1)
-        {:list, label, items} -> "#{label}: " <> Enum.join(items, ", ")
-        {_kind, label, value} -> "#{label}: #{value}"
-      end)
-
-    Enum.join([tool | body], "\n")
-  end
-
-  defp diff_line({:ins, text}), do: "+ " <> text
-  defp diff_line({:del, text}), do: "- " <> text
-  defp diff_line({:eq, text}), do: "  " <> text
-  defp diff_line({:gap, text}), do: text
-
   @doc "A tool's name for display, and its MCP server."
   def names(name) when is_binary(name) do
     case String.split(name, "__") do
@@ -267,15 +269,6 @@ defmodule JosephWeb.PermissionView do
 
   defp decode(other, _depth), do: other
 
-  defp cap(rows) do
-    if length(rows) > @max_rows do
-      Enum.take(rows, @max_rows) ++
-        [{:text, "More", "#{length(rows) - @max_rows} more fields not shown"}]
-    else
-      rows
-    end
-  end
-
   # ---- known tools ---------------------------------------------------
 
   defp rows(name, input) when name in @shell_tools, do: shell(input)
@@ -283,8 +276,8 @@ defmodule JosephWeb.PermissionView do
 
   defp rows("Edit", %{"old_string" => old, "new_string" => new} = input)
        when is_binary(old) and is_binary(new) do
-    path(input, "file_path") ++
-      [diff("Change", old, new)] ++ generic(Map.drop(input, ~w(file_path old_string new_string)))
+    {file, input} = file(input)
+    file ++ [diff("Change", old, new)] ++ generic(Map.drop(input, ~w(old_string new_string)))
   end
 
   defp rows("MultiEdit", %{"edits" => edits} = input) when is_list(edits) do
@@ -292,64 +285,119 @@ defmodule JosephWeb.PermissionView do
       edits
       |> Enum.with_index(1)
       |> Enum.flat_map(fn
-        {%{"old_string" => old, "new_string" => new}, n} when is_binary(old) and is_binary(new) ->
-          [diff("Change #{n}", old, new)]
+        {%{"old_string" => old, "new_string" => new} = edit, n}
+        when is_binary(old) and is_binary(new) ->
+          rest = Map.drop(edit, ~w(old_string new_string))
+          [diff("Change #{n}", old, new)] ++ edit_rest(n, rest)
 
         {other, n} ->
           generic(%{"Change #{n}" => other})
       end)
 
-    path(input, "file_path") ++ changes ++ generic(Map.drop(input, ~w(file_path edits)))
+    {file, input} = file(input)
+    file ++ changes ++ generic(Map.delete(input, "edits"))
   end
 
-  defp rows("TodoWrite", %{"todos" => todos} = input) when is_list(todos) do
-    items =
-      Enum.map(todos, fn
-        %{"content" => content} = todo -> "#{todo_mark(todo["status"])} #{content}"
-        other -> other |> scalar() || "?"
-      end)
-
-    [{:list, "Tasks", items}] ++ generic(Map.delete(input, "todos"))
+  defp rows("TodoWrite", %{"todos" => [_ | _] = todos} = input) do
+    if Enum.all?(todos, &todo?/1) do
+      items = Enum.map(todos, &"#{todo_mark(&1["status"])} #{&1["content"]}#{todo_doing(&1)}")
+      [{:list, "Tasks", items}] ++ generic(Map.delete(input, "todos"))
+    else
+      generic(input)
+    end
   end
 
   defp rows(_name, input), do: generic(input)
+
+  defp edit_rest(_n, rest) when rest == %{}, do: []
+  defp edit_rest(n, rest), do: value_rows("Change #{n}", "change", rest, 1)
+
+  # A to-do item with nothing in it that the list would leave out.
+  defp todo?(%{"content" => content} = todo) when is_binary(content) do
+    Map.keys(todo) -- ~w(content status activeForm) == [] and
+      todo["status"] in [nil, "pending", "in_progress", "completed"] and
+      (is_nil(todo["activeForm"]) or is_binary(todo["activeForm"]))
+  end
+
+  defp todo?(_other), do: false
 
   defp todo_mark("completed"), do: "[x]"
   defp todo_mark("in_progress"), do: "[~]"
   defp todo_mark(_status), do: "[ ]"
 
-  defp path(input, key) do
-    case input[key] do
-      path when is_binary(path) and path != "" -> [{:path, "File", path}]
-      _ -> []
-    end
-  end
+  defp todo_doing(%{"activeForm" => doing}) when is_binary(doing), do: " (#{doing})"
+  defp todo_doing(_todo), do: ""
 
+  # The file an edit is about, and the input without it. A value that is no
+  # path stays in the input, to be shown as whatever it is.
+  defp file(%{"file_path" => path} = input) when is_binary(path) and path != "",
+    do: {[{:path, "File", path}], Map.delete(input, "file_path")}
+
+  defp file(input), do: {[], input}
+
+  # The fields a command's layout does not read stay in the input and are
+  # laid out generically, whatever they hold.
   defp shell(input) do
-    command = command_text(input["command"] || input["cmd"])
-    rest = Map.drop(input, ~w(command cmd description timeout run_in_background))
+    {command, input} = take_command(input)
 
-    List.flatten([
-      if(command, do: [{:code, "Command", command}], else: []),
-      text_row("Description", input["description"]),
-      timeout(input["timeout"]),
-      flag("Runs in the background", input["run_in_background"]),
-      generic(rest)
-    ])
+    {about, input} =
+      case input do
+        %{"description" => text} when is_binary(text) and text != "" ->
+          {[{:text, "Description", text}], Map.delete(input, "description")}
+
+        _ ->
+          {[], input}
+      end
+
+    {timeout, input} =
+      case input do
+        %{"timeout" => ms} when is_integer(ms) -> {timeout(ms), Map.delete(input, "timeout")}
+        _ -> {[], input}
+      end
+
+    {background, input} =
+      case input do
+        %{"run_in_background" => in_background} when is_boolean(in_background) ->
+          {[{:meta, "Runs in the background", yes_no(in_background)}],
+           Map.delete(input, "run_in_background")}
+
+        _ ->
+          {[], input}
+      end
+
+    command ++ about ++ timeout ++ background ++ generic(input)
   end
+
+  defp take_command(input) do
+    Enum.find_value(["command", "cmd"], {[], input}, fn key ->
+      case command_rows("Command", input[key]) do
+        nil -> nil
+        rows -> {rows, Map.delete(input, key)}
+      end
+    end)
+  end
+
+  @shells ~w(sh bash zsh dash ash ksh fish)
 
   # A Codex command is a list of arguments, often `["bash", "-lc", script]`.
-  defp command_text(command) when is_binary(command), do: nonblank(command)
-
-  defp command_text([shell, flag, script])
-       when is_binary(script) and flag in ["-c", "-lc", "-ic", "-lic"] and is_binary(shell),
-       do: nonblank(script)
-
-  defp command_text(list) when is_list(list) do
-    if Enum.all?(list, &is_binary/1), do: list |> Enum.map_join(" ", &quote_arg/1) |> nonblank()
+  # The script is shown as a script, and the shell that runs it beside it.
+  # Any other program that takes `-c` (python, ssh) is part of the command.
+  defp command_rows(label, [shell, flag, script])
+       when is_binary(shell) and is_binary(script) and flag in ["-c", "-lc", "-ic", "-lic"] do
+    if Path.basename(shell) in @shells and script != "",
+      do: [{:code, label, script}, {:meta, "Shell", "#{shell} #{flag}"}],
+      else: [{:code, label, Enum.map_join([shell, flag, script], " ", &quote_arg/1)}]
   end
 
-  defp command_text(_other), do: nil
+  defp command_rows(label, [_ | _] = list) do
+    if Enum.all?(list, &is_binary/1),
+      do: [{:code, label, Enum.map_join(list, " ", &quote_arg/1)}]
+  end
+
+  defp command_rows(label, command) when is_binary(command) and command != "",
+    do: [{:code, label, command}]
+
+  defp command_rows(_label, _other), do: nil
 
   defp quote_arg(arg) do
     if arg != "" and Regex.match?(~r/\A[\w@%+=:,.\/-]+\z/, arg),
@@ -358,33 +406,36 @@ defmodule JosephWeb.PermissionView do
   end
 
   # Claude Code's timeout is in milliseconds.
-  defp timeout(ms) when is_integer(ms) and ms >= 1000 do
+  defp timeout(ms) when ms >= 1000 and rem(ms, 1000) == 0 do
     [{:meta, "Timeout", seconds(div(ms, 1000))}]
   end
 
-  defp timeout(ms) when is_integer(ms), do: [{:meta, "Timeout", "#{ms} ms"}]
-  defp timeout(_other), do: []
+  defp timeout(ms), do: [{:meta, "Timeout", "#{ms} ms"}]
 
   defp seconds(s) when s >= 3600 and rem(s, 3600) == 0, do: "#{div(s, 3600)} h"
   defp seconds(s) when s >= 60 and rem(s, 60) == 0, do: "#{div(s, 60)} min"
   defp seconds(s), do: "#{s} s"
 
-  defp flag(label, true), do: [{:meta, label, "yes"}]
-  defp flag(_label, _other), do: []
+  defp yes_no(true), do: "yes"
+  defp yes_no(false), do: "no"
 
+  # Only the field the patch was found in is taken: a second one is shown too.
   defp patch(input) do
-    text =
-      Enum.find_value(["input", "patch", "command", "diff"], fn key ->
-        case input[key] do
-          text when is_binary(text) and text != "" -> text
-          [_ | _] = list -> command_text(list)
-          _ -> nil
-        end
-      end)
+    Enum.find_value(["input", "patch", "command", "diff"], generic(input), fn key ->
+      case input[key] do
+        text when is_binary(text) and text != "" ->
+          [{:patch, "Patch", text}] ++ generic(Map.delete(input, key))
 
-    if text,
-      do: [{:patch, "Patch", text}] ++ generic(Map.drop(input, ~w(input patch command diff))),
-      else: generic(input)
+        ["apply_patch", text] when is_binary(text) and text != "" ->
+          [{:patch, "Patch", text}] ++ generic(Map.delete(input, key))
+
+        [_ | _] = list ->
+          if rows = command_rows("Command", list), do: rows ++ generic(Map.delete(input, key))
+
+        _ ->
+          nil
+      end
+    end)
   end
 
   # ---- anything else -------------------------------------------------
@@ -415,10 +466,10 @@ defmodule JosephWeb.PermissionView do
     end
   end
 
-  defp value_rows(_label, _key, nil, _depth), do: []
+  defp value_rows(label, _key, nil, _depth), do: [{:meta, label, "not set"}]
 
   defp value_rows(label, _key, bool, _depth) when is_boolean(bool),
-    do: [{:meta, label, if(bool, do: "yes", else: "no")}]
+    do: [{:meta, label, yes_no(bool)}]
 
   defp value_rows(label, _key, number, _depth) when is_number(number),
     do: [{:meta, label, to_string(number)}]
@@ -435,23 +486,21 @@ defmodule JosephWeb.PermissionView do
     end
   end
 
-  defp value_rows(label, _key, [], _depth), do: [{:text, label, "none"}]
+  defp value_rows(label, _key, [], _depth), do: [{:meta, label, "none"}]
 
   defp value_rows(label, key, list, depth) when is_list(list) do
     if Enum.all?(list, &(is_binary(&1) or is_number(&1) or is_boolean(&1))) do
-      items = Enum.map(list, &to_string/1)
-      shown = Enum.take(items, @max_items)
-      more = length(items) - length(shown)
-      [{:list, label, shown ++ more_note(more)}]
+      [{:list, label, Enum.map(list, &to_string/1)}]
     else
       list
-      |> Enum.take(@max_items)
       |> Enum.with_index(1)
       |> Enum.flat_map(fn {item, n} ->
         value_rows("#{label} #{n}", "#{key}.#{n}", item, depth + 1)
       end)
     end
   end
+
+  defp value_rows(label, _key, map, _depth) when map == %{}, do: [{:meta, label, "none"}]
 
   defp value_rows(label, _key, %{} = map, depth) when depth < @max_depth do
     map
@@ -466,14 +515,9 @@ defmodule JosephWeb.PermissionView do
   defp value_rows(label, _key, deep, _depth),
     do: [{:code, label, Jason.encode!(deep, pretty: true)}]
 
-  defp more_note(n) when n > 0, do: ["… and #{n} more"]
-  defp more_note(_n), do: []
-
   defp string_row(label, key, value) do
-    value = String.trim_trailing(value)
-
     cond do
-      value == "" -> []
+      value == "" -> [{:meta, label, "empty"}]
       key in @path_keys and not String.contains?(value, "\n") -> [{:path, label, value}]
       url?(value) -> [{:link, label, value}]
       key in @code_keys or String.contains?(value, "\n") -> [{code_kind(value), label, value}]
@@ -490,24 +534,6 @@ defmodule JosephWeb.PermissionView do
   defp url?(value) do
     Regex.match?(~r/\Ahttps?:\/\/[^\s]+\z/i, value)
   end
-
-  defp text_row(label, value) when is_binary(value) do
-    case nonblank(value) do
-      nil -> []
-      text -> [{:text, label, text}]
-    end
-  end
-
-  defp text_row(_label, _value), do: []
-
-  defp nonblank(text) do
-    if String.trim(text) == "", do: nil, else: String.trim_trailing(text)
-  end
-
-  defp scalar(value) when is_binary(value) or is_number(value) or is_boolean(value),
-    do: to_string(value)
-
-  defp scalar(_other), do: nil
 
   # ---- diffs ---------------------------------------------------------
 

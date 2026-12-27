@@ -61,16 +61,46 @@ function model(info) {
 // the kind of action: a shell command, an address, a search, or a path.
 const RESOURCE = { shell: "command", webfetch: "url", websearch: "query", grep: "pattern", glob: "pattern" }
 
+// The input of each tool call that has begun and not ended. A question
+// about a shell command names only the commands OpenCode found in it, without what joins them (pipes, conditions, redirections),
+// while the call has the command as the agent wrote it. No more than
+// CALLS_KEPT are kept, in case the end of one is never told. Some models
+// use a call's id again in a later message, so the key names the session
+// and the message too: another call's command must never be shown.
+const CALLS_KEPT = 200
+const calls = new Map()
+const callKey = (session, message, id) => JSON.stringify([session, message, id])
+
+function remember(type, data) {
+  const key = callKey(data.sessionID, data.assistantMessageID, data.id)
+
+  if (type === "session.tool.called") {
+    calls.set(key, data.input)
+    if (calls.size > CALLS_KEPT) calls.delete(calls.keys().next().value)
+  } else if (type === "session.tool.success" || type === "session.tool.failed") {
+    calls.delete(key)
+  }
+}
+
 // What a permission question is about, as the web app shows it: what the
 // tool told OpenCode (such as a description, or the diff of an edit) and
-// the resources under their name.
+// the resources under their name. A shell command comes whole from its
+// call; `partial` says that only its parts were to be had.
 function request(event) {
   const resources = event.resources ?? []
   const input = event.metadata && typeof event.metadata === "object" ? { ...event.metadata } : {}
   const key = RESOURCE[event.action] ?? "path"
 
-  if (key === "command") input.command = resources.join("\n")
-  else if (resources.length === 1) input[key] = resources[0]
+  if (key === "command") {
+    const { type, messageID, id } = event.source ?? {}
+    const call = type === "tool" ? calls.get(callKey(event.sessionID, messageID, id)) : null
+    if (typeof call?.command === "string" && call.command) {
+      return { tool_name: event.action, tool_input: { ...input, ...call } }
+    }
+    input.command = resources.join("\n")
+    return { tool_name: event.action, tool_input: input, partial: true }
+  }
+  if (resources.length === 1) input[key] = resources[0]
   else input[key === "path" ? "paths" : key] = resources
 
   return { tool_name: event.action, tool_input: input }
@@ -185,6 +215,9 @@ export default {
     ;(async () => {
       for await (const event of ctx.event.subscribe({ signal: stop.signal })) {
         const data = event.data ?? {}
+        // A subagent's calls are asked about here too, so these come
+        // before the check for the session.
+        remember(event.type, data)
         if (data.sessionID !== JOSEPH.session) continue
 
         switch (event.type) {

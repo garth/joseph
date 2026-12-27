@@ -167,12 +167,87 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
     asked = for "permission " <> rest <- calls, do: rest |> String.trim() |> Jason.decode!()
 
     assert asked == [
-             %{"tool_name" => "shell", "tool_input" => %{"command" => "ls -la"}},
-             %{"tool_name" => "shell", "tool_input" => %{"command" => "rm -rf x", "a" => 1}},
+             %{
+               "tool_name" => "shell",
+               "tool_input" => %{"command" => "ls -la"},
+               "partial" => true
+             },
+             %{
+               "tool_name" => "shell",
+               "tool_input" => %{"command" => "rm -rf x", "a" => 1},
+               "partial" => true
+             },
              %{"tool_name" => "edit", "tool_input" => %{"path" => "/a", "diff" => "-x"}},
              %{"tool_name" => "external_directory", "tool_input" => %{"paths" => ["/a", "/b"]}},
              %{"tool_name" => "webfetch", "tool_input" => %{"url" => "https://example.org"}}
            ]
+  end
+
+  test "a question about a shell command carries the command as the agent wrote it",
+       %{dir: dir, cli: cli} do
+    constants = %{
+      cli: cli,
+      session: "ses_1",
+      role: "worker",
+      relay: true,
+      force_push_script: nil
+    }
+
+    script = "cd /srv/site &&\n    make | tee log > /dev/null"
+
+    called = fn session, message, id, input ->
+      %{
+        "type" => "session.tool.called",
+        "data" => %{
+          "sessionID" => session,
+          "assistantMessageID" => message,
+          "id" => id,
+          "input" => input
+        }
+      }
+    end
+
+    ended = fn message, id ->
+      %{
+        "type" => "session.tool.success",
+        "data" => %{"sessionID" => "ses_1", "assistantMessageID" => message, "id" => id}
+      }
+    end
+
+    events = [
+      called.("ses_1", "msg_1", "call_0", %{"command" => "echo earlier"}),
+      ended.("msg_1", "call_0"),
+      # The same id again, in a later message.
+      called.("ses_1", "msg_2", "call_0", %{"command" => script, "cwd" => "/srv"}),
+      # A subagent's session.
+      called.("ses_2", "msg_9", "call_0", %{"command" => "sub | agent"})
+    ]
+
+    ask = fn session, message ->
+      %{
+        "sessionID" => session,
+        "action" => "shell",
+        "resources" => ["cd /srv/site", "make", "tee log"],
+        "effect" => "ask",
+        "source" => %{"type" => "tool", "messageID" => message, "id" => "call_0"}
+      }
+    end
+
+    questions = [ask.("ses_1", "msg_2"), ask.("ses_2", "msg_9"), ask.("ses_1", "msg_1")]
+    {_decided, calls} = run(dir, constants, %{events: events, questions: questions})
+    asked = for "permission " <> rest <- calls, do: rest |> String.trim() |> Jason.decode!()
+
+    assert [
+             %{"tool_input" => %{"command" => ^script, "cwd" => "/srv"}} = whole,
+             %{"tool_input" => %{"command" => "sub | agent"}},
+             # A call that has ended is not used: its parts are, and it says so.
+             %{
+               "tool_input" => %{"command" => "cd /srv/site\nmake\ntee log"},
+               "partial" => true
+             }
+           ] = asked
+
+    refute Map.has_key?(whole, "partial")
   end
 
   test "a tool waits for the signals of its turn to reach the server",

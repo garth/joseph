@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 26 December 2026: permission requests show the whole command
+
+- A permission request shows its command at once, whole, with its lines and indentation. Until now a command over 8 lines or 360 characters was folded, some fields and spaces were dropped without a word, and the task's log showed the command in a proportional font, where a wrapped row looked like a new line. A long request scrolls in its panel, and a button opens it full screen. [Using Joseph](using.md) describes the marks and notes in it.
+- With `opencode.permissions` at `ask`, a request from an OpenCode worker now has the whole shell command. It had only the commands OpenCode found in the line, without the operators and redirections between them. This holds for workers started after the update.
+- The update needs no step.
+
 ## 26 December 2026: fetching over SSH in the sandbox
 
 - The server's fetches over SSH work again on NixOS. Since the update of 25 December they failed where the SSH configuration includes a file that belongs to root, as NixOS's does by default, and tasks started from old code with nothing said. If you turned off `programs.ssh.systemd-ssh-proxy.enable` or the sandbox (`JOSEPH_GIT_JAIL`) to get round it, you can turn it on again after this update.

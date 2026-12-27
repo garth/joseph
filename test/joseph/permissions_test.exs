@@ -220,13 +220,15 @@ defmodule Joseph.PermissionsTest do
 
   test "arrives over MCP and the answer goes back as the result" do
     session = working_session()
+    # OpenCode's plugin says `partial` when it has only parts of a command.
+    request = Map.put(@request, "partial", true)
 
     line =
       Jason.encode!(%{
         jsonrpc: "2.0",
         id: 7,
         method: "joseph/permission",
-        params: Map.put(@request, "transcript_path", "/somewhere")
+        params: Map.put(request, "transcript_path", "/somewhere")
       })
 
     task =
@@ -235,7 +237,7 @@ defmodule Joseph.PermissionsTest do
       end)
 
     [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
-    assert event.payload == @request
+    assert event.payload == request
 
     :ok = Sessions.answer_permission(session.id, event.seq, {:deny, "No."})
 

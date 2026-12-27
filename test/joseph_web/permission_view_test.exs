@@ -126,6 +126,10 @@ defmodule JosephWeb.PermissionViewTest do
 
     test "nil, empty and odd inputs do not crash" do
       assert [] = rows("Bash", nil)
+      assert [{:meta, "Command", "empty"}] = rows("Bash", %{"command" => ""})
+      assert [{:code, "Command", "  "}] = rows("Bash", %{"command" => "  "})
+      assert [{:meta, "Limit", "not set"}] = rows("X", %{"limit" => nil})
+      assert [{:meta, "Labels", "none"}] = rows("X", %{"labels" => []})
       assert [] = rows("Bash", %{})
       assert [{:text, "Input", "plain words"}] = rows("X", "plain words")
       assert [{:list, "Input", ["a", "b"]}] = rows("X", ["a", "b"])
@@ -147,8 +151,12 @@ defmodule JosephWeb.PermissionViewTest do
     end
 
     test "a command given as an argument list" do
-      assert [{:code, "Command", "mix test"}] =
+      assert [{:code, "Command", "mix test"}, {:meta, "Shell", "bash -lc"}] =
                rows("local_shell", %{"command" => ["bash", "-lc", "mix test"]})
+
+      # Only a shell's script stands alone: python's is part of its command.
+      assert [{:code, "Command", "python3 -c 'print(1)'"}] =
+               rows("shell", %{"command" => ["python3", "-c", "print(1)"]})
 
       assert [{:code, "Command", "git commit -m 'a b'"}] =
                rows("shell", %{"command" => ["git", "commit", "-m", "a b"]})
@@ -254,54 +262,124 @@ defmodule JosephWeb.PermissionViewTest do
       assert [{:path, "File path", "a.json"}, {:code, "Content", ~s({"a": 1})}] =
                rows("Write", %{"file_path" => "a.json", "content" => ~s({"a": 1})})
     end
+  end
 
-    test "text has a line for each field" do
-      text =
-        PermissionView.text("Edit", %{
-          "file_path" => "/a",
-          "old_string" => "x",
-          "new_string" => "y"
-        })
+  describe "nothing is left out" do
+    test "a long command and a long list are whole, trailing lines included" do
+      script = Enum.map_join(1..400, "\n", &"    echo #{&1}  ") <> "\n\n"
+      assert [{:code, "Command", ^script}] = rows("Bash", %{"command" => script})
 
-      assert text =~ "File: /a"
-      assert text =~ "- x"
-      assert text =~ "+ y"
-      refute text =~ "{"
+      items = Enum.map(1..60, &"item #{&1}")
+      assert [{:list, "Items", ^items}] = rows("X", %{"items" => items})
+      assert length(rows("X", Map.new(1..80, &{"f#{&1}", "v"}))) == 80
+    end
+
+    test "a field a layout does not expect has a row of its own" do
+      input = %{"command" => "ls", "cmd" => "rm -rf /tmp/a", "timeout" => "soon"}
+      rows = rows("Bash", input)
+      assert {:code, "Command", "ls"} in rows
+      assert Enum.any?(rows, &match?({_, "Cmd", "rm -rf /tmp/a"}, &1))
+      assert {:text, "Timeout", "soon"} in rows
+
+      edits = [%{"old_string" => "a", "new_string" => "b", "replace_all" => true}]
+      assert Enum.any?(rows("MultiEdit", %{"edits" => edits}), &match?({:meta, _, "yes"}, &1))
+
+      patch = %{"input" => "*** Begin Patch", "command" => "rm x"}
+      rows = rows("apply_patch", patch)
+      assert {:patch, "Patch", "*** Begin Patch"} in rows
+      assert Enum.any?(rows, &match?({_, "Command", "rm x"}, &1))
+
+      todos = %{"todos" => [%{"content" => "Fix", "status" => "completed", "run" => "rm x"}]}
+      assert Enum.any?(rows("TodoWrite", todos), &(elem(&1, 2) == "rm x"))
+    end
+
+    test "a request that is short of something says so" do
+      build = &PermissionView.build/3
+      assert build.("Bash", %{"command" => "ls"}, []).notes == []
+      assert [note] = build.("shell", %{"command" => "ls"}, partial?: true).notes
+      assert note =~ "may be missing"
+
+      assert [note] = build.("Shell permission needed", %{"message" => "m"}, screen?: true).notes
+      assert note =~ "terminal"
+      assert build.("Shell", %{"command" => "ls"}, screen?: true).notes == []
     end
   end
 
   describe "the component" do
-    test "draws rows, chips and folds long text" do
-      html =
-        render_component(&PermissionComponents.input/1,
-          id: "p",
-          tool_name: "Bash",
-          tool_input: %{
-            "command" => String.duplicate("echo hello\n", 12),
-            "description" => "Say hi",
-            "timeout" => 60_000
-          }
-        )
+    defp draw(tool, input, opts \\ []) do
+      view = PermissionComponents.view(tool, input, opts)
 
-      doc = LazyHTML.from_fragment(html)
-      assert LazyHTML.query(doc, "#p-row-0-fold") |> Enum.count() == 1
-      assert LazyHTML.query(doc, "#p-row-1") |> Enum.count() == 1
-      assert LazyHTML.text(LazyHTML.query(doc, "#p-meta")) =~ "Timeout"
-      refute html =~ "&quot;command&quot;"
+      [&PermissionComponents.notice/1, &PermissionComponents.input/1]
+      |> Enum.map_join(&render_component(&1, id: "p", view: view))
+      |> LazyHTML.from_fragment()
     end
 
-    test "short text is not folded and a diff is coloured by line" do
-      html =
-        render_component(&PermissionComponents.input/1,
-          id: "p",
-          tool_name: "Edit",
-          tool_input: %{"file_path" => "/a", "old_string" => "x", "new_string" => "y"}
-        )
+    defp count(doc, selector), do: doc |> LazyHTML.query(selector) |> Enum.count()
+    defp text(doc, selector), do: doc |> LazyHTML.query(selector) |> LazyHTML.text()
 
-      doc = LazyHTML.from_fragment(html)
-      assert LazyHTML.query(doc, "details") |> Enum.count() == 0
-      assert LazyHTML.query(doc, "#p-row-1 span[class*=\"bg-error\"]") |> Enum.count() == 1
-      assert LazyHTML.query(doc, "#p-row-1 span[class*=\"bg-success\"]") |> Enum.count() == 1
+    test "a long command is all there at once, a line at a time, with nothing to click" do
+      script = Enum.map_join(1..60, "\n", &"    echo #{&1}") <> "\n\ncat <<EOF\n  a\nEOF"
+      doc = draw("Bash", %{"command" => script, "timeout" => 60_000})
+
+      assert count(doc, "details, summary, button") == 0
+      assert count(doc, "#p-row-0 .exact-line") == 64
+      assert text(doc, "#p-row-0 dt") =~ "64 lines"
+
+      lines = doc |> LazyHTML.query("#p-row-0 .exact-line") |> Enum.map(&LazyHTML.text/1)
+      assert Enum.join(lines, "\n") == script
+      assert text(doc, "#p-meta") =~ "Timeout"
+      assert count(doc, "#p-notice") == 0
+    end
+
+    test "in a line that may wrap, a word with a sign in it is kept whole" do
+      command =
+        "rm -rf " <> String.duplicate("a", 30) <> " /srv/www\tb https://ex\u0430mple.com c"
+
+      doc = draw("Bash", %{"command" => command <> "\nrm -rf /tmp"})
+
+      words = doc |> LazyHTML.query("#p-row-0 .exact-word") |> Enum.map(&LazyHTML.text/1)
+      assert ["-rf", "/srv/www", "https://ex" <> _] = words
+
+      assert count(doc, "#p-row-0 .exact-word .exact-lookalike") == 1
+      assert count(doc, "#p-row-0 .exact-line:last-child .exact-word") == 0
+    end
+
+    test "a diff is coloured by line, with its signs" do
+      doc = draw("Edit", %{"file_path" => "/a", "old_string" => "x", "new_string" => "y"})
+      assert text(doc, "#p-row-1 .exact-line[class*=\"bg-error\"]") == "-x"
+      assert text(doc, "#p-row-1 .exact-line[class*=\"bg-success\"]") == "+y"
+    end
+
+    test "what would mislead is marked, in names and labels too, and the notice counts it" do
+      doc =
+        draw("Ba\u200Bsh", %{
+          "command" => "a\u202Eb\nls   ",
+          "no\u2066te" => "x"
+        })
+
+      assert count(doc, "#p-row-0 .exact-mark") == 1
+      assert text(doc, "#p-row-0 .exact-mark") =~ "right-to-left override"
+      assert text(doc, "#p-row-0 .exact-spaces") =~ "3 spaces at the end of the line"
+      assert count(doc, "#p-row-1 dt .exact-mark") == 1
+      assert text(doc, "#p-notice") =~ "4 spots"
+      assert text(doc, "#p-notice") =~ "RLO is right-to-left override"
+    end
+
+    test "a masked value is marked and said" do
+      doc = draw("Bash", %{"command" => "curl -H 'Authorization: [redacted]'"})
+      assert text(doc, ".exact-masked") == "[redacted]"
+      assert text(doc, "#p-notice") =~ "“[redacted]” marks where a secret may have been taken out"
+    end
+
+    test "markup in a request is text" do
+      doc = draw("Bash", %{"command" => "echo '<img src=x onerror=a()>\t<b>'"})
+      assert count(doc, "img, b") == 0
+      assert text(doc, "#p-row-0 .exact") =~ "<img src=x onerror=a()>\t<b>"
+    end
+
+    test "an address that hides something is not a link" do
+      assert count(draw("WebFetch", %{"url" => "https://example.com/a"}), "a[href]") == 1
+      assert count(draw("WebFetch", %{"url" => "https://example.com/\u202Ea"}), "a[href]") == 0
     end
   end
 end

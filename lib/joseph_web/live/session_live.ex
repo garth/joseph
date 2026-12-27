@@ -521,6 +521,12 @@ defmodule JosephWeb.SessionLive do
                       class="ml-9 mt-0.5 whitespace-pre-wrap break-words text-ink-muted"
                       phx-no-format
                     >{linkify(detail)}</p>
+                    <div :if={event.type == "permission_requested"} class="ml-9 mt-1">
+                      <JosephWeb.PermissionComponents.record
+                        id={"#{id}-request"}
+                        request={request_fields(event)}
+                      />
+                    </div>
                   </li>
                 </ol>
               </div>
@@ -956,10 +962,6 @@ defmodule JosephWeb.SessionLive do
     end
   end
 
-  defp event_detail(%{type: "permission_requested"} = event) do
-    JosephWeb.PermissionView.text(get(event, "tool_name"), get(event, "tool_input"))
-  end
-
   defp event_detail(%{type: "permission_answered"} = event), do: get(event, "message")
   defp event_detail(%{type: "harness_started"} = event), do: get(event, "native_session_id")
 
@@ -1089,6 +1091,9 @@ defmodule JosephWeb.SessionLive do
 
   # A payload has string keys when read from the database and atom keys
   # when the event has just been written.
+  defp request_fields(event),
+    do: Map.new(~w(tool_name tool_input screen partial), &{&1, get(event, &1)})
+
   defp get(event, key) do
     case event.payload do
       %{^key => value} -> value
