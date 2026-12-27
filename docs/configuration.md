@@ -59,7 +59,7 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `gitHosts` | `[ ]` | Hosts the server's own git may fetch from, besides github.com, gitlab.com, codeberg.org and bitbucket.org, such as `[ "git.example.com" ]`. A repository whose remote is on another host needs it here. Sets `JOSEPH_GIT_HOSTS`. See [How the server uses git](setup.md#how-the-server-uses-git). |
 | `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](setup.md#running-the-editor). |
 | `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
-| `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
+| `editor.dataDir` | `/var/lib/joseph/editor` | Where the extensions you install are kept, and in `preferences` your settings, shortcuts, tasks and snippets for every browser. |
 | `editor.reconnectionGraceTime` | `900` | Seconds the editor keeps a window's extension processes for a browser that went away without closing it. It does not end a terminal. |
 | `editor.extraArgs` | `[ ]` | Further arguments for openvscode-server. |
 | `subscriptions.topics` | `[ ]` | The MQTT topic filters a subscription may listen to. Each filter a subscription names must be within one of these. With none, no subscription is used. An empty filter, or one with a comma or a space in it, is refused. See [Notifications from MQTT](using.md#notifications-from-mqtt). |
@@ -96,6 +96,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_EDITOR_RESTART_FILE` | A file the server writes when a device is logged out, for whatever runs the editor to watch and restart it. The editor stays shut from the logout until it has restarted. |
 | `JOSEPH_EDITOR_RUN_FILE` | A file whose contents differ for each run of the editor, written by whatever starts it, by which the server knows the editor has restarted. Unset, it goes by the socket file, which proves less. |
 | `JOSEPH_EDITOR_HOLD_FILE` | Where the server keeps the fact that the editor is shut, so that a restart of the server does not open it. Unset, `editor-hold` in the runtime location. |
+| `JOSEPH_EDITOR_PREFERENCES_DIR` | The folder where the server keeps the editor's settings, shortcuts, tasks and snippets, so that every browser has the same. Unset, each browser keeps its own. |
 | `JOSEPH_SSH_DESTINATION` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host` or a host alone. The NixOS module sets it from `sshDestination`. Unset, the command names the app's host (`PHX_HOST`, or the host of `JOSEPH_URL`) and SSH logs in as the user's own name. |
 | `JOSEPH_GIT_JAIL` | The path of bubblewrap (`bwrap`), in which the server runs its own git commands on local files. The NixOS module sets it. Unset or empty, they run without a sandbox, still with the repository's hooks and filters turned off, and the server logs a warning at start. See [How the server uses git](setup.md#how-the-server-uses-git). |
 | `JOSEPH_GIT_HOSTS` | The hosts, separated by commas, that the server's own git may fetch from besides github.com, gitlab.com, codeberg.org and bitbucket.org. The NixOS module sets it from `gitHosts`. |

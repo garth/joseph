@@ -4,6 +4,14 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: the editor's preferences are the same in every browser
+
+- Your settings (the theme among them), shortcuts, tasks and snippets in the editor used to be kept in each browser. The server now keeps them too, in `preferences` in `services.joseph.editor.dataDir`, and every browser you log in with gets them, in every project and task folder.
+- The update needs no step. What a browser already has goes to the server the first time you open the editor in it, so open it first in the browser whose preferences you like best. A browser that comes later adds the settings and shortcuts the server lacks. Where both have a value for the same setting, the server's is used, and that browser's own file is kept in `preferences/kept`.
+- Reload an editor tab that was open during the update.
+- Whether you trust a folder is still remembered by each browser. A theme from an extension that contains code still waits until the folder is trusted: see [Preferences](using.md#preferences) for the ways round that.
+- If you run the editor without the NixOS module, set `JOSEPH_EDITOR_PREFERENCES_DIR` to have this. Without it, each browser keeps its own.
+
 ## 27 December 2026: connectors that ask before they change anything
 
 - `AGENTS.md` takes a new setting, `connectors`: the MCP servers whose tools change something outside the machine, with a label and the tools of each that only read. A Claude Code task then stops at a permission request before any other call to one, and **Allow** covers that one call. See [Connectors that ask first](configuration.md#connectors-that-ask-first) and [Permission requests for connectors](using.md#permission-requests-for-connectors).

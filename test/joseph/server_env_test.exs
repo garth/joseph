@@ -25,6 +25,7 @@ defmodule Joseph.ServerEnvTest do
     "JOSEPH_VAULT_DIR" => "/var/lib/joseph/vault",
     "JOSEPH_EDITOR_SOCKET" => "/run/joseph-editor/editor.sock",
     "JOSEPH_EDITOR_RESTART_FILE" => "/run/joseph/editor-restart",
+    "JOSEPH_EDITOR_PREFERENCES_DIR" => "/var/lib/joseph/editor/preferences",
     "JOSEPH_URL" => "https://joseph.example",
     # The server's own socket path: an agent gets the one its launcher
     # exports, whatever this says.
