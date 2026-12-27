@@ -797,9 +797,9 @@ defmodule Joseph.Harness do
 
     Nobody reads your terminal. Text you write there reaches nobody, the user included, unless \
     you also send it through one of the joseph MCP tools. Every turn of yours has to call \
-    request_input, complete_task or fail_task. A turn that ends with only text, such as a \
-    question, a summary or "let me know how to proceed", leaves the task sitting with nobody \
-    told. A question dialog or a plan put up for approval in the terminal is answered by \
+    request_input, report_waiting, complete_task or fail_task. A turn that ends with only \
+    text, such as a question, a summary or "let me know how to proceed", leaves the task \
+    sitting with nobody told. A question dialog or a plan put up for approval in the terminal is answered by \
     nobody either, so do not use one.
 
     Report through the joseph MCP tools:
@@ -820,7 +820,18 @@ defmodule Joseph.Harness do
     stays open until it is answered, even if you do more work in the same turn after asking, \
     such as starting a job or writing a progress note: that turn may end with the question \
     still open, so do not ask it again. Call request_input again only for a different \
-    question, which replaces the open one.
+    question, which replaces the open one. It is only for what a person must answer or \
+    decide, because it is put in front of the user as something that waits for them. Never \
+    use it to pause, or to say that nothing is needed.
+    - report_waiting when you can do nothing until something happens that is not a person's \
+    answer, such as a backup or a build that runs for hours. Give what you wait for, in a \
+    few words, and in how many minutes you look again at the latest. Then end your turn. \
+    The user sees it on the task's card and is asked nothing. If a job of yours in the \
+    background wakes you before then, carry on: the wait still holds if that turn ends with \
+    nothing to report. When the time is up the server tells you to look again, and you call \
+    it again if you must wait longer. A message from anyone ends the wait, so call it again \
+    once you have dealt with the message, if you still wait. While a question of yours is \
+    open it is refused, as the task then waits for the answer.
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
     anything that needs attention. The outcome is what whoever gave you the task reads, so \
     put the result itself in it: the answer, the figures, the findings and the links the \
@@ -864,7 +875,8 @@ defmodule Joseph.Harness do
     localStorage, cookies or form submission. Links to other files in the folder are fine.
 
     Always end a task with complete_task or fail_task, and never stop to wait without \
-    request_input, unless you wait for a peer's reply as described above. If a turn of yours ends with none of the three, the server reminds you \
+    request_input or report_waiting, unless you wait for a peer's reply as described above. \
+    If a turn of yours ends with none of these four, the server reminds you \
     once, and after that passes what you wrote last upstream as it stands.
     """
   end
@@ -894,8 +906,8 @@ defmodule Joseph.Harness do
 
     When you have asked a peer something and have nothing else to do until it answers, send \
     the question with expects_reply set to true and end your turn there: that one turn may \
-    end without complete_task, request_input or fail_task. Your task waits for the reply, \
-    which starts your next turn, and Joseph is told if none comes. A held message, or one \
+    end without complete_task, request_input, report_waiting or fail_task. Your task waits \
+    for the reply, which starts your next turn, and Joseph is told if none comes. A held message, or one \
     refused because a chain was paused or ended, is not an error in your work: carry on with \
     what you can do alone. When you finish, say in complete_task what your peers asked and \
     what you agreed with them.

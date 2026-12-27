@@ -69,12 +69,34 @@ defmodule JosephWeb.JosephComponents do
     """
   end
 
+  @doc """
+  The line that says what a task waits for that is not a person, and by
+  when it looks again (`Joseph.Tasks.declare_wait/4`), in the browser's
+  time zone. `wait` is from `Joseph.Sessions.waits/1`. Nothing for a task
+  that does not wait.
+  """
+  attr :id, :string, required: true
+  attr :wait, :map, required: true
+  attr :class, :any, default: "text-xs text-ink-muted"
+
+  def task_wait(assigns) do
+    ~H"""
+    <p :if={@wait} id={@id} class={["flex items-start gap-1.5", @class]}>
+      <.icon name="hero-clock-mini" class="mt-px size-3.5 shrink-0" />
+      <span class="min-w-0 break-words">
+        Waits for {@wait.reason}, looks again by <.clock id={"#{@id}-until"} at={@wait.until} />
+      </span>
+    </p>
+    """
+  end
+
   @doc "A task's `attention` in a few words, or `nil` for none."
   def attention_label("stopped_without_report"), do: "stopped, no report"
   def attention_label("stalled"), do: "running, gone quiet"
   def attention_label("turn_failed"), do: "stopped on an error"
   def attention_label("blocked"), do: "waiting at a prompt"
   def attention_label("awaiting_peer"), do: "waiting for a peer"
+  def attention_label("waiting"), do: "waiting"
   def attention_label("peer_no_reply"), do: "no reply from its peer"
   def attention_label("message_unconfirmed"), do: "did a message arrive?"
   def attention_label("message_waiting"), do: "cannot take a message"
@@ -97,6 +119,11 @@ defmodule JosephWeb.JosephComponents do
   defp attention_title("awaiting_peer"),
     do: "The task sent another task a question and waits for its reply."
 
+  defp attention_title("waiting"),
+    do:
+      "The task waits for something that is not a person. It carries on by itself, and the " <>
+        "server has it look again when its time is up."
+
   defp attention_title("peer_no_reply"),
     do:
       "The task waited for another task's reply, which did not come in time. It waits for a message."
@@ -110,10 +137,10 @@ defmodule JosephWeb.JosephComponents do
 
   defp attention_title(_attention), do: nil
 
-  # A task that waits for its peer needs nobody, so it keeps the colour of
-  # its status.
+  # A task that waits for its peer, or for something else that is not a
+  # person, needs nobody, so it keeps the colour of its status.
   defp attention_tone(nil), do: nil
-  defp attention_tone("awaiting_peer"), do: nil
+  defp attention_tone(waits) when waits in ["awaiting_peer", "waiting"], do: nil
   defp attention_tone(_attention), do: "warning"
 
   defp status_label("waiting_input"), do: "waiting for input"

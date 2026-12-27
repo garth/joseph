@@ -224,7 +224,13 @@ defmodule JosephWeb.SessionLive do
 
         <section
           :if={
-            @session.attention not in [nil, "awaiting_peer", "message_unconfirmed", "message_waiting"]
+            @session.attention not in [
+              nil,
+              "awaiting_peer",
+              "waiting",
+              "message_unconfirmed",
+              "message_waiting"
+            ]
           }
           id="attention"
           role="status"
@@ -240,6 +246,14 @@ defmodule JosephWeb.SessionLive do
             id="attention-message"
             class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
           >{@attention_message}</pre>
+        </section>
+
+        <%!-- A task that waits for something it named that is not a person. --%>
+        <section :if={@wait} id="task-wait" role="status" class="glass glass-card p-3.5">
+          <.task_wait id="task-wait-line" wait={@wait} class="text-sm text-ink" />
+          <p class="mt-1 text-sm text-ink-muted">
+            Nothing is needed from you. A message to the task ends the wait.
+          </p>
         </section>
 
         <%!-- A task that waits for its harness's usage limit to reset. --%>
@@ -743,6 +757,7 @@ defmodule JosephWeb.SessionLive do
     |> assign(:terminal?, session.status in @live and session.harness != nil)
     |> assign(:accepts_input?, session.status not in ~w(completed failed cancelled archived))
     |> assign(:attention_message, attention_message(session))
+    |> assign(:wait, Sessions.waits([session])[session.id])
     |> assign(:note, latest_note(session))
     |> assign(:quiet_since, session_quiet_since(session))
     |> assign_workspace(Workspaces.get(session.workspace_id))
@@ -934,6 +949,9 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "message_sent"}), do: "Message to a peer"
   defp event_title(%{type: "peer_linked"}), do: "Linked to a peer"
   defp event_title(%{type: "peer_unlinked"}), do: "Link to a peer ended"
+  defp event_title(%{type: "wait_declared"}), do: "Waits for something"
+  defp event_title(%{type: "wait_started"}), do: "Waiting"
+  defp event_title(%{type: "wait_over"}), do: "Time to look again"
   defp event_title(%{type: "peer_wait_over"}), do: "No reply from its peer in time"
   defp event_title(%{type: "peer_link_refused"}), do: "A peer could not be linked"
 
@@ -1030,6 +1048,12 @@ defmodule JosephWeb.SessionLive do
     end
   end
 
+  defp event_detail(%{type: "wait_declared"} = event) do
+    wait = Sessions.wait(event)
+    "Waits for #{wait.reason}, looks again by #{utc(wait.until)}."
+  end
+
+  defp event_detail(%{type: "wait_over"}), do: "The server told the task to look again."
   defp event_detail(%{type: "limit_resumed"}), do: "The task was told to carry on, or started."
   defp event_detail(%{type: "harness_started"} = event), do: get(event, "native_session_id")
 

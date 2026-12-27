@@ -848,6 +848,73 @@ defmodule Joseph.Tasks do
     end
   end
 
+  # A wait is looked at again within a day, so that no task sleeps for
+  # longer than that with nobody aware of it.
+  @wait_minutes 1..1440
+  @wait_reason_limit 200
+
+  @doc "The minutes a task may give `declare_wait/4`, as a range."
+  def wait_minutes, do: @wait_minutes
+
+  @doc """
+  Records that the calling task waits for something that is not a person,
+  such as a long backup: `reason`, a phrase that follows "Waits for", and
+  in how many `minutes` the task looks again at the latest. `now` is for
+  tests.
+
+  When the task's turn ends it is idle with `attention: waiting`. Its card
+  and page say what it waits for and until when. It is not among those that
+  need a look, so it is not in the Needs you list, and gets no reminder to
+  report. It is in no turn, so it holds no place among the tasks that run
+  at once, and it keeps its workspace. The wait holds through turns the
+  task starts by itself. It ends with a message from anybody, a question of
+  its own, the end of the task, or its time, when the server has the task
+  look again (`check_waits/1`). From then on a turn that ends without a
+  report is a stop like any other, which Joseph hears of.
+
+  Nobody is told of the wait. A question the task has open is refused with
+  `{:error, :question_open}`: the task then waits for a person, whatever it
+  says here.
+  """
+  def declare_wait(%Session{} = caller, reason, minutes, now \\ DateTime.utc_now()) do
+    with {:ok, reason} <- wait_reason(reason),
+         :ok <- if(minutes in @wait_minutes, do: :ok, else: {:error, :invalid_wait_minutes}) do
+      until = DateTime.add(now, minutes, :minute)
+
+      with {:ok, event} <- Sessions.declare_wait(caller.id, reason, until, meta(caller)),
+           do: {:ok, Sessions.wait(event)}
+    end
+  end
+
+  defp wait_reason(reason) do
+    reason = if String.valid?(reason), do: reason |> String.split() |> Enum.join(" "), else: ""
+
+    if reason != "" and String.length(reason) <= @wait_reason_limit,
+      do: {:ok, reason},
+      else: {:error, {:invalid_wait_reason, @wait_reason_limit}}
+  end
+
+  @doc """
+  Has every task whose wait (`declare_wait/4`) is over at `now` look
+  again, with a message from the server that starts its next turn.
+  `Joseph.Messages.check/1` calls it each minute.
+  """
+  def check_waits(now \\ DateTime.utc_now()) do
+    for id <- Sessions.with_waits() do
+      try do
+        Sessions.check_wait(id, now)
+      catch
+        kind, reason ->
+          Logger.error(
+            "The wait of #{id} could not be checked: " <>
+              Joseph.Failure.describe(kind, reason, __STACKTRACE__)
+          )
+      end
+    end
+
+    :ok
+  end
+
   @doc """
   Puts the calling session into `waiting_input` and passes the question
   upstream. Only Joseph contacts the user, so the question goes to

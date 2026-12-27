@@ -249,11 +249,12 @@ defmodule Joseph.Sessions do
   How many sessions `list_sessions/1` would list with the same options, by
   status and by whether they need looking at: a list of
   `{status, attention?, count}`. A task that waits for its peer's reply
-  (`attention: awaiting_peer`) does not need looking at; one with a chain
+  (`attention: awaiting_peer`), or for something else that is not a person
+  (`waiting`), does not need looking at; one with a chain
   of messages paused on an open link (`Joseph.Messages`), which holds the
   link's messages until Joseph decides, does.
   """
-  @needs_look "((? IS NOT NULL AND ? != 'awaiting_peer') OR EXISTS (SELECT 1 FROM message_chains AS c JOIN session_links AS l ON l.id = c.link_id WHERE c.status = 'paused' AND l.ended_at IS NULL AND ? IN (l.a_id, l.b_id)))"
+  @needs_look "((? IS NOT NULL AND ? NOT IN ('awaiting_peer', 'waiting')) OR EXISTS (SELECT 1 FROM message_chains AS c JOIN session_links AS l ON l.id = c.link_id WHERE c.status = 'paused' AND l.ended_at IS NULL AND ? IN (l.a_id, l.b_id)))"
   def count_by_status(opts \\ []) do
     opts
     |> filtered()
@@ -761,6 +762,63 @@ defmodule Joseph.Sessions do
   def limit_wait(session_id, change), do: call(session_id, {:limit_wait, change})
 
   @doc """
+  Records that a worker waits for `reason`, which is not a person, until
+  the time `until`, a UTC `DateTime` (`Joseph.Tasks.declare_wait/4`).
+  `meta` takes `:sender`. Returns `{:ok, event}`, `{:error, :question_open}`
+  while a question of the worker's own is open, or `{:error, :closed}`.
+  """
+  def declare_wait(session_id, reason, %DateTime{} = until, meta),
+    do: call(session_id, {:declare_wait, reason, until, meta})
+
+  @doc """
+  Has a worker that waits look again when the time it gave has come, and
+  leaves any other session as it is (`Joseph.Tasks.check_waits/1`).
+  """
+  def check_wait(session_id, %DateTime{} = now), do: call(session_id, {:check_wait, now})
+
+  @doc """
+  The IDs of the workers at rest that have declared a wait at some time and
+  are marked as waiting, or not marked at all: those `check_wait/2` may have
+  something to do for.
+  """
+  def with_waits do
+    Repo.all(
+      from s in Session,
+        where: s.kind == "worker" and s.status == "idle" and is_nil(s.wait_for),
+        where: is_nil(s.attention) or s.attention == "waiting",
+        where:
+          s.id in subquery(
+            from e in Event, where: e.type == "wait_declared", select: e.session_id
+          ),
+        select: s.id
+    )
+  end
+
+  @doc "What a `wait_declared` event says: the `:reason` and `:until` when."
+  def wait(%Event{type: "wait_declared", payload: payload}) do
+    until = payload["until"] || payload[:until]
+
+    until =
+      with text when is_binary(text) <- until do
+        {:ok, at, 0} = DateTime.from_iso8601(text)
+        at
+      end
+
+    %{reason: payload["reason"] || payload[:reason], until: until}
+  end
+
+  @doc """
+  What each of `sessions` that is marked as waiting (`attention: waiting`)
+  waits for and until when, as a map from session ID to `wait/1`'s map,
+  read in one query.
+  """
+  def waits(sessions) do
+    ids = for %Session{attention: "waiting", id: id} <- sessions, do: id
+
+    "wait_declared" |> latest_events(ids) |> Map.new(fn {id, event} -> {id, wait(event)} end)
+  end
+
+  @doc """
   Moves a worker that is idle waiting for a peer's reply
   (`attention: awaiting_peer`) to `attention: peer_no_reply` once it has
   nothing left to wait for, because `Joseph.Messages.check/1` has told
@@ -837,12 +895,15 @@ defmodule Joseph.Sessions do
   The latest `progress` event of each of the sessions `session_ids` that
   has one, as a map from session ID to event, read in one query.
   """
-  def latest_progress([]), do: %{}
+  def latest_progress(session_ids) when is_list(session_ids),
+    do: latest_events("progress", session_ids)
 
-  def latest_progress(session_ids) when is_list(session_ids) do
+  defp latest_events(_type, []), do: %{}
+
+  defp latest_events(type, session_ids) do
     latest =
       from e in Event,
-        where: e.type == "progress" and e.session_id in ^session_ids,
+        where: e.type == ^type and e.session_id in ^session_ids,
         group_by: e.session_id,
         select: %{session_id: e.session_id, seq: max(e.seq)}
 
