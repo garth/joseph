@@ -14,6 +14,7 @@ Kept up to date with the code. A change to how Joseph is installed, configured o
 | [harnesses.md](harnesses.md) | Whoever runs tasks in Codex, Copilot or OpenCode | How each differs from Claude Code, installing and signing in to each, Copilot's and OpenCode's permissions and force-push guard, where the usage figures come from |
 | [android.md](android.md) | Whoever builds the Android app | What the app adds, building it, installing it, connecting the phone, its notifications, adb to the phone, where the phone is |
 | [dictation.md](dictation.md) | Whoever turns dictation on | How it works, the options, the hardware it needs and what was measured |
+| [ci.md](ci.md) | Whoever changes the code | What GitHub tests on every pull request, running the same here, what to do when a check is red |
 | [upgrading.md](upgrading.md) | Whoever updates a server | A dated note for each update that changed behaviour or needs a step, newest first |
 
 ## Design

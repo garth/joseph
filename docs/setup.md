@@ -21,7 +21,7 @@ The words these guides use:
 
 On NixOS the flake brings everything the server and its agents run, and the module puts it on their `PATH`:
 
-- tmux and git, and jq for the usage panel's Claude figures.
+- tmux (3.7 or later) and git, and jq for the usage panel's Claude figures.
 - bubblewrap, in which the server runs its own git commands (see [How the server uses git](#how-the-server-uses-git)). It needs user namespaces, which NixOS allows by default.
 - GNU coreutils: `timeout` puts a time limit on git commands and, with `kill`, on the small `sh` helpers that open the files the server reads from the vault and the files areas (on Linux the server never opens such a file itself, so a FIFO put in its place cannot hold it up), `df` tells the clean-up of archived tasks when a disk runs short, and Copilot's catalogue and usage figures need a `dd` that takes `iflag=count_bytes`.
 - Claude Code, at the version the flake pins ([Harness versions](#harness-versions)). Workers run as the user the server runs as, with that user's tools, files and logins, so Claude Code is logged in as that user.
@@ -36,7 +36,7 @@ You bring:
 - A browser. Notifications, dictation and installing the app need the app to be reached over HTTPS, or from `localhost`. From any other device that means a host name, a certificate and a proxy in front: see [Behind a reverse proxy](#behind-a-reverse-proxy).
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 
-Without the NixOS module (a release or a checkout you run yourself), put tmux, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself, and set `JOSEPH_GIT_JAIL` to the path of `bwrap`. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
+Without the NixOS module (a release or a checkout you run yourself), put tmux 3.7 or later, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself, and set `JOSEPH_GIT_JAIL` to the path of `bwrap`. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
 
 ### What a task can reach
 

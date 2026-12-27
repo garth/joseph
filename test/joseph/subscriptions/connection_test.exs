@@ -203,6 +203,15 @@ defmodule Joseph.Subscriptions.ConnectionTest do
     assert log =~ "192.0.2.1 is not this machine"
   end
 
+  # The filter goes a moment after the store has been read again.
+  defp eventually(fun, tries \\ 250) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && eventually(fun, tries - 1)
+    end
+  end
+
   defp refute_password(log) do
     for form <- LogFilter.forms(@password), do: refute(log =~ form)
   end
@@ -380,11 +389,10 @@ defmodule Joseph.Subscriptions.ConnectionTest do
 
     File.rm!(Path.join(dir, "ups.md"))
     Store.reload(store)
-    Process.sleep(100)
 
-    refute Enum.any?(
-             :logger.get_primary_config().filters,
-             &(elem(&1, 0) == :joseph_mqtt_password)
-           )
+    assert eventually(fn ->
+             :logger.get_primary_config().filters
+             |> Enum.all?(&(elem(&1, 0) != :joseph_mqtt_password))
+           end)
   end
 end

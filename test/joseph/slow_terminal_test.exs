@@ -94,7 +94,7 @@ defmodule Joseph.SlowTerminalTest do
   defp heard(ctx), do: StandInAgent.heard(ctx.dir)
   defp heard?(ctx, messages), do: wait_for(fn -> heard(ctx) == messages end)
 
-  defp wait_for(fun, tries \\ 150) do
+  defp wait_for(fun, tries \\ 500) do
     cond do
       fun.() -> true
       tries == 0 -> false
@@ -123,9 +123,11 @@ defmodule Joseph.SlowTerminalTest do
   end
 
   # A message whose `command` tmux gave no answer to, once that is told.
+  # The limit holds for the commands before it too, and on a busy machine
+  # one of those can take a second.
   defp unanswered(ctx, text, command, at) do
     slow(ctx, command, at)
-    ctx.set.(timeout: 1_000)
+    ctx.set.(timeout: 2_500)
     {:ok, input} = say(ctx, text)
     ctx.set.([])
     check(ctx)

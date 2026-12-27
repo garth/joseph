@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: stopping programs where `sh` is dash
+
+- On Debian, Ubuntu and other systems whose `sh` is dash, the server now stops everything a program started when it stops that program: a command that ran out of time, a session's agent, or Codex's app server. Until now dash refused the command, and what they had started could stay behind. NixOS, where `sh` is bash, was not affected.
+- A server you run without the NixOS module needs tmux 3.7 or later. An older one does not tell the server that a program takes bracketed pastes. The module brings its own.
+- GitHub now runs the tests on every pull request ([ci.md](ci.md)).
+- The update needs no step on NixOS.
+
 ## 27 December 2026: more room for text in the phone's message box
 
 - On a narrow screen the message box gives text its whole width once it is more than one line, with the buttons in a row beneath it. The send button is now inside the box's outline there. On a touch screen the paperclip and the stash button are 44 pixels each way, where they were 32. The desktop's layout is as it was.

@@ -84,7 +84,7 @@ Elixir/OTP and Phoenix: one GenServer per session, Phoenix.PubSub for fan-out, E
 
 ## Development
 
-Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux and git. Running real workers also needs Claude Code, logged in, or Codex for tasks in the `codex` harness, or GitHub Copilot CLI, signed in, for tasks in the `copilot` harness, or OpenCode, signed in to a model provider with `opencode auth login`, for tasks in the `opencode` harness.
+Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux 3.7 or later and git. Running real workers also needs Claude Code, logged in, or Codex for tasks in the `codex` harness, or GitHub Copilot CLI, signed in, for tasks in the `copilot` harness, or OpenCode, signed in to a model provider with `opencode auth login`, for tasks in the `opencode` harness.
 
 ```sh
 mix setup          # fetch deps, create and migrate the database, build assets

@@ -5,7 +5,7 @@ description: Get a branch of this repository (Joseph) ready to merge, from migra
 
 # Finish a change to Joseph
 
-GitHub runs no tests here: its only workflows check the licence agreement and AI attribution. What you run is what the change gets.
+GitHub runs the same checks on every pull request, and the Nix ones when `nix/` changes. [docs/ci.md](../../../docs/ci.md) has what each check does and what to do when one is red. Run them here first all the same: a red check costs a push and another wait.
 
 Work on the task's branch. Never push to `master`, never force-push, and never merge a pull request without the user's approval. `mix precommit` never touches the live service. To see the change running, use the `run-joseph-locally` skill.
 
@@ -56,7 +56,7 @@ git status --short
 - It formats the code, so commit what `git status` shows afterwards.
 - The browser tests in `assets/test/` skip themselves when `dev/screenshots/node_modules` or Chromium is missing, and `mix test` still passes. Check that `node --test assets/test/` ends with `skipped 0`.
 - `mix test` leaves out tests whose program is missing, such as `tmux`, `jq` or `node`. `test/test_helper.exs` has the list.
-- Run one `mix test` at a time in a checkout, without `--partitions`: they would share `joseph_test.db`.
+- Two runs of `mix test` in one checkout share `joseph_test.db`, so run one at a time, or give each a `MIX_TEST_PARTITION` of its own: the database is then `joseph_test<partition>.db`.
 - With several agents at work the machine is slow and tests with short time limits fail. `mix precommit --max-cases 4` is steadier. It takes about seven minutes.
 
 Then what the change calls for:
@@ -123,5 +123,5 @@ Report the pull request as ready when all of these hold, and leave the merge to 
 - It contains the current `origin/master`, and the checks ran after that merge.
 - No migration timestamp clashes.
 - `git status` is clean and everything is pushed.
-- `gh pr checks` passes.
+- `gh pr checks` passes, "CI passed" among them.
 - Any failure you did not fix is in the report, with the evidence.
