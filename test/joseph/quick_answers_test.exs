@@ -254,6 +254,61 @@ defmodule Joseph.QuickAnswersTest do
     end
   end
 
+  describe "a sum whose \"What's\" was misheard" do
+    setup do
+      enable_quick()
+      # No model is sure of anything, so only the calculator can answer.
+      local_model(0.0, "An answer that must not be given.")
+      :ok
+    end
+
+    test "is worked out by the calculator, with no model" do
+      for {text, answer} <- [
+            {"That's 15% of 240.", "15% of 240 is 36."},
+            {"Was 15% of 240?", "15% of 240 is 36."},
+            {"That’s fifteen percent of two hundred and forty?", "15% of 240 is 36."},
+            {"that's 12 times 12", "12 times 12 is 144."},
+            {"Was 7 plus 8, please?", "7 plus 8 is 15."},
+            {"That's minus 2 plus 10.", "Minus 2 plus 10 is 8."}
+          ] do
+        assert QuickAnswers.answer(text) == {:quick, :sum, answer}, text
+      end
+
+      assert {:quick, :conversion, _} = QuickAnswers.answer("That's 5 miles in kilometres.")
+      assert sent() == []
+    end
+
+    test "leaves an ordinary phrase as it was heard" do
+      for text <- [
+            "That's 20 minutes.",
+            "That's 100%.",
+            "That's 5 star.",
+            "That's 2 times.",
+            "That's 1 in a million.",
+            "That's 24/7.",
+            "That's 50-50.",
+            "Was 9-5 your thing?",
+            "That's 4x4.",
+            "That's 4×4.",
+            "That's 3 more than I wanted.",
+            "Was 2 plus 2 ever 5?",
+            "That is 2 plus 2.",
+            "It's not that's 2 plus 2."
+          ] do
+        assert {:unlock, _reason} = QuickAnswers.answer(text), text
+      end
+
+      # What any model was shown is what was heard.
+      refute Enum.any?(sent(), &(&1 =~ "What is"))
+    end
+
+    test "does not count against the limit, as a sum heard right does not" do
+      enable_quick(limit: 0)
+      assert {:quick, :sum, _} = QuickAnswers.answer("That's 2 plus 2.")
+      assert QuickAnswers.answer("That's 20 minutes.") == {:unlock, :rate}
+    end
+  end
+
   describe "failing closed" do
     setup do
       enable_quick()

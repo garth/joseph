@@ -45,7 +45,9 @@ defmodule Joseph.Phone.Unlock do
   counts as unlocked for Android, and so for this key.
 
   Nothing here is logged but the device and which of the reasons a send
-  was refused for: no words, nonce or signature.
+  was refused for: no words, nonce or signature. `JosephWeb.DashboardLive`
+  writes a line for each send of the gesture's that was accepted: the
+  device, whether a proof signed it and what the app said of the lock.
   """
 
   use GenServer

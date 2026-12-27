@@ -41,6 +41,122 @@ defmodule JosephWeb.DashboardAssistSendTest do
     for input <- Sessions.list_inputs(session.id), do: input.body
   end
 
+  # The gesture's send with what the app said of the lock, as the page puts
+  # it in the form.
+  defp send_reported(view, text, mark, lock) do
+    render_submit(view, "send", %{
+      "message" => %{"body" => text, "assist" => mark, "assist_lock" => lock}
+    })
+  end
+
+  defp info_log(fun) do
+    level = Logger.level()
+    Logger.configure(level: :info)
+
+    try do
+      capture_log([level: :info], fun)
+    after
+      Logger.configure(level: level)
+    end
+  end
+
+  defp gesture_lines(log),
+    do: log |> String.split("\n") |> Enum.filter(&(&1 =~ "Assistant gesture:"))
+
+  describe "the line in the log for a message the gesture sent" do
+    test "says what the app reported of the lock, and that a proof signed it", %{
+      conn: conn,
+      device: device,
+      session: session,
+      unlock: unlock,
+      private: private
+    } do
+      :ok = Phone.set_lock(device.id, unlock, true)
+      {:ok, view, _html} = live(conn, ~p"/")
+      nonce = Unlock.issue(device.id)
+
+      log =
+        info_log(fn ->
+          send_reported(
+            view,
+            "The secret words",
+            unlock_proof(private, nonce, "The secret words"),
+            ~s|{"locked":false,"was":"open"}|
+          )
+        end)
+
+      assert "The secret words" in texts(session)
+      assert [line] = gesture_lines(log)
+
+      assert line =~
+               "a send from device #{device.id} was accepted " <>
+                 "(signed=yes locked_at_gesture=no unlock_was=open)"
+
+      refute line =~ "secret"
+    end
+
+    test "says when it was not signed", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      log =
+        info_log(fn ->
+          send_reported(view, "Unsigned", "1", ~s|{"locked":true,"was":"locked"}|)
+        end)
+
+      assert [line] = gesture_lines(log)
+      assert line =~ "(signed=no locked_at_gesture=yes unlock_was=locked)"
+    end
+
+    test "says unsaid for what the app did not say, and repeats nothing else", %{
+      conn: conn,
+      session: session
+    } do
+      {:ok, view, _html} = live(conn, ~p"/")
+      odd = [nil, "", "{", "[]", ~s|{"locked":"secret","was":"secret"}|]
+
+      log =
+        info_log(fn ->
+          for {lock, n} <- Enum.with_index(odd) do
+            send_reported(view, "Message #{n}", "1", lock)
+          end
+        end)
+
+      # Whatever the field holds, the message goes as it did.
+      for n <- 0..4, do: assert("Message #{n}" in texts(session))
+
+      lines = gesture_lines(log)
+      assert length(lines) == length(odd)
+      assert Enum.all?(lines, &(&1 =~ "(signed=no locked_at_gesture=unsaid unlock_was=unsaid)"))
+      refute Enum.any?(lines, &(&1 =~ "secret"))
+    end
+
+    test "is not written for a refused send, or for one the user made", %{
+      conn: conn,
+      device: device,
+      unlock: unlock
+    } do
+      :ok = Phone.set_lock(device.id, unlock, true)
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      log =
+        info_log(fn ->
+          send_reported(view, "No proof", "1", ~s|{"locked":false,"was":"open"}|)
+          view |> form("#message-form", message: %{body: "Typed by hand"}) |> render_submit()
+        end)
+
+      refute log =~ "was accepted"
+    end
+
+    test "has a field in the box, drawn empty", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      assert has_element?(
+               view,
+               ~s|#message-form input#message-assist-lock[type=hidden][data-assist-lock][name="message[assist_lock]"][value=""]|
+             )
+    end
+  end
+
   test "Joseph's message box has the field for the mark, drawn empty", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
