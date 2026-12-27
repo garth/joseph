@@ -768,7 +768,7 @@ The restart ends what is in the editor's control group. It does not contain some
 
 **Agents.** Joseph and workers get nothing from this: there is no tool for it, and a link is only useful to a logged-in browser.
 
-## Configuration and safety
+## Self-configuration and safety
 
 The user edits AGENTS.md and the host's configuration, or has a task prepare the change, and applies it. The server reads AGENTS.md again for each task. Joseph has no tool for either. Its tools change schedules, widgets, topics, memories and the settings listed in [Things you change by asking Joseph](using.md#things-you-change-by-asking-joseph).
 
