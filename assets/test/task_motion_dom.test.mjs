@@ -130,7 +130,12 @@ test("the task list's motion in a browser", {skip}, async t => {
   const patch = specs => page.evaluate(specs => window.patch(specs), specs)
   const order = () => page.evaluate(() => window.order())
   const moving = () => page.evaluate(() => window.moving())
-  const settle = () => page.waitForTimeout(400)
+  // Waits until every animation has ended and the page has been drawn
+  // again. A fixed time was too short on a busy machine.
+  const settle = async () => {
+    await page.waitForFunction(() => document.getAnimations().length === 0)
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+  }
 
   await t.test("the first load moves nothing", async () => {
     await fresh(["h-active", "a:active", "b:active"])

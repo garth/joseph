@@ -11,6 +11,14 @@ The notes are kept as they were written, so an older one can name a page that ha
 - A project's icon that changes while the workspaces list is open shows there at once. An SVG icon in which a `use` draws something that holds another `use` is now refused.
 - The update needs no step.
 
+## 27 December 2026: stopping programs where `sh` is dash
+
+- On Debian, Ubuntu and other systems whose `sh` is dash, the server now stops everything a program started when it stops that program: a command that ran out of time, a session's agent, or Codex's app server. Until now dash refused the command, and what they had started could stay behind. NixOS, where `sh` is bash, was not affected.
+- Codex's app server, which the usage panel asks for Codex's limits, is now started through `bash`, and only once it is in a process group of its own, so that what it started can always be stopped with it. A server you run without the NixOS module needs `bash` on its `PATH` for those figures: without it the panel shows none for Codex and the log says why. The module has it.
+- A server you run without the NixOS module needs tmux 3.7 or later. An older one does not tell the server that a program takes bracketed pastes. The module brings its own.
+- GitHub now runs the tests on every pull request ([ci.md](ci.md)).
+- The update needs no step on NixOS.
+
 ## 27 December 2026: finished tasks are archived by themselves
 
 - A task that completed or was cancelled is now archived by the server once it has been finished for 14 days. Until now a task stayed in the Finished group until you or Joseph archived it. **Settings**, under **Archived tasks**, has the number of days, and 0 turns this off. See [Archived tasks](using.md#archived-tasks).

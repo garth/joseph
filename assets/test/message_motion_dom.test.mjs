@@ -154,7 +154,12 @@ test("the conversation's motion in a browser", {skip}, async t => {
       const el = document.querySelector("#jump [data-count]")
       return el.hidden ? 0 : Number(el.textContent)
     })
-  const settle = () => page.waitForTimeout(400)
+  // Waits until every animation has ended and the page has been drawn
+  // again. A fixed time was too short on a busy machine.
+  const settle = async () => {
+    await page.waitForFunction(() => document.getAnimations().length === 0)
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+  }
   const conversation = ["a", "b", "c", "d", "e"]
 
   await t.test("the first load moves nothing and starts at the end", async () => {
