@@ -9,11 +9,15 @@ defmodule JosephWeb.EditorProxy.PreferencesTest do
   alias Joseph.Repo
   alias Joseph.Workspaces.Workspace
 
-  @moduletag :tmp_dir
   @path "/vscode/joseph-preferences"
   @start ~s(<script type="module" src="/vscode/oss-dev/static/out/vs/code/browser/workbench/workbench.js"></script>)
 
-  setup %{conn: conn, tmp_dir: tmp} do
+  setup %{conn: conn} do
+    # Not ExUnit's tmp_dir, which two runs in one checkout share.
+    tmp = Path.join(System.tmp_dir!(), "ed-preferences-#{System.unique_integer([:positive])}")
+    File.mkdir!(tmp)
+    on_exit(fn -> File.rm_rf!(tmp) end)
+
     EditorUpstream.start()
     socket = Joseph.Editor.socket()
     EditorUpstream.configure(socket, preferences_dir: Path.join(tmp, "p"))
@@ -23,7 +27,7 @@ defmodule JosephWeb.EditorProxy.PreferencesTest do
       |> put_req_header("content-type", "application/json")
       |> put_req_header("sec-fetch-site", "same-origin")
 
-    %{conn: conn, socket: socket}
+    %{conn: conn, socket: socket, tmp_dir: tmp}
   end
 
   defp from_here(conn), do: put_req_header(conn, "origin", JosephWeb.Endpoint.url())
