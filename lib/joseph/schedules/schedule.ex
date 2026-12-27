@@ -136,6 +136,25 @@ defmodule Joseph.Schedules.Schedule do
     end
   end
 
+  @doc """
+  The settings of the tasks a file starts, read from its front matter as
+  a `new-session` schedule's are: `workspace`, `harness`, `model`,
+  `effort` and `report`, each `{:ok, value}` or `{:error, problem}`. A
+  subscription that starts tasks takes the same keys
+  (`Joseph.Subscriptions.Subscription`).
+  """
+  def task_fields(data) when is_map(data) do
+    action = {:ok, "new-session"}
+
+    [
+      workspace: workspace(data, action),
+      harness: harness(data, action),
+      model: setting(data, "model", action),
+      effort: setting(data, "effort", action),
+      report: one_of(data, "report", @report, "digest")
+    ]
+  end
+
   defp check_id(id) do
     if valid_id?(id) do
       :ok

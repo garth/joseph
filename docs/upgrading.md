@@ -4,6 +4,14 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: tasks from MQTT
+
+- A subscription can now start a task when a message arrives: `action: new-session`, with the file's text as the brief. [Tasks from MQTT](using.md#tasks-from-mqtt) has the file's keys and what the task is given. Nothing changes until you write such a file and allow its topics in `services.joseph.subscriptions.topics`; the broker must let the server's user read them too.
+- `subscriptions.maxRate` is now also the most tasks one subscription may ask for in an hour.
+- Joseph has a new tool, `list_subscriptions`, which says how each subscription stands. It only reads.
+- The database has two new tables, `subscription_seen` and `subscription_starts`, which the server makes when it starts.
+- A subscription file that named `action: new-session` was refused as not built. If one was left in the vault's `subscriptions/` folder as a draft, it is used from this update on.
+
 ## 27 December 2026: stopping programs where `sh` is dash
 
 - On Debian, Ubuntu and other systems whose `sh` is dash, the server now stops everything a program started when it stops that program: a command that ran out of time, a session's agent, or Codex's app server. Until now dash refused the command, and what they had started could stay behind. NixOS, where `sh` is bash, was not affected.

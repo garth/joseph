@@ -232,7 +232,8 @@ defmodule Joseph.Application do
   # The broker's messages, handed to the subscriptions: only with a broker
   # to connect to. The connection asks the dispatcher for its filters, so
   # a restart of the dispatcher restarts the connection too. The courier
-  # gives the browsers what the dispatcher sent.
+  # gives the browsers what the dispatcher sent, and the starter starts
+  # the tasks of the messages it hands on.
   defp mqtt do
     case Joseph.Subscriptions.mqtt() do
       nil ->
@@ -241,6 +242,7 @@ defmodule Joseph.Application do
       mqtt ->
         children = [
           Joseph.Subscriptions.Courier,
+          Joseph.Subscriptions.Starter,
           Joseph.Subscriptions.Dispatcher,
           {Joseph.Subscriptions.Connection,
            Keyword.take(mqtt, ~w(url username password_file client_id keep_alive)a)}
