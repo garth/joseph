@@ -26,14 +26,19 @@ defmodule Joseph.Harness.Permission do
   The request for a GitHub Copilot notification that it waits at a
   permission prompt: its title as the tool, its message (such as "Path
   permission needed: /etc/hostname") as the input, and `"screen" => true`,
-  which tells the server to answer the prompt on the screen.
+  which tells the server to answer the prompt on the screen. The folder
+  Copilot works in goes along as `"cwd"` when the notification names it,
+  under that name or as `"workingDirectory"`.
   """
   def copilot_request(%{} = notification) do
-    %{
+    folder = notification["cwd"] || notification["workingDirectory"]
+    folder = if is_binary(folder), do: %{"cwd" => folder}, else: %{}
+
+    Map.merge(folder, %{
       "tool_name" => notification["title"] || "Permission needed",
       "tool_input" => %{"message" => notification["message"]},
       "screen" => true
-    }
+    })
   end
 
   @doc "What a Claude Code `PermissionRequest` hook prints for `decision`."

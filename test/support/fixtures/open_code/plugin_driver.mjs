@@ -2,12 +2,14 @@
 // OpenCode's plugin context, feeds it the events and permission questions
 // in the JSON file named second, and prints what its hook decided. Each
 // decision is also noted, after the calls the stand-in records, in `calls`
-// beside the plugin.
+// beside the plugin. `shells` are the shell commands about to run, each
+// with the `session` that OpenCode names once every plugin has seen it and
+// the `change` a later plugin made to it.
 import { appendFileSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 const [plugin, script] = process.argv.slice(2)
-const { events, questions } = JSON.parse(readFileSync(script, "utf8"))
+const { events, questions, shells = [], directory } = JSON.parse(readFileSync(script, "utf8"))
 
 const queue = []
 let waiting = null
@@ -26,6 +28,8 @@ const ctx = {
     }),
   },
   permission: { hook: (name, fn) => (hooks[name] = fn) },
+  shell: { hook: (name, fn) => (hooks[name] = fn) },
+  location: directory && { directory },
 }
 
 function emit(event) {
@@ -42,6 +46,13 @@ await definition.setup(ctx)
 for (const event of events) {
   emit(event)
   await new Promise((r) => setTimeout(r, 20))
+}
+
+for (const { command, cwd, session, change } of shells) {
+  const invocation = { command, cwd, timeout: 0, shell: "/bin/sh", env: {} }
+  hooks["create.before"]?.(invocation)
+  Object.assign(invocation, change)
+  invocation.env.OPENCODE_SESSION_ID = session
 }
 
 const decided = []

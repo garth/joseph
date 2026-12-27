@@ -409,6 +409,173 @@ body::before {
 }
 html:has(.markdown-viewer[open]) { overflow: hidden; }
 
+/* A permission request (JosephComponents.permission/1). The card is a
+   <dialog>: while it is closed these rules show it in the page, and
+   assets/js/permission_card.js opens the same element as a modal dialog,
+   which fills a phone's screen and most of a wide one. In both the request
+   scrolls between the heading and the answer buttons, which stay in view.
+   --permission-card-height is as tall as a card grows in the page. */
+.permission-slot { min-width: 0; }
+dialog.permission-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: auto;
+  max-width: none;
+  height: auto;
+  max-height: var(--permission-card-height, min(36rem, 70dvh));
+  margin: 0;
+  border: 0;
+  padding: 0.5rem 0.75rem 0.75rem;
+}
+.permission-scroll {
+  flex: 0 1 auto;
+  min-height: 3rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--glass-radius-s);
+}
+/* A long list of warnings must not push the request out of the card. */
+.permission-notice { max-height: 30%; overflow-y: auto; }
+.permission-more {
+  margin-top: -0.25rem;
+  border-top: 1px solid color-mix(in oklab, var(--glass-ink) 18%, transparent);
+  padding-top: 0.25rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.permission-more[data-end] { font-weight: 400; }
+.permission-more[hidden] { display: none; }
+.permission-card:not([open]) [data-permission-collapse],
+.permission-card[open] [data-permission-expand],
+.permission-card [data-permission-expand][hidden] { display: none; }
+/* For the moment in which they take no press (permission_card.js). */
+.permission-foot .glass-btn[aria-disabled="true"] { opacity: 0.5; cursor: default; transform: none; }
+
+/* The requests on the dashboard. One card with its buttons fits whole, on
+   a phone held sideways too. */
+.permissions-stack {
+  max-height: max(50dvh, 18.5rem);
+  --permission-card-height: max(50dvh - 3.5rem, 15rem);
+}
+
+/* On a task's page too, a phone shows the card's buttons without a scroll
+   when the task's title and progress note are short. */
+@media (width < 40rem) {
+  .permission-slot { --permission-card-height: max(50dvh - 3.5rem, 15rem); }
+}
+
+dialog.permission-card[open] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+  background: var(--color-base-100);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  padding: max(0.5rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+}
+.permission-card[open] .permission-scroll { flex: 1 1 auto; }
+.permission-card[open] .permission-foot .glass-btn { min-height: 2.75rem; flex: 1 1 0; }
+.permission-card::backdrop { background: light-dark(rgb(30 25 60 / 0.35), rgb(0 0 0 / 0.6)); }
+html:has(.permission-card[open]) { overflow: hidden; }
+/* Not on a phone held sideways, which has no height to spare. */
+@media (min-width: 40rem) and (min-height: 32rem) {
+  dialog.permission-card[open] {
+    width: min(72rem, calc(100vw - 3rem));
+    height: calc(100dvh - 3rem);
+    margin: auto;
+    border-radius: var(--glass-radius-l);
+    padding: 0.75rem 1.25rem 1.25rem;
+  }
+  .permission-card[open] .exact { font-size: 0.8125rem; }
+  .permission-card[open] .permission-foot .glass-btn { flex: 0 1 10rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .permission-card[open] { animation: markdown-viewer-in 160ms ease-out; }
+}
+
+/* Text shown exactly as it is (PermissionComponents): a command, a file or
+   a patch, a line at a time. Long lines wrap, because what is off to the
+   side is easily missed. The gutter tells a wrapped line from a new one:
+   a line has its number once, and each row it wraps on to has an arrow.
+   Neither is part of the text, so neither is copied.
+   The letters are laid out in the order they are stored: with
+   bidi-override a right-to-left letter cannot move its neighbours. The
+   override doesn't reach into a block or an inline block, so each has it. */
+.exact {
+  --exact-row: 1.5em;
+  --exact-gutter: calc(var(--exact-digits, 1) * 1ch + 1.75ch);
+  counter-reset: exact var(--exact-first, 0);
+  line-height: var(--exact-row);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 8;
+}
+.exact, .exact *, .exact-inline, .exact-inline * { direction: ltr; unicode-bidi: bidi-override; }
+/* A name, a path or a short value. Every space in it takes up room, at a
+   row's end too. */
+.exact-inline { white-space: break-spaces; overflow-wrap: anywhere; }
+.exact-line {
+  position: relative;
+  display: block;
+  min-height: var(--exact-row);
+  padding-left: calc(var(--exact-gutter) + 1ch);
+  padding-right: 0.625rem;
+  counter-increment: exact;
+}
+.exact-line::before, .exact-line::after, .exact-sign {
+  position: absolute;
+  left: 0;
+  width: var(--exact-gutter);
+  color: var(--glass-ink-muted);
+  text-align: right;
+  user-select: none;
+}
+.exact[data-exact="numbered"] .exact-line::before { content: counter(exact) / ""; top: 0; }
+/* The arrow repeats down the rows the line has after its first, however
+   many there are, so it is a picture and not text. */
+.exact-line::after {
+  content: "";
+  top: var(--exact-row);
+  bottom: 0;
+  background: var(--glass-ink-muted);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 18' fill='none' stroke='%23000' stroke-width='1.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6h-.4a1.6 1.6 0 0 0 0 4H9M6.8 7.8 9 10l-2.2 2.2'/%3E%3C/svg%3E") right top / auto var(--exact-row) repeat-y;
+}
+@media (forced-colors: active) {
+  .exact-line::after { background: CanvasText; forced-color-adjust: none; }
+}
+.exact-sign { top: 0; font-weight: 700; color: var(--glass-ink); }
+/* A word starts a new row when it does not fit, and is broken only when it
+   is longer than a row (whole_words/1). */
+.exact-word { display: inline-block; max-width: 100%; vertical-align: top; word-break: break-all; }
+.exact-tab { position: relative; }
+.exact-tab::before {
+  content: "→" / "";
+  position: absolute;
+  left: 0;
+  color: var(--glass-ink-muted);
+  opacity: 0.7;
+}
+.exact-mark, .exact-spaces, .exact-masked, .exact-lookalike {
+  border-radius: 0.25rem;
+  background: color-mix(in oklab, var(--color-warning) 28%, transparent);
+  color: var(--glass-ink);
+}
+.exact-mark {
+  display: inline-block;
+  padding: 0 0.25em;
+  font-size: 0.85em;
+  font-weight: 700;
+  line-height: 1.35;
+  vertical-align: middle;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-warning) 80%, var(--glass-ink));
+}
+.exact-lookalike { text-decoration: underline wavy var(--color-warning); text-underline-offset: 2px; }
+.exact-masked { font-weight: 600; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--glass-ink) 35%, transparent); }
+
 /* The confirmation dialog (JosephComponents.confirm_dialog/1, opened by
    assets/js/confirm_dialog.js). A native modal dialog of the thickest
    glass (dialog.glass-sheet in glass.css gives it the rim, the shadow, the
