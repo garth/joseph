@@ -19,31 +19,66 @@ defmodule JosephWeb.JosephComponents do
   """
   attr :status, :string, required: true
   attr :attention, :string, default: nil
+  attr :wait_for, :string, default: nil, doc: "the harness whose limit the task waits for"
 
   def status(assigns) do
     ~H"""
     <span
       data-attention={@attention}
+      data-reset-wait={@wait_for}
       data-tone={attention_tone(@attention) || status_tone(@status)}
       data-live={@status in ~w(starting running) && !@attention}
-      title={attention_title(@attention)}
+      title={attention_title(@attention) || wait_title(@wait_for)}
       class="glass-chip"
     >
       <span class="dot" />
-      {attention_label(@attention) || status_label(@status)}
+      {attention_label(@attention) || wait_label(@wait_for) || status_label(@status)}
     </span>
     """
   end
 
-  defp attention_label("stopped_without_report"), do: "stopped, no report"
-  defp attention_label("stalled"), do: "running, gone quiet"
-  defp attention_label("turn_failed"), do: "stopped on an error"
-  defp attention_label("blocked"), do: "waiting at a prompt"
-  defp attention_label("awaiting_peer"), do: "waiting for a peer"
-  defp attention_label("peer_no_reply"), do: "no reply from its peer"
-  defp attention_label("message_unconfirmed"), do: "did a message arrive?"
-  defp attention_label("message_waiting"), do: "cannot take a message"
-  defp attention_label(_attention), do: nil
+  # A task that waits for a usage limit to reset needs nobody, so it
+  # keeps the colour of its status.
+  defp wait_label(nil), do: nil
+  defp wait_label(_harness), do: "waiting for a reset"
+
+  defp wait_title(nil), do: nil
+
+  defp wait_title(harness),
+    do: "The task waits for the usage limit of #{harness} to reset. The server then starts it."
+
+  @doc """
+  The line that says a task waits for its harness's usage limit to reset
+  and until about when (`Joseph.Tasks.Resets`), in the browser's time
+  zone. Nothing for a task that does not wait.
+  """
+  attr :id, :string, required: true
+  attr :session, :map, required: true
+  attr :class, :any, default: "text-xs text-ink-muted"
+
+  def reset_wait(assigns) do
+    ~H"""
+    <p :if={@session.wait_for} id={@id} class={["flex items-start gap-1.5", @class]}>
+      <.icon name="hero-clock-mini" class="mt-px size-3.5 shrink-0" />
+      <span class="min-w-0 break-words">
+        {if @session.status == "queued", do: "Starts", else: "Carries on"} once the usage limit of {@session.wait_for} has reset<span :if={
+          @session.wait_until
+        }>, about <.clock id={"#{@id}-at"} at={@session.wait_until} /></span>
+      </span>
+    </p>
+    """
+  end
+
+  @doc "A task's `attention` in a few words, or `nil` for none."
+  def attention_label("stopped_without_report"), do: "stopped, no report"
+  def attention_label("stalled"), do: "running, gone quiet"
+  def attention_label("turn_failed"), do: "stopped on an error"
+  def attention_label("blocked"), do: "waiting at a prompt"
+  def attention_label("awaiting_peer"), do: "waiting for a peer"
+  def attention_label("peer_no_reply"), do: "no reply from its peer"
+  def attention_label("message_unconfirmed"), do: "did a message arrive?"
+  def attention_label("message_waiting"), do: "cannot take a message"
+  def attention_label(_attention), do: nil
 
   defp attention_title("stopped_without_report"),
     do:

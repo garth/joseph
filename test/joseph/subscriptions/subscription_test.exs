@@ -42,11 +42,76 @@ defmodule Joseph.Subscriptions.SubscriptionTest do
     assert sub.text == ""
   end
 
-  test "the actions that start work are not built yet" do
-    text = "---\ntopic: a/b\naction: new-session\n---\nDo it.\n"
+  test "the action that wakes a session is not built yet" do
+    text = "---\ntopic: a/b\naction: send-to-session\n---\nDo it.\n"
     assert {:error, [problem]} = Subscription.parse("x", text)
     assert problem =~ "action"
-    assert problem =~ "notify"
+    assert problem =~ "not built"
+  end
+
+  describe "action: new-session" do
+    test "takes the task's settings as a schedule does, and a settle time" do
+      text = """
+      ---
+      topic: example/scale/+/reading
+      action: new-session
+      settle: 20s
+      rate: 6/h
+      workspace: { type: repo, repo: training, lane: direct }
+      harness: fake
+      model: small
+      effort: low
+      report: silent-unless-attention
+      ---
+      Import the new readings.
+      """
+
+      assert {:ok, sub} = Subscription.parse("scale", text)
+      assert sub.action == "new-session"
+      assert sub.settle == 20
+      assert sub.rate == 6
+      assert sub.workspace == %{type: "repo", repo: "training", lane: "direct"}
+      assert {sub.harness, sub.model, sub.effort} == {"fake", "small", "low"}
+      assert sub.report == "silent-unless-attention"
+      assert sub.text == "Import the new readings."
+    end
+
+    test "needs only a topic and the brief, and then starts at once and reports a digest" do
+      assert {:ok, sub} =
+               Subscription.parse("x", "---\ntopic: a/b\naction: new-session\n---\nGo.")
+
+      assert {sub.settle, sub.report, sub.workspace, sub.format} == {0, "digest", nil, nil}
+    end
+
+    test "is refused without a brief, with a format, or with a setting that is wrong" do
+      assert {:error, [problem]} =
+               Subscription.parse("x", "---\ntopic: a/b\naction: new-session\n---\n")
+
+      assert problem =~ "brief"
+
+      for {line, word} <- [
+            {"format: nut", "format"},
+            {"settle: 3m", "settle"},
+            {"settle: soon", "settle"},
+            {"report: loud", "report"},
+            {"workspace: { type: repo }", "workspace.repo"},
+            {"overlap: queue", "overlap"}
+          ] do
+        text = "---\ntopic: a/b\naction: new-session\n#{line}\n---\nGo.\n"
+        assert {:error, [problem]} = Subscription.parse("x", text)
+        assert problem =~ word
+      end
+    end
+
+    test "its settings are refused for a subscription that notifies" do
+      text = "---\ntopic: a/b\naction: notify\nformat: nut\nsettle: 5s\nreport: digest\n---\n"
+      assert {:error, problems} = Subscription.parse("x", text)
+
+      assert Enum.sort(problems) == [
+               "report only goes with action: new-session",
+               "settle only goes with action: new-session"
+             ]
+    end
   end
 
   test "lists every problem, each naming its key" do

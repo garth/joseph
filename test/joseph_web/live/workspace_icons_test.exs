@@ -125,6 +125,33 @@ defmodule JosephWeb.WorkspaceIconsTest do
            |> Enum.any?()
   end
 
+  test "an open workspaces list shows an icon set, changed or cleared meanwhile",
+       %{conn: conn, task: task} do
+    for path <- [~p"/", ~p"/sessions/#{task.id}"] do
+      {:ok, view, _html} = live(conn, path)
+      view |> element("#workspaces-toggle") |> render_click()
+      render_async(view)
+      assert icon_src(view, "img#workspace-repo-app-icon") == nil
+
+      {:ok, _} = Icons.set("repo", "app", png(32, 32), "test")
+      _ = render(view)
+      render_async(view)
+      first = icon_src(view, "img#workspace-repo-app-icon")
+      assert first =~ "/workspace-icons/repo/app"
+
+      {:ok, _} = Icons.set("repo", "app", png(24, 24), "test")
+      _ = render(view)
+      render_async(view)
+      second = icon_src(view, "img#workspace-repo-app-icon")
+      assert second =~ "/workspace-icons/repo/app" and second != first
+
+      {:ok, _} = Icons.clear("repo", "app")
+      _ = render(view)
+      render_async(view)
+      assert icon_src(view, "img#workspace-repo-app-icon") == nil
+    end
+  end
+
   test "a named workspace's icon shows on its task's card, its page and in the list",
        %{conn: conn} do
     named =

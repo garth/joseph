@@ -90,6 +90,40 @@ defmodule Joseph.DocsTest do
     _ -> nil
   end
 
+  # A merge that was committed with its conflicts unresolved leaves both
+  # sides in the file, which reads as text and breaks nothing else.
+  test "no Markdown file holds a merge conflict marker" do
+    files =
+      case git_files() do
+        nil ->
+          Path.wildcard(Path.join(@root, "{*.md,docs/**/*.md}"))
+
+        set ->
+          set |> Enum.filter(&String.ends_with?(&1, ".md")) |> Enum.map(&Path.join(@root, &1))
+      end
+
+    assert Enum.any?(files, &String.ends_with?(&1, "docs/README.md"))
+
+    marked =
+      for file <- files,
+          File.regular?(file),
+          {line, number} <- file |> File.read!() |> String.split("\n") |> Enum.with_index(1),
+          conflict_marker?(line),
+          do: "#{Path.relative_to(file, @root)}:#{number}"
+
+    assert marked == []
+  end
+
+  test "a line that opens or closes a conflict is a marker, and a rule of equals signs is not" do
+    assert conflict_marker?("<<<<<<< HEAD")
+    assert conflict_marker?(">>>>>>> origin/master")
+    assert conflict_marker?("||||||| merged common ancestors")
+    refute conflict_marker?("=======")
+    refute conflict_marker?("    <<<<<<< HEAD")
+  end
+
+  defp conflict_marker?(line), do: Regex.match?(~r/\A(?:<{7}|>{7}|\|{7})(?: |\z)/, line)
+
   test "the skills are among the files checked" do
     assert Enum.any?(@files, &String.ends_with?(&1, "audit-joseph-security/SKILL.md"))
     assert Enum.any?(@files, &String.ends_with?(&1, "run-joseph-locally/SKILL.md"))

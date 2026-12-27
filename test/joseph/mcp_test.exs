@@ -64,20 +64,21 @@ defmodule Joseph.MCPTest do
   end
 
   describe "tools by role" do
-    test "Joseph gets task, link, schedule, history, memory, widget and icon tools and the phone's location only",
+    test "Joseph gets task, link, schedule, subscription, history, memory, widget and icon tools and the phone's location only",
          %{
            coordinator: coordinator
          } do
       assert tool_names(coordinator) ==
                ~w(start_task list_tasks get_task read_task_log send_to_task cancel_task archive_task
-                  notify_user react_to_user list_topics rename_topic move_messages tag_messages
+                  notify_user needs_you react_to_user list_topics rename_topic move_messages tag_messages
                   promote_workspace list_repos get_phone_location get_usage list_artefacts
                   create_schedule list_schedules get_schedule pause_schedule delete_schedule
                   list_conversations read_conversation search_conversations memory
                   widget_schema create_widget update_widget delete_widget restore_widget
                   set_widget_data append_widget_data remove_widget_data arrange_widgets
                   list_widgets get_widget apply_widget_request set_workspace_icon
-                  clear_workspace_icon link_tasks unlink_tasks resume_chain end_chain)
+                  clear_workspace_icon link_tasks unlink_tasks resume_chain end_chain
+                  list_subscriptions)
     end
 
     test "a worker gets reporting tools, reads and asks for widgets, and messages its peers", %{

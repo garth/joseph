@@ -120,6 +120,182 @@ defmodule Joseph.Workspaces.IconImageTest do
     end
   end
 
+  describe "SVG that costs too much, or that the check once failed on" do
+    @ns ~s(xmlns="http://www.w3.org/2000/svg")
+
+    test "a character that the first 512 bytes end part way through is no fault" do
+      for pad <- 456..466 do
+        svg = ~s(<svg #{@ns}><title>) <> String.duplicate("a", pad) <> "éééé</title></svg>"
+        assert {:ok, %{type: "image/svg+xml"}} = IconImage.check(svg)
+      end
+
+      latin = ~s(<?xml version="1.0" encoding="ISO-8859-1"?><svg #{@ns}/>)
+      assert {:error, text} = IconImage.check(latin)
+      assert text =~ "an encoding other than UTF-8"
+
+      assert {:error, text} = IconImage.check("\uFEFF" <> latin)
+      assert text =~ "an encoding other than UTF-8"
+    end
+
+    # Twelve parts, each drawing the one before it twice by `refer`, and
+    # `top`, which draws the last.
+    defp nested(part, refer, top) do
+      defs =
+        for i <- 1..12, into: "" do
+          part.("a#{i}", String.duplicate(refer.("a#{i - 1}"), 2))
+        end
+
+      ~s|<svg #{@ns} xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 16 16">| <>
+        top.("a12") <> ~s|<defs><rect id="a0" width="1" height="1"/>#{defs}</defs></svg>|
+    end
+
+    defp group(id, inner), do: ~s|<g id="#{id}">#{inner}</g>|
+    defp used(id), do: ~s|<use href="##{id}"/>|
+
+    test "references that draw a little are no fault" do
+      plain =
+        ~s|<svg #{@ns}><use href="#r"/><use href="#r"/><rect id="r" width="1" height="1"/></svg>|
+
+      grid =
+        ~s|<svg #{@ns} viewBox="0 0 9 9"><defs><rect id="dot" width="2" height="2"/>| <>
+          ~s|<g id="row"><use href="#dot"/><use href="#dot" x="3"/><use href="#dot" x="6"/></g>| <>
+          ~s|</defs><use href="#row"/><use href="#row" y="3"/><use href="#row" y="6"/></svg>|
+
+      masked =
+        ~s|<svg #{@ns}><defs><clipPath id="c"><rect width="4" height="4"/></clipPath>| <>
+          ~s|<mask id="m"><rect width="8" height="8" fill="#fff" clip-path="url(#c)"/></mask>| <>
+          ~s|</defs><style>.a{mask:url(#m)}</style><rect class="a" width="8" height="8"/></svg>|
+
+      # A browser draws nothing for a reference that leads back to itself.
+      itself = ~s|<svg #{@ns}><g id="s"><use href="#s"/></g></svg>|
+
+      for svg <- [plain, grid, masked, itself] do
+        assert {:ok, %{type: "image/svg+xml"}} = IconImage.check(svg)
+      end
+    end
+
+    # Second review of PR #272, finding 1: a reference to a gradient was
+    # followed like one to a shape, so an icon as a drawing program writes
+    # it, one class and one gradient for each shape and the stops shared,
+    # was refused.
+    test "shapes with a gradient each, the gradients sharing their stops, are no fault" do
+      icon = fn count, font ->
+        gradients =
+          for i <- 1..count, into: "" do
+            ~s|<linearGradient id="g#{i}" xlink:href="#stops" x1="#{i}" x2="#{i + 1}"/>|
+          end
+
+        rules = for i <- 1..count, into: "", do: ".s#{i}{fill:url(#g#{i})}"
+        shapes = for i <- 1..count, into: "", do: ~s|<rect class="s#{i}" x="#{i}" width="1"/>|
+
+        ~s|<svg #{@ns} xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64">| <>
+          ~s|<defs><linearGradient id="stops"><stop offset="0" stop-color="#fff"/>| <>
+          ~s|<stop offset="1" stop-color="#000"/></linearGradient>#{gradients}</defs>| <>
+          ~s|<style>#{font}#{rules}</style>#{shapes}</svg>|
+      end
+
+      for {count, font} <- [{20, "text{font-family:'Arial'}"}, {40, ""}, {160, ""}] do
+        assert {:ok, %{type: "image/svg+xml"}} = IconImage.check(icon.(count, font))
+      end
+    end
+
+    # Second review of PR #272, finding 2: the check trimmed an id, which
+    # a browser does not, and kept a line break in a link, which a browser
+    # drops. Either hid every level of the references from the count.
+    test "an id is taken as written, and a link without its tabs and line breaks" do
+      decoy = fn id -> ~s|<g id=" #{id}"/>| <> used(id) end
+      assert {:error, text} = IconImage.check(nested(&group/2, &used/1, decoy))
+      assert text =~ "references that draw too much"
+
+      # An id that only looks like the one a link names is another name.
+      spaced = &~s|<g id=" #{&1}">#{&2}</g>|
+      assert {:ok, _} = IconImage.check(nested(spaced, &used/1, &used/1))
+
+      for gap <- ["&#10;", "&#13;", "&#9;"] do
+        broken = &~s|<use href="#a#{gap}#{String.trim_leading(&1, "a")}"/>|
+        assert {:error, text} = IconImage.check(nested(&group/2, broken, broken))
+        assert text =~ "references that draw too much"
+      end
+    end
+
+    test "a use that draws uses, level upon level, is refused" do
+      for refer <- [&used/1, &~s|<use xlink:href="##{&1}"/>|] do
+        assert {:error, text} = IconImage.check(nested(&group/2, refer, &used/1))
+        assert text =~ "references that draw too much"
+      end
+    end
+
+    for {name, tag, attribute, extra} <- [
+          {"mask", "mask", "mask", ""},
+          {"clip path", "clipPath", "clip-path", ""},
+          {"marker", "marker", "marker-end", ""},
+          {"pattern", "pattern", "fill", ~s| width="2" height="2"|}
+        ] do
+      test "a #{name} inside a #{name}, level upon level, is refused like a use" do
+        {tag, attribute, extra} = {unquote(tag), unquote(attribute), unquote(extra)}
+        part = &~s|<#{tag} id="#{&1}"#{extra}>#{&2}</#{tag}>|
+        refer = &~s|<path d="M0 0h9v9z" #{attribute}="url(##{&1})"/>|
+        top = &~s|<path d="M0 0h9v9z" style="#{attribute}: url(  '##{&1}' )"/>|
+
+        assert {:error, text} = IconImage.check(nested(part, refer, top))
+        assert text =~ "references that draw too much"
+      end
+    end
+
+    test "a link is followed as a browser reads it" do
+      for refer <- [
+            &~s|<use href="#%61#{String.trim_leading(&1, "a")}"/>|,
+            &~s|<use href=" ##{&1} "/>|,
+            &~s|<use href="##{&1}" xlink:href="#none"/>|
+          ] do
+        assert {:error, text} = IconImage.check(nested(&group/2, refer, refer))
+        assert text =~ "references that draw too much"
+      end
+    end
+
+    test "a reference in a style sheet counts for each element it could style" do
+      part = &~s|<g id="#{&1}"><rect class="m#{&1}"/><rect class="m#{&1}"/>#{&2}</g>|
+      rules = for i <- 1..12, into: "", do: ".ma#{i}{mask:url(#a#{i - 1})}"
+
+      sheet = fn css ->
+        nested(part, fn _ -> "" end, fn id ->
+          ~s|<style>#{css}</style><rect width="9" height="9" mask="url(##{id})"/>|
+        end)
+      end
+
+      assert {:error, text} = IconImage.check(sheet.(rules))
+      assert text =~ "references that draw too much"
+
+      assert {:ok, _} = IconImage.check(sheet.(".other{mask:url(#a1)}"))
+    end
+
+    test "a side too long to be a size counts as not given" do
+      for size <- [
+            ~s(viewBox="0 0 1e100 1e100"),
+            ~s(viewBox="0 0 99999999999999999999 99999999999999999999"),
+            ~s(width="1e30" height="99999999999999999999px")
+          ] do
+        assert {:ok, %{width: nil, height: nil}} = IconImage.check(~s(<svg #{@ns} #{size}/>))
+      end
+
+      assert {:ok, %{width: 7, height: 9}} =
+               IconImage.check(~s(<svg #{@ns} viewBox="0 0 1e100 1e100" width="7" height="9"/>))
+
+      assert {:ok, %{width: 1_000_000, height: 2}} =
+               IconImage.check(~s(<svg #{@ns} viewBox="0 0 1000000 2"/>))
+    end
+
+    test "a url() that is never closed is refused without a long wait" do
+      unit = "url(" <> String.duplicate(" ", 4400) <> "'x url(#a) "
+      svg = ~s(<svg #{@ns}><style>) <> String.duplicate(unit, 110) <> "</style></svg>"
+
+      {micros, result} = :timer.tc(fn -> IconImage.check(svg) end)
+      assert {:error, text} = result
+      assert text =~ "a url() that cannot be read"
+      assert micros < 2_000_000
+    end
+  end
+
   describe "SVG" do
     test "a plain SVG passes, with the size of its viewBox" do
       assert {:ok, %{type: "image/svg+xml", data: @svg, width: 32, height: 32}} =

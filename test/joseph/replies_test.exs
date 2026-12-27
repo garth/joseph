@@ -99,7 +99,8 @@ defmodule Joseph.RepliesTest do
 
       assert Replies.of(event) == %{
                message: question.seq,
-               quote: "Shall I **merge** pull request #31? It has two approvals."
+               quote: "Shall I **merge** pull request #31? It has two approvals.",
+               conversation: nil
              }
     end
 

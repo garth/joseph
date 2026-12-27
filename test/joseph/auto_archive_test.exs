@@ -184,6 +184,23 @@ defmodule Joseph.AutoArchiveTest do
       assert status(running) not in ["archived", "completed"]
     end
 
+    # Review of PR #273, finding 10: the archive took the question off the
+    # "Needs you" list with nobody having answered it.
+    test "about which a question of Joseph's is still open is left", %{coordinator: coordinator} do
+      task = coordinator |> plain_task() |> done()
+      options = [%{"emoji" => "👍", "label" => "Yes"}, %{"emoji" => "👎", "label" => "No"}]
+
+      {:ok, question} =
+        Tasks.notify_user(coordinator, "Roll it out on Monday?", [task.id], options)
+
+      assert sweep(days_later(400)) == []
+      assert status(task) == "completed"
+      assert Joseph.Needs.open?(coordinator.id, question.seq)
+
+      {:ok, _} = Joseph.Reactions.choose(coordinator, question.seq, "👍")
+      assert sweep(days_later(400)) == [task.id]
+    end
+
     test "with something still owed about its ending is left", %{coordinator: coordinator} do
       task = coordinator |> plain_task() |> done()
       ending = Repo.insert!(%Ending{session_id: task.id, owed: %{"artefacts" => ["a.txt"]}})

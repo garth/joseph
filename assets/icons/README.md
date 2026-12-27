@@ -8,3 +8,4 @@ outline set. `assets/vendor/app_icons.js` turns each file into a class named
 | File | Source | Licence |
 | --- | --- | --- |
 | `tags.svg` | [Lucide](https://lucide.dev) `tags`, redrawn with a 1.5 stroke and the dot as a zero-length line | ISC (Lucide), MIT for the parts taken from Feather |
+| `pull-request.svg` | [Lucide](https://lucide.dev) `git-pull-request`, redrawn with a 1.5 stroke | ISC (Lucide) |

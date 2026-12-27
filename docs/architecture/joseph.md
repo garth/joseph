@@ -60,5 +60,8 @@ None of this is a documented interface, so check `Joseph.Harness.ClaudeCode.in_u
 Projects: `Joseph.Projects` names the project of a task (the repository of a `repo` workspace or the name of a `named` one, otherwise none).
 Projects have no colours now: the web app colours by topic (below).
 `notify_user` takes an optional `about` (task IDs, task names, project names), which the server stores as `projects` in the `user_notified` event, with the IDs of the tasks it names as `tasks`; without it both are inferred from the turn (`tags/2`, `inferred/1`).
+It also takes `title`, which names a question in the Needs you list, and `replaces`, the seq of an earlier message whose question the new one replaces or withdraws ([conversation.md](conversation.md#what-needs-the-user-josephneeds)).
+With a question it takes `later`, which puts it under Later until a date, a task's end or the user's word, or `default`, which makes it optional, and `needs_you` lists, settles and moves the questions of every conversation and the rows of pull requests.
+`Joseph.Push.Notifier.notification/1` gives no notification for a `user_notified` that has `later`, so a message sent straight to Later reaches the phone only when its row comes back.
 Events from before `tasks` was stored match no task.
 Nothing shows `projects` any more, but it is still stored.
