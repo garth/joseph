@@ -57,6 +57,58 @@ defmodule Joseph.Harness.ClaudeCode.TrustTest do
     assert File.read!(file) == content
   end
 
+  describe "seed/2, for a home its agent can write to" do
+    test "trusts the directory and marks the first-run screens as done", %{state: file} do
+      File.write!(file, ~s({"theme":"dark","projects":{"/other":{"x":1}}}))
+
+      assert :ok = Trust.seed("/work", file)
+
+      config = Jason.decode!(File.read!(file))
+      assert trusted?(file, "/work") == true
+      assert config["hasCompletedOnboarding"] == true
+      assert config["theme"] == "dark"
+      assert config["projects"]["/other"] == %{"x" => 1}
+
+      # A second start has nothing to write.
+      before = File.stat!(file, time: :posix)
+      assert :ok = Trust.seed("/work", file)
+      assert File.stat!(file, time: :posix).inode == before.inode
+    end
+
+    test "never reads through a link, and puts a file of its own in its place", context do
+      %{dir: dir, state: file} = context
+      outside = Path.join(dir, "outside")
+      File.mkdir_p!(outside)
+      secret = Path.join(outside, "secret.json")
+      File.write!(secret, ~s({"apiKey":"invented-secret-123"}))
+      File.ln_s!(secret, file)
+
+      assert :ok = Trust.seed("/work", file)
+
+      assert {:ok, %File.Stat{type: :regular}} = File.lstat(file)
+      refute File.read!(file) =~ "invented-secret-123"
+      assert trusted?(file, "/work") == true
+      assert File.read!(secret) == ~s({"apiKey":"invented-secret-123"})
+    end
+
+    test "does not read a file that has another name too", %{dir: dir, state: file} do
+      secret = Path.join(dir, "secret.json")
+      File.write!(secret, ~s({"apiKey":"invented-secret-123"}))
+      File.ln!(secret, file)
+
+      assert :ok = Trust.seed("/work", file)
+
+      refute File.read!(file) =~ "invented-secret-123"
+      assert File.read!(secret) == ~s({"apiKey":"invented-secret-123"})
+    end
+
+    test "starts afresh from a file that is not Claude Code's state", %{state: file} do
+      File.write!(file, "{broken")
+      assert :ok = Trust.seed("/work", file)
+      assert trusted?(file, "/work") == true
+    end
+  end
+
   test "leaves a file it cannot read alone", %{state: file} do
     File.write!(file, "[1, 2]")
     assert {:error, {:claude_config, ^file, :not_an_object}} = Trust.ensure("/data", file)

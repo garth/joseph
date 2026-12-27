@@ -10,6 +10,14 @@ defmodule Joseph.Workspaces.Push do
   the task wrote in the repository's settings or hooks is run. A
   repository under `sandbox.no_push` in the policy is not pushed at all.
 
+  Where it pushes is the server's to say as well. Git runs in the listed
+  checkout (`Joseph.Workspaces.repo_path/1`) and never in the task's
+  worktree, so the remote, its address and the repository's name for
+  `gh` are read from settings the task cannot write, and the branch the
+  worktree is on is the one the repository itself records for it. The
+  remote's default branch is asked of the remote each time: the
+  repository's record of it is a ref, which the task can write.
+
   The pull request is opened with `gh` when the policy has tasks end with
   one (`repo_finish`), with the title and text the task gives. One that
   is open already is given back as it is.
@@ -36,10 +44,12 @@ defmodule Joseph.Workspaces.Push do
     with {:ok, title} <- title(title),
          {:ok, branch} <- branch(workspace),
          :ok <- allowed(workspace),
-         {:ok, remote} <- remote(workspace.path),
-         :ok <- not_default(workspace.path, remote, branch),
-         :ok <- push(workspace.path, remote, branch) do
-      {url, note} = pull_request(workspace, remote, title, body(body))
+         {:ok, source} <- source(workspace),
+         :ok <- on_branch(source, workspace, branch),
+         {:ok, remote} <- remote(source),
+         {:ok, default} <- default(source, remote, branch),
+         :ok <- push(source, remote, branch) do
+      {url, note} = pull_request(workspace, remote, default, title, body(body))
       if url, do: Sessions.set_pr_url(session.id, url, %{sender: "session/" <> session.id})
 
       {:ok, %{branch: branch, remote: remote, pr_url: url, note: note}}
@@ -70,11 +80,6 @@ defmodule Joseph.Workspaces.Push do
       not File.dir?(path) ->
         {:refused, "the task's worktree is gone"}
 
-      Git.current_branch(path) != branch ->
-        {:refused,
-         "the worktree is not on the task's branch, #{branch}, which is the only one the " <>
-           "server pushes"}
-
       true ->
         {:ok, branch}
     end
@@ -82,6 +87,32 @@ defmodule Joseph.Workspaces.Push do
 
   defp branch(_workspace),
     do: {:refused, "only a task with a branch of its own in a repository has one to push"}
+
+  # The listed checkout, which is where every git command of a push runs.
+  defp source(%Workspace{repo: repo}) do
+    path = Workspaces.repo_path(repo)
+
+    if is_binary(path) and Git.repository?(path),
+      do: {:ok, path},
+      else: {:refused, "the repository #{repo} is not listed any more, or is not one git reads"}
+  end
+
+  # The branch the worktree is on, by the repository's own record of its
+  # worktrees.
+  defp on_branch(source, %Workspace{path: path}, branch) do
+    case Git.worktree_branch(source, path) do
+      {:ok, ^branch} ->
+        :ok
+
+      {:ok, _other} ->
+        {:refused,
+         "the worktree is not on the task's branch, #{branch}, which is the only one the " <>
+           "server pushes"}
+
+      :none ->
+        {:refused, "the repository does not list the task's worktree as one of its own"}
+    end
+  end
 
   defp allowed(%Workspace{repo: repo}) do
     case Policy.load() do
@@ -106,9 +137,10 @@ defmodule Joseph.Workspaces.Push do
     end
   end
 
-  # The remote's default branch has to be known, and to be another.
-  defp not_default(path, remote, branch) do
-    case Git.default_branch(path, remote) do
+  # The remote's default branch has to be known, and to be another. The
+  # remote is asked, since the repository's record of it is a ref.
+  defp default(path, remote, branch) do
+    case Git.default_branch(path, remote, record: false) do
       nil ->
         {:refused,
          "the remote's default branch could not be found, so the server cannot tell that " <>
@@ -117,8 +149,8 @@ defmodule Joseph.Workspaces.Push do
       ^branch ->
         {:refused, "#{branch} is the remote's default branch, which the server never pushes"}
 
-      _other ->
-        :ok
+      default ->
+        {:ok, default}
     end
   end
 
@@ -130,7 +162,7 @@ defmodule Joseph.Workspaces.Push do
     end
   end
 
-  defp pull_request(workspace, remote, title, body) do
+  defp pull_request(workspace, remote, base, title, body) do
     cond do
       Policy.repo_finish() != "pull-request" ->
         {nil, nil}
@@ -139,9 +171,7 @@ defmodule Joseph.Workspaces.Push do
         {url, nil}
 
       true ->
-        base = Git.default_branch(workspace.path, remote, ask: false)
-
-        case base && Workspaces.open_pull_request(workspace, remote, base, title, body) do
+        case Workspaces.open_pull_request(workspace, remote, base, title, body) do
           {:ok, url} ->
             {url, nil}
 

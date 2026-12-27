@@ -59,6 +59,8 @@ defmodule Joseph.SandboxInsideTest do
       done
       git config core.hooksPath /tmp/hooks 2>/dev/null && echo "changed the repository's settings"
       git config --get user.name
+      echo "git settings:$(git config --global --list | tr '\\n' ' ')"
+      echo "ignore=$(cat "$HOME/.config/git/ignore" 2>/dev/null)"
       echo made > made.txt && git add made.txt &&
         git commit --quiet -m "made inside" 2>/dev/null && echo "committed"
       git branch aside 2>/dev/null && echo "made a branch"
@@ -95,7 +97,14 @@ defmodule Joseph.SandboxInsideTest do
     home = Path.join(dir, "home")
 
     files = %{
-      ".gitconfig" => "[user]\n\tname = A Task\n\temail = task@example.com\n",
+      ".gitconfig" =>
+        "[user]\n\tname = A Task\n\temail = task@example.com\n" <>
+          "[pull]\n\trebase = true\n" <>
+          "[http]\n\textraHeader = Authorization: Bearer an-invented-secret\n" <>
+          "[url \"https://user:an-invented-secret@example.com/\"]\n" <>
+          "\tinsteadOf = https://example.com/\n" <>
+          "[alias]\n\tsecret = !echo an-invented-secret\n",
+      ".config/git/config" => "[user]\n\tname = Another Name\n[credential]\n\thelper = store\n",
       ".config/git/ignore" => "*.swp\n",
       ".config/git/credentials" => "an invented secret",
       ".secrets/key" => "an invented secret",
@@ -392,6 +401,17 @@ defmodule Joseph.SandboxInsideTest do
     assert "the tasks socket is there" in lines
     assert line(lines, "attached=") == "an invented note"
     assert "A Task" in lines
+
+    # Of the user's git settings it has the name, the address and the
+    # plain choices, in a file the server wrote. The user's own files,
+    # and what in them can hold a credential or name a program, are not
+    # there.
+    assert line(lines, "git settings:") |> String.split(" ", trim: true) |> Enum.sort() ==
+             ["Task", "pull.rebase=true", "user.email=task@example.com", "user.name=A"]
+
+    assert line(lines, "ignore=") == "*.swp"
+    refute shown =~ "an-invented-secret"
+    refute File.exists?(Path.join([Sandbox.home(session.id), ".config/git/config"]))
     assert "committed" in lines
     assert "made a branch" in lines
 

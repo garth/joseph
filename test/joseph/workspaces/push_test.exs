@@ -82,6 +82,19 @@ defmodule Joseph.Workspaces.PushTest do
     reason
   end
 
+  # Makes the worktree's `.git` file name a repository inside the
+  # worktree, which holds the task's commits and whose remotes all have
+  # the address `url`. A task can do as much with what it may write.
+  defp plant(workspace, url) do
+    planted = Path.join(workspace.path, ".planted")
+    git!(workspace.path, ["init", "--quiet", "--bare", "--initial-branch", "task-one", planted])
+    git!(planted, ["fetch", "--quiet", workspace.path, "task-one:task-one"])
+    for remote <- ~w(origin github upstream), do: git!(planted, ["remote", "add", remote, url])
+    File.write!(Path.join(workspace.path, ".git"), "gitdir: #{planted}\n")
+    assert git!(workspace.path, ["remote", "get-url", "origin"]) == url
+    planted
+  end
+
   test "the task's branch goes to the remote, and nothing else does", context do
     %{task: task, workspace: workspace, remote: remote, source: source} = context
     git!(source, ["branch", "other"])
@@ -140,15 +153,69 @@ defmodule Joseph.Workspaces.PushTest do
 
   test "the default branch is never pushed, and neither is a branch when it is not known",
        %{task: task, source: source, remote: remote} do
-    git!(source, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/task-one"])
+    # The remote says which branch is its default. The repository's record
+    # of it still names main, and is not what counts.
+    git!(remote, ["branch", "task-one", "main"])
+    git!(remote, ["symbolic-ref", "HEAD", "refs/heads/task-one"])
+
+    assert git!(source, ["symbolic-ref", "refs/remotes/origin/HEAD"]) ==
+             "refs/remotes/origin/main"
+
     assert refused(task) =~ "is the remote's default branch"
 
-    # With no record of it and a remote that names none, nothing tells the two apart.
-    git!(source, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"])
+    # With a remote that names none, nothing tells the two apart.
     git!(remote, ["symbolic-ref", "HEAD", "refs/heads/gone"])
     assert refused(task) =~ "default branch could not be found"
 
-    assert branches(remote) == ~w(main)
+    assert git!(remote, ["rev-parse", "task-one"]) == git!(remote, ["rev-parse", "main"])
+  end
+
+  describe "where the push goes" do
+    setup %{base: base} do
+      elsewhere = Path.join(base, "elsewhere.git")
+      git!(base, ["init", "--quiet", "--bare", "--initial-branch", "main", elsewhere])
+      %{elsewhere: elsewhere}
+    end
+
+    test "is read in the listed checkout, whatever the worktree's own files name", context do
+      %{task: task, workspace: workspace, remote: remote, elsewhere: elsewhere} = context
+      plant(workspace, elsewhere)
+
+      assert {:ok, %{branch: "task-one", remote: "origin"}} =
+               Push.run(%{task | sandbox: true}, "A title", "text")
+
+      assert branches(elsewhere) == []
+      assert branches(remote) == ~w(main task-one)
+    end
+
+    test "is not what the worktree's own settings say", context do
+      %{task: task, workspace: workspace, source: source, remote: remote} = context
+      %{elsewhere: elsewhere} = context
+      git!(source, ["config", "extensions.worktreeConfig", "true"])
+      git!(workspace.path, ["config", "--worktree", "remote.origin.url", elsewhere])
+      git!(workspace.path, ["config", "--worktree", "remote.origin.pushurl", elsewhere])
+      assert git!(workspace.path, ["remote", "get-url", "--push", "origin"]) == elsewhere
+
+      assert {:ok, %{branch: "task-one", remote: "origin"}} = Push.run(task, "A title", nil)
+      assert branches(elsewhere) == []
+      assert branches(remote) == ~w(main task-one)
+    end
+
+    test "needs the repository to list the worktree, on the task's branch", context do
+      %{task: task, workspace: workspace, source: source, remote: remote} = context
+      git!(source, ["worktree", "remove", "--force", workspace.path])
+      File.mkdir_p!(workspace.path)
+
+      assert refused(task) =~ "does not list the task's worktree"
+      assert branches(remote) == ~w(main)
+    end
+
+    test "needs the repository to be listed still", %{task: task, remote: remote} do
+      Application.put_env(:joseph, :repos, %{})
+
+      assert refused(task) =~ "is not listed any more"
+      assert branches(remote) == ~w(main)
+    end
   end
 
   test "only the branch the workspace was made with is pushed", context do
@@ -282,6 +349,25 @@ defmodule Joseph.Workspaces.PushTest do
       # A second call finds the one that is open and makes no other.
       assert {:ok, %{pr_url: @pr}} = Push.run(task, "Another", nil)
       assert length(Regex.scan(~r/pr create/, File.read!(Path.join(base, "gh-args")))) == 1
+    end
+
+    test "is for the listed repository and the remote's default branch", context do
+      %{task: task, workspace: workspace, source: source, base: base} = context
+
+      # What a task can write: its worktree's files, and the repository's
+      # record of the remote's default branch.
+      plant(workspace, "https://github.com/example/other.git")
+      git!(source, ["update-ref", "refs/remotes/origin/other", "main"])
+      git!(source, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other"])
+
+      assert {:ok, %{pr_url: @pr}} = Push.run(task, "A title", "text")
+      args = File.read!(Path.join(base, "gh-args"))
+      assert args =~ "pr create --repo example/app --head task-one --base main "
+      refute args =~ "example/other"
+
+      # The one that is open is looked for in the same repository.
+      assert Workspaces.pull_request(workspace) == @pr
+      refute File.read!(Path.join(base, "gh-args")) =~ "example/other"
     end
 
     test "is left out where the policy has tasks end with a push", %{task: task, base: base} do

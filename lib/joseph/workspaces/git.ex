@@ -120,6 +120,14 @@ defmodule Joseph.Workspaces.Git do
   # the path.
   defp porcelain_path(line), do: String.slice(line, 3..-1//1)
 
+  @doc """
+  The settings in the user's configuration file `file` and the files it
+  includes, as `{:ok, [{key, value}]}` in git's order, or `:error` when
+  git could not read it. A file that is not there has none.
+  """
+  def file_settings(file),
+    do: Call.file_settings(file, Application.get_env(:joseph, :git_local_timeout, 600_000))
+
   @doc "Whether `dir` is in a git repository whose files are in order."
   def repository?(dir), do: File.dir?(dir) and match?({:ok, _}, Dirs.find(dir))
 
@@ -257,11 +265,20 @@ defmodule Joseph.Workspaces.Git do
   is used when there is one, and the remote is asked otherwise, unless
   `ask: false` is given, as after a fetch that could not reach the remote: a
   host that is down would have to be waited for twice.
+
+  With `record: false` the record is not read and the remote is always
+  asked. The record is a ref, and a task that shares the repository can
+  write refs, so a caller that acts for such a task asks the remote.
   """
   def default_branch(dir, remote, opts \\ []) do
     prefix = "refs/remotes/#{remote}/"
 
-    with {:error, _} <- output(dir, ["symbolic-ref", "--quiet", prefix <> "HEAD"]),
+    recorded =
+      if Keyword.get(opts, :record, true),
+        do: output(dir, ["symbolic-ref", "--quiet", prefix <> "HEAD"]),
+        else: {:error, :not_read}
+
+    with {:error, _} <- recorded,
          true <- Keyword.get(opts, :ask, true),
          {:ok, listing} <- output(dir, ["ls-remote", "--symref", "--", remote, "HEAD"]),
          [_, branch] <- Regex.run(~r{^ref: refs/heads/(\S+)\s+HEAD$}m, listing) do
@@ -368,9 +385,31 @@ defmodule Joseph.Workspaces.Git do
   def move_worktree(dir, from, to), do: run(dir, ["worktree", "move", from, to])
 
   @doc """
+  The branch checked out in the worktree at `path`, as the repository in
+  `dir` lists it: `{:ok, branch}`, with `nil` for a worktree on no
+  branch, or `:none` when the repository lists no worktree there or its
+  list cannot be read.
+
+  Git is run in `dir` alone, so the answer comes from the repository's
+  own record of the worktree and never from the files in the worktree's
+  folder.
+  """
+  def worktree_branch(dir, path) do
+    path = Dirs.real(path)
+
+    with {:ok, worktrees} <- worktrees(dir),
+         %{branch: branch} <- Enum.find(worktrees, &(&1.path == path)) do
+      {:ok, branch}
+    else
+      _ -> :none
+    end
+  end
+
+  @doc """
   The worktrees on git's list for the repository in `dir`, the main one
-  included, each as `%{path: path, prunable: boolean}`. `{:error, {:git,
-  output}}` when the list cannot be read.
+  included, each as `%{path: path, branch: branch, prunable: boolean}`,
+  with `branch` `nil` for one on no branch. `{:error, {:git, output}}`
+  when the list cannot be read.
   """
   def worktrees(dir) do
     with {:ok, listing} <- output(dir, ["worktree", "list", "--porcelain"]) do
@@ -382,7 +421,13 @@ defmodule Joseph.Workspaces.Git do
 
          case lines do
            ["worktree " <> path | rest] ->
-             [%{path: path, prunable: Enum.any?(rest, &String.starts_with?(&1, "prunable"))}]
+             [
+               %{
+                 path: path,
+                 branch: Enum.find_value(rest, &branch_line/1),
+                 prunable: Enum.any?(rest, &String.starts_with?(&1, "prunable"))
+               }
+             ]
 
            _ ->
              []
@@ -390,4 +435,7 @@ defmodule Joseph.Workspaces.Git do
        end)}
     end
   end
+
+  defp branch_line("branch refs/heads/" <> branch), do: branch
+  defp branch_line(_line), do: nil
 end

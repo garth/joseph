@@ -415,16 +415,16 @@ What a sandboxed task has:
 - A home folder and a `/tmp` of its own, kept until the task's files are removed.
 - The system's programs: `/nix/store`, `/run/current-system` and the usual paths. A Nix shell works where the Nix daemon does not trust the server's user (see below).
 - The network, as outside. The sandbox does not limit what a task connects to.
-- Your git settings (`.gitconfig`, and `config`, `ignore` and `attributes` in `.config/git`), to read, for the name on its commits.
+- A few of your git settings, to read: the name and address for its commits, and plain choices such as `pull.rebase` and `init.defaultBranch`. The server copies those into a file of its own for the task. Your settings files themselves are not there, so an address with a token in it, a credential helper, an alias or an included file stays outside. Your `ignore` and `attributes` in `.config/git` are there to read.
 - For Claude Code, your own instructions for it, to read: `CLAUDE.md`, `rules`, `skills`, `commands`, `agents` and `settings.json` in `~/.claude`. A hook the settings name runs inside the sandbox.
 - The folders the policy gives it (`sandbox.folders`).
 - Its tools for Joseph, through a socket of the server's that serves sandboxed tasks only.
 
 What it does not have: the rest of your home (keys, logins, shell history, other programs' settings), other tasks' folders, other repositories, the vault, the server's database, key and sockets, `/run/secrets` and the like, your session's runtime folder (tmux, D-Bus, systemd), and any process outside it.
 
-So nothing you would not hand to a task belongs in the files it can read. Keep tokens out of your git settings and Claude Code's `settings.json`: use a credential helper or a file elsewhere.
+So nothing you would not hand to a task belongs in the files it can read. Keep tokens out of Claude Code's `settings.json`: use a file elsewhere.
 
-**Pushing.** A sandboxed task has no key or login for a remote. It commits, and asks the server to push its branch and open the pull request (`push_branch`). The server pushes that branch only, never with force and never the default branch, the way it fetches ([How the server uses git](#how-the-server-uses-git)): to an allowed host, with none of the repository's own settings or hooks. The pull request is opened with `gh` as the server's user. List a repository under `sandbox.no_push` in the policy and nothing of its sandboxed tasks is pushed.
+**Pushing.** A sandboxed task has no key or login for a remote. It commits, and asks the server to push its branch and open the pull request (`push_branch`). The server pushes that branch only, never with force and never the default branch, the way it fetches ([How the server uses git](#how-the-server-uses-git)): to an allowed host, with none of the repository's own settings or hooks. Where it pushes is read in the server's own checkout of the repository, the one `repos` lists, and nothing in the task's folder changes it. The pull request is opened with `gh` as the server's user. List a repository under `sandbox.no_push` in the policy and nothing of its sandboxed tasks is pushed.
 
 **Nix.** The daemon's socket is in the sandbox only when Nix does not trust the user the server runs as (`nix store info --json` says `"trusted": false`). A trusted user can have the daemon run anything, so for one the socket is left out and Nix does not work inside. Keep the server's user out of `nix.settings.trusted-users`.
 
@@ -453,7 +453,13 @@ Every Claude Code that runs as the server's user must use the same folder, your 
 
 To go back, stop everything again, move the file back to `~/.claude`, and take out the option and the variable. If a session says it is signed out, run `claude` and `/login` once in a shell that has the variable. Every session then finds the new sign-in in the folder.
 
-The file also holds the sign-ins of connectors you added from Claude Code. Every sandboxed Claude Code task can read and write the folder, so it holds what you would let any such task use.
+The file also holds the sign-ins of connectors you added from Claude Code. Every sandboxed Claude Code task can read and write the folder, so it holds what you would let any such task use. In plain terms:
+
+- A task can read the sign-in, and the sandbox does not limit the network. A task that follows instructions hidden in something it reads could use your account or send the sign-in elsewhere.
+- A task can change or remove the file. Every Claude Code session on the server, Joseph's included, is then signed out until you run `/login` once, as above.
+- If you think a sign-in was copied, sign that session out on claude.ai as well. A new `/login` on the machine does not end a copy's use.
+
+The token file below keeps your own sign-in out of the tasks' reach, at the cost of the connectors.
 
 **A token file** (`services.joseph.sandbox.claudeTokenFile`), used when there is no folder. `claude setup-token` prints a token that lasts a year. Put it alone in a file only the server's user can read. Nothing else needs to change, and a sandboxed task then has no part in your own sign-in. A session signed in this way does not get the connectors of your claude.ai account.
 

@@ -120,6 +120,32 @@ defmodule Joseph.Workspaces.Git.Call do
   end
 
   @doc """
+  The settings in `file`, a configuration file of the user's own, with
+  those of the files it includes: `{:ok, [{key, value}]}` in the order
+  git reads them, none for a file that is not there, or `:error`. Git
+  starts no program to read a file's settings.
+  """
+  @spec file_settings(String.t(), pos_integer()) :: {:ok, [{String.t(), String.t()}]} | :error
+  def file_settings(file, timeout) do
+    if File.regular?(file) do
+      # Without `:stderr_to_stdout`, so that no warning is read as a setting.
+      case Command.run("git", ["config", "--file", file, "--includes", "--list", "-z"],
+             cd: "/",
+             env: @variables,
+             timeout: timeout
+           ) do
+        {output, 0} -> {:ok, output |> String.split("\0", trim: true) |> Enum.map(&setting/1)}
+        _failed_or_timeout -> :error
+      end
+    else
+      {:ok, []}
+    end
+  rescue
+    # Git is not there, or cannot be run.
+    ErlangError -> :error
+  end
+
+  @doc """
   What a command does, which decides how it runs: `:read` and `:write` in
   the sandbox, `:move` and `:network` outside it. Moving a worktree is a
   rename, which a sandbox made of separate mounts cannot do, and it reads
@@ -251,12 +277,17 @@ defmodule Joseph.Workspaces.Git.Call do
     |> String.split("\0", trim: true)
     |> Enum.chunk_every(2, 2, :discard)
     |> Enum.map(fn [scope, setting] ->
-      # A name with no value at all means "true".
-      case String.split(setting, "\n", parts: 2) do
-        [key, value] -> {scope, key, value}
-        [key] -> {scope, key, "true"}
-      end
+      {key, value} = setting(setting)
+      {scope, key, value}
     end)
+  end
+
+  # A name with no value at all means "true".
+  defp setting(setting) do
+    case String.split(setting, "\n", parts: 2) do
+      [key, value] -> {key, value}
+      [key] -> {key, "true"}
+    end
   end
 
   # `remotes.<name>` makes one name stand for several remotes, each of

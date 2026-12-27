@@ -270,6 +270,148 @@ defmodule Joseph.SandboxTest do
       end
     end
 
+    test "judges a folder by where it is, with the links in its path followed" do
+      session = task()
+
+      base =
+        Path.join(System.tmp_dir!(), "joseph-test/links-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(Path.join(base, "tools"))
+      on_exit(fn -> File.rm_rf!(base) end)
+
+      for {name, target} <- [
+            {"home", System.user_home!()},
+            {"above", Path.dirname(System.user_home!())},
+            {"files", Joseph.Paths.get(:files)},
+            {"homes", Joseph.Paths.get(:sandboxes)}
+          ] do
+        link = Path.join(base, name)
+        File.ln_s!(target, link)
+        write_policy("sandbox:\n  folders:\n    all:\n      - #{link}\n")
+        assert Sandbox.plan(session, Harness.context(session)) == {:error, {:folder, link}}
+
+        # And so is a path that goes through the link.
+        through = Path.join(link, ".")
+        write_policy("sandbox:\n  folders:\n    all:\n      - #{through}\n")
+        assert Sandbox.plan(session, Harness.context(session)) == {:error, {:folder, through}}
+      end
+
+      # A link to a folder a task may have is mounted at the link's path.
+      link = Path.join(base, "linked-tools")
+      File.ln_s!(Path.join(base, "tools"), link)
+      write_policy("sandbox:\n  folders:\n    all:\n      - #{link}\n")
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      assert {link, link} in pairs(sandbox.args, "--ro-bind")
+    end
+
+    test "starts nothing for a folder that is, holds or lies in one of the server's own" do
+      session = task()
+      other = task()
+
+      login =
+        Path.join(System.tmp_dir!(), "joseph-test/login-#{System.unique_integer([:positive])}")
+
+      database = Path.dirname(Application.get_env(:joseph, Joseph.Repo)[:database])
+
+      for folder <- [login, Path.join(login, "inside"), Joseph.Files.dir(other.id)] do
+        File.mkdir_p!(folder)
+        on_exit(fn -> File.rm_rf!(folder) end)
+      end
+
+      for key <- ~w(runtime files uploads config vault)a, do: File.mkdir_p!(Joseph.Paths.get(key))
+
+      refused =
+        for(
+          key <- ~w(runtime files uploads config vault workspaces scratch)a,
+          do: Joseph.Paths.get(key)
+        ) ++
+          [
+            Joseph.Files.dir(other.id),
+            database,
+            Path.dirname(database),
+            login,
+            Path.join(login, "inside"),
+            Path.dirname(login)
+          ]
+
+      for folder <- refused, write <- [false, true] do
+        write_policy("""
+        sandbox:
+          folders:
+            all:
+              - path: #{folder}
+                write: #{write}
+        """)
+
+        assert Sandbox.plan(session, Harness.context(session), %{write: [login]}) ==
+                 {:error, {:folder, folder}}
+      end
+
+      # Another task's workspace is the policy's to give.
+      folder = Joseph.Workspaces.get(other.workspace_id).path
+      write_policy("sandbox:\n  folders:\n    all:\n      - #{folder}\n")
+      assert {:ok, sandbox} = Sandbox.plan(session, Harness.context(session), %{write: [login]})
+      assert {folder, folder} in pairs(sandbox.args, "--ro-bind")
+    end
+
+    test "gives git a few of the user's settings and none of the user's files" do
+      session = task()
+
+      home =
+        Path.join(System.tmp_dir!(), "joseph-test/home-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(Path.join(home, ".config/git"))
+      on_exit(fn -> File.rm_rf!(home) end)
+      set_up(user_home: home)
+      at = Path.join(home, ".gitconfig")
+
+      # With no settings of the user's there is nothing to give.
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      refute Enum.any?(pairs(sandbox.args, "--ro-bind"), fn {_from, to} -> to == at end)
+
+      File.write!(Path.join(home, ".config/git/config"), """
+      [user]
+      \tname = Earlier Name
+      \temail = task@example.com
+      [credential]
+      \thelper = store
+      [core]
+      \tsshCommand = ssh -i /an/invented/key
+      \tautocrlf = input
+      """)
+
+      File.write!(at, """
+      [user]
+      \tname = A \\"Quoted\\" Task \\\\ Co
+      [include]
+      \tpath = #{Path.join(home, "more")}
+      [http]
+      \textraHeader = Authorization: Bearer an-invented-secret
+      [url "https://user:an-invented-secret@example.com/"]
+      \tinsteadOf = https://example.com/
+      [remote "origin"]
+      \turl = https://user:an-invented-secret@example.com/app.git
+      """)
+
+      File.write!(Path.join(home, "more"), "[pull]\n\trebase = true\n")
+
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+      file = Path.join([Joseph.Paths.get(:sandboxes), session.id, "gitconfig"])
+      assert {file, at} in pairs(sandbox.args, "--ro-bind")
+      refute Enum.any?(sandbox.args, &(&1 == Path.join(home, ".config/git/config")))
+      refute String.starts_with?(file, Sandbox.home(session.id))
+      refute File.read!(file) =~ "invented"
+
+      {listing, 0} = System.cmd("git", ["config", "--file", file, "--list"])
+
+      assert listing |> String.split("\n", trim: true) |> Enum.sort() == [
+               "core.autocrlf=input",
+               "pull.rebase=true",
+               "user.email=task@example.com",
+               ~S(user.name=A "Quoted" Task \ Co)
+             ]
+    end
+
     test "mounts what the harness needs, to read or to write" do
       session = task()
       needs = %{read: ["/etc/ssl"], write: [System.tmp_dir!()]}

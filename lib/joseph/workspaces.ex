@@ -325,19 +325,26 @@ defmodule Joseph.Workspaces do
   the remote `upstream`, `github` or the one pushed to, in the order `gh`
   itself prefers them.
 
+  The remotes, and whether the branch was pushed, are read in the listed
+  checkout (`repo_path/1`) and not in the worktree. A worktree shares
+  both with it, and a task can write the files in its worktree's folder
+  that say which repository it belongs to. A repository that is no
+  longer listed has no pull request to find.
+
   `config :joseph, :gh` names the command, and `false` turns the lookup
   off.
   """
   def pull_request(%Workspace{lane: "direct"}), do: nil
 
-  def pull_request(%Workspace{type: "repo", removed_at: nil, path: path, branch: branch})
+  def pull_request(%Workspace{type: "repo", removed_at: nil, path: path, branch: branch} = ws)
       when is_binary(branch) do
     with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
          gh when is_binary(gh) <- System.find_executable(command),
          true <- File.dir?(path),
+         source when is_binary(source) <- repo_path(ws.repo),
          # A branch that was never pushed has no pull request to find.
-         true <- Git.pushed?(path, branch),
-         repo when is_binary(repo) <- github_repo(path) do
+         true <- Git.pushed?(source, branch),
+         repo when is_binary(repo) <- github_repo(source) do
       case gh_pr_url(gh, repo, branch) do
         {output, 0} -> web_address(String.trim(output))
         _ -> nil
@@ -357,10 +364,11 @@ defmodule Joseph.Workspaces do
   not open it or gave no answer.
 
   The title and the text are the task's. They go to `gh` as values of
-  their options, so neither is read as an option.
+  their options, so neither is read as an option. The repository's name
+  is read in the listed checkout, as `pull_request/1` reads it.
   """
   def open_pull_request(
-        %Workspace{type: "repo", path: path, branch: branch},
+        %Workspace{type: "repo", repo: listed, branch: branch},
         remote,
         base,
         title,
@@ -369,9 +377,10 @@ defmodule Joseph.Workspaces do
       when is_binary(branch) do
     with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
          gh when is_binary(gh) <- System.find_executable(command),
-         repo when is_binary(repo) <- github_repo(path) do
+         source when is_binary(source) <- repo_path(listed),
+         repo when is_binary(repo) <- github_repo(source) do
       # A branch pushed to a fork is named with the fork's owner.
-      pushed = repo_name(Git.remote_url(path, remote) || "")
+      pushed = repo_name(Git.remote_url(source, remote) || "")
       head = if pushed in [nil, repo], do: branch, else: owner(pushed) <> ":" <> branch
 
       args =

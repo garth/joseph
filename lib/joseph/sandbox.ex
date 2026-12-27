@@ -25,8 +25,10 @@ defmodule Joseph.Sandbox do
     * the system's programs and the few files of `/etc` that programs
       need (`Joseph.Sandbox.Mounts`), a `/tmp` of its own and its own
       processes alone;
-    * the user's own git settings, to read, for the name and address on
-      its commits;
+    * a few of the user's git settings, to read, in a file the server
+      writes for it: the name and address for its commits and some plain
+      choices of how git behaves, and none that can hold a credential or
+      name a program. The user's own settings files are not there;
     * the folders the policy gives its workspace (`sandbox.folders`), to
       read, or to write to where the policy says so;
     * what its harness needs of the user's (`c:Joseph.Harness.sandbox_needs/0`):
@@ -212,7 +214,7 @@ defmodule Joseph.Sandbox do
          {:ok, home, tmp} <- folders(session.id),
          {:ok, attachments} <- attach(session.id, Map.get(context, :attachments, [])),
          {:ok, git} <- git(workspace),
-         {:ok, granted} <- granted(workspace) do
+         {:ok, granted} <- granted(workspace, needs) do
       nix = nix_socket()
 
       spec = %{
@@ -226,8 +228,8 @@ defmodule Joseph.Sandbox do
         read:
           git.read ++
             [context.runtime_dir, Path.dirname(socket)] ++
-            git_settings() ++ nix ++ granted.read ++ Map.get(needs, :read, []),
-        read_at: [{attachments, Joseph.Attachments.root()}]
+            git_files() ++ nix ++ granted.read ++ Map.get(needs, :read, []),
+        read_at: [{attachments, Joseph.Attachments.root()}] ++ git_settings(session.id)
       }
 
       git = ServerEnv.git_settings() ++ [{"maintenance.auto", "false"}, {"gc.auto", "0"}]
@@ -247,10 +249,11 @@ defmodule Joseph.Sandbox do
   # there, or that would bring in the user's home or the server's own
   # folders, stops the task: it was asked for, so the task is not to run
   # without it, and a slip in the policy is not to undo the sandbox.
-  defp granted(workspace) do
+  defp granted(workspace, needs) do
     with {:ok, policy} <- Policy.load(),
          folders = Policy.sandbox_folders(policy, repo(workspace)),
-         nil <- Enum.find(folders, fn {path, _access} -> not grantable?(path) end) do
+         kept = kept(needs),
+         nil <- Enum.find(folders, fn {path, _access} -> not grantable?(path, kept) end) do
       {:ok,
        %{
          read: for({path, :read} <- folders, do: path),
@@ -262,27 +265,125 @@ defmodule Joseph.Sandbox do
     end
   end
 
-  defp grantable?(path) do
-    sandboxes = Paths.get(:sandboxes)
+  # A folder is judged by where it really is, with every link in its
+  # path followed. It may not be one of the folders kept from a task, or
+  # hold one. Nor may it lie inside one of those in `:closed`. A folder
+  # inside the user's home, or beside the workspaces, is the policy's to
+  # give.
+  defp grantable?(path, kept) do
+    real = Dirs.real(path)
 
-    File.dir?(path) and not within?(user_home(), path) and
-      not within?(sandboxes, path) and not within?(path, sandboxes)
+    File.dir?(real) and not Enum.any?(kept.all, &within?(&1, real)) and
+      not Enum.any?(kept.closed, &within?(real, &1))
+  end
+
+  # What a sandbox is there to keep from a task, by real paths. `:closed`
+  # are the folders that hold only what is the server's or another
+  # task's: the launch files and sockets, every task's files and
+  # attachments, the policy, the vault, the sandboxes' homes, and what
+  # the harness has asked to write to, which for Claude Code is the
+  # sign-in. `:all` adds the user's home, the database's folder, and the
+  # folders of the workspaces and the scratch space.
+  defp kept(needs) do
+    closed =
+      for(key <- ~w(runtime files uploads config vault sandboxes)a, do: Paths.get(key)) ++
+        Map.get(needs, :write, [])
+
+    open =
+      [user_home(), database_dir()] ++ for(key <- ~w(workspaces scratch)a, do: Paths.get(key))
+
+    closed = for path <- closed, is_binary(path), do: Dirs.real(path)
+    %{closed: closed, all: closed ++ for(path <- open, is_binary(path), do: Dirs.real(path))}
+  end
+
+  defp database_dir do
+    case Application.get_env(:joseph, Joseph.Repo, [])[:database] do
+      path when is_binary(path) -> Path.dirname(Path.expand(path))
+      _ -> nil
+    end
   end
 
   defp within?(path, folder),
     do: path == folder or String.starts_with?(path, String.trim_trailing(folder, "/") <> "/")
 
-  # The user's own git settings, for the name and address on a commit:
-  # the settings files and no other file of git's folder, where git also
-  # keeps stored credentials.
-  defp git_settings do
+  # Git's files of the user's that hold no setting: what to ignore and
+  # the attributes of paths. Each is given where it is a plain file, and
+  # never the folder, where git also keeps stored credentials.
+  defp git_files do
     home = user_home()
 
-    for name <- ~w(.gitconfig .config/git/config .config/git/ignore .config/git/attributes),
+    for name <- ~w(.config/git/ignore .config/git/attributes),
         path = Path.join(home, name),
         File.regular?(path),
         do: path
   end
+
+  # The settings of the user's that a task's git is given: who its
+  # commits are by, and how git behaves. Each is a name, an address, a
+  # word or a number. A setting that can hold a credential (a remote's
+  # address, a header, a credential helper) or name a program is not
+  # among them, so the user's own files stay out of the sandbox.
+  @git_settings ~w(user.name user.email init.defaultbranch pull.rebase pull.ff merge.ff
+                   merge.conflictstyle rebase.autostash rebase.autosquash diff.algorithm
+                   core.autocrlf core.quotepath fetch.prune)
+
+  # A settings file of the task's own with those settings, written beside
+  # its home where it cannot change it, and mounted where git looks for
+  # the user's. Nothing is mounted when the user has none of them, and
+  # the task may then keep settings of its own.
+  defp git_settings(session_id) do
+    home = user_home()
+    file = Path.join([Paths.get(:sandboxes), session_id, "gitconfig"])
+
+    with {:ok, text} when text != "" <- git_settings_text(home),
+         :ok <- Joseph.PrivateFile.write(file, text) do
+      [{file, Path.join(home, ".gitconfig")}]
+    else
+      {:ok, ""} ->
+        []
+
+      _error ->
+        log("the user's git settings were not given to #{session_id}", "they could not be read")
+        []
+    end
+  end
+
+  # Git reads the file in `.config/git` first and `.gitconfig` after it,
+  # and the last value of a setting counts.
+  defp git_settings_text(home) do
+    files = [Path.join(home, ".config/git/config"), Path.join(home, ".gitconfig")]
+
+    with {:ok, settings} <- read_settings(files) do
+      text =
+        settings
+        |> Enum.filter(fn {key, value} -> key in @git_settings and plain?(value) end)
+        |> Map.new()
+        |> Enum.sort()
+        |> Enum.map_join(fn {key, value} ->
+          [section, name] = String.split(key, ".", parts: 2)
+          "[#{section}]\n\t#{name} = #{quoted(value)}\n"
+        end)
+
+      {:ok, text}
+    end
+  end
+
+  defp read_settings(files) do
+    Enum.reduce_while(files, {:ok, []}, fn file, {:ok, found} ->
+      case Workspaces.Git.file_settings(file) do
+        {:ok, settings} -> {:cont, {:ok, found ++ settings}}
+        :error -> {:halt, :error}
+      end
+    end)
+  end
+
+  # One line of text that is not long.
+  defp plain?(value),
+    do: String.valid?(value) and byte_size(value) <= 1024 and not (value =~ ~r/[\x00-\x1f\x7f]/)
+
+  defp quoted(value),
+    do:
+      ~s(") <> (value |> String.replace("\\", "\\\\") |> String.replace(~s("), ~s(\\"))) <> ~s(")
 
   @doc """
   The user's home folder, whose place a sandboxed task's own takes and
