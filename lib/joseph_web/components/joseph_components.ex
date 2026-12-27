@@ -750,6 +750,13 @@ defmodule JosephWeb.JosephComponents do
   with the rule of the policy that decided, which is why. Nothing is
   drawn for a session with no rule: one started on a server that has no
   sandbox, or before it had one, and Joseph's own.
+
+  A task that must be sandboxed is said to be in the sandbox only once
+  its agent has started there, which is when the session has the
+  harness's ID for it: the server records that with a start the sandbox
+  confirmed from inside (`Joseph.Harness.Tmux.start/3`). Until then, and
+  for a task whose start failed, the mark says that the sandbox is
+  required.
   """
   attr :session, :map, required: true
   attr :id, :string, required: true
@@ -757,26 +764,40 @@ defmodule JosephWeb.JosephComponents do
   attr :class, :any, default: nil
 
   def sandbox_mark(assigns) do
+    assigns = assign(assigns, :state, sandbox_state(assigns.session))
+
     ~H"""
     <p
       :if={@session.sandbox_rule}
       id={@id}
-      data-sandbox={if @session.sandbox, do: "inside", else: "outside"}
+      data-sandbox={@state}
       title={"The policy decided: #{@session.sandbox_rule}"}
       class={["flex items-center gap-1.5 text-xs text-ink-muted", @class]}
     >
       <.icon
-        name={if @session.sandbox, do: "hero-shield-check-mini", else: "hero-shield-exclamation-mini"}
-        class={if @session.sandbox, do: "size-3.5 shrink-0", else: "size-3.5 shrink-0 text-warning"}
+        name={
+          if @state == "inside", do: "hero-shield-check-mini", else: "hero-shield-exclamation-mini"
+        }
+        class={
+          if @state == "outside", do: "size-3.5 shrink-0 text-warning", else: "size-3.5 shrink-0"
+        }
       />
       <span class="min-w-0 break-words">
-        {if @session.sandbox, do: "In the sandbox", else: "Outside the sandbox"}
+        {sandbox_label(@state)}
         <span :if={@rule}>({@session.sandbox_rule})</span>
         <span :if={!@rule} class="sr-only">({@session.sandbox_rule})</span>
       </span>
     </p>
     """
   end
+
+  defp sandbox_state(%{sandbox: true, native_session_id: id}) when is_binary(id), do: "inside"
+  defp sandbox_state(%{sandbox: true}), do: "required"
+  defp sandbox_state(_session), do: "outside"
+
+  defp sandbox_label("inside"), do: "In the sandbox"
+  defp sandbox_label("required"), do: "Sandbox required"
+  defp sandbox_label("outside"), do: "Outside the sandbox"
 
   @doc """
   A link to a task's pull request, which opens in a new tab. Only an

@@ -36,7 +36,11 @@ defmodule Joseph.Sandbox.LauncherTest do
     refute script =~ @token
     refute script =~ ~r/^export /m
     refute script =~ "it's two"
-    assert script =~ ~s(exec '/somewhere/bwrap' --clearenv "$@" --args 9 -- 'claude' '--flag')
+    # Bubblewrap runs a shell that says the sandbox is there, and that
+    # shell runs the agent.
+    assert script =~ ~s(exec '/somewhere/bwrap' --clearenv "$@" --args 9 -- /bin/sh -c ')
+    assert script =~ ~s(' sh 'claude' '--flag'\n)
+    assert script =~ "exec 8> '#{dir}/sandbox.inside'"
     # What the agent keeps of the server's environment is named, one by one.
     assert script =~ ~s(if [ "${PATH+x}" ]; then set -- "$@" --setenv PATH "$PATH"; fi)
     assert script =~ ~s(--setenv TERM "$TERM")
@@ -55,6 +59,19 @@ defmodule Joseph.Sandbox.LauncherTest do
     assert {"QUOTED", "it's two\nlines"} in settings
     assert {"HOME", "/home/someone"} in settings
     assert String.ends_with?(File.read!(file), <<0>>)
+
+    # Where the sandbox says it is there is private too, and empty.
+    inside = Path.join(dir, "sandbox.inside")
+    assert %File.Stat{mode: mode, size: 0} = File.stat!(inside)
+    assert Bitwise.band(mode, 0o777) == 0o600
+  end
+
+  test "each launcher starts with nothing said from inside", %{dir: dir} do
+    inside = Path.join(dir, "sandbox.inside")
+    Tmux.launcher(dir, ["claude"], %{}, %{sandbox: sandbox()})
+    File.write!(inside, "inside\n")
+    Tmux.launcher(dir, ["claude"], %{}, %{sandbox: sandbox()})
+    assert File.read!(inside) == ""
   end
 
   test "a start that is given up leaves neither file behind", %{dir: dir} do
@@ -82,12 +99,9 @@ defmodule Joseph.Sandbox.LauncherTest do
     refute File.exists?(Path.join(dir, "sandbox.args"))
   end
 
-  @tag skip: !usable?() && "bubblewrap cannot make a sandbox here"
-  test "run for real, the agent gets its settings and both files are gone", %{dir: dir} do
-    out = Path.join(dir, "out")
-    File.mkdir_p!(out)
-
-    sandbox = %Sandbox{
+  # A sandbox that bubblewrap can make here, with `out` to write in.
+  defp real_sandbox(dir, out, more \\ []) do
+    %Sandbox{
       command: bwrap(),
       home: dir,
       args:
@@ -95,17 +109,29 @@ defmodule Joseph.Sandbox.LauncherTest do
           ~w(--proc /proc --dev /dev --ro-bind /nix/store /nix/store) ++
           ["--ro-bind-try", "/bin", "/bin", "--ro-bind-try", "/usr", "/usr"] ++
           ["--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64"] ++
-          ["--bind", out, out],
+          ["--bind", out, out] ++ more,
       pass: ["PATH"],
       env: %{"HOME" => "/home/someone"}
     }
+  end
+
+  defp run(sh, path) do
+    given = ["PATH=#{System.get_env("PATH")}", "LEFT_OUT=x", "JOSEPH_SECRET_KEY_BASE=y"]
+    System.cmd("env", ["-i"] ++ given ++ [sh, path], stderr_to_stdout: true)
+  end
+
+  @tag skip: !usable?() && "bubblewrap cannot make a sandbox here"
+  test "run for real, the agent gets its settings and both files are gone", %{dir: dir} do
+    out = Path.join(dir, "out")
+    File.mkdir_p!(out)
 
     script = ~s(env > "#{out}/env"; ls /proc/self/fd > "#{out}/fds")
     env = %{"JOSEPH_MCP_TOKEN" => @token, "QUOTED" => "it's here"}
-    [sh, path] = Tmux.launcher(dir, ["sh", "-c", script], env, %{sandbox: sandbox})
 
-    given = ["PATH=#{System.get_env("PATH")}", "LEFT_OUT=x", "JOSEPH_SECRET_KEY_BASE=y"]
-    assert {_, 0} = System.cmd("env", ["-i"] ++ given ++ [sh, path], stderr_to_stdout: true)
+    [sh, path] =
+      Tmux.launcher(dir, ["sh", "-c", script], env, %{sandbox: real_sandbox(dir, out)})
+
+    assert {_, 0} = run(sh, path)
 
     seen = out |> Path.join("env") |> File.read!() |> String.split("\n", trim: true)
     assert "JOSEPH_MCP_TOKEN=#{@token}" in seen
@@ -114,10 +140,41 @@ defmodule Joseph.Sandbox.LauncherTest do
     assert "PATH=#{System.get_env("PATH")}" in seen
     refute Enum.any?(seen, &String.starts_with?(&1, "LEFT_OUT="))
     refute Enum.any?(seen, &String.starts_with?(&1, "JOSEPH_SECRET"))
-    # The file of options is not left open for the agent.
-    refute "9" in (out |> Path.join("fds") |> File.read!() |> String.split())
+    # Neither the file of options nor the one the sandbox reports in is
+    # left open for the agent.
+    open = out |> Path.join("fds") |> File.read!() |> String.split()
+    refute "9" in open
+    refute "8" in open
 
     refute File.exists?(path)
     refute File.exists?(Path.join(dir, "sandbox.args"))
+    # The sandbox said from inside that it was there.
+    assert File.read!(Path.join(dir, "sandbox.inside")) == "inside\n"
+  end
+
+  @tag skip: !usable?() && "bubblewrap cannot make a sandbox here"
+  test "run for real, a sandbox that cannot be made says nothing and runs nothing", %{dir: dir} do
+    out = Path.join(dir, "out")
+    File.mkdir_p!(out)
+    inside = Path.join(dir, "sandbox.inside")
+    agent = ["sh", "-c", ~s(echo ran > "#{out}/ran")]
+
+    # Bubblewrap is told to mount a folder that is not there.
+    missing = ["--ro-bind", Path.join(dir, "not-there"), "/mnt"]
+    [sh, path] = Tmux.launcher(dir, agent, %{}, %{sandbox: real_sandbox(dir, out, missing)})
+    assert {_, status} = run(sh, path)
+    assert status != 0
+    # The launcher ran, and the sandbox never said it was there.
+    refute File.exists?(path)
+    assert File.read!(inside) == ""
+    refute File.exists?(Path.join(out, "ran"))
+
+    # A command that is not in the sandbox is not run, and nothing is said.
+    [sh, path] =
+      Tmux.launcher(dir, ["no-such-command-here"], %{}, %{sandbox: real_sandbox(dir, out)})
+
+    assert {output, 127} = run(sh, path)
+    assert output =~ "no-such-command-here is not in the sandbox"
+    assert File.read!(inside) == ""
   end
 end

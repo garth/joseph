@@ -48,6 +48,7 @@ defmodule Joseph.SandboxInsideTest do
       echo "processes:$(for p in /proc/[0-9]*; do cat "$p/comm" 2>/dev/null; done | sort -u | tr '\\n' ' ')"
       echo "run holds:$(ls -A /run | tr '\\n' ' ')"
       [ -e /proc/self/fd/9 ] && echo "the options file is still open"
+      [ -e /proc/self/fd/8 ] && echo "the sandbox's own report is still open"
       [ -S "$JOSEPH_MCP_SOCKET" ] && echo "the tasks socket is there"
       for path in #{Enum.map_join(exists, " ", &quoted/1)}; do
         [ -e "$path" ] && echo "sees $path"
@@ -368,6 +369,7 @@ defmodule Joseph.SandboxInsideTest do
     refute shown =~ "changed the repository's settings"
     refute shown =~ "systemd-run worked"
     refute shown =~ "the options file is still open"
+    refute shown =~ "the sandbox's own report is still open"
 
     assert line(lines, "run holds:") |> String.split() |> Enum.sort() == ["current-system"] or
              line(lines, "run holds:") |> String.split() == []
@@ -509,6 +511,54 @@ defmodule Joseph.SandboxInsideTest do
     assert ClaudeCode.status(session) == :exited
     refute File.exists?(Path.join(Joseph.Files.dir(session.id), "started"))
     assert Sandbox.explain(:no_claude_login) =~ "Nothing was started."
+  end
+
+  @tag :capture_log
+  test "a sandbox that bubblewrap cannot make in the end is not a start", context do
+    %{session: session, command: command, dir: dir} = context
+    File.write!(command, "#!/bin/sh\ntouch \"$JOSEPH_FILES_DIR/started\"\nexec cat\n")
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    started = Path.join(Joseph.Files.dir(session.id), "started")
+
+    # Everything was checked, and then bubblewrap is told to mount a
+    # folder that has gone.
+    missing = ["--ro-bind", Path.join(dir, "gone-since"), "/mnt"]
+    broken = %{launch | sandbox: %{launch.sandbox | args: launch.sandbox.args ++ missing}}
+
+    assert ClaudeCode.start(session, "the brief", broken) == {:error, {:sandbox, :not_entered}}
+    assert ClaudeCode.status(session) == :exited
+    assert Tmux.last_launch(session) == :none
+    refute File.exists?(started)
+    # Nothing with the session's token in it is left.
+    refute File.exists?(Path.join(launch.runtime_dir, "launch.sh"))
+    refute File.exists?(Path.join(launch.runtime_dir, "sandbox.args"))
+
+    # The same for a command that is not in the sandbox.
+    File.rm!(command)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert ClaudeCode.start(session, "the brief", launch) == {:error, {:sandbox, :not_entered}}
+    assert ClaudeCode.status(session) == :exited
+    assert Tmux.last_launch(session) == :none
+  end
+
+  test "after a restart a launcher that ran is a start only if the sandbox said so", context do
+    %{session: session, command: command} = context
+    File.write!(command, "#!/bin/sh\nexec cat\n")
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert {:ok, native_id} = ClaudeCode.start(session, "the brief", launch)
+    assert {:ran, %{native_session_id: ^native_id}} = Tmux.last_launch(session)
+
+    # As it is while bubblewrap is still at work: the launcher has run and
+    # nothing has been said from inside.
+    File.write!(Path.join(launch.runtime_dir, "sandbox.inside"), "")
+    assert Tmux.last_launch(session) == {:error, :sandbox_not_entered}
+
+    # A terminal that ends like that started no agent.
+    Tmux.kill(session)
+    assert wait_for(fn -> Tmux.presence(session) == :gone end)
+    assert Tmux.last_launch(session) == :none
   end
 
   @tag skip:
