@@ -118,16 +118,17 @@ defmodule Joseph.Sessions do
           limit: 1
       )
 
-    resumed =
-      Repo.one(
-        from e in Event,
-          where:
-            e.session_id == ^id and e.type == "status_changed" and
-              fragment("json_extract(?, '$.to')", e.payload) == "running",
-          select: max(e.seq)
-      )
+    # Only the events since the question are read, however long the log is.
+    resumed? =
+      asked != nil and
+        Repo.exists?(
+          from e in Event,
+            where:
+              e.session_id == ^id and e.seq > ^asked.seq and e.type == "status_changed" and
+                fragment("json_extract(?, '$.to')", e.payload) == "running"
+        )
 
-    if asked && (is_nil(resumed) or asked.seq > resumed), do: asked
+    if asked && not resumed?, do: asked
   end
 
   def open_question(%Session{}), do: nil
@@ -138,7 +139,9 @@ defmodule Joseph.Sessions do
 
   Other options: `:kinds` and `:status` keep the sessions of those kinds
   and that status, and `attention: true` the ones that wait for someone
-  (status `waiting_input`, or an `attention` set). `:id` keeps the one
+  (status `waiting_input`, or an `attention` set), of which
+  `attention: :look` keeps those that need looking at whatever their
+  status. `:id` keeps the one
   session with that ID, which tells whether a session is in a filtered
   list. `search: text` keeps the sessions where every word of the text is
   in the name, the workspace's repository or branch, or the name of a
@@ -314,15 +317,21 @@ defmodule Joseph.Sessions do
       if opts[:unfinished], do: where(query, ^dynamic(^group_rank_sql() < 3)), else: query
 
     query =
-      if opts[:attention],
-        do:
+      case opts[:attention] do
+        :look ->
+          where(query, [s], fragment(@needs_look, s.attention, s.attention, s.id))
+
+        true ->
           where(
             query,
             [s],
             s.status == "waiting_input" or
               fragment(@needs_look, s.attention, s.attention, s.id)
-          ),
-        else: query
+          )
+
+        _none ->
+          query
+      end
 
     opts[:search] |> search_terms() |> Enum.reduce(query, &search_term/2)
   end

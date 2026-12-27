@@ -1,0 +1,191 @@
+# Runs what `mix precommit` runs, split into jobs that run side by side, on
+# every pull request and on master after a merge. docs/ci.md says what each
+# job does and what to do when one fails.
+#
+# The jobs run code from the pull request, so they get a token that can only
+# read and no secrets. Never change the trigger to pull_request_target.
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request stops the run of the one before it. Every
+# run on master finishes.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  MIX_ENV: test
+
+# bash as GitHub starts it when it is named: a step fails when any command
+# of a pipe does. Left to itself the runner gives only `bash -e`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      nix: ${{ steps.changes.outputs.nix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changes
+        env:
+          # A pull request is checked out merged into its base, which is
+          # the merge's first parent.
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        # Straight into the file, with no pipe to hide a failure behind.
+        run: .github/changes.sh "$BASE" >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: Compile, format, lock file, docs
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: mix compile --warnings-as-errors
+      - run: mix deps.unlock --check-unused
+      - run: mix format --check-formatted
+      - name: The names and paths in the documentation exist
+        run: mix test test/joseph/docs_test.exs
+
+  test:
+    name: Tests (${{ matrix.part }} of 4)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # Joseph needs tmux 3.7 to tell whether a program takes bracketed
+      # pastes, and Ubuntu's is older. This is the one the release uses,
+      # from the flake's nixpkgs.
+      - name: tmux
+        run: |
+          tmux=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#tmux^out)
+          echo "$tmux/bin" >> "$GITHUB_PATH"
+      # The node of the JavaScript job, for the tests of its script
+      # (test/joseph/ci_test.exs). The image's own is 24, which takes a
+      # folder after `--test` for a file.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: The other programs the tests run
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap jq
+          # Ubuntu keeps bubblewrap from making a user namespace unless told
+          # otherwise.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Tests whose program is missing are left out without a word
+          # (test/test_helper.exs), so make sure of each.
+          bwrap --unshare-all --ro-bind / / true
+          jq --version
+          node --version
+          tmux -V
+      - uses: ./.github/actions/setup
+      - run: mix compile --warnings-as-errors
+      # The JavaScript tests have a job of their own.
+      - run: mix test --partitions 4 --exclude node --slowest 10
+        env:
+          MIX_TEST_PARTITION: ${{ matrix.part }}
+
+  javascript:
+    name: JavaScript and browser tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Some tests load the scripts of the Phoenix packages from deps/.
+      - uses: ./.github/actions/setup
+        id: setup
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-all-${{ steps.setup.outputs.image }}-${{ hashFiles('dev/screenshots/package.json') }}
+      - name: Playwright and its browsers
+        working-directory: dev/screenshots
+        run: |
+          npm install --no-audit --no-fund --ignore-scripts
+          npx playwright-core install --with-deps chromium firefox webkit
+      - name: The tests, with none skipped and at least one run
+        run: .github/javascript-tests.sh
+
+  nix:
+    name: Nix (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.nix == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: module checks
+            checks: auto-compact-window harnesses module quick server-env speech subscriptions voice
+          - name: a machine installed from the module
+            checks: install
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          enable_kvm: true
+      - name: Build the checks
+        env:
+          CHECKS: ${{ matrix.checks }}
+        run: |
+          targets=()
+          for check in $CHECKS; do targets+=(".#checks.x86_64-linux.$check"); done
+          nix build --no-link --print-build-logs "${targets[@]}"
+
+  # The one check to require. It passes only when every job above passed, or
+  # was skipped because `changes` said outright that it had nothing to do.
+  # .github/gate.sh decides, and test/joseph/ci_test.exs tests it.
+  passed:
+    name: CI passed
+    needs: [changes, checks, test, javascript, nix]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: .github/gate.sh <<< "$NEEDS"

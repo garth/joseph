@@ -111,8 +111,15 @@ defmodule JosephWeb.ConversationComponents do
 
   defp reaction(reactions, event), do: get_in(reactions, [event.seq, :emoji])
 
-  # How a question nobody answered was closed: it lapsed, or Joseph
-  # settled it. Only a message with buttons and no choice is looked up.
+  defp closed_label("replied"), do: "Answered with a reply"
+  defp closed_label("withdrawn"), do: "Withdrawn by Joseph"
+  defp closed_label("replaced"), do: "Asked again"
+  defp closed_label("settled"), do: "Closed by Joseph"
+  defp closed_label("lapsed"), do: "Lapsed"
+  defp closed_label(_task), do: "Closed when its task moved on"
+
+  # How a question was settled with none of its buttons: with a reply, or
+  # with no answer. Only a message with buttons and no choice is looked up.
   defp closed(event, reactions) do
     if Reactions.offered(event) != [] and reaction(reactions, event) == nil,
       do: Joseph.Needs.closed(event.session_id, event.seq)
@@ -266,12 +273,10 @@ defmodule JosephWeb.ConversationComponents do
         closed={@message[:closed] != nil}
       />
       <p :if={@message[:closed]} id={"#{@id}-closed"} class="mt-1.5 text-xs text-ink-muted">
-        <%= if @message.closed.settled_how == "lapsed" do %>
-          Lapsed
-          <.clock id={"#{@id}-closed-at"} at={@message.closed.settled_at} />, then {@message.closed.default}
-        <% else %>
-          Closed by Joseph <.clock id={"#{@id}-closed-at"} at={@message.closed.settled_at} />
-        <% end %>
+        {closed_label(@message.closed.settled_how)}
+        <.clock id={"#{@id}-closed-at"} at={@message.closed.settled_at} /><span :if={
+          @message.closed.settled_how == "lapsed"
+        }>, then {@message.closed.default}</span>
       </p>
       <%!-- Under a topic, a message shown there that is filed under other
       topics says which: the answer to a message sent in the view, which

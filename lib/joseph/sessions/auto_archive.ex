@@ -18,6 +18,9 @@ defmodule Joseph.Sessions.AutoArchive do
 
     * it failed, or has an `attention` set. The server keeps no record of
       what the user has looked at, so these wait for a person;
+    * a question of Joseph's about it is still open in the "Needs you"
+      list (`Joseph.Needs.open_about?/1`): an archive would take the
+      question off unanswered;
     * something is still owed about its ending (`Joseph.Tasks.Endings`),
       such as an artefact not yet copied;
     * its scratch area is still there. A scratch area goes by its own
@@ -129,6 +132,7 @@ defmodule Joseph.Sessions.AutoArchive do
   """
   def check(%Session{} = session, %DateTime{} = cutoff) do
     with :ok <- left_alone(session, cutoff),
+         :ok <- asked(session),
          :ok <- settled(session),
          :ok <- files(Workspaces.get(session.workspace_id)) do
       pull_request(session.pr_url)
@@ -149,6 +153,12 @@ defmodule Joseph.Sessions.AutoArchive do
     if unarchived && DateTime.compare(unarchived, cutoff) == :gt,
       do: {:keep, :unarchived},
       else: :ok
+  end
+
+  # An archive settles every question about the task, so one the user
+  # has not answered would leave the "Needs you" list without a word.
+  defp asked(session) do
+    if Joseph.Needs.open_about?(session.id), do: {:keep, :question}, else: :ok
   end
 
   defp settled(session) do

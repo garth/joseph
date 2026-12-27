@@ -86,7 +86,11 @@ defmodule JosephWeb.AttachmentUploads do
   cannot be sent and has to be removed first. The socket then says why, in
   `attachment_notice`. `{:failed, socket}` means the files were ready and
   the message was refused all the same. The socket has the reason as a
-  flash, and the files are deleted again.
+  flash, and the files are deleted again. `{:settled, socket}` is such a
+  refusal of a reply whose question was settled as it was sent
+  (`{:error, :question_settled}`): the caller keeps the text and says
+  why, and `attachment_notice` says that the files have to be attached
+  again.
 
   A session that gives no answer (`{:error, :unanswered}`) may still take
   the message, so that is `:held` too. The box keeps its text and the key
@@ -116,6 +120,22 @@ defmodule JosephWeb.AttachmentUploads do
              socket
              |> wait_with(socket.assigns.unconfirmed_files ++ attachments, key)
              |> assign(:attachment_notice, notice(:unanswered))}
+
+          # The question the message replied to was settled as it was
+          # sent. The caller keeps what was typed; the files went with
+          # the attempt and have to be attached again.
+          {:error, :question_settled} ->
+            Attachments.discard(attachments)
+
+            {:settled,
+             socket
+             |> wait_with([], nil)
+             |> assign(
+               :attachment_notice,
+               if(attachments != [],
+                 do: "The files were not sent. Attach them again to send them."
+               )
+             )}
 
           {:error, reason} ->
             Attachments.discard(attachments)

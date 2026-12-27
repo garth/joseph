@@ -88,6 +88,15 @@ async function reload(page) {
 
 const box = page => page.inputValue("#message-body")
 
+// Waits until a tab sees `text` as the copy the tabs share (null for no
+// copy). What one tab writes in local storage reaches the others a moment
+// later, and until then they act on the old copy.
+const sees = (page, text) =>
+  page.waitForFunction(
+    text => (JSON.parse(localStorage.getItem("joseph:message:shared"))?.text ?? null) === text,
+    text,
+  )
+
 test("each tab keeps its own draft", {skip}, async t => {
   const context = await browser(t)
   const a = await tab(context)
@@ -117,6 +126,7 @@ test("each tab keeps its own draft", {skip}, async t => {
   await t.test("a tab's sent message takes away only the copy it wrote", async () => {
     await a.fill("#message-body", "a again")
     const shared = () => a.evaluate(() => JSON.parse(localStorage.getItem("joseph:message:shared"))?.text ?? null)
+    await sees(b, "a again")
     await b.evaluate(() => window.sent())
     // The copy was a's, so it stays for a new tab.
     assert.equal(await shared(), "a again")
@@ -138,6 +148,7 @@ test("a tab that starts with another tab's text does not make it its own", {skip
   // A reconnection draws the box again and changes nothing either.
   await b.evaluate(() => window.reconnected())
   await a.evaluate(() => window.sent())
+  await sees(b, null)
   await b.close()
   assert.equal(await box(await tab(context)), "")
 })

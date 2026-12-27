@@ -27,9 +27,19 @@ The notes are kept as they were written, so an older one can name a page that ha
 - The task list now begins with a group, **Needs you**, with one row for each thing that waits for you: Joseph's questions that have buttons, and tasks that wait for an answer or are labelled for your attention. A question can be answered in its row or in the conversation, and it is settled once, on every tab and device. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
 - Only questions asked from this update on are listed. The messages with buttons that are already in your conversations are not brought into the list, so it does not start full of old questions. They can still be answered in the conversation. Tasks that wait are listed from the start.
 - A question stays in the list after **Reset conversation** and can still be answered. Its answer goes to the new conversation, with the whole question.
+- A question is answered once. In the conversation, the buttons of a question that was answered with a reply, or that Joseph withdrew, are now grey and say what happened. A question whose answer never reached Joseph comes back.
+- A finished task is not archived automatically while a question of Joseph's about it is still open. See [Archive](using.md#archive).
 - The yellow number on the phone's tasks button now counts these rows and the open permission requests. It used to count tasks alone, so it can differ from before.
 - Joseph's instructions tell it to give each question a short title and to withdraw one that no longer applies. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server. Until then a question takes its title from the message.
 - The update needs no step. The database gains a table, `needs`.
+
+## 27 December 2026: stopping programs where `sh` is dash
+
+- On Debian, Ubuntu and other systems whose `sh` is dash, the server now stops everything a program started when it stops that program: a command that ran out of time, a session's agent, or Codex's app server. Until now dash refused the command, and what they had started could stay behind. NixOS, where `sh` is bash, was not affected.
+- Codex's app server, which the usage panel asks for Codex's limits, is now started through `bash`, and only once it is in a process group of its own, so that what it started can always be stopped with it. A server you run without the NixOS module needs `bash` on its `PATH` for those figures: without it the panel shows none for Codex and the log says why. The module has it.
+- A server you run without the NixOS module needs tmux 3.7 or later. An older one does not tell the server that a program takes bracketed pastes. The module brings its own.
+- GitHub now runs the tests on every pull request ([ci.md](ci.md)).
+- The update needs no step on NixOS.
 
 ## 27 December 2026: finished tasks are archived by themselves
 

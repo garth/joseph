@@ -95,8 +95,8 @@ defmodule JosephWeb.ReactionComponents do
 
   `readonly` shows the options of a conversation that has ended (the
   History page): none can be pressed, whether or not one was chosen.
-  `closed` is for a question that lapsed or that Joseph closed: none can
-  be pressed, and all are flat and grey.
+  `closed` is for a question that was settled without one of them: none
+  can be pressed, and all are flat and grey.
 
   A row of the "Needs you" list (`JosephWeb.NeedsComponents`) shows the
   same buttons. It has no bubble with a corner, so it asks for the layout

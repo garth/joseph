@@ -193,7 +193,8 @@ defmodule Joseph.Command do
     receive do
       {^ref, pgid} ->
         # The shell's own `kill`, which takes a negative ID for a group.
-        System.cmd("sh", ["-c", ~s(kill -KILL -- "-$1"), "sh", Integer.to_string(pgid)],
+        # With `-KILL` in place of `-s KILL`, dash refuses the `--`.
+        System.cmd("sh", ["-c", ~s(kill -s KILL -- "-$1"), "sh", Integer.to_string(pgid)],
           stderr_to_stdout: true,
           env: Joseph.ServerEnv.child()
         )
