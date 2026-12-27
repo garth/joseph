@@ -882,7 +882,11 @@ defmodule Joseph.ArchiveGraceTest do
 
       # The first task's grace period is over, and its worktree is kept
       # while the second works there.
-      log = capture_log(fn -> Joseph.Workspaces.Sweeper.handle_info(:sweep, :timer.hours(1)) end)
+      log =
+        capture_log(fn ->
+          Joseph.Workspaces.Sweeper.handle_info(:sweep, {:timer.hours(1), nil})
+        end)
+
       refute log =~ "Removed the files of archived session #{a.id}"
 
       assert %Session{cleaned_up_at: %DateTime{}, files_removed_at: nil} =
@@ -890,7 +894,12 @@ defmodule Joseph.ArchiveGraceTest do
 
       finish_and_archive(coordinator, b)
       over(b)
-      log = capture_log(fn -> Joseph.Workspaces.Sweeper.handle_info(:sweep, :timer.hours(1)) end)
+
+      log =
+        capture_log(fn ->
+          Joseph.Workspaces.Sweeper.handle_info(:sweep, {:timer.hours(1), nil})
+        end)
+
       assert log =~ "Removed the files of archived session #{a.id}"
       assert log =~ "Removed the files of archived session #{b.id}"
     end
@@ -956,7 +965,11 @@ defmodule Joseph.ArchiveGraceTest do
       Logger.configure(level: :info)
       on_exit(fn -> Logger.configure(level: level) end)
 
-      log = capture_log(fn -> Joseph.Workspaces.Sweeper.handle_info(:sweep, :timer.hours(1)) end)
+      log =
+        capture_log(fn ->
+          Joseph.Workspaces.Sweeper.handle_info(:sweep, {:timer.hours(1), nil})
+        end)
+
       assert log =~ "Workspace #{workspace.path} was gone"
       assert %Workspace{removed_at: %DateTime{}} = Workspaces.get(workspace.id)
       assert %Session{files_removed_at: %DateTime{}} = Sessions.get_session(task.id)
