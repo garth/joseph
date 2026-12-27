@@ -169,7 +169,13 @@ defmodule Joseph.SandboxInsideTest do
         Path.join(folder, "secret.txt")
       end
 
-    {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-inside"})
+    # A sandboxed task on a repository works in a repository of its own,
+    # which the server makes with git confined.
+    jail = Application.get_env(:joseph, :git_jail)
+    Application.put_env(:joseph, :git_jail, bwrap())
+
+    {:ok, workspace} =
+      Workspaces.create(%{type: "repo", repo: "app", branch: "task-inside"}, sandbox: true)
 
     session =
       create_session(%{workspace_id: workspace.id})
@@ -178,6 +184,10 @@ defmodule Joseph.SandboxInsideTest do
 
     on_exit(fn ->
       Tmux.kill(session)
+
+      if jail,
+        do: Application.put_env(:joseph, :git_jail, jail),
+        else: Application.delete_env(:joseph, :git_jail)
 
       for key <- [:repos, Joseph.MCP, ClaudeCode, :claude_login_dir],
           do: Application.delete_env(:joseph, key)
@@ -294,6 +304,7 @@ defmodule Joseph.SandboxInsideTest do
       database,
       Joseph.Paths.get(:sandboxes),
       context.socket,
+      source,
       other,
       Path.join(dir, "data")
     ]
@@ -366,7 +377,6 @@ defmodule Joseph.SandboxInsideTest do
     refute shown =~ "read ", shown
     refute shown =~ "wrote ", shown
     refute shown =~ "an invented secret"
-    refute shown =~ "changed the repository's settings"
     refute shown =~ "systemd-run worked"
     refute shown =~ "the options file is still open"
     refute shown =~ "the sandbox's own report is still open"
@@ -422,6 +432,18 @@ defmodule Joseph.SandboxInsideTest do
              System.cmd("git", ["-C", workspace.path, "log", "-1", "--format=%an: %s"])
 
     assert subject == "A Task: made inside\n"
+
+    # The repository it works in is its own, settings and all, so what it
+    # changed there is in its folder. The listed repository has none of
+    # it: not the setting, the commit or the branch.
+    assert "changed the repository's settings" in lines
+    assert workspace.copy
+    assert File.read!(Path.join(workspace.path, ".git/config")) =~ "hooksPath"
+    refute File.read!(Path.join(common, "config")) =~ "hooksPath"
+    {listed, 0} = System.cmd("git", ["-C", source, "log", "--all", "--format=%s"])
+    refute listed =~ "made inside"
+    {branches, 0} = System.cmd("git", ["-C", source, "branch", "--format=%(refname:short)"])
+    refute "aside" in String.split(branches)
 
     # Outside, nothing of the launch is left that holds the token.
     refute File.exists?(Path.join(launch.runtime_dir, "sandbox.args"))

@@ -49,6 +49,25 @@ defmodule Joseph.SandboxTest do
 
   defp git!(dir, args), do: {_, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)
 
+  # A task on `branch` of the repository `app`, as a sandboxed one is
+  # given it: in a repository of its own, which the server makes with git
+  # confined.
+  defp own_repository(branch) do
+    jail = Application.get_env(:joseph, :git_jail)
+    Application.put_env(:joseph, :git_jail, bwrap())
+
+    on_exit(fn ->
+      if jail,
+        do: Application.put_env(:joseph, :git_jail, jail),
+        else: Application.delete_env(:joseph, :git_jail)
+    end)
+
+    {:ok, workspace} =
+      Workspaces.create(%{type: "repo", repo: "app", branch: branch}, sandbox: true)
+
+    create_session(%{workspace_id: workspace.id})
+  end
+
   # A program that answers as `nix store info --json` would, with `script`.
   defp stand_in_nix(script) do
     path = Path.join(System.tmp_dir!(), "joseph-test/nix-#{System.unique_integer([:positive])}")
@@ -63,6 +82,7 @@ defmodule Joseph.SandboxTest do
     test "no task is sandboxed until the policy says so" do
       assert {:ok, :off, "sandbox.default=off"} = Sandbox.decide(task())
       set_up()
+      write_policy("")
       assert {:ok, :off, "sandbox.default=off"} = Sandbox.decide(task())
     end
 
@@ -178,6 +198,7 @@ defmodule Joseph.SandboxTest do
   describe "plan/2" do
     setup do
       set_up(command: "/somewhere/bwrap")
+      write_policy("")
     end
 
     test "gives the task a home of its own where the user's is, and its own folders" do
@@ -210,11 +231,11 @@ defmodule Joseph.SandboxTest do
       end
 
       assert sandbox.env["HOME"] == System.user_home!()
-      assert sandbox.env["GIT_CONFIG_COUNT"]
       assert "PATH" in sandbox.pass
       refute Enum.any?(sandbox.pass, &Joseph.ServerEnv.own?/1)
     end
 
+    @tag skip: !@usable && "bubblewrap cannot make a sandbox here"
     test "gives the folders the policy names, to read unless it says otherwise" do
       [tools, cache, other] =
         for name <- ~w(tools cache other) do
@@ -243,8 +264,7 @@ defmodule Joseph.SandboxTest do
             - #{other}
       """)
 
-      {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-f"})
-      session = create_session(%{workspace_id: workspace.id})
+      session = own_repository("task-f")
       {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
       assert {tools, tools} in pairs(sandbox.args, "--ro-bind")
       assert {cache, cache} in pairs(sandbox.args, "--bind")
@@ -626,58 +646,83 @@ defmodule Joseph.SandboxTest do
       end
     end
 
-    test "a task branch's worktree gets the repository's git folder read-only, less what a commit writes" do
+    @tag skip: !@usable && "bubblewrap cannot make a sandbox here"
+    test "a task on a repository is given its own repository and nothing of the listed one" do
       source = repository()
-      {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-b"})
-      session = create_session(%{workspace_id: workspace.id})
+      session = own_repository("task-b")
+      workspace = Workspaces.get(session.workspace_id)
+      assert workspace.copy
       {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
 
-      common = Path.join(source, ".git")
       writable = pairs(sandbox.args, "--bind")
       readable = pairs(sandbox.args, "--ro-bind")
-
-      assert {common, common} in readable
       assert {workspace.path, workspace.path} in writable
 
-      for name <- ~w(objects refs),
-          do: assert({Path.join(common, name), Path.join(common, name)} in writable)
+      # The repository is whole in the task's folder: its git folder is a
+      # folder there, with objects of its own and no word of another's.
+      assert File.dir?(Path.join(workspace.path, ".git"))
+      refute File.exists?(Path.join(workspace.path, ".git/objects/info/alternates"))
+      refute File.read!(Path.join(workspace.path, ".git/config")) =~ source
 
-      assert Enum.any?(writable, fn {from, _} ->
-               Path.dirname(from) == Path.join(common, "worktrees")
-             end)
-
-      # The repository's own checkout, its configuration and its hooks are
-      # not among what the task may write to.
-      for {from, _to} <- writable do
+      # Nothing of the listed checkout is given, to write to or to read.
+      for {from, _to} <- writable ++ readable do
         refute from == source
-        refute from == common
-        refute from in [Path.join(common, "config"), Path.join(common, "hooks")]
+        refute String.starts_with?(from, source <> "/")
       end
 
-      refute Enum.any?(writable ++ readable, fn {from, _} -> from == source end)
+      refute Enum.any?(sandbox.args, &(is_binary(&1) and String.contains?(&1, source)))
     end
 
-    test "a worktree whose files point at another repository is not mounted" do
-      source = repository()
+    test "a worktree, which shares the listed repository's git folder, is not sandboxed" do
+      repository()
       {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-c"})
+      refute workspace.copy
       session = create_session(%{workspace_id: workspace.id})
 
-      other = source <> "-other"
-      File.mkdir_p!(other)
-      git!(other, ["init", "--quiet"])
-      on_exit(fn -> File.rm_rf!(other) end)
-      # What a task could write in its own worktree.
-      File.write!(Path.join(workspace.path, ".git"), "gitdir: #{other}/.git\n")
+      assert Sandbox.plan(session, Harness.context(session)) == {:error, :shared_worktree}
+      assert Sandbox.explain(:shared_worktree) =~ "Nothing was started."
+    end
 
-      assert {:error, {:workspace, text}} = Sandbox.plan(session, Harness.context(session))
-      assert Sandbox.explain({:workspace, text}) =~ "Nothing was started."
-      refute text =~ other
+    test "passes on only the settings on the list from those the server's environment gives git" do
+      names = ~w(GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1
+         GIT_CONFIG_VALUE_1 GIT_CONFIG_KEY_2 GIT_CONFIG_VALUE_2 GIT_CONFIG_KEY_3
+         GIT_CONFIG_VALUE_3)
+
+      before = Map.new(names, &{&1, System.get_env(&1)})
+
+      on_exit(fn ->
+        for {name, value} <- before do
+          if value, do: System.put_env(name, value), else: System.delete_env(name)
+        end
+      end)
+
+      System.put_env(%{
+        "GIT_CONFIG_COUNT" => "4",
+        "GIT_CONFIG_KEY_0" => "http.extraHeader",
+        "GIT_CONFIG_VALUE_0" => "Authorization: Bearer an-invented-secret",
+        "GIT_CONFIG_KEY_1" => "user.name",
+        "GIT_CONFIG_VALUE_1" => "A Task",
+        "GIT_CONFIG_KEY_2" => "credential.helper",
+        "GIT_CONFIG_VALUE_2" => "store --file /an/invented/file",
+        "GIT_CONFIG_KEY_3" => "url.https://user:an-invented-secret@example.com/.insteadOf",
+        "GIT_CONFIG_VALUE_3" => "https://example.com/"
+      })
+
+      session = task()
+      {:ok, sandbox} = Sandbox.plan(session, Harness.context(session))
+
+      assert sandbox.env["GIT_CONFIG_COUNT"] == "1"
+      assert sandbox.env["GIT_CONFIG_KEY_0"] == "user.name"
+      assert sandbox.env["GIT_CONFIG_VALUE_0"] == "A Task"
+      refute Enum.any?(sandbox.env, fn {_name, value} -> value =~ "invented" end)
+      refute Enum.any?(sandbox.pass, &String.starts_with?(&1, "GIT_CONFIG"))
     end
   end
 
   describe "attach/2 and remove/1" do
     test "puts a task's attachments in a folder of its own, and removes it with the home" do
       set_up(command: "/somewhere/bwrap")
+      write_policy("")
       session = task()
       folder = Path.join(Joseph.Attachments.root(), Ecto.UUID.generate())
       File.mkdir_p!(folder)
