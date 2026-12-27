@@ -1348,9 +1348,8 @@ class MainActivity : ComponentActivity() {
     // signature that shows the server the phone is unlocked. Android lets
     // the key sign only while it is, and the app does not ask it to while
     // Android says the phone is locked or its screen is off
-    // (UnlockProof.prove). The signing
-    // can take a moment in the phone's secure chip, so it has a thread of
-    // its own.
+    // (UnlockProof.prove). The signing can take a moment in the phone's
+    // secure chip, so it has a thread of its own.
     private fun proveUnlock(message: JSONObject) {
         val asked = UnlockProof.asked(message) ?: return
         val keyguard = getSystemService(KeyguardManager::class.java)
