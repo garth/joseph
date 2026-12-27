@@ -84,6 +84,15 @@ defmodule Joseph.Subscriptions.ConnectionTest do
 
   defp stop_server do
     stop_supervised!(:connection)
+
+    # The dispatcher writes down that the apps were told after it has told
+    # the test. Stopped in the middle of that, it leaves the write undone
+    # and can take the test's database connection with it.
+    {:ok, supervisor} = ExUnit.fetch_test_supervisor()
+
+    for {:dispatcher, pid, _, _} <- Supervisor.which_children(supervisor),
+        do: :sys.get_state(pid)
+
     stop_supervised!(:dispatcher)
   end
 
@@ -201,6 +210,15 @@ defmodule Joseph.Subscriptions.ConnectionTest do
       end)
 
     assert log =~ "192.0.2.1 is not this machine"
+  end
+
+  # The filter goes a moment after the store has been read again.
+  defp eventually(fun, tries \\ 250) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && eventually(fun, tries - 1)
+    end
   end
 
   defp refute_password(log) do
@@ -380,11 +398,10 @@ defmodule Joseph.Subscriptions.ConnectionTest do
 
     File.rm!(Path.join(dir, "ups.md"))
     Store.reload(store)
-    Process.sleep(100)
 
-    refute Enum.any?(
-             :logger.get_primary_config().filters,
-             &(elem(&1, 0) == :joseph_mqtt_password)
-           )
+    assert eventually(fn ->
+             :logger.get_primary_config().filters
+             |> Enum.all?(&(elem(&1, 0) != :joseph_mqtt_password))
+           end)
   end
 end
