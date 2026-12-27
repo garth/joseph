@@ -111,8 +111,6 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:filter_status, "")
       |> assign(:task_action_status, "")
       |> assign(:last_card_action, nil)
-      # When a question was last answered from the "Needs you" list.
-      |> assign(:last_need_answer, nil)
       |> assign(:task_motion, false)
       |> assign(:message_motion, false)
       # The message of Joseph's the next message replies to
@@ -1664,9 +1662,7 @@ defmodule JosephWeb.DashboardLive do
     case answer do
       {:ok, seq} when listed? ->
         {:noreply,
-         socket
-         |> assign(:last_need_answer, System.monotonic_time(:millisecond))
-         |> assign(:task_action_status, NeedsComponents.answered(asked_in.id, seq))}
+         assign(socket, :task_action_status, NeedsComponents.answered(asked_in.id, seq))}
 
       {:ok, _seq} ->
         {:noreply, socket}
@@ -2039,24 +2035,19 @@ defmodule JosephWeb.DashboardLive do
   # hand cannot send an emoji that was not offered, or a second answer.
   # A button in a row of the "Needs you" list names the conversation its
   # message is in (`session`), which may be one that has ended. The row
-  # goes with the event the answer writes, and the rows under it move up,
-  # so for a moment a second tap is not taken for an answer to an unfolded
-  # question that is now under the finger. Unfolding a row ends that
-  # moment, since the reader has chosen the question.
+  # goes with the event the answer writes, and the rows under it move up.
+  # The page keeps a tap meant for the row that went from answering the
+  # one that took its place (assets/js/tap_guard.js).
   def handle_event("react", %{"message" => message, "emoji" => emoji} = params, socket)
       when is_binary(message) and is_binary(emoji) do
-    listed? = is_binary(params["session"])
-
-    if listed? and recent?(socket.assigns.last_need_answer),
-      do: {:noreply, socket},
-      else: react(socket, message, emoji, params["session"], listed?)
+    react(socket, message, emoji, params["session"], is_binary(params["session"]))
   end
 
   def handle_event("react", _params, socket),
     do: {:noreply, put_flash(socket, :error, Reactions.explain(:not_offered))}
 
   def handle_event("toggle_need", %{"id" => id}, socket) when is_binary(id),
-    do: {:noreply, socket |> assign(:last_need_answer, nil) |> NeedsComponents.toggle(id)}
+    do: {:noreply, NeedsComponents.toggle(socket, id)}
 
   def handle_event("toggle_needs", _params, socket),
     do: {:noreply, NeedsComponents.collapse(socket)}

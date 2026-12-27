@@ -149,6 +149,9 @@ defmodule JosephWeb.NeedsComponents do
   that the first row can grow in and the last shrink away (`TaskMotion`).
   When the row that has the keyboard's focus leaves, the focus goes to the
   row after it, or the one before, or to what `data-keep-focus` names.
+  For a second after rows come or go, a tap on an answer is not sent, as
+  another question may have moved under the finger, and the page says so
+  (`data-guard-taps`, `assets/js/tap_guard.js`).
 
   A row's heading is a button that unfolds it. Unfolded, a question shows
   the whole message and its buttons, which send `react` as the message's
@@ -177,6 +180,7 @@ defmodule JosephWeb.NeedsComponents do
       phx-hook="TaskMotion"
       data-motion={if(@motion, do: "on", else: "off")}
       data-keep-focus="tasks-heading tasks-search-input"
+      data-guard-taps
       class={["space-y-2", @rows == [] && @later == [] && "!mb-0"]}
     >
       <h3
