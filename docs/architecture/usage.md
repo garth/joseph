@@ -25,6 +25,7 @@ It prunes `usage_samples` older than 30 days; recording is wrapped so that a dat
 The status line command touches an unchanged file, so its time is when Claude Code last gave the figures.
 `Joseph.Usage.record/1` keeps the newest reading of each window in `usage_windows`, and in `usage_samples` each change and an unchanged figure at most every five minutes, with the harness's `account` and `generation`; a reading that names another account or plan than `usage_harnesses` holds clears that harness's windows and bumps the generation, and the change is dated from `:account_since` (the credentials file's time) so that a status line the new account wrote first is kept.
 A source's error is kept by source on the harness row, and its windows then show as stale; no jq gives a `no_jq` annotation and no credentials a neutral `not_signed_in` one.
+`Joseph.Usage.full_until/3` gives the latest reset of a harness's windows that are used up (100 percent, reset still to come) and that count for a model, which is what `Joseph.Tasks.Resets` goes by ([sessions.md](sessions.md)).
 
 ### The panel
 

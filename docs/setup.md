@@ -304,7 +304,7 @@ Without the NixOS module, run `nix/speech/joseph_speech.py` with a Python that h
 
 ## Connecting to an MQTT broker
 
-The server can listen to an MQTT broker on the same machine and notify your devices when a message arrives, such as one from NUT when the UPS goes on battery. [Notifications from MQTT](using.md#notifications-from-mqtt) covers the subscription files.
+The server can listen to an MQTT broker on the same machine and notify your devices when a message arrives, such as one from NUT when the UPS goes on battery, or start a task ([Tasks from MQTT](using.md#tasks-from-mqtt)). [Notifications from MQTT](using.md#notifications-from-mqtt) covers the subscription files.
 
 1. Give the server a way into the broker that can read the topics it needs and write nothing. The server's agents run as the server's user, so any password the server can read, they can read too, a systemd credential included. The safer way has no password: a Unix socket listener that takes anonymous clients, lets them read only the topics the server needs, and only the server's user may open. With NixOS's Mosquitto:
 
@@ -343,7 +343,9 @@ The server can listen to an MQTT broker on the same machine and notify your devi
 
 The connection is plain MQTT 3.1.1 with no TLS, so the server refuses a broker that is not on the same machine. A password is kept out of the server's log.
 
-`subscriptions.maxRate` (12) is the most notifications one subscription may send in an hour, and `subscriptions.totalRate` (30) the most for all of them together. A subscription file can ask for fewer, never more.
+`subscriptions.maxRate` (12) is the most notifications one subscription may send in an hour, or the most tasks it may ask for, and `subscriptions.totalRate` (30) the most notifications for all of them together. A subscription file can ask for fewer, never more.
+
+A subscription that starts tasks gives whoever can publish to its topics a way to start an agent on this machine, with the message in its brief. Allow such a subscription only topics whose publishers you trust, and give the server's broker user read access to those topics alone.
 
 ## Health check
 

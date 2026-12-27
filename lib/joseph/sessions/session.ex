@@ -71,6 +71,17 @@ defmodule Joseph.Sessions.Session do
     # Any change of status clears it, except `message_unconfirmed`, which
     # stays until somebody chooses.
     field :attention, :string
+    # The harness whose usage limit the task waits for, and when it is
+    # tried again, once that is known (`Joseph.Tasks.Resets`): an idle task
+    # whose turn stopped on the limit, or a queued one that was asked to
+    # start after the reset. Any change of status clears both.
+    field :wait_for, :string
+    field :wait_until, :utc_datetime_usec
+    # When the server let the task go after the reset. It stays until the
+    # turn that follows is over, which is when the task is next `idle` or
+    # closed, and while it is there the task counts as busy with the new
+    # allowance (`Joseph.Tasks.Resets.busy?/2`).
+    field :wait_released_at, :utc_datetime_usec
     # When the session left `queued` for `starting`, and when it became
     # `completed`, `failed` or `cancelled`. A session that closed in the
     # queue has an end and no start. Archiving changes neither.
@@ -155,7 +166,9 @@ defmodule Joseph.Sessions.Session do
       :origin,
       :priority,
       :config_version,
-      :progress
+      :progress,
+      :wait_for,
+      :wait_until
     ])
     |> validate_required([:kind, :origin])
     |> validate_inclusion(:kind, @kinds)

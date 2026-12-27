@@ -67,7 +67,7 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `editor.reconnectionGraceTime` | `900` | Seconds the editor keeps a window's extension processes for a browser that went away without closing it. It does not end a terminal. |
 | `editor.extraArgs` | `[ ]` | Further arguments for openvscode-server. |
 | `subscriptions.topics` | `[ ]` | The MQTT topic filters a subscription may listen to. Each filter a subscription names must be within one of these. With none, no subscription is used. An empty filter, or one with a comma or a space in it, is refused. See [Notifications from MQTT](using.md#notifications-from-mqtt). |
-| `subscriptions.maxRate` | `12` | The most notifications one subscription may send in an hour. A subscription's own `rate` can lower it but not raise it. |
+| `subscriptions.maxRate` | `12` | The most notifications one subscription may send in an hour, or the most tasks it may ask for. A subscription's own `rate` can lower it but not raise it. |
 | `subscriptions.totalRate` | `30` | The most notifications all the subscriptions together may send in an hour. |
 | `subscriptions.mqtt.url` | `null` | The MQTT broker, as `unix:///path/to/socket` or `mqtt://host:port`. It must be on the same machine (a Unix socket, a loopback address or `localhost`), because the connection is not encrypted. Prefer a Unix socket in a directory only the broker can write: on a loopback port, another local program that takes the port while the broker is down would be sent the password. A user or password in the URL is refused. Unset, the server connects to no broker. |
 | `subscriptions.mqtt.username` | `null` | The user the server logs in to the broker as. It is needed when `passwordFile` is set. |
@@ -149,7 +149,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_DICTATION_CLAUDE` | Does nothing: the pass through Claude it was for was never built. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
 | `JOSEPH_SUBSCRIPTION_TOPICS` | The MQTT topic filters a subscription may listen to, separated by commas. |
-| `JOSEPH_SUBSCRIPTION_MAX_RATE`, `JOSEPH_SUBSCRIPTION_TOTAL_RATE` | The most notifications one subscription, and all of them together, may send in an hour. 12 and 30 by default. |
+| `JOSEPH_SUBSCRIPTION_MAX_RATE`, `JOSEPH_SUBSCRIPTION_TOTAL_RATE` | The most notifications one subscription, and all of them together, may send in an hour. 12 and 30 by default. The first is also the most tasks one subscription may ask for in an hour. |
 | `JOSEPH_MQTT_URL` | The MQTT broker, `unix:///path` or `mqtt://host:port` on a loopback address or `localhost`. Without it the server connects to no broker. |
 | `JOSEPH_MQTT_USERNAME`, `JOSEPH_MQTT_PASSWORD_FILE` | The broker user, and a file holding its password. The password is never logged. |
 | `JOSEPH_MQTT_CLIENT_ID` | The client ID the server connects with. `joseph` by default. |

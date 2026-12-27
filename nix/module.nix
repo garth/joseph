@@ -1835,10 +1835,10 @@ in
         type = types.ints.positive;
         default = 12;
         description = ''
-          The most notifications one subscription may send in an hour.
-          A subscription's file can ask for fewer with `rate`, never
-          more, so that a task writing to the vault cannot lift the
-          limit.
+          The most notifications one subscription may send in an hour,
+          or the most tasks it may ask for. A subscription's file can
+          ask for fewer with `rate`, never more, so that a task writing
+          to the vault cannot lift the limit.
         '';
       };
 

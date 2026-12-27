@@ -710,6 +710,24 @@ defmodule Joseph.Sessions do
     do: call(session_id, {:while_open, fun}, 15_000)
 
   @doc """
+  Changes a task's wait for a usage limit to reset (`Joseph.Tasks.Resets`),
+  in the session's own process: `{:until, at, basis}` or `{:until, at,
+  basis, seen}` sets or moves the time it is tried again, `{:resume,
+  seen, now}` ends the wait because the limit has reset (an idle task is
+  told to carry on, a queued one is left to start) and `{:cancel, meta}`
+  ends it with nothing sent, which lets a queued task start. `seen` is
+  the time the caller read, nil for none: a wait that has another by now
+  is left as it is, with `{:error, :wait_moved}`. `now` is the time of
+  the caller's pass: when the harness is busy as at `now`
+  (`Joseph.Tasks.Resets.busy?/2`), because the answer came late and
+  another task was let go meanwhile, the wait stays, with `{:error,
+  :busy}`. Returns
+  `{:ok, session}`, or `{:error, :not_waiting}` for a session that does
+  not wait, which is left as it is.
+  """
+  def limit_wait(session_id, change), do: call(session_id, {:limit_wait, change})
+
+  @doc """
   Moves a worker that is idle waiting for a peer's reply
   (`attention: awaiting_peer`) to `attention: peer_no_reply` once it has
   nothing left to wait for, because `Joseph.Messages.check/1` has told

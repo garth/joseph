@@ -23,6 +23,8 @@ defmodule Joseph.Workspaces.IconFinder do
   is left out, since it is drawn on a wide background to be cut down.
   """
 
+  require Logger
+
   alias Joseph.VerifiedFile
   alias Joseph.Workspaces.IconImage
 
@@ -61,6 +63,8 @@ defmodule Joseph.Workspaces.IconFinder do
   @max_pages 8
   @max_refs 16
   @read_timeout 5_000
+  # How long the check of one file found may take.
+  @check_timeout 2_000
 
   @doc """
   The best favicon in the folder `root`: `{:ok, icon}`, with `icon` as
@@ -125,15 +129,55 @@ defmodule Joseph.Workspaces.IconFinder do
   defp read(root, segments) do
     case VerifiedFile.read_whole(root, segments, IconImage.max_bytes(), timeout: @read_timeout) do
       {:ok, bytes} ->
-        case IconImage.check(bytes) do
+        case check(bytes) do
           {:ok, icon} -> [Map.put(icon, :origin, Enum.join(segments, "/"))]
-          {:error, _text} -> []
+          _ -> []
         end
 
       _ ->
         []
     end
   end
+
+  @doc """
+  `Joseph.Workspaces.IconImage.check/1` of `bytes` in a process of its
+  own, for at most `check_timeout` milliseconds of
+  `config :joseph, :workspace_icons`. Returns what the check gives, or
+  `:failed` when it crashed or took too long, which the log then says.
+  """
+  def check(bytes) do
+    timeout =
+      :joseph
+      |> Application.get_env(:workspace_icons, [])
+      |> Keyword.get(:check_timeout, @check_timeout)
+
+    task =
+      Task.Supervisor.async_nolink(Joseph.Workspaces.IconSupervisor, fn ->
+        try do
+          IconImage.check(bytes)
+        rescue
+          error -> {:failed, Joseph.Failure.describe(:error, error, __STACKTRACE__)}
+        end
+      end)
+
+    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {:failed, what}} ->
+        Logger.warning("The check of an icon of #{size(bytes)} bytes failed: #{what}")
+        :failed
+
+      {:ok, result} ->
+        result
+
+      _ ->
+        Logger.warning(
+          "The check of an icon of #{size(bytes)} bytes was stopped after #{timeout} ms"
+        )
+
+        :failed
+    end
+  end
+
+  defp size(bytes), do: if(is_binary(bytes), do: byte_size(bytes), else: 0)
 
   # The names in the folder `dir` of the project, when it and every folder
   # on the way to it is a real folder, not a link.

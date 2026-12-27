@@ -13,9 +13,11 @@ defmodule Joseph.FailedAndBlockedTurnTest do
   alias Joseph.Sessions.Session
   alias Joseph.Tasks
 
-  @rate_limit %{
-    "error" => "rate_limit",
-    "last_assistant_message" => "API Error: Rate limit reached"
+  # Not a usage limit: a task stopped by one waits for the reset, which
+  # test/joseph/tasks/resets_test.exs covers.
+  @overloaded %{
+    "error" => "server_error",
+    "last_assistant_message" => "API Error: Overloaded"
   }
 
   setup do
@@ -46,15 +48,15 @@ defmodule Joseph.FailedAndBlockedTurnTest do
   describe "a turn that ends in an error" do
     test "is reported upstream at once, with the error, and the worker is sent nothing",
          %{coordinator: coordinator, task: task} do
-      assert :ok = Sessions.signal(task.id, "turn_failed", @rate_limit)
+      assert :ok = Sessions.signal(task.id, "turn_failed", @overloaded)
 
       assert [report] = reports(coordinator)
       assert report["type"] == "turn_failed"
       assert report["task"] == %{"id" => task.id, "name" => "ci-failures"}
 
       assert report["payload"] == %{
-               "error" => "rate_limit",
-               "message" => "API Error: Rate limit reached",
+               "error" => "server_error",
+               "message" => "API Error: Overloaded",
                "times" => 1
              }
 
@@ -68,11 +70,11 @@ defmodule Joseph.FailedAndBlockedTurnTest do
 
     test "is reported once, however often the turn fails, until upstream sends a message",
          %{coordinator: coordinator, task: task} do
-      :ok = Sessions.signal(task.id, "turn_failed", @rate_limit)
+      :ok = Sessions.signal(task.id, "turn_failed", @overloaded)
 
       # Someone at the terminal tries again, and it fails again.
       :ok = Sessions.signal(task.id, "turn_started")
-      :ok = Sessions.signal(task.id, "turn_failed", @rate_limit)
+      :ok = Sessions.signal(task.id, "turn_failed", @overloaded)
 
       assert [_one] = reports(coordinator)
       assert Enum.map(events(task, "turn_failed"), &action/1) == ["reported", "noted"]
@@ -82,7 +84,7 @@ defmodule Joseph.FailedAndBlockedTurnTest do
       assert_receive {:harness, :send, _, "Carry on from where you stopped."}
       assert %Session{status: "running", attention: nil} = Sessions.get_session(task.id)
 
-      :ok = Sessions.signal(task.id, "turn_failed", @rate_limit)
+      :ok = Sessions.signal(task.id, "turn_failed", @overloaded)
 
       assert [_first, second] = reports(coordinator)
       assert second["payload"]["times"] == 2
@@ -94,7 +96,7 @@ defmodule Joseph.FailedAndBlockedTurnTest do
       assert_receive {:harness, :send, _, nudge}
       assert nudge =~ "request_input"
 
-      :ok = Sessions.signal(task.id, "turn_failed", @rate_limit)
+      :ok = Sessions.signal(task.id, "turn_failed", @overloaded)
 
       assert [%{"type" => "turn_failed"}] = reports(coordinator)
       refute_receive {:harness, :send, _, _}, 50
@@ -103,7 +105,7 @@ defmodule Joseph.FailedAndBlockedTurnTest do
     test "hands over a message that was waiting for the worker",
          %{coordinator: coordinator, task: task} do
       {:ok, _} = Tasks.send_to_task(coordinator, task.id, "Also check the linter.")
-      :ok = Sessions.signal(task.id, "turn_failed", @rate_limit)
+      :ok = Sessions.signal(task.id, "turn_failed", @overloaded)
 
       assert_receive {:harness, :send, _, "Also check the linter."}
       assert %Session{status: "running", attention: nil} = Sessions.get_session(task.id)
@@ -124,18 +126,18 @@ defmodule Joseph.FailedAndBlockedTurnTest do
       {:ok, _} = Sessions.send_input(coordinator.id, %{body: "How are things?", sender: "user"})
       assert Sessions.get_session(coordinator.id).status == "running"
 
-      :ok = Sessions.signal(coordinator.id, "turn_failed", @rate_limit)
+      :ok = Sessions.signal(coordinator.id, "turn_failed", @overloaded)
 
       assert %Session{status: "idle", attention: "turn_failed"} =
                Sessions.get_session(coordinator.id)
 
       assert [notified] = events(coordinator, "user_notified")
-      assert (notified["message"] || notified[:message]) == "API Error: Rate limit reached"
+      assert (notified["message"] || notified[:message]) == "API Error: Overloaded"
     end
 
     test "lets a session that had already finished go", %{task: task} do
       {:ok, _} = Tasks.complete_task(Sessions.get_session(task.id), %{outcome: "Done."})
-      assert :ok = Sessions.signal(task.id, "turn_failed", @rate_limit)
+      assert :ok = Sessions.signal(task.id, "turn_failed", @overloaded)
 
       assert_receive {:harness, :stop, _, _}
       assert Sessions.get_session(task.id).status == "completed"
