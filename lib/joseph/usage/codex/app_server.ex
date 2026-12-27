@@ -14,10 +14,13 @@ defmodule Joseph.Usage.Codex.AppServer do
   Restarts therefore come at most once a poll, well inside the
   supervisor's limits.
 
-  Codex runs in a process group of its own, started through `sh` with job
-  control on, so that it and anything it starts can be stopped together: when this process stops, the group is sent
-  TERM and then KILL. Codex also leaves by itself when its input closes,
-  which covers this process being killed outright.
+  Codex runs in a process group of its own, started through `bash` with
+  job control on, so that it and anything it starts can be stopped
+  together: when this process stops, the group is sent TERM and then
+  KILL. Where there is no `bash`, `sh` starts it. That can be a dash with
+  no job control away from a terminal, and then Codex gets no group. Codex
+  also leaves by itself when its input closes, which covers this process
+  being killed outright.
   """
 
   use GenServer
@@ -199,7 +202,7 @@ defmodule Joseph.Usage.Codex.AppServer do
   defp open(state) do
     with codex when is_binary(codex) <-
            System.find_executable(state.command) || {:error, :codex_not_found},
-         sh when is_binary(sh) <- System.find_executable("sh") || {:error, :sh_not_found},
+         sh when is_binary(sh) <- shell() || {:error, :sh_not_found},
          {:ok, home} <- home(state.folder) do
       port =
         Port.open({:spawn_executable, sh}, [
@@ -221,6 +224,8 @@ defmodule Joseph.Usage.Codex.AppServer do
       {:ok, %{state | port: port, buffer: "", first_line?: true}}
     end
   end
+
+  defp shell, do: System.find_executable("bash") || System.find_executable("sh")
 
   # Codex starts in a folder of the server's own (0700) under the runtime
   # location, not in the shared temporary directory, where another user
@@ -322,12 +327,13 @@ defmodule Joseph.Usage.Codex.AppServer do
     end
   end
 
-  # The shell's own `kill`, since not every system has the program.
+  # The shell's own `kill`, since not every system has the program. The
+  # signal goes after `-s`, since dash refuses a `--` that follows `-TERM`.
   defp signal(name, target) do
     sh = System.find_executable("sh") || "/bin/sh"
 
     {_out, status} =
-      System.cmd(sh, ["-c", ~s(kill -#{name} -- "$1" 2>/dev/null), "sh", target],
+      System.cmd(sh, ["-c", ~s(kill -s #{name} -- "$1" 2>/dev/null), "sh", target],
         env: Joseph.ServerEnv.child()
       )
 
