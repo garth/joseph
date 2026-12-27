@@ -349,7 +349,7 @@ defmodule Joseph.NeedsTest do
       ask(joseph, "Try the microphone.", %{later: %{"when" => "you are at your desk"}})
       [%{id: other}] = Enum.filter(Needs.list(), & &1.later)
       Needs.subscribe()
-      assert Needs.now(id) == nil
+      assert Needs.now(id) == :error
       assert Needs.now(other) == :ok
       assert_received {:needs_changed, []}
       assert Needs.count() == 2
@@ -399,12 +399,12 @@ defmodule Joseph.NeedsTest do
                Needs.closed(joseph.id, seq)
 
       assert [text] = told(joseph.id)
-      assert text =~ "Go on with the default of each"
+      assert text =~ "Go on with its default"
       assert text =~ "Which blue? (asked"
       # What lapsed is on Joseph's list for two weeks.
       assert {:ok, %{list: list}} = Tools.call(joseph, "needs_you", %{})
       assert list =~ "Which blue?"
-      assert list =~ "lapsed 20"
+      assert list =~ ~r/lapsed \w+ \d+ \w+ 20\d\d \d\d:\d\d UTC/
     end
 
     test "is answered like any other", %{joseph: joseph} do
@@ -446,6 +446,8 @@ defmodule Joseph.NeedsTest do
       # A row in Later is not looked at.
       refute text =~ "Which blue?"
 
+      check(days(6))
+      assert [_] = told(joseph.id)
       check(days(8))
       assert [_, _] = told(joseph.id)
     end
@@ -662,7 +664,7 @@ defmodule Joseph.NeedsTest do
       # A question waits for the pull request, and is not one of the twelve.
       ask(joseph, "Announce it.", %{title: "Announce the import", later: %{"pr" => task.id}})
       assert %{later: %{pr: "song-import"}} = Enum.find(Needs.list(), &(&1.kind == :question))
-      assert Needs.room(joseph.id, [], nil) == :ok
+      assert Needs.room(joseph, [], nil) == :ok
 
       github(%{@pr => :unknown})
       check(DateTime.utc_now())
@@ -1019,6 +1021,348 @@ defmodule Joseph.NeedsTest do
         Coordinator.send_message("No", %{reply_to: %{session: earlier.id, message: seq}})
 
       assert input.body =~ text <> " Choices offered: "
+    end
+  end
+
+  # Review of PR #275, the step that added Later. Each test says which
+  # finding it is for, and fails without that finding's fix.
+  describe "the look and the user at the same moment" do
+    # Finding 1.
+    test "a question lapses or is answered, never both", %{joseph: joseph} do
+      optional = ask(joseph, "Which blue?", %{title: "Which blue?", default: "It stays."})
+      ask(joseph, "Renew it.", %{title: "Renew", later: %{"when" => "there is time"}})
+      test = self()
+
+      # The user presses a button of the optional question while the look
+      # waits for the push service, which it does for the row that returns.
+      Needs.check(days(15), fn _note, _opts ->
+        send(test, {:pressed, Reactions.choose(joseph, optional, "📦")})
+      end)
+
+      assert_received {:pressed, {:error, :lapsed}}
+      assert %{settled: %{settled_how: "lapsed", answer: nil}} = Needs.get(joseph.id, optional)
+      assert queued(joseph) == []
+      assert [text] = told(joseph.id)
+      assert text =~ "Go on with its default"
+    end
+
+    # Finding 6.
+    test "a button pressed after the lapse sends nothing, and says why", %{joseph: joseph} do
+      seq = ask(joseph, "Which blue?", %{default: "It stays as it is."})
+      check(days(8))
+
+      assert Reactions.choose(joseph, seq, "📦") == {:error, :lapsed}
+      assert Reactions.explain(:lapsed) =~ "has lapsed"
+      assert queued(joseph) == []
+    end
+  end
+
+  describe "a lapse Joseph cannot be told of" do
+    # Finding 2.
+    test "waits until a conversation is in use", %{joseph: joseph} do
+      seq = ask(joseph, "Which blue?", %{title: "Which blue?", default: "It stays as it is."})
+      {:ok, _} = Sessions.set_status(joseph.id, "failed")
+      assert Sessions.coordinator() == nil
+
+      check(days(8))
+      assert Needs.closed(joseph.id, seq) == nil
+      assert [%{later: %{default: "It stays as it is."}}] = Needs.list()
+
+      {:ok, next} = Coordinator.ensure_started()
+      :ok = Sessions.signal(next.id, "ready")
+      check(days(8))
+      assert %{settled_how: "lapsed"} = Needs.closed(joseph.id, seq)
+      assert [text] = Enum.filter(told(next.id), &(&1 =~ "Go on with its default"))
+      assert text =~ "Which blue?"
+    end
+
+    # Finding 2.
+    test "is tried again when the message could not be queued, and is told once", %{
+      joseph: joseph
+    } do
+      seq = ask(joseph, "Which blue?", %{default: "It stays as it is."})
+      # Joseph's session is held still, as a slow disk holds it.
+      pid = GenServer.whereis(Sessions.Server.via(joseph.id))
+      :sys.suspend(pid)
+      Application.put_env(:joseph, Sessions, call_timeout: 100)
+      on_exit(fn -> Application.delete_env(:joseph, Sessions) end)
+
+      Needs.subscribe()
+      check(days(8))
+      assert Needs.closed(joseph.id, seq) == nil
+      assert [%{later: %{default: "It stays as it is."}}] = Needs.list()
+      refute_received {:needs_changed, _}
+
+      # The session takes the message it was sent after all. The next
+      # look sends it under the same key, so it is there once.
+      Application.delete_env(:joseph, Sessions)
+      :sys.resume(pid)
+      :sys.get_state(pid)
+      check(days(8))
+      assert %{settled_how: "lapsed"} = Needs.closed(joseph.id, seq)
+      assert [_] = told(joseph.id)
+    end
+  end
+
+  describe "a row in Later about a task" do
+    # Finding 3.
+    test "outlasts a question about the task, the task going on and its archive", %{
+      joseph: joseph
+    } do
+      task = waiting_task(joseph, "song-import")
+      at = days(30) |> DateTime.to_naive() |> NaiveDateTime.to_iso8601() |> String.slice(0, 16)
+      later = %{title: "Listen to the import", later: %{"at" => at}}
+      reminder = ask(joseph, "Listen to the result.", later, [task.id])
+
+      # A question that waits for the task's answer does not take its place.
+      question = ask(joseph, "Which limit?", %{title: "Which limit?"}, [task.id])
+      assert Needs.open?(joseph.id, reminder)
+
+      # The task has its answer and goes on: that question is over.
+      {:ok, _} = Sessions.send_input(task.id, %{body: "32 MB", sender: "session/#{joseph.id}"})
+      :ok = Sessions.signal(task.id, "turn_started")
+      assert %{settled: %{settled_how: "task"}} = Needs.get(joseph.id, question)
+      assert Needs.open?(joseph.id, reminder)
+
+      # The row does not keep the server from archiving the task, and the
+      # archive leaves it.
+      {:ok, _} = Tasks.cancel_task(joseph, task.id)
+      refute Needs.open_about?(task.id)
+      {:ok, _} = Tasks.archive_task(joseph, task.id)
+      assert [%{seq: ^reminder, later: %{}}] = Needs.list()
+
+      check(days(31))
+      assert [%{seq: ^reminder, later: nil}] = Needs.list()
+      assert_received {:pushed, %{body: "Listen to the import", category: "message"}}
+    end
+
+    # Finding 4.
+    test "does not hide the task when it waits, unless the user put that question off", %{
+      joseph: joseph
+    } do
+      task = working_task(joseph, "song-import")
+      later = %{title: "Listen to the import", later: %{"task" => task.id}}
+      ask(joseph, "Listen to the result.", later, [task.id])
+      {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Which folder?")
+      :ok = Sessions.signal(task.id, "turn_ended")
+
+      listed = fn -> Enum.filter(Needs.list(), &(&1.later == nil)) end
+      assert [%{kind: :task, text: "Which folder?"}] = listed.()
+      assert Needs.count() == 1
+
+      # Nor does an optional question about the task.
+      ask(joseph, "Which blue?", %{title: "Which blue?", default: "It stays."}, [task.id])
+      assert [%{kind: :task}] = listed.()
+
+      # Joseph's own question about it stands for the task, and still
+      # does when the user has put it off.
+      seq = ask(joseph, "Which folder?", %{title: "Which folder?"}, [task.id])
+      assert [%{seq: ^seq, waits: true, id: id}] = listed.()
+      put_off = %{"id" => id, "later" => %{"when" => "the user is back"}}
+      assert {:ok, _} = Tools.call(joseph, "needs_you", put_off)
+      assert listed.() == []
+      assert Needs.count() == 0
+    end
+
+    # Finding 7.
+    test "is due at the next look when the task it waits for has already ended", %{
+      joseph: joseph
+    } do
+      {:ok, task} = Tasks.start_task(joseph, %{brief: "Import the songs", name: "song-import"})
+      seq = ask(joseph, "Listen to the result.", %{later: %{"task" => task.id}})
+      {:ok, ended} = Tasks.start_task(joseph, %{brief: "Export the songs", name: "song-export"})
+      {:ok, _} = Tasks.cancel_task(joseph, ended.id)
+
+      # As when the task ended between the check of later and the row
+      # being written: no event of the task's comes after the row.
+      Repo.update_all(Joseph.Needs.Need, set: [until_task: ended.id])
+      check(DateTime.utc_now())
+      assert [%{seq: ^seq, later: nil}] = Needs.list()
+    end
+
+    # Finding 12.
+    test "comes back when the task is completed or fails, and pages are told", %{
+      joseph: joseph
+    } do
+      Needs.subscribe()
+
+      for ending <- [:completed, :failed] do
+        {:ok, task} = Tasks.start_task(joseph, %{brief: "Import the songs", name: "#{ending}"})
+        seq = ask(joseph, "Listen to the result.", %{later: %{"task" => task.id}})
+        :ok = Sessions.signal(task.id, "turn_started")
+        session = Sessions.get_session(task.id)
+
+        {:ok, _} =
+          if ending == :completed,
+            do: Tasks.complete_task(session, %{outcome: "done", unpushed_reason: "a test"}),
+            else: Tasks.fail_task(session, "could not")
+
+        assert Sessions.get_session(task.id).status == "#{ending}"
+        check(DateTime.utc_now())
+        assert %{later: nil} = Needs.get(joseph.id, seq)
+        assert_received {:needs_changed, []}
+      end
+    end
+
+    # Finding 12.
+    test "is as if new once it is back: its age, and nothing left of what it waited for", %{
+      joseph: joseph
+    } do
+      later = %{"when" => "you are at your desk"}
+      seq = ask(joseph, "Try the microphone.", %{title: "Microphone", later: later})
+      Repo.update_all(Joseph.Needs.Need, set: [inserted_at: days(-20)])
+
+      assert Needs.now(Needs.get(joseph.id, seq).id) == :ok
+      assert [%{later: nil, at: at}] = Needs.list()
+      assert DateTime.diff(DateTime.utc_now(), at) in 0..60
+
+      assert %{until: nil, until_task: nil, until_pr: nil, until_words: nil} =
+               Repo.one(Joseph.Needs.Need)
+
+      # Its age is counted from its return, for Joseph's reminder too.
+      check(days(1))
+      assert told(joseph.id) == []
+      check(days(15))
+      assert [text] = told(joseph.id)
+      assert text =~ "Microphone"
+    end
+  end
+
+  describe "what Joseph gives" do
+    # Finding 5.
+    test "a default is kept as it was written, and one that is too long is refused", %{
+      joseph: joseph
+    } do
+      default =
+        "delete the backups older than ninety days in the `archive` folder, but keep the " <>
+          "two from March and all of db_main"
+
+      ask(joseph, "Tidy the backups?", %{title: "Backups", default: "then " <> default})
+      assert [%{later: %{default: ^default}}] = Needs.list()
+
+      check(days(8))
+      assert [text] = told(joseph.id)
+      assert text =~ "then #{default})"
+
+      long = String.duplicate("a", 201)
+
+      for given <- [%{"default" => long}, %{"later" => %{"when" => long}}] do
+        args = Map.merge(%{"message" => "Tidy the backups?", "reactions" => @options}, given)
+        assert {:error, message} = Tools.call(joseph, "notify_user", args)
+        assert message =~ "is 201 characters and may have 200 at most"
+        assert message =~ "Nothing was sent."
+      end
+
+      # A default with nothing in it is none, so the question is an
+      # ordinary one and not a row in Later that never lapses.
+      args = %{"message" => "Lunch at one?", "reactions" => @options, "default" => "  "}
+      assert {:ok, _} = Tools.call(joseph, "notify_user", args)
+      assert [%{later: nil, text: "Lunch at one?"}] = Needs.list()
+    end
+
+    # Findings 10 and 12.
+    test "a time is read on the user's clock, and written on it", %{joseph: joseph} do
+      Application.put_env(:joseph, :default_time_zone, "America/Toronto")
+      on_exit(fn -> Application.delete_env(:joseph, :default_time_zone) end)
+      date = Date.add(Date.utc_today(), 3)
+
+      ask(joseph, "Renew it.", %{title: "Renew", later: %{"at" => "#{date}T09:00"}})
+
+      assert [%{later: %{until: until}}] = Needs.list()
+      local = DateTime.shift_zone!(until, "America/Toronto", Joseph.Schedules.Zone.database())
+      assert {DateTime.to_date(local), local.hour, local.minute} == {date, 9, 0}
+      assert until.hour in [13, 14]
+
+      assert {:ok, %{list: list}} = Tools.call(joseph, "needs_you", %{})
+      assert list =~ ~r/in Later until \w+ #{date.day} \w+ #{date.year} 09:00 E[SD]T/
+    end
+
+    # Finding 10.
+    test "needs_you says what is wrong with its arguments, and changes nothing", %{
+      joseph: joseph
+    } do
+      seq = ask(joseph, "Which limit?", %{title: "Which upload limit?"})
+      %{id: id} = Needs.get(joseph.id, seq)
+
+      for {args, error} <- [
+            {%{"settle" => "It is over."}, "need the id"},
+            {%{"later" => "now"}, "need the id"},
+            {%{"id" => id, "settle" => " "}, "Give settle or later"},
+            {%{"id" => id, "settle" => "Over.", "later" => "now"}, "not both"},
+            {%{"id" => "q-" <> Ecto.UUID.generate(), "settle" => "Over."}, "No open question"},
+            {%{"id" => id, "later" => "soon"}, "later must be an object"},
+            {%{"id" => id, "later" => ~s({"at": "tomorrow"})}, "later.at must be"}
+          ] do
+        assert {:error, message} = Tools.call(joseph, "needs_you", args)
+        assert message =~ error
+        assert message =~ "Nothing was changed."
+      end
+
+      assert [%{seq: ^seq, later: nil}] = Needs.list()
+
+      # An empty settle beside later is no settle, and an object written
+      # as JSON text is that object.
+      args = %{"id" => id, "settle" => "", "later" => ~s({"when": "the audit is done"})}
+      assert {:ok, %{list: list}} = Tools.call(joseph, "needs_you", args)
+      assert list =~ "or when the audit is done"
+      assert [%{seq: ^seq, later: %{words: "the audit is done"}}] = Needs.list()
+
+      # Pages hear of a row that Joseph settles.
+      Needs.subscribe()
+      assert {:ok, _} = Tools.call(joseph, "needs_you", %{"id" => id, "settle" => "Over."})
+      conversation = joseph.id
+      assert_received {:needs_changed, [{^conversation, ^seq}]}
+    end
+
+    # Finding 12.
+    test "a question a task waits for is not one of the twelve", %{joseph: joseph} do
+      task = waiting_task(joseph, "upload-limits")
+      ask(joseph, "Which limit?", %{}, [task.id])
+      for n <- 1..11, do: ask(joseph, "Question #{n}?", %{title: "Question #{n}?"})
+      args = %{"message" => "One more?", "reactions" => @options}
+
+      assert {:ok, _} = Tools.call(joseph, "notify_user", args)
+      assert {:error, message} = Tools.call(joseph, "notify_user", args)
+      assert message =~ "holds 12 questions of yours"
+    end
+  end
+
+  describe "the reminder of old rows" do
+    # Finding 11: only what the server itself sent is a reminder, which is
+    # also what lets the look use the index on the inputs.
+    test "is not held back by an input of the user's with a key like its own", %{
+      joseph: joseph
+    } do
+      ask(joseph, "Which limit?", %{title: "Which upload limit?"})
+      Repo.update_all(Joseph.Needs.Need, set: [inserted_at: days(-15)])
+      mine = %{body: "Hello", sender: "user", idempotency_key: "needs-old:mine"}
+      {:ok, _} = Sessions.send_input(joseph.id, mine)
+
+      check(days(0))
+      assert [text] = told(joseph.id)
+      assert text =~ "more than 14 days"
+    end
+  end
+
+  describe "the watch" do
+    # Finding 12.
+    test "is a child of the application, and looks once a minute unless set otherwise", %{
+      joseph: joseph
+    } do
+      children = Supervisor.which_children(Joseph.Supervisor)
+      assert Enum.any?(children, &(elem(&1, 0) == Needs.Watch))
+      # Tests set the interval to nil, which leaves the process out.
+      assert Needs.Watch.start_link() == :ignore
+
+      seq = ask(joseph, "Try the microphone.", %{later: %{"when" => "you are at your desk"}})
+      Repo.update_all(Joseph.Needs.Need, set: [until: days(-1)])
+
+      Application.delete_env(:joseph, :needs_watch)
+      on_exit(fn -> Application.put_env(:joseph, :needs_watch, nil) end)
+      pid = start_supervised!(Needs.Watch)
+
+      assert :sys.get_state(pid) == {60_000, 1}
+      assert %{later: nil} = Needs.get(joseph.id, seq)
     end
   end
 end

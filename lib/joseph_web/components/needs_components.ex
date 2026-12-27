@@ -26,6 +26,7 @@ defmodule JosephWeb.NeedsComponents do
   use Phoenix.Component
 
   import JosephWeb.CoreComponents, only: [icon: 1]
+  import Phoenix.LiveView, only: [push_event: 3]
 
   import JosephWeb.JosephComponents,
     only: [attention_label: 1, clock: 1, elapsed: 1, pr_label: 1, pr_link: 1]
@@ -147,8 +148,26 @@ defmodule JosephWeb.NeedsComponents do
   """
   def focus(socket, session_id, seq) do
     case Needs.get(session_id, seq) do
-      %{id: id} -> Phoenix.LiveView.push_event(socket, "needs:answered", %{id: "need-" <> id})
+      %{id: id} -> push_event(socket, "needs:focus", %{id: "need-" <> id, part: "answer"})
       nil -> socket
+    end
+  end
+
+  @doc """
+  The reader says that what the row `id` in Later waits for has come
+  about (its Now button). The row goes back into the list and takes the
+  focus, which its button would lose by going. Returns `{:ok, title,
+  socket}`, with the row's title for what the page reads out, or `:error`
+  for a row that was not waiting.
+  """
+  def now(socket, id) do
+    with %{title: title} <- Enum.find(socket.assigns.needs_later, &(&1.id == id)),
+         :ok <- Needs.now(id) do
+      # A folded group has no row to take the focus, so its heading does.
+      row = if socket.assigns.needs_collapsed, do: "needs", else: "need-" <> id
+      {:ok, title, socket |> load() |> push_event("needs:focus", %{id: row, part: "toggle"})}
+    else
+      _ -> :error
     end
   end
 
@@ -198,7 +217,7 @@ defmodule JosephWeb.NeedsComponents do
           id="needs-toggle"
           phx-click="toggle_needs"
           aria-expanded={to_string(not @collapsed)}
-          aria-controls="needs"
+          aria-controls={if(not @collapsed, do: ids(@rows))}
           class="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
         >
           <span>
@@ -225,7 +244,7 @@ defmodule JosephWeb.NeedsComponents do
           id="needs-later-toggle"
           phx-click="toggle_later"
           aria-expanded={to_string(@later_open)}
-          aria-controls="needs"
+          aria-controls={if(@later_open, do: ids(@later))}
           class="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
         >
           <span>
@@ -248,6 +267,9 @@ defmodule JosephWeb.NeedsComponents do
     </div>
     """
   end
+
+  # The rows a heading's button unfolds, for its `aria-controls`.
+  defp ids(rows), do: Enum.map_join(rows, " ", &("need-" <> &1.id))
 
   attr :row, :map, required: true
   attr :open?, :boolean, required: true
@@ -423,21 +445,14 @@ defmodule JosephWeb.NeedsComponents do
         >
           <.icon name="hero-clock-mini" class="mt-px size-3.5 shrink-0" />
           <span class="min-w-0 break-words">
-            <%= cond do %>
-              <% @row.later.default -> %>
-                optional: lapses
-                <.clock id={"#{@id}-until-at"} at={@row.later.until} />, then {@row.later.default}
-              <% @row.later.words -> %>
-                when {@row.later.words}
-              <% @row.later.github -> %>
-                when {@row.later.github}
-              <% @row.later.pr -> %>
-                when the pull request of {@row.later.pr} is merged or closed
-              <% @row.later.task -> %>
-                when the task {@row.later.task} finishes
-              <% true -> %>
-                <span class="sr-only">comes back</span>
-                <.clock id={"#{@id}-until-at"} at={@row.later.until} />
+            <%= if @row.later.default do %>
+              optional: lapses
+              <.clock id={"#{@id}-until-at"} at={@row.later.until} />, then {@row.later.default}
+            <% else %>
+              <span :if={awaited(@row.later) == ""} class="sr-only">comes back</span>
+              {awaited(@row.later)}
+              <span :if={awaited(@row.later) != "" and @row.later.until}>or</span>
+              <.clock :if={@row.later.until} id={"#{@id}-until-at"} at={@row.later.until} />
             <% end %>
           </span>
         </span>
@@ -503,6 +518,23 @@ defmodule JosephWeb.NeedsComponents do
     do:
       "inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-lg font-semibold text-primary " <>
         "hover:underline focus-visible:outline-2 focus-visible:outline-primary pointer-coarse:min-h-11"
+
+  # What brings a row in Later back besides its date, each thing it
+  # waits for, in words.
+  defp awaited(later) do
+    waits =
+      Enum.filter(
+        [
+          later.words,
+          later.github,
+          later.pr && "the pull request of #{later.pr} is merged or closed",
+          later.task && "the task #{later.task} finishes"
+        ],
+        & &1
+      )
+
+    if waits == [], do: "", else: "when " <> Enum.join(waits, " or ")
+  end
 
   defp why(%{kind: :question, waits: true}), do: "a task waits for this"
   defp why(%{kind: :question}), do: nil

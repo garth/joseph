@@ -2040,8 +2040,14 @@ defmodule JosephWeb.DashboardLive do
 
   # The condition of a row in Later has come about, the user says.
   def handle_event("need_now", %{"id" => id}, socket) do
-    Joseph.Needs.now(id)
-    {:noreply, socket}
+    case NeedsComponents.now(socket, id) do
+      {:ok, title, socket} ->
+        status = "#{title} is back in Needs you."
+        {:noreply, socket |> count_waiting() |> assign(:task_action_status, status)}
+
+      :error ->
+        {:noreply, socket}
+    end
   end
 
   # The phone's tasks panel was closed: the answered rows go.

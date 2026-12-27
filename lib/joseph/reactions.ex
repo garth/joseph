@@ -369,11 +369,14 @@ defmodule Joseph.Reactions do
   end
 
   # Why a settled question takes no answer: the user answered it, with a
-  # button or in words, or it was closed with no answer.
+  # button or in words, it lapsed, or it was closed with no answer.
   defp settled(session_id, message) do
     case Joseph.Needs.get(session_id, message) do
       %{settled: %{settled_how: how, chosen: emoji}} when how in ["answered", "replied"] ->
         {:already_answered, emoji}
+
+      %{settled: %{settled_how: "lapsed"}} ->
+        :lapsed
 
       _other ->
         :closed
@@ -453,6 +456,11 @@ defmodule Joseph.Reactions do
 
   def explain(:closed),
     do: "This question is no longer open, so the answer was not sent."
+
+  def explain(:lapsed) do
+    "This question has lapsed and Joseph went on without an answer, so yours was not " <>
+      "sent. Send Joseph a message if it should still count."
+  end
 
   def explain({:not_accepting_input, _status}),
     do: "Joseph's conversation has ended, so the reaction was not sent."

@@ -1,21 +1,29 @@
 defmodule Joseph.Needs.Watch do
   @moduledoc """
-  Runs `Joseph.Needs.check/2` when the server starts and then every
-  `config :joseph, :needs_watch` milliseconds (a minute; `nil`, as in
-  tests, leaves the process out): rows come back from Later, optional
-  questions lapse and Joseph is reminded of old rows. Before each look it
-  asks GitHub about the pull requests in the list
-  (`Joseph.Needs.pull_requests/3`): those GitHub has not answered about
-  yet every time, and all of them every fifth time.
+  Looks at the Needs you list when the server starts and then every
+  `config :joseph, :needs_watch` milliseconds, which is a minute unless
+  it is set. With `nil`, as in tests, the process does not start. Each
+  look runs `Joseph.Needs.check/2`: rows come back from Later, optional
+  questions lapse and Joseph is reminded of old rows. Before it, GitHub is
+  asked about the pull requests in the list
+  (`Joseph.Needs.pull_requests/3`): those it has not answered about yet
+  every time, and all of them every fifth time.
   """
 
   use GenServer
 
   require Logger
 
-  def start_link(every), do: GenServer.start_link(__MODULE__, every, name: __MODULE__)
+  @doc "Starts the watch. `every: milliseconds` takes the place of the setting."
+  def start_link(opts \\ []) do
+    every =
+      Keyword.get_lazy(opts, :every, fn -> Application.get_env(:joseph, :needs_watch, 60_000) end)
+
+    GenServer.start_link(__MODULE__, every, name: __MODULE__)
+  end
 
   @impl true
+  def init(nil), do: :ignore
   def init(every), do: {:ok, {every, 0}, {:continue, :check}}
 
   @impl true

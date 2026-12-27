@@ -245,14 +245,14 @@ defmodule JosephWeb.DashboardNeedsTest do
 
     view |> element("#{row}-reactions-0") |> render_click()
 
-    assert_push_event(view, "needs:answered", %{id: ^id})
+    assert_push_event(view, "needs:focus", %{id: ^id, part: "answer"})
     assert has_element?(view, "#{row}-answer[tabindex='-1']")
 
     # A tap on the message's own button leaves the focus where it is.
     again = ask(session, "And the timeout?", "Which timeout?")
     assert again != seq
     view |> element("#messages-#{again}-reactions-0") |> render_click()
-    refute_push_event(view, "needs:answered", %{}, 50)
+    refute_push_event(view, "needs:focus", %{}, 50)
   end
 
   # Finding 5: the buttons of a question that was settled without one of
@@ -503,8 +503,12 @@ defmodule JosephWeb.DashboardNeedsTest do
     listen = row("Listen to the import")
     blue = row("Which blue?")
 
+    # The button names the rows it unfolds, and not the whole group.
     assert has_element?(view, "#needs-later-toggle[aria-expanded=true]")
-    assert has_element?(view, "#{listen}[data-state=closed] #{listen}-until", "when you have")
+    ids = [listen, blue] |> Enum.map(&String.trim_leading(&1, "#")) |> Enum.sort()
+    toggle = view |> element("#needs-later-toggle") |> render() |> LazyHTML.from_fragment()
+    assert [controls] = LazyHTML.attribute(toggle, "aria-controls")
+    assert Enum.sort(String.split(controls)) == ids
     refute has_element?(view, "#{listen}-age")
     assert has_element?(view, "#{blue}-until", "then It stays blue.")
     assert has_element?(view, "#{blue}-until", "optional: lapses")
@@ -523,6 +527,71 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "#needs-later-count", "1")
     assert has_element?(view, "#{listen}-age")
     refute has_element?(view, "#{listen}-now")
+
+    # Finding 9 of the review of PR #275: the row takes the focus that its
+    # Now button lost by going, and the move is read out.
+    assert_push_event(view, "needs:focus", %{id: id, part: "toggle"})
+    assert "#" <> id == listen
+    assert has_element?(view, "#{listen}-toggle")
+
+    assert has_element?(
+             view,
+             "#tasks-action-status",
+             "Listen to the import is back in Needs you."
+           )
+
+    assert has_element?(view, "#needs-toggle[aria-controls='#{id}']")
+    refute has_element?(view, "[aria-controls=needs]")
+  end
+
+  # Finding 9: a folded group has no row to take the focus.
+  test "Now on a row gives the focus to the heading of a folded group", %{
+    conn: conn,
+    session: session
+  } do
+    {:ok, _} = Tasks.notify_user(session, "Which limit?", [], @options, nil, %{})
+    later = %{later: %{"when" => "you have headphones"}, title: "Listen to the import"}
+    {:ok, _} = Tasks.notify_user(session, "Listen to it.", [], @options, nil, later)
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view |> element("#needs-toggle") |> render_click()
+    refute has_element?(view, "#needs-toggle[aria-controls]")
+    view |> element("#needs-later-toggle") |> render_click()
+    view |> element("#{row("Listen to the import")}-now") |> render_click()
+
+    assert_push_event(view, "needs:focus", %{id: "needs", part: "toggle"})
+    assert has_element?(view, "#needs-toggle #needs-count", "2")
+  end
+
+  # Finding 8 of the review of PR #275.
+  test "a row in Later shows everything that brings it back", %{conn: conn, session: session} do
+    {:ok, task} = Tasks.start_task(session, %{brief: "Import the songs", name: "song-import"})
+    at = DateTime.utc_now() |> DateTime.add(3, :day) |> Calendar.strftime("%Y-%m-%dT09:00")
+    later = %{"when" => "you are home", "task" => task.id, "at" => at}
+    asked = %{later: later, title: "Listen to the import"}
+    {:ok, _} = Tasks.notify_user(session, "Listen to it.", [], @options, nil, asked)
+    asked = %{later: %{"at" => at}, title: "Renew the licence"}
+    {:ok, _} = Tasks.notify_user(session, "Renew it.", [], @options, nil, asked)
+    {:ok, view, _html} = live(conn, ~p"/")
+    view |> element("#needs-later-toggle") |> render_click()
+
+    listen = row("Listen to the import")
+
+    words =
+      view
+      |> element("#{listen}-until")
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.text()
+
+    assert words =~ ~r/when you are home or the task song-import finishes\s+or\s+09:00 UTC/
+    refute words =~ "comes back"
+    assert has_element?(view, "#{listen}-until time#{listen}-until-at")
+
+    renew = row("Renew the licence")
+    assert has_element?(view, "#{renew}-until .sr-only", "comes back")
+    assert has_element?(view, "#{renew}-until time#{renew}-until-at")
+    refute has_element?(view, "#{renew}-until", "when")
   end
 
   test "a question that lapsed says so in the conversation, with its buttons off", %{

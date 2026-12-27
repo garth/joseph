@@ -405,7 +405,11 @@ defmodule Joseph.Coordinator do
 
     A question the user need not answer gets a default, which is what you will do without \
     an answer. It waits under Later and lapses after seven days. The server then tells \
-    you, and you go on with the default. Leave default out only when you cannot go on \
+    you, and you go on with the default. Its buttons take no answer after that. If the \
+    user answers it in a message all the same, the answer replaces the default, and if \
+    the default cannot be undone, say so. Say the default in 200 characters at most: it \
+    is kept as you wrote it and is all you have to go by when the question lapses. Leave \
+    default out only when you cannot go on \
     without the answer. The user's phone is not notified of a message that goes straight \
     to Later, with later or with default. It is notified when the row comes back.
 

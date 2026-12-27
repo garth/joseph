@@ -160,12 +160,12 @@ window.addEventListener("phx:tasks:acted", ({detail}) => {
   })
 })
 
-// A question was answered from the "Needs you" list: its row takes the
-// focus the pressed button lost (`needsFocusTarget`).
-window.addEventListener("phx:needs:answered", ({detail}) => {
+// A button of a row in the "Needs you" list was pressed and is gone: the
+// row takes the focus the button lost (`needsFocusTarget`).
+window.addEventListener("phx:needs:focus", ({detail}) => {
   window.requestAnimationFrame(() => {
     const byId = (id) => document.getElementById(id)
-    needsFocusTarget(detail.id, document.activeElement, document.body, byId)?.focus()
+    needsFocusTarget(detail.id, detail.part, document.activeElement, document.body, byId)?.focus()
   })
 })
 

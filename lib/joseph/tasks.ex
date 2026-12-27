@@ -699,7 +699,7 @@ defmodule Joseph.Tasks do
          :ok <-
            if(options == [] or later,
              do: :ok,
-             else: Joseph.Needs.room(caller.id, if(about, do: tasks, else: []), replaces)
+             else: Joseph.Needs.room(caller, if(about, do: tasks, else: []), replaces)
            ),
          {:ok, topics, answers, source} <- Joseph.Topics.for_notify(caller, topics, tasks) do
       payload = %{

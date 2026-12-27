@@ -478,7 +478,8 @@ defmodule Joseph.MCP.Tools do
                 "2027-01-04T09:00; task, the task_id of a task to wait for until it ends; " <>
                 "pr, the task_id of a task whose pull request is in the list, to wait " <>
                 "until that is merged or closed; when, a condition only the user can " <>
-                "see, such as you have headphones, which gives the row a Now button. " <>
+                "see, in 200 characters at most, such as you have headphones, which " <>
+                "gives the row a Now button. " <>
                 "Without at it comes back after 14 days. The user's phone is not " <>
                 "notified of a message sent with later until its row comes back."
           },
@@ -486,7 +487,8 @@ defmodule Joseph.MCP.Tools do
             type: "string",
             description:
               "For a question the user need not answer: what you will do without an " <>
-                "answer, in words that follow \"then\", such as it stays blue. The " <>
+                "answer, in words that follow \"then\" and are 200 characters at most, " <>
+                "such as it stays blue. The " <>
                 "question waits under Later and lapses after seven days: you are told, " <>
                 "and go on with the default. A question with no default never lapses. " <>
                 "The user's phone is not notified of it."
@@ -519,6 +521,13 @@ defmodule Joseph.MCP.Tools do
             description: "A few words on how it ended, such as what the user said."
           },
           later: %{
+            anyOf: [
+              %{
+                type: "object",
+                properties: %{at: @string, task: @string, pr: @string, when: @string}
+              },
+              %{type: "string", enum: ["now"]}
+            ],
             description:
               "What brings it back, as notify_user takes later, or the word now to " <>
                 "move it back into the list."
@@ -1074,12 +1083,9 @@ defmodule Joseph.MCP.Tools do
     )
   end
 
-  defp run(caller, "needs_you", %{"id" => id} = args) do
-    with {:ok, list} <- Joseph.Needs.change(caller, id, args["settle"], args["later"]),
-         do: {:ok, {:needs, list}}
+  defp run(caller, "needs_you", args) do
+    with {:ok, list} <- Joseph.Needs.needs_you(caller, args), do: {:ok, {:needs, list}}
   end
-
-  defp run(_caller, "needs_you", _args), do: {:ok, {:needs, Joseph.Needs.report()}}
 
   defp run(caller, "react_to_user", args),
     do: Joseph.Reactions.react_to_user(caller, args["emoji"], topic_names(args["topics"]))
@@ -1350,7 +1356,7 @@ defmodule Joseph.MCP.Tools do
   # A memory file is masked whole as it is read
   # (`Joseph.MCP.MemoryTools`), and a listing or a refusal is masked here.
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: Secrets.masked(text)}}
-  # Its lines are masked as they are written (`Joseph.Needs.report/1`).
+  # Its lines are masked as they are written (`Joseph.Needs.needs_you/3`).
   defp result({:ok, {:needs, list}}), do: {:ok, %{list: list}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
