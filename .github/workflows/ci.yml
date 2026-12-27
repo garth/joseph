@@ -87,6 +87,13 @@ jobs:
         run: |
           tmux=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#tmux^out)
           echo "$tmux/bin" >> "$GITHUB_PATH"
+      # The node of the JavaScript job, for the tests of its script
+      # (test/joseph/ci_test.exs). The image's own is 24, which takes a
+      # folder after `--test` for a file.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
       - name: The other programs the tests run
         run: |
           sudo apt-get update

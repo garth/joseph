@@ -67,6 +67,15 @@ defmodule Joseph.CiTest do
       end
     end
 
+    test "gives every job that runs node the same one" do
+      versions =
+        for {_name, job} <- workflow()["jobs"],
+            %{"uses" => "actions/setup-node@" <> _, "with" => with} <- job["steps"],
+            do: with["node-version"]
+
+      assert [_one] = Enum.uniq(versions)
+    end
+
     @tag :jq
     test "leaves a job out only on an answer that the gate knows" do
       # Each job that can be skipped is skipped on one answer of `changes`,
