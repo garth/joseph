@@ -42,6 +42,10 @@ defmodule Joseph.Harness do
       it, if any (`Joseph.Attachments.folders_for/2`), for an adapter that
       limits the folders its agent may reach. A message still queued is
       left out: it may be cancelled before the agent gets it
+    * `:connectors` are the policy's connectors, as
+      `Joseph.Preferences.connectors/0` gives them: `{:ok, connectors}`,
+      or the error of a policy that cannot be read. An adapter that checks
+      their tools launches nothing on the error
   """
   @type context :: %{
           cwd: String.t(),
@@ -53,7 +57,8 @@ defmodule Joseph.Harness do
           instructions: String.t(),
           role: :coordinator | :worker | :ops,
           memory: boolean(),
-          attachments: [String.t()]
+          attachments: [String.t()],
+          connectors: {:ok, [map()]} | {:error, term()}
         }
 
   @doc "Launches the agent, with `brief` as its first message if given."
@@ -735,7 +740,8 @@ defmodule Joseph.Harness do
       instructions: instructions(session),
       role: MCP.role(session),
       memory: Joseph.Memory.enabled?(),
-      attachments: Joseph.Attachments.folders_for(session.id, delivering: delivering)
+      attachments: Joseph.Attachments.folders_for(session.id, delivering: delivering),
+      connectors: Joseph.Preferences.connectors()
     }
   end
 

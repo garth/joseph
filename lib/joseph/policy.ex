@@ -48,6 +48,14 @@ defmodule Joseph.Policy do
       `peer_reply_wait` (30m) and `chain_join_window` (30m).
     * `links.across_repositories`: whether Joseph may link two tasks on
       different repositories. Off unless it is `true`.
+    * `connectors`: the MCP servers whose tools change something outside
+      this machine, such as a ticket system or a time tracker. Each entry
+      has `server`, the server's name as it stands in its tools' names
+      (`mcp__<server>__<tool>`), `label`, what the person calls it, and
+      `read`, the tools that only read. A Claude Code task asks the
+      person before it calls any other tool of that server, one the list
+      has never heard of included (`connector/2`). `source`, where Claude
+      Code has the server from, is needed only when it is not the usual one.
 
   A model or effort its harness does not take makes the file invalid, so a
   slip is found when the file is read and not when a task is launched.
@@ -82,6 +90,9 @@ defmodule Joseph.Policy do
             git_mode: "mixed",
             limits: %{},
             across_repositories: false,
+            # Each `%{server: name, label: text, read: [tool]}`.
+            connectors: [],
+            connectors_given?: false,
             body: "",
             version: nil
 
@@ -157,7 +168,11 @@ defmodule Joseph.Policy do
         git_mode: one_of(workspaces, "workspaces.git_mode", @git_modes, defaults.git_mode),
         limits: limits(limits),
         across_repositories:
-          one_of(links, "links.across_repositories", [true, false], defaults.across_repositories)
+          one_of(links, "links.across_repositories", [true, false], defaults.across_repositories),
+        connectors: connectors(data["connectors"]),
+        # `connectors: []` says that there are none. A file that leaves the
+        # key out, or that lost its front matter, says nothing about them.
+        connectors_given?: {:ok, is_list(data["connectors"])}
       ]
 
       case for {_field, {:error, problem}} <- fields, do: problem do
@@ -229,6 +244,132 @@ defmodule Joseph.Policy do
       _ -> "branch"
     end
   end
+
+  @doc """
+  What the policy says of the tool `name`, as a harness names it
+  (`mcp__<server>__<tool>`), called on the MCP server `origin`:
+
+    * `{:read, connector}` for a tool on a connector's `read` list
+    * `{:change, connector}` for any other tool of a connector
+    * `{:unsure, connector}` for a tool whose name begins like a
+      connector's while `origin` is another server, or is not known
+    * `nil` for a tool of no connector
+
+  `origin` is what Claude Code says of the server, a map with its
+  `"name"` and `"source"`. A tool's name alone does not tell which server
+  has it: `a__b` in it may be the server `a__b` or the tool `b__…` of the
+  server `a`, and a server of the same name can come from the task's own
+  repository. A policy that cannot be read gives `nil`, and the caller then
+  asks as it does for any tool.
+  """
+  def connector(name, origin) when is_binary(name) do
+    with {:ok, %__MODULE__{connectors: connectors}} <- load(),
+         %{} = connector <- Enum.find(connectors, &String.starts_with?(name, prefix(&1))) do
+      tool = String.replace_prefix(name, prefix(connector), "")
+
+      cond do
+        not from?(connector, origin) -> {:unsure, connector}
+        tool in connector.read -> {:read, connector}
+        true -> {:change, connector}
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  def connector(_name, _origin), do: nil
+
+  defp prefix(%{server: server}), do: "mcp__#{server}__"
+
+  defp from?(connector, %{"name" => name, "source" => source})
+       when is_binary(name) and is_binary(source),
+       do: plain(name) == plain(connector.server) and source in connector.sources
+
+  defp from?(_connector, _origin), do: false
+
+  # A server's name as a tool's name has it, with every other character
+  # turned to `_`. Claude Code does not say how it treats a run of them, so
+  # a run counts as one.
+  defp plain(name) do
+    name |> String.replace(~r/[^A-Za-z0-9-]+/, "_") |> String.trim("_")
+  end
+
+  defp connectors(nil), do: {:ok, []}
+
+  defp connectors(entries) when is_list(entries) do
+    entries = Enum.map(entries, &connector_entry/1)
+
+    case Enum.filter(entries, &is_binary/1) do
+      [] -> distinct(entries)
+      problems -> {:error, Enum.join(problems, "; ")}
+    end
+  end
+
+  defp connectors(other), do: {:error, "connectors must be a list, not #{inspect(other)}"}
+
+  # Two entries that could both be meant by one tool, or that a person
+  # could not tell apart on a request, are an error.
+  defp distinct(entries) do
+    pairs = for {a, i} <- Enum.with_index(entries), b <- Enum.drop(entries, i + 1), do: {a, b}
+
+    problem =
+      Enum.find_value(pairs, fn {a, b} ->
+        cond do
+          plain(a.server) == plain(b.server) ->
+            "connectors: #{a.server} and #{b.server} are the same server"
+
+          String.starts_with?(prefix(a), prefix(b)) or String.starts_with?(prefix(b), prefix(a)) ->
+            "connectors: a tool's name cannot tell #{a.server} from #{b.server}"
+
+          same_label?(a.label, b.label) ->
+            "connectors: #{a.server} and #{b.server} have the same label"
+
+          true ->
+            nil
+        end
+      end)
+
+    if problem, do: {:error, problem}, else: {:ok, entries}
+  end
+
+  defp same_label?(a, b),
+    do: String.downcase(String.trim(a)) == String.downcase(String.trim(b))
+
+  # Where Claude Code has a server from. A connector of the person's
+  # claude.ai account is `claudeai`. Any other is one that they set up
+  # themselves, and not one that a repository (`project`) or a plugin brings.
+  defp sources("claude_ai_" <> _), do: ["claudeai"]
+  defp sources(_server), do: ~w(user local managed enterprise)
+
+  # The name is checked against what a harness makes of a server's name,
+  # so that an entry that could never match is found when the file is read.
+  defp connector_entry(%{"server" => server} = entry) when is_binary(server) do
+    label = Map.get(entry, "label", server)
+    read = Map.get(entry, "read") || []
+    source = Map.get(entry, "source")
+
+    cond do
+      not String.match?(server, ~r/\A[A-Za-z0-9_-]+\z/) ->
+        "connectors: server must be the name in its tools' names, " <>
+          "letters, digits, _ and - only, not #{inspect(server)}"
+
+      not (is_binary(label) and String.trim(label) != "") ->
+        "connectors: the label of #{server} must be a string, not #{inspect(label)}"
+
+      not (is_list(read) and Enum.all?(read, &is_binary/1)) ->
+        "connectors: read of #{server} must be a list of tool names, not #{inspect(read)}"
+
+      not (is_nil(source) or (is_binary(source) and source != "")) ->
+        "connectors: source of #{server} must be a string, not #{inspect(source)}"
+
+      true ->
+        sources = if source, do: [source], else: sources(server)
+        %{server: server, label: label, read: read, sources: sources}
+    end
+  end
+
+  defp connector_entry(other),
+    do: "connectors: each entry needs a server, not #{inspect(other)}"
 
   defp split(text) do
     case Regex.run(~r/\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?\z/s, text) do

@@ -2,8 +2,9 @@ defmodule Joseph.CLI do
   @moduledoc """
   The `joseph` command. Agents and their hooks run `joseph mcp`,
   `joseph signal <event>` and `joseph permission` (`joseph permission
-  copilot` for GitHub Copilot's notifications). A person runs
-  `joseph login` to get a login link for a browser.
+  gate` and `joseph permission sent` before and after a call to a tool of
+  the policy's connectors, `joseph permission copilot` for GitHub Copilot's
+  notifications). A person runs `joseph login` to get a login link for a browser.
 
   Each talks to the running server over its Unix socket and needs nothing
   else from the application: no database, no configuration and no started
@@ -20,7 +21,7 @@ defmodule Joseph.CLI do
   alias Joseph.Harness.{Permission, Signal}
   alias Joseph.MCP.Bridge
 
-  @usage "usage: joseph mcp | joseph signal <event> | joseph permission [copilot] | joseph login [address] | joseph phone adb-address | joseph phone adb-connect"
+  @usage "usage: joseph mcp | joseph signal <event> | joseph permission [gate|sent|copilot] | joseph login [address] | joseph phone adb-address | joseph phone adb-connect"
 
   @doc """
   Runs the command named by the `JOSEPH_CLI_COMMAND` environment variable,
@@ -59,6 +60,45 @@ defmodule Joseph.CLI do
     with {:ok, input} <- read_json(),
          {:ok, decision} <- Permission.request(input) do
       IO.puts(Jason.encode!(Permission.hook_output(decision)))
+      0
+    else
+      other -> report("permission", {:error, other})
+    end
+  end
+
+  # Claude Code's `PreToolUse` hook for the tools of the policy's
+  # connectors. Only the server's allow is printed, with status 0. Anything
+  # else is a refusal: the person's, or one made here because the server
+  # could not be reached, went away while the request waited, or gave no
+  # decision. A refusal is the reason on standard error and status 2,
+  # which Claude Code takes as one whatever else is on standard output.
+  # It runs a call whose hook ended with status 0 and no decision it
+  # could read.
+  def run(["permission", "gate"]) do
+    {input, decision} =
+      with {:ok, input} <- read_json(),
+           {:ok, decision} <- Permission.request(input) do
+        {input, decision}
+      else
+        _ -> {%{}, nil}
+      end
+
+    case Permission.gate_output(input, decision) do
+      {:allow, output} ->
+        IO.puts(Jason.encode!(output))
+        0
+
+      {:refuse, reason} ->
+        IO.puts(:stderr, reason)
+        2
+    end
+  end
+
+  # Claude Code's hook for a call to a connector's tool that has been made.
+  # Nothing is printed: the agent has no part in what the server makes of it.
+  def run(["permission", "sent"]) do
+    with {:ok, input} <- read_json(),
+         {:ok, _} <- Permission.sent(input) do
       0
     else
       other -> report("permission", {:error, other})
