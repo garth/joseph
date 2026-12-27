@@ -18,10 +18,13 @@ defmodule JosephWeb.EditorProxy.Upstream do
   # What the editor has no use for and is not shown: a credential the
   # browser holds for this origin, and the address of the page of the app
   # the browser came from. Nor is it told what a proxy in front of this
-  # server said of the request (`Forwarded` and every `X-Forwarded-*`,
-  # dropped by `withheld?/1`): the editor builds the addresses in its page
-  # from `X-Forwarded-Prefix`, and it is served under one fixed path here.
-  @withheld ~w(authorization referer forwarded)
+  # server said of the request (`Forwarded`, `X-Original-Host` and every
+  # `X-Forwarded-*`, dropped by `withheld?/1`): the editor builds the
+  # addresses in its page from `X-Forwarded-Prefix` and names its own host
+  # in the page from `X-Original-Host` or `X-Forwarded-Host`. It is served
+  # under one fixed path here, and the host it is told is the one the
+  # request was made to.
+  @withheld ~w(authorization referer forwarded x-original-host)
   # The types of a file of the editor's package that a browser never shows
   # as a page with scripts of its own. Anything else it serves is
   # sandboxed, whatever the request said it was for.
@@ -36,6 +39,8 @@ defmodule JosephWeb.EditorProxy.Upstream do
   @receive_timeout 120_000
   @chunk 1_000_000
   # More than the editor ever posts; its file transfers use the websocket.
+  # `config :joseph, :editor, max_body:` sets another limit, which the
+  # tests do.
   @max_body 100_000_000
 
   @doc """
@@ -47,6 +52,10 @@ defmodule JosephWeb.EditorProxy.Upstream do
   each piece of the answer, and from then on nothing more is passed
   either way: the request is answered 503 if nothing has been sent back
   yet, and the connection is dropped if something has.
+
+  A body is passed on piece by piece up to the limit and no further: the
+  piece that would take it past the limit is not sent, the connection to
+  the editor is closed with the request unfinished, and the answer is 413.
   """
   def forward(conn, socket, cookie) do
     with {:ok, mint} <- connect(socket),
@@ -91,9 +100,9 @@ defmodule JosephWeb.EditorProxy.Upstream do
 
   @doc """
   The request headers to pass on: everything but the headers of the
-  connection itself, `Authorization`, `Referer`, `Forwarded`, every
-  `X-Forwarded-*` header and the session cookie named `cookie`, which the
-  editor has no use for and must not see.
+  connection itself, `Authorization`, `Referer`, `Forwarded`,
+  `X-Original-Host`, every `X-Forwarded-*` header and the session cookie
+  named `cookie`, which the editor has no use for and must not see.
   """
   def request_headers(conn, cookie) do
     named = connection_named(conn.req_headers)
@@ -147,7 +156,7 @@ defmodule JosephWeb.EditorProxy.Upstream do
     if body?(conn) do
       with {:ok, mint, ref} <-
              Mint.HTTP.request(mint, conn.method, target(conn), headers, :stream) do
-        send_body(mint, ref, conn, 0)
+        send_body(mint, ref, conn, max_body())
       else
         {:error, mint, reason} -> closed(mint, reason)
       end
@@ -167,13 +176,17 @@ defmodule JosephWeb.EditorProxy.Upstream do
       get_req_header(conn, "content-length") not in [[], ["0"]]
   end
 
-  defp send_body(mint, _ref, conn, sent) when sent > @max_body do
-    Mint.HTTP.close(mint)
-    {:error, :too_large, conn}
-  end
+  defp max_body, do: Application.get_env(:joseph, :editor, [])[:max_body] || @max_body
 
-  defp send_body(mint, ref, conn, sent) do
+  # Each piece is counted before it is sent, the last one too, so the
+  # editor is never given more than the limit. `room` is what is left
+  # of it.
+  defp send_body(mint, ref, conn, room) do
     case read_body(conn, length: @chunk, read_length: @chunk) do
+      {more, data, conn} when more in [:ok, :more] and byte_size(data) > room ->
+        Mint.HTTP.close(mint)
+        {:error, :too_large, conn}
+
       {:ok, data, conn} ->
         with {:ok, mint} <- still_open(mint),
              {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, data),
@@ -187,7 +200,7 @@ defmodule JosephWeb.EditorProxy.Upstream do
       {:more, data, conn} ->
         with {:ok, mint} <- still_open(mint),
              {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, data) do
-          send_body(mint, ref, conn, sent + byte_size(data))
+          send_body(mint, ref, conn, room - byte_size(data))
         else
           {:error, :held} -> {:error, :held, conn}
           {:error, mint, reason} -> closed(mint, reason, conn)

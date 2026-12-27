@@ -125,13 +125,15 @@ defmodule JosephWeb.EditorProxyTest do
     end
 
     # openvscode-server writes the addresses in its page from
-    # `X-Forwarded-Prefix`, so it is told nothing a proxy in front of this
+    # `X-Forwarded-Prefix` and its own host from `X-Original-Host` or
+    # `X-Forwarded-Host`, so it is told nothing a proxy in front of this
     # server says of the request.
     test "what a proxy in front said of the request does not reach the editor", %{conn: conn} do
       conn =
         conn
         |> put_req_header("x-forwarded-prefix", "//evil.example")
         |> put_req_header("x-forwarded-host", "joseph.example")
+        |> put_req_header("x-original-host", "other.example")
         |> put_req_header("x-forwarded-for", "10.0.0.9")
         |> put_req_header("x-forwarded-proto", "https")
         |> put_req_header("forwarded", "for=10.0.0.9;host=evil.example")
@@ -142,7 +144,38 @@ defmodule JosephWeb.EditorProxyTest do
 
       refute Enum.any?(Map.keys(headers), &String.starts_with?(&1, "x-forwarded-"))
       refute Map.has_key?(headers, "forwarded")
+      refute Map.has_key?(headers, "x-original-host")
+      # The one host the editor is told is the request's own.
+      refute "other.example" in Map.values(headers)
       assert headers["x-requested-with"] == "XMLHttpRequest"
+    end
+
+    test "a body is passed on up to the limit and not a byte further", %{
+      conn: conn,
+      socket: socket
+    } do
+      EditorUpstream.configure(socket, max_body: 2_500_000)
+      conn = put_req_header(conn, "origin", origin())
+
+      # As much as the limit allows arrives whole, in more than one piece.
+      whole = :binary.copy("a", 2_500_000)
+      assert account(post(conn, "/vscode/oss-dev/save", whole))["body"] == whole
+      assert_received {:editor_request, %{"path" => "/vscode/oss-dev/save"}}
+
+      # One byte more is refused, whether it is in the last piece of
+      # several or the body is a single piece.
+      for limit <- [2_500_000, 10] do
+        EditorUpstream.configure(socket, max_body: limit)
+
+        log =
+          capture_log(fn ->
+            answer = post(conn, "/vscode/oss-dev/save", :binary.copy("a", limit + 1))
+            assert response(answer, 413) =~ "more than the editor takes"
+          end)
+
+        refute log =~ "aaaa"
+        refute_received {:editor_request, _}
+      end
     end
 
     test "the session cookie stays here and other cookies go through", %{conn: conn} do

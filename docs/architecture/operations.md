@@ -61,7 +61,7 @@ It detects and does not prevent: it announces a new device record. A copy of an 
 Each page also has a hidden `#push-claim` element with the PushClaim hook (`assets/js/notifications.js`), which once a page load sends this browser's push subscription as `push_claim`, and the `on_mount` hook files it under the current device (`Joseph.Push.subscribe/2`). A browser that lost its cookie and logged in again keeps its subscription, which the server otherwise went on keeping under the old device record: it was told of its own login, and logging out the old record silenced it while its switch still said on.
 `test/joseph/auth_test.exs`, `test/joseph/push_test.exs` and `test/joseph_web/live/new_device_notice_test.exs` cover each route, the notification and the page.
 The session cookie's options are worked out when the server runs (`JosephWeb.Endpoint.session_options/0`, used by the endpoint's `session/2` plug, which `JosephWeb.EditorProxy` calls too): `secure` when the endpoint's URL is HTTPS (`secure_cookie?/0`).
-A session's cookie is only sent again when the session changes, so `JosephWeb.Auth.secure_cookie/2`, in the `:browser` pipeline alone, marks the session of a logged-in browser once (`"secure"`) to have it sent again.
+A session's cookie is only sent again when the session changes, so `JosephWeb.Auth.secure_cookie/2`, in the `:browser` pipeline and for the editor's page (`JosephWeb.EditorProxy`), marks the session of a logged-in browser once (`"secure"`) to have it sent again.
 The name stays `_joseph_key`; a `__Host-` name would log every device out.
 `test/joseph_web/secure_cookie_test.exs` changes the endpoint's URL with `config_change/2`.
 

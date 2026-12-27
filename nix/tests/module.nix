@@ -219,6 +219,25 @@ let
         !(installed (lib.recursiveUpdate withClaude { services.joseph.installHarnesses = false; }) claude);
     }
     {
+      # Its first command runs as root, and systemd hands a unit's
+      # variables to each of its commands.
+      name = "variables a host gives the editor's unit itself are warned of";
+      ok =
+        warnings { services.joseph.editor.enable = true; } == [ ]
+        && warnings {
+          services.joseph.editor.enable = true;
+          services.joseph.environment.FOR_THE_TERMINAL = "made-up";
+        } == [ ]
+        && lib.any (lib.hasInfix "joseph-editor is given variables") (warnings {
+          services.joseph.editor.enable = true;
+          systemd.services.joseph-editor.environment.FOR_THE_UNIT = "made-up";
+        })
+        && lib.any (lib.hasInfix "an EnvironmentFile") (warnings {
+          services.joseph.editor.enable = true;
+          systemd.services.joseph-editor.serviceConfig.EnvironmentFile = "/made/up";
+        });
+    }
+    {
       name = "the editor's terminal gets the harnesses";
       ok =
         builtins.elem claude

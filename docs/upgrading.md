@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: the editor's start-up step and three small rules of its proxy
+
+- `joseph-editor.service` no longer has `services.joseph.environment` in its unit. The editor's start script, which runs as the server's user, sets the same variables for the editor, so its terminal has what it had. The unit's first step, which writes the run's ID as root, is given none of them. If your own configuration adds to `systemd.services.joseph-editor.environment`, move those variables to `services.joseph.environment`.
+- The editor is no longer sent an `X-Original-Host` header, as it already was not sent `X-Forwarded-Host`. A request's body is counted to its last piece against the 100 MB limit. A browser that opens the editor from a bookmark, and whose cookie was set before the server had an `https` address, is given the cookie again for HTTPS alone, as a page of the app already did.
+- The update restarts the editor once, as any update of its unit does, which closes the terminals open in it. It needs no step.
+
 ## 27 December 2026: more room for text in the phone's message box
 
 - On a narrow screen the message box gives text its whole width once it is more than one line, with the buttons in a row beneath it. The send button is now inside the box's outline there. On a touch screen the paperclip and the stash button are 44 pixels each way, where they were 32. The desktop's layout is as it was.

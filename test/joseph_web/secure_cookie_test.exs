@@ -101,6 +101,51 @@ defmodule JosephWeb.SecureCookieTest do
     assert html_response(login, 200)
   end
 
+  # A browser can open the editor from a bookmark and never ask for a
+  # page of the app.
+  @tag :logged_out
+  test "the editor's page gives a browser that logged in before its cookie again too" do
+    Joseph.EditorUpstream.start()
+
+    folder =
+      Path.join([Joseph.Paths.get(:workspaces), "sc#{System.unique_integer([:positive])}", "w"])
+
+    File.mkdir_p!(folder)
+    on_exit(fn -> File.rm_rf(Path.dirname(folder)) end)
+
+    Joseph.Repo.insert!(%Joseph.Workspaces.Workspace{
+      type: "repo",
+      repo: "demo",
+      branch: "b",
+      path: folder
+    })
+
+    earlier = log_in_by_link()
+    refute earlier |> set_cookie() |> secure?()
+
+    behind_https()
+
+    bookmark = fn conn ->
+      conn
+      |> recycle()
+      |> put_req_header("sec-fetch-site", "none")
+      |> put_req_header("sec-fetch-dest", "document")
+      |> put_req_header("sec-fetch-mode", "navigate")
+      |> get("/vscode/?folder=" <> folder)
+    end
+
+    page = bookmark.(earlier)
+    assert response(page, 200)
+    header = set_cookie(page)
+    assert secure?(header)
+    assert header =~ "HttpOnly"
+
+    # Once, and with the login it had.
+    again = bookmark.(page)
+    assert response(again, 200)
+    assert set_cookie(again) == nil
+  end
+
   @tag :logged_out
   test "the editor reads the session the same way, and sets no cookie" do
     socket = Joseph.EditorUpstream.start()

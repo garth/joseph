@@ -147,6 +147,12 @@ let
     else
       lib.filterAttrs (name: _value: !serverOwn name) env;
 
+  # The same, as the editor's start script hands it to `env`. systemd
+  # takes no variable whose name is not a plain one, and neither does this.
+  editorVariables = lib.filterAttrs (
+    name: _value: builtins.match "[A-Za-z_][A-Za-z0-9_]*" name != null
+  ) editorEnvironment;
+
   # The editor's Unix socket: in a runtime folder of joseph-editor.service
   # that only the server's user can enter.
   editorSocket = "/run/joseph-editor/editor.sock";
@@ -166,10 +172,11 @@ let
   # terminal of the editor included, from opening the editor again: the
   # login is the boundary (see Joseph.Editor.Guard).
   #
-  # The script runs as root with an empty environment (env -i), so
-  # nothing in services.joseph.environment, such as BASH_ENV or
-  # LD_PRELOAD, reaches it; the ID comes as its one argument, and a
-  # missing or empty one fails the start.
+  # The script runs as root, so it is given nothing of the operator's:
+  # the unit has no `environment` of the module's (the editor's variables
+  # are set by its start script, which runs as the server's user), and
+  # `env -i` takes away what systemd adds. The ID comes as its one
+  # argument, and a missing or empty one fails the start.
   editorRunDir = "/run/joseph-editor-run";
   editorRunFile = "${editorRunDir}/id";
   editorRunScript = pkgs.writeShellScript "joseph-editor-run" ''
@@ -2213,6 +2220,26 @@ in
       })
 
       (mkIf cfg.editor.enable {
+        # The editor's unit is to hold no variables but the PATH NixOS
+        # makes for it, since its first command runs as root. The module
+        # keeps to that; this says so when a host's configuration does not.
+        warnings =
+          let
+            unit = config.systemd.services.joseph-editor;
+            given =
+              lib.subtractLists [ "PATH" ] (lib.attrNames unit.environment)
+              ++ lib.optional (unit.serviceConfig ? EnvironmentFile) "an EnvironmentFile"
+              ++ lib.optional (unit.serviceConfig ? PassEnvironment) "PassEnvironment";
+          in
+          lib.optional (given != [ ]) ''
+            systemd.services.joseph-editor is given variables by this host's
+            configuration (${lib.concatStringsSep ", " given}). systemd hands a
+            unit's variables to each of its commands, and the first command of
+            this unit runs as root. Put variables for the editor's terminal in
+            services.joseph.environment, which the editor's own start script
+            sets as the server's user.
+          '';
+
         systemd.services.joseph.environment = {
           JOSEPH_EDITOR_SOCKET = editorSocket;
           JOSEPH_EDITOR_RESTART_FILE = editorRestartFile;
@@ -2239,14 +2266,20 @@ in
           ++ cfg.extraPackages;
 
           # The editor's terminal gets what a task's shell gets: the
-          # operator's variables, less the server's own.
-          environment = editorEnvironment;
-
+          # operator's variables, less the server's own. They are given
+          # here, by the script that runs as the server's user, and not in
+          # the unit's `environment`: systemd hands that to every command
+          # of the unit, the one that runs as root included, and that one
+          # is to be given nothing of the operator's, cleared or not. `env`
+          # sets them for the editor alone, so the shell that runs this
+          # script is not changed by them either.
           script = ''
             export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
             # The editor does not start over a socket a killed one left behind.
             rm -f ${lib.escapeShellArg editorSocket}
-            exec ${cfg.editor.package}/bin/openvscode-server ${
+            exec ${pkgs.coreutils}/bin/env ${
+              lib.escapeShellArgs (lib.mapAttrsToList (name: value: "${name}=${value}") editorVariables)
+            } ${cfg.editor.package}/bin/openvscode-server ${
               lib.escapeShellArgs (
                 [
                   "--socket-path"
@@ -2271,9 +2304,9 @@ in
           serviceConfig = {
             User = cfg.user;
             Group = cfg.group;
-            # As root ("+") and with an empty environment, before each
-            # start: this run's ID, where the server reads it and its user
-            # cannot write it.
+            # As root ("+"), before each start: this run's ID, where the
+            # server reads it and its user cannot write it. The unit has
+            # none of the operator's variables for it to be given.
             ExecStartPre = [ "+${pkgs.coreutils}/bin/env -i ${editorRunScript} \${INVOCATION_ID}" ];
             # The socket's folder, for the server's user alone. It goes
             # when the service stops, and the socket with it.
