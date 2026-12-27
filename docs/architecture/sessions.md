@@ -47,7 +47,7 @@ Both pages have a live region, `#message-status` (`message_status/1`), which rea
 
 ### A message that waits
 
-A `queued` input is tried again for as long as it takes. `check_waiting/1` writes `input_waiting`, sets `attention` to `message_waiting` and reports upstream when a start, or an input whose agent has nothing to do, has been held for two minutes (`:waiting_after`, `nil` in tests). A terminal that does not answer counts during a turn too; a draft or a dialog then does not, since the input waits for the end of the turn anyway. The parent is told once for each input.
+A `queued` input is tried again for as long as it takes. `check_waiting/1` writes `input_waiting`, sets `attention` to `message_waiting` and reports upstream when a start, or an input whose agent has nothing to do, has been held for two minutes (`:waiting_after`, `nil` in tests). A terminal that does not answer counts during a turn too; a draft or a dialog then does not, since the input waits for the end of the turn anyway. An input for an agent that has to be resumed is held with the reason `policy` while the adapter answers `{:error, {:invalid_policy, problems}}` (`Fake.refuse_resume/1` in tests). The parent is told once for each input.
 An input that the user sent again is marked at the first refusal, also during a turn, so the page says at once that it waits; the report upstream still takes the two minutes.
 The mark goes with the event that settles the input. A wait that ends with nothing delivered, as when a dialog takes the place of a silent terminal during a turn, writes `input_wait_over`, so an open page looks again.
 The reason is on the task's page, and on the dashboard for Joseph's own session, which has nobody above it to tell (`JosephWeb.JosephComponents.waiting_message/1`, `#waiting-<session id>`).
@@ -106,7 +106,8 @@ Each message from someone other than the server allows one reminder and one repo
 A session in a turn whose log and terminal (`last_output/1`, tmux's `window_activity`) have been quiet for `config :joseph, :stall_after` gets a `task_stalled` report once in a turn.
 A turn the harness says failed (Claude Code's `StopFailure` hook, the `turn_failed` signal) leaves the session idle and sends a `turn_failed` report upstream at once with the error, with no reminder and the same limit of one report for each message from someone else.
 A notification that says the agent waits at a prompt in its terminal (`Joseph.Harness.waiting_at/2`), or a prompt its screen shows on two checks in a row (`Joseph.Harness.screen_waiting/1`, for a harness or a prompt with no such notification), with no permission request open, sends a `task_blocked` report with the end of the screen (`screen_tail/1`), once in a turn for each kind.
-All of these set the session's `attention`, which any change of status clears, and which `list_tasks`, `get_task` (with `last_activity_at`) and the web UI show.
+A call to a connector that was not made as the user allowed it is an `unapproved_call` event and a report of the same name (`Joseph.Tasks.SentCheck`, in [harnesses.md](harnesses.md)). It leaves the task's status and `attention` as they are.
+The others set the session's `attention`, which any change of status clears, and which `list_tasks`, `get_task` (with `last_activity_at`) and the web UI show.
 A worker whose turn ends with no report while it waits for a peer's reply is marked `attention: awaiting_peer` instead of being reminded ([messages.md](messages.md)); `Joseph.Sessions` leaves that mark out of the tasks that need looking at, and the page shows no warning for it.
 Tests turn both off in `config/test.exs` (`:unreported_stop_grace` and `:stall_after`) and switch them on where they test them.
 

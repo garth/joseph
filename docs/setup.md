@@ -215,6 +215,7 @@ After the first `nixos-rebuild switch`, as the user the service runs as:
 
 1. Sign in to Claude Code: run `claude` once and follow its login (`sudo -u joseph -i claude` with the default account). Joseph and its tasks use that login.
    The module also makes Claude Code compact at about 200000 tokens (`claude.autoCompactWindow`; see [Compaction of Claude Code sessions](configuration.md#compaction-of-claude-code-sessions)).
+   If the account has connectors that change things in other services, decide which of them ask you first (see [Connectors that ask first](configuration.md#connectors-that-ask-first)) and turn on `claude.guardRefusals` with that list.
 2. Sign in to GitHub: `gh auth login`. Tasks open pull requests with `gh` and push with that user's credentials, so check that the user can push to each listed repository (see [How a task in a repository ends](configuration.md#how-a-task-in-a-repository-ends)).
 3. For the `codex` harness: `codex login` (see [Codex](harnesses.md#codex)). It is installed already; `codex.enable = false` leaves it out.
 4. If you want the `copilot` harness: nothing more when `gh auth status` shows you signed in, otherwise `copilot login` (see [GitHub Copilot](harnesses.md#github-copilot)).
