@@ -974,6 +974,7 @@ defmodule Joseph.MCP.Tools do
   # server pushes from and fetches for.
   defp available?(%{name: name}, caller, _role) when name in ~w(push_branch fetch_remote),
     do: caller.sandbox == true and is_binary(caller.branch)
+
   defp available?(_tool, _caller, _role), do: true
 
   # The harnesses are configuration, so what start_task may be given is
