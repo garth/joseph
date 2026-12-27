@@ -5,8 +5,11 @@ defmodule JosephWeb.PermissionComponents do
   (`JosephWeb.JosephComponents.permission/1`) and the task's log both use it,
   so the two show the same thing.
 
-  Nothing is folded or cut: the card scrolls, and opens to the full screen
-  (`assets/js/permission_card.js`). A command, a file or a patch is drawn a
+  Nothing is cut: the card scrolls, and opens to the full screen
+  (`assets/js/permission_card.js`). A request longer than `@part` lines is
+  shown a part at a time, with buttons to every other part
+  (`JosephWeb.PermissionPartsComponent`), so that a huge one does not hold up
+  the page; the task's log draws such a request when it is asked to. A command, a file or a patch is drawn a
   line at a time, each line with its number (the `.exact` rules in
   `app.css`), so that a line that wraps is not taken for two. Characters
   that a browser would not show, or that would mislead, are drawn as small
@@ -17,7 +20,12 @@ defmodule JosephWeb.PermissionComponents do
   import JosephWeb.CoreComponents, only: [icon: 1]
   import Phoenix.HTML, only: [raw: 1]
 
-  alias JosephWeb.{PermissionView, VisibleText}
+  alias JosephWeb.{PermissionPartsComponent, PermissionView, VisibleText}
+
+  # How many lines of a request are drawn at once, and how many bytes of a
+  # long line count as one more.
+  @part 500
+  @line_bytes 200
 
   # A line up to this long fits in one row on any screen, in bytes.
   @one_row 30
@@ -26,11 +34,14 @@ defmodule JosephWeb.PermissionComponents do
   @codes 6
 
   @doc """
-  The view of a request with its rows cut into pieces, which `input/1` and
-  `notice/1` draw. Worked out once, since both need it.
+  The view of a request (a map with `PermissionView.fields/0`) with its rows
+  cut into pieces, which `input/1` and `notice/1` draw. Worked out once,
+  since both need it. `parts` is what is drawn at a time: each has `meta`,
+  the small facts in it, and `rows`, `{n, kind, label, body, range}` with
+  the row's number and `range` as `{first, last, total}` of its lines.
   """
-  def view(tool_name, tool_input, opts \\ []) do
-    view = PermissionView.build(tool_name, tool_input, opts)
+  def view(%{} = request) do
+    view = PermissionView.build(request)
     {meta, rows} = Enum.split_with(view.rows, &match?({:meta, _, _}, &1))
     rows = Enum.map(rows, &visible/1)
     meta = for {:meta, label, value} <- meta, do: {words(label), words(value)}
@@ -42,9 +53,70 @@ defmodule JosephWeb.PermissionComponents do
         Enum.map(rows, fn {_kind, label, body} -> [label | bodies(body)] end)
 
     view
-    |> Map.merge(%{rows: rows, meta: meta, tool: hd(names), via: view.via && Enum.at(names, 1)})
+    |> Map.delete(:rows)
+    |> Map.merge(%{parts: parts(meta, rows), tool: hd(names), via: view.via && Enum.at(names, 1)})
     |> Map.merge(everything |> List.flatten() |> marks())
   end
+
+  @doc "How many lines a request has, and whether that is more than are drawn at once."
+  def size(%{} = request) do
+    sizes = for {_kind, _label, body} <- PermissionView.build(request).rows, do: size_of(body)
+    lines = Enum.sum_by(sizes, &elem(&1, 0))
+    %{lines: lines, long?: Enum.sum_by(sizes, &elem(&1, 1)) > @part}
+  end
+
+  defp size_of(text) when is_binary(text) do
+    lines = length(:binary.matches(text, "\n")) + 1
+    {lines, lines + div(byte_size(text), @line_bytes)}
+  end
+
+  defp size_of(list) do
+    bytes = Enum.sum_by(list, &byte_size(if is_tuple(&1), do: elem(&1, 1), else: &1))
+    {length(list), length(list) + div(bytes, @line_bytes)}
+  end
+
+  # The request in order, cut where a part is full. A row that is cut goes
+  # on in the next part.
+  defp parts(meta, rows) do
+    facts = for {label, value} = fact <- meta, do: {:meta, fact, weight([label, value])}
+
+    lines =
+      for {{_kind, label, body}, n} <- Enum.with_index(rows),
+          {line, at} <- Enum.with_index(body, 1) do
+        own = if at == 1, do: weight([label]), else: 0
+        {n, {line, at}, own + weight(bodies([line]))}
+      end
+
+    rows = rows |> Enum.with_index() |> Map.new(fn {row, n} -> {n, row} end)
+
+    (facts ++ lines)
+    |> Enum.chunk_while(
+      {[], 0},
+      fn {_, _, weight} = unit, {units, full} ->
+        if units != [] and full + weight > @part,
+          do: {:cont, Enum.reverse(units), {[unit], weight}},
+          else: {:cont, {[unit | units], full + weight}}
+      end,
+      fn {units, _full} -> {:cont, Enum.reverse(units), nil} end
+    )
+    |> Enum.map(fn units ->
+      {facts, lines} = Enum.split_with(units, &(elem(&1, 0) == :meta))
+
+      %{
+        meta: Enum.map(facts, &elem(&1, 1)),
+        rows: lines |> Enum.chunk_by(&elem(&1, 0)) |> Enum.map(&part_of_row(&1, rows))
+      }
+    end)
+  end
+
+  defp part_of_row([{n, {_line, first}, _} | _] = lines, rows) do
+    {kind, label, body} = rows[n]
+
+    {n, kind, label, for({_, {line, _}, _} <- lines, do: line),
+     {first, first + length(lines) - 1, length(body)}}
+  end
+
+  defp weight(lines), do: 1 + div(byte_size(VisibleText.source(lines)), @line_bytes)
 
   # How many marks there are, and what each code among them means.
   defp marks(pieces) do
@@ -54,14 +126,13 @@ defmodule JosephWeb.PermissionComponents do
   end
 
   # A row's label and its text in pieces: lines for what is read as
-  # written, `{op, line}` for a diff, and items of lines for a list.
+  # written, `{op, line}` for a diff, and an item of a list for a line.
   defp visible({:diff, label, lines}) do
     {:diff, words(label),
      Enum.map(lines, fn {op, text} -> {op, text |> VisibleText.lines() |> hd()} end)}
   end
 
-  defp visible({:list, label, items}),
-    do: {:list, words(label), Enum.map(items, &VisibleText.lines/1)}
+  defp visible({:list, label, items}), do: {:list, words(label), Enum.map(items, &words/1)}
 
   defp visible({kind, label, text}), do: {kind, words(label), VisibleText.lines(text)}
 
@@ -81,22 +152,24 @@ defmodule JosephWeb.PermissionComponents do
   attr :id, :string, required: true
   attr :request, :map, required: true, doc: "the payload's fields, with names as strings"
 
-  @doc "A request as the task's log keeps it: all of it, with nothing to press."
+  @doc """
+  A request as the task's log keeps it: all of it, with nothing to answer.
+  A long one is drawn when its button is pressed.
+  """
   def record(assigns) do
-    request = assigns.request
-
-    assigns =
-      assign(
-        assigns,
-        :view,
-        view(request["tool_name"], request["tool_input"],
-          screen?: request["screen"] == true,
-          partial?: request["partial"] == true
-        )
-      )
+    size = size(assigns.request)
+    assigns = assign(assigns, size: size, view: if(!size.long?, do: view(assigns.request)))
 
     ~H"""
-    <div class="space-y-1.5">
+    <.live_component
+      :if={@size.long?}
+      module={PermissionPartsComponent}
+      id={"#{@id}-parts"}
+      dom_id={@id}
+      request={@request}
+      lines={@size.lines}
+    />
+    <div :if={!@size.long?} class="space-y-1.5">
       <.notice id={@id} view={@view} />
       <.input id={@id} view={@view} />
     </div>
@@ -104,44 +177,84 @@ defmodule JosephWeb.PermissionComponents do
   end
 
   attr :id, :string, required: true
-  attr :view, :map, required: true, doc: "from `view/3`"
+  attr :view, :map, required: true, doc: "from `view/1`"
 
   @doc "The rows of a request, small facts such as a timeout first."
-  def input(assigns) do
-    assigns = assign(assigns, :rows, Enum.with_index(assigns.view.rows))
+  def input(%{view: %{parts: [part]}} = assigns) do
+    assigns = assign(assigns, :part, part)
 
     ~H"""
-    <div id={"#{@id}-input"} class="min-w-0 space-y-2">
-      <ul :if={@view.meta != []} id={"#{@id}-meta"} class="flex flex-wrap gap-1.5">
+    <div id={"#{@id}-input"} class="min-w-0"><.part id={@id} part={@part} /></div>
+    """
+  end
+
+  def input(assigns) do
+    ~H"""
+    <.live_component
+      module={PermissionPartsComponent}
+      id={"#{@id}-parts"}
+      dom_id={@id}
+      view={@view}
+    />
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :part, :map, required: true, doc: "one of `parts` in `view/1`"
+
+  @doc "What is drawn of a request at a time."
+  def part(assigns) do
+    ~H"""
+    <div class="min-w-0 space-y-2">
+      <ul :if={@part.meta != []} id={"#{@id}-meta"} class="flex flex-wrap gap-1.5">
         <li
-          :for={{label, value} <- @view.meta}
-          class="max-w-full break-words rounded-xl bg-well px-2 py-0.5 text-xs text-ink-muted"
+          :for={{label, value} <- @part.meta}
+          class="max-w-full rounded-xl bg-well px-2 py-0.5 text-xs text-ink-muted"
         >
-          <.pieces line={label} />: <span class="text-ink"><.pieces line={value} /></span>
+          <span class="exact-inline"><.pieces line={label} /></span>:
+          <span class="exact-inline text-ink"><.pieces line={value} /></span>
         </li>
       </ul>
-      <dl :if={@rows != []} class="space-y-2">
+      <dl :if={@part.rows != []} class="space-y-2">
         <div
-          :for={{{kind, label, body}, n} <- @rows}
+          :for={{n, kind, label, body, range} <- @part.rows}
           id={"#{@id}-row-#{n}"}
           data-kind={kind}
           class="min-w-0"
         >
           <dt class="mb-0.5 text-xs font-medium text-ink-muted">
-            <.pieces line={label} /><span
-              :if={kind in [:code, :patch] and length(body) > 1}
+            <span class="exact-inline"><.pieces line={label} /></span><span
+              :if={length = length_label(kind, range)}
               class="font-normal"
-            > · {length(body)} lines</span>
+            > · {length}</span>
           </dt>
-          <dd class="min-w-0"><.value kind={kind} body={body} /></dd>
+          <dd class="min-w-0"><.value kind={kind} body={body} range={range} /></dd>
         </div>
       </dl>
-      <p :if={@rows == [] and @view.meta == []} class="text-sm text-ink-muted">
+      <p :if={@part.rows == [] and @part.meta == []} class="text-sm text-ink-muted">
         The agent gave no details.
       </p>
     </div>
     """
   end
+
+  defp length_label(kind, {first, last, total}) do
+    noun = if kind == :list, do: "items", else: "lines"
+
+    cond do
+      last - first + 1 < total ->
+        "#{noun} #{number(first)} to #{number(last)} of #{number(total)}"
+
+      kind in [:code, :patch] and total > 1 ->
+        "#{number(total)} lines"
+
+      true ->
+        nil
+    end
+  end
+
+  @doc "A whole number with commas between its thousands: `20,000`."
+  def number(n), do: n |> to_string() |> String.replace(~r/\B(?=(\d{3})+$)/, ",")
 
   attr :id, :string, required: true
   attr :view, :map, required: true
@@ -206,6 +319,7 @@ defmodule JosephWeb.PermissionComponents do
 
   attr :kind, :atom, required: true
   attr :body, :any, required: true
+  attr :range, :any, required: true
 
   defp value(%{kind: :diff} = assigns) do
     ~H"""
@@ -217,11 +331,14 @@ defmodule JosephWeb.PermissionComponents do
   end
 
   defp value(%{kind: kind} = assigns) when kind in [:code, :patch] do
+    {first, _last, total} = assigns.range
+    assigns = assign(assigns, first: first, total: total)
+
     ~H"""
     <pre
       class={box_class()}
-      data-exact={if length(@body) > 1, do: "numbered", else: "single"}
-      style={"--exact-digits: #{@body |> length() |> Integer.digits() |> length()}"}
+      data-exact={if @total > 1, do: "numbered", else: "single"}
+      style={"--exact-digits: #{@total |> Integer.digits() |> length()}; --exact-first: #{@first - 1}"}
       phx-no-format
     ><span
         :for={line <- @body}
@@ -232,9 +349,7 @@ defmodule JosephWeb.PermissionComponents do
 
   defp value(%{kind: :path} = assigns) do
     ~H"""
-    <code class="exact-inline break-all rounded-md bg-well px-1.5 py-0.5 text-xs"><.block lines={
-      @body
-    } /></code>
+    <code class="exact-inline rounded-md bg-well px-1.5 py-0.5 text-xs"><.block lines={@body} /></code>
     """
   end
 
@@ -248,29 +363,33 @@ defmodule JosephWeb.PermissionComponents do
       href={@url}
       target="_blank"
       rel="noopener noreferrer"
-      class="exact-inline break-all text-sm text-primary underline underline-offset-2"
+      class="exact-inline text-sm text-primary underline underline-offset-2"
     >{@url}</a>
     """
   end
 
   defp value(%{kind: :link} = assigns) do
     ~H"""
-    <span class="exact-inline break-all text-sm"><.block lines={@body} /></span>
+    <span class="exact-inline text-sm"><.block lines={@body} /></span>
     """
   end
 
   defp value(%{kind: :list} = assigns) do
     ~H"""
     <ul class="list-disc space-y-0.5 pl-5 text-sm marker:text-ink-muted">
-      <li :for={item <- @body} class="whitespace-pre-wrap break-words" phx-no-format><span
-          :if={item == [[]]}
-          class="text-ink-muted"
-        >empty</span><.block lines={item} /></li>
+      <li :for={item <- @body}><span class="exact-inline"><.pieces line={item} /></span></li>
     </ul>
     """
   end
 
   defp value(%{kind: :text} = assigns) do
+    ~H"""
+    <p class="exact-inline text-sm" phx-no-format><.block lines={@body} /></p>
+    """
+  end
+
+  # Words to read, so a right-to-left language keeps its own order.
+  defp value(%{kind: :prose} = assigns) do
     ~H"""
     <p class="whitespace-pre-wrap break-words text-sm" phx-no-format><.block lines={@body} /></p>
     """

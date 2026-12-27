@@ -42,7 +42,7 @@ const PHONE = {viewport: {width: 412, height: 915}, hasTouch: true, isMobile: tr
 const DESKTOP = {viewport: {width: 1280, height: 800}}
 
 const card = (key, lines) => `
-<div class="permission-slot"><dialog id="permission-${key}" class="permission-card glass glass-card glass-warm" aria-labelledby="permission-${key}-title">
+<div id="slot-${key}" class="permission-slot"><dialog id="permission-${key}" class="permission-card glass glass-card glass-warm" aria-labelledby="permission-${key}-title">
   <div class="permission-head" style="display:flex">
     <div id="permission-${key}-title" style="flex:1">wants to use Bash</div>
     <button type="button" id="expand-${key}" data-permission-expand aria-label="Show this request full screen">F</button>
@@ -70,8 +70,8 @@ const PAGE = `<!doctype html>
 <html><head><meta name="viewport" content="width=device-width">
 <link rel="stylesheet" href="/css/glass.css"><link rel="stylesheet" href="/css/app.css">
 <style>* { box-sizing: border-box } body { margin: 0 } button { min-height: 40px }</style></head><body>
-<div class="permissions-stack" style="overflow-y:auto">${card("long", LONG)}${card("short", ["ls", "", "x".repeat(400), WORDS])}</div>
 <div id="messages" tabindex="-1">Messages</div>
+<div class="permissions-stack" style="overflow-y:auto">${card("long", LONG)}${card("short", ["ls", "", "x".repeat(400), WORDS])}</div>
 <script type="module">
   const {PermissionCard} = await import("/js/permission_card.js")
   window.answers = []
@@ -87,6 +87,12 @@ const PAGE = `<!doctype html>
     hook.js = () => ({ignoreAttributes() {}})
     hook.mounted()
     window.hooks[el.id] = hook
+  }
+  // As LiveView does when a request is settled.
+  window.take = key => {
+    const el = document.getElementById("permission-" + key)
+    el.parentElement.remove()
+    window.hooks[el.id].destroyed()
   }
   window.ready = true
 </script>
@@ -115,6 +121,8 @@ async function open(t, options) {
   page.setDefaultTimeout(5_000)
   await page.goto(`${ORIGIN}/`)
   await page.waitForFunction(() => window.ready)
+  // A card that has just come takes no answer.
+  await settled(page)
   return page
 }
 
@@ -143,6 +151,12 @@ test("the first line below an edge is found, and said in words", () => {
   assert.equal(moreText({scrolls: true, atEnd: false, lines: 1}), "↓ 1 more line below")
   assert.equal(moreText({scrolls: true, atEnd: false, lines: 12}), "↓ 12 more lines below")
   assert.equal(moreText({scrolls: true, atEnd: false, lines: 0}), "↓ More below")
+
+  const part = {part: 1, parts: 3}
+  assert.equal(moreText({scrolls: true, atEnd: true, lines: 0, ...part}), "End of part 1 of 3")
+  assert.equal(moreText({scrolls: false, atEnd: true, lines: 0, ...part}), "End of part 1 of 3")
+  assert.equal(moreText({scrolls: true, atEnd: false, lines: 2, ...part}), "↓ 2 more lines below in part 1 of 3")
+  assert.equal(moreText({scrolls: true, atEnd: true, lines: 0, part: 3, parts: 3}), "End of the request")
 })
 
 for (const [name, options] of [["a phone", PHONE], ["a phone on its side", {...PHONE, viewport: {width: 915, height: 412}}], ["a desktop", DESKTOP]]) {
@@ -245,18 +259,133 @@ test("an answer in the full view is sent once and closes it", {skip}, async t =>
 
 test("a card taken away while it is open leaves the focus on the next request", {skip}, async t => {
   const page = await open(t, DESKTOP)
-  const remove = key =>
-    page.evaluate(k => {
-      const card = document.getElementById(`permission-${k}`)
-      card.parentElement.remove()
-      window.hooks[card.id].destroyed()
-    }, key)
+  const remove = key => page.evaluate(k => window.take(k), key)
 
+  // #messages comes before the requests on the page.
   await page.click("#expand-long")
   await remove("long")
   assert.equal(await focused(page), "expand-short")
   await remove("short")
   assert.equal(await focused(page), "messages")
+})
+
+for (const taken of ["at once", "after a while"]) {
+  test(`a second tap never answers the request that comes under the finger, taken ${taken}`, {skip}, async t => {
+    const page = await open(t, PHONE)
+    const second = await page.evaluate(async taken => {
+      const press = id => document.getElementById(id).click()
+      press("allow-long")
+      if (taken === "after a while") await new Promise(done => setTimeout(done, 700))
+      window.take("long")
+      press("allow-short")
+      return window.answers
+    }, taken)
+    assert.deepEqual(second, ["allow-long"])
+
+    await settled(page)
+    await page.tap("#allow-short")
+    assert.deepEqual(await answers(page), ["allow-long", "allow-short"])
+  })
+}
+
+test("two real taps in one place answer one request", {skip}, async t => {
+  const page = await open(t, PHONE)
+  await page.evaluate(() => {
+    // The first card goes at once, and the second is moved to where it was.
+    window.addEventListener("click", event => {
+      if (event.target.closest("#allow-long")) {
+        const box = document.getElementById("allow-long").getBoundingClientRect()
+        window.take("long")
+        const next = document.getElementById("allow-short")
+        next.style.cssText = `position:fixed;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px`
+      }
+    })
+  })
+  const box = await page.locator("#allow-long").boundingBox()
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  await page.touchscreen.tap(x, y)
+  await page.touchscreen.tap(x, y)
+  assert.deepEqual(await answers(page), ["allow-long"])
+})
+
+test("a key held on an answer presses it once", {skip}, async t => {
+  const page = await open(t, DESKTOP)
+  await page.focus("#allow-long")
+  await page.keyboard.down("Enter")
+  await settled(page)
+  await page.keyboard.down("Enter")
+  await page.keyboard.down("Enter")
+  await page.keyboard.up("Enter")
+  assert.deepEqual(await answers(page), ["allow-long"])
+})
+
+test("a card taken away in the full view leaves no height behind", {skip}, async t => {
+  const page = await open(t, DESKTOP)
+  await page.click("#expand-long")
+  const height = () => page.evaluate(() => window.slot.style.height)
+  await page.evaluate(() => (window.slot = document.getElementById("slot-long")))
+  assert.notEqual(await height(), "")
+  await page.evaluate(() => {
+    document.getElementById("permission-long").remove()
+    window.hooks["permission-long"].destroyed()
+  })
+  assert.equal(await height(), "")
+})
+
+test("another part of a long request starts at its top and takes no answer at once", {skip}, async t => {
+  const page = await open(t, PHONE)
+  const look = await page.evaluate(async () => {
+    const scroll = document.getElementById("scroll-long")
+    const body = scroll.firstElementChild
+    const more = document.getElementById("more-long")
+    const wait = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+    body.dataset.permissionParts = "2"
+    body.dataset.permissionPart = "1"
+    body.querySelector("pre").append(document.createElement("i"))
+    await wait()
+    scroll.scrollTop = 1e6
+    await wait()
+    const end = more.textContent
+
+    body.dataset.permissionPart = "2"
+    await wait()
+    document.getElementById("allow-long").click()
+    return {end, top: scroll.scrollTop, start: more.textContent, answers: window.answers}
+  })
+  assert.equal(look.end, "End of part 1 of 2")
+  assert.equal(look.top, 0)
+  assert.match(look.start, /^↓ \d+ more lines below in part 2 of 2$/)
+  assert.deepEqual(look.answers, [])
+})
+
+test("letters keep their stored order, and spaces their width", {skip}, async t => {
+  const page = await open(t, PHONE)
+  const look = await page.evaluate(() => {
+    const at = (node, i) => {
+      const range = document.createRange()
+      range.setStart(node, i)
+      range.setEnd(node, i + 1)
+      return range.getBoundingClientRect()
+    }
+    const hebrew = "\u05d0\u05d1\u05d2 123"
+    const inOrder = node =>
+      [...node.data].every((_, i) => i === 0 || at(node, i).left >= at(node, i - 1).left - 0.5)
+    const box = document.createElement("div")
+    box.innerHTML = `
+      <pre class="exact" data-exact="single"><span class="exact-line">${hebrew}</span><span
+        class="exact-line"><span class="exact-word">${hebrew}</span></span></pre>
+      <pre class="exact" data-exact="diff"><span class="exact-line"><span class="exact-sign">+</span>${hebrew}</span></pre>
+      <code class="exact-inline">${hebrew}</code>
+      <code class="exact-inline" id="two">a  b</code>`
+    document.body.append(box)
+    const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
+    const orders = []
+    while (walk.nextNode()) if (walk.currentNode.data === hebrew) orders.push(inOrder(walk.currentNode))
+    const two = document.getElementById("two").firstChild
+    return {orders, spaces: [at(two, 1).width, at(two, 2).width]}
+  })
+  assert.deepEqual(look.orders, [true, true, true, true])
+  assert.ok(look.spaces[1] > 1 && Math.abs(look.spaces[0] - look.spaces[1]) < 0.5, `${look.spaces}`)
 })
 
 test("a blank line keeps its row and a long line wraps with arrows, not to the side", {skip}, async t => {

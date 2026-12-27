@@ -440,14 +440,11 @@ defmodule JosephWeb.JosephComponents do
       |> assign(:colour, Joseph.Topics.colour(assigns.topics))
       |> assign(
         :view,
-        JosephWeb.PermissionComponents.view(payload["tool_name"], payload["tool_input"],
-          screen?: payload["screen"] == true,
-          partial?: payload["partial"] == true
-        )
+        JosephWeb.PermissionComponents.view(payload)
       )
 
     ~H"""
-    <div class="permission-slot">
+    <div id={"permission-#{@key}-slot"} class="permission-slot">
       <dialog
         id={"permission-#{@key}"}
         phx-hook="PermissionCard"
@@ -472,14 +469,15 @@ defmodule JosephWeb.JosephComponents do
             </span>
             <code
               id={"permission-#{@key}-tool"}
-              class="exact-inline min-w-0 break-words rounded-md bg-well px-1.5 py-0.5 text-xs"
+              class="exact-inline min-w-0 rounded-md bg-well px-1.5 py-0.5 text-xs"
             ><JosephWeb.PermissionComponents.pieces line={@view.tool} /></code>
             <span
               :if={@view.via}
               id={"permission-#{@key}-via"}
               class="min-w-0 break-words text-xs font-normal text-ink-muted"
             >
-              from <JosephWeb.PermissionComponents.pieces line={@view.via} />
+              from
+              <span class="exact-inline"><JosephWeb.PermissionComponents.pieces line={@view.via} /></span>
             </span>
           </div>
           <button

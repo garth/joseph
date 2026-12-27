@@ -10,21 +10,55 @@
 // opened it when it closes.
 //
 // Neither opening nor closing answers the request. Something else is under
-// the finger once the card has changed its size, and that may be Allow, so
-// for a moment after each change the answer buttons take no press: the
-// second tap of a double tap answers nothing.
+// the finger once a card has changed its size, or has come or gone, and that
+// may be Allow, of this request or of another. So for a moment after each
+// change, and after an answer, no card's answer buttons take a press: the
+// second tap of a double tap answers nothing. A key held down presses a
+// button once.
 //
 // The server can take the card away at any time, when the request is
 // answered elsewhere or expires. The full view goes with it.
 import {layer} from "./viewers.js"
 import {nextStop} from "./markdown_viewer.js"
 
-// How long the answer buttons take no press after the card changed, in
+// How long the answer buttons take no press after a card changed, in
 // milliseconds: longer than a double tap or a double click.
 export const SETTLE_MS = 500
 
 const FOCUSABLE = "a[href], button:not([disabled]), [tabindex='0']"
 const ANSWER = "[data-permission-answer]"
+const BUTTON = `[data-permission-expand], [data-permission-collapse], ${ANSWER}`
+
+// The time until which no answer button takes a press. One for all cards,
+// since a tap meant for one can land on another.
+let settled = 0
+const settle = () => (settled = performance.now() + SETTLE_MS)
+
+const guard = event => {
+  if (!event.target.closest?.(ANSWER)) return
+  if (performance.now() >= settled) return void settle()
+  event.preventDefault()
+  event.stopPropagation()
+}
+const heldKey = event => {
+  if (event.repeat && event.key === "Enter" && event.target.closest?.(BUTTON)) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+}
+
+// The listeners are there while there is a card.
+let cards = 0
+const watch = () => {
+  if (cards++ > 0) return
+  window.addEventListener("click", guard, true)
+  window.addEventListener("keydown", heldKey, true)
+}
+const unwatch = () => {
+  if (--cards > 0) return
+  window.removeEventListener("click", guard, true)
+  window.removeEventListener("keydown", heldKey, true)
+}
 
 // The first of `count` lines that ends below `edge`, where bottom(i) gives
 // the lower edge of line i; `count` when none does. The lines are in
@@ -42,17 +76,23 @@ export function firstBelow(count, bottom, edge) {
 
 // What the line under the request says, or null when all of it is in view
 // without scrolling. `lines` is how many lines end below the visible part.
-export function moreText({scrolls, atEnd, lines}) {
-  if (!scrolls) return null
-  if (atEnd) return "End of the request"
-  if (lines < 1) return "↓ More below"
-  return lines === 1 ? "↓ 1 more line below" : `↓ ${lines} more lines below`
+// A long request is on the page a part at a time: `part` of `parts`.
+export function moreText({scrolls, atEnd, lines, part = 1, parts = 1}) {
+  const where = parts > 1 ? ` in part ${part} of ${parts}` : ""
+  if (!scrolls || atEnd) {
+    if (part < parts) return `End of part ${part} of ${parts}`
+    return scrolls ? "End of the request" : null
+  }
+  if (lines < 1) return `↓ More below${where}`
+  return (lines === 1 ? "↓ 1 more line below" : `↓ ${lines} more lines below`) + where
 }
+
+const visible = element => element.getClientRects().length > 0
 
 export const PermissionCard = {
   mounted() {
     const dialog = this.el
-    const slot = dialog.parentElement
+    const slot = (this.slot = dialog.parentElement)
     const part = name => dialog.querySelector(`[data-permission-${name}]`)
     const expand = part("expand")
     const scroll = part("scroll")
@@ -65,11 +105,21 @@ export const PermissionCard = {
     // scrolls in the card.
     if (typeof dialog.showModal !== "function") expand.hidden = true
 
+    // Which part of a long request is drawn, and its lines, looked up once.
+    let lines = null
+    const shown = () => {
+      const {permissionPart = 1, permissionParts = 1} =
+        scroll.querySelector("[data-permission-parts]")?.dataset || {}
+      return {part: Number(permissionPart), parts: Number(permissionParts)}
+    }
+    let now = shown()
+
     this.measure = () => {
       const more = part("more")
       const edge = scroll.getBoundingClientRect().bottom
-      const lines = scroll.querySelectorAll(".exact-line")
+      lines ||= scroll.querySelectorAll(".exact-line")
       const text = moreText({
+        ...now,
         scrolls: scroll.scrollHeight > scroll.clientHeight + 1,
         atEnd: scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 2,
         lines: lines.length - firstBelow(lines.length, i => lines[i].getBoundingClientRect().bottom, edge + 1),
@@ -84,18 +134,24 @@ export const PermissionCard = {
       this.sizes.observe(scroll)
       if (scroll.firstElementChild) this.sizes.observe(scroll.firstElementChild)
     }
+    this.changes = new MutationObserver(() => {
+      lines = null
+      const {part, parts} = shown()
+      if (part !== now.part) {
+        // Another part starts at its top, and may move the buttons.
+        settle()
+        scroll.scrollTop = 0
+      }
+      now = {part, parts}
+      this.measure()
+    })
+    this.changes.observe(scroll, {
+      subtree: true, childList: true, attributes: true, attributeFilter: ["data-permission-part"],
+    })
     this.measure()
 
-    // The time until which the answer buttons take no press.
-    let settled = 0
-    const settle = () => (settled = performance.now() + SETTLE_MS)
-    this.guard = event => {
-      if (performance.now() >= settled) return
-      if (!event.target.closest || !event.target.closest(ANSWER)) return
-      event.preventDefault()
-      event.stopPropagation()
-    }
-    window.addEventListener("click", this.guard, true)
+    watch()
+    settle()
 
     const open = () => {
       if (dialog.open) return
@@ -146,22 +202,13 @@ export const PermissionCard = {
 
     // In the capture phase, so that Escape closes this and nothing under it.
     this.keys = event => {
-      // A key held down presses a button again and again, which would open
-      // and close the view for as long as it is held.
-      const toggle = event.target.closest?.("[data-permission-expand], [data-permission-collapse]")
-      if (event.repeat && event.key === "Enter" && toggle && dialog.contains(toggle)) {
-        event.preventDefault()
-        return
-      }
       if (event.defaultPrevented || !dialog.open) return
       if (event.key === "Escape") {
         event.preventDefault()
         event.stopPropagation()
         close()
       } else if (event.key === "Tab") {
-        const stops = [...dialog.querySelectorAll(FOCUSABLE)].filter(
-          element => element.getClientRects().length > 0,
-        )
+        const stops = [...dialog.querySelectorAll(FOCUSABLE)].filter(visible)
         const active = dialog.contains(document.activeElement) ? document.activeElement : null
         const next = nextStop(stops, active, event.shiftKey)
         if (!next) return
@@ -188,17 +235,24 @@ export const PermissionCard = {
   },
 
   destroyed() {
-    window.removeEventListener("click", this.guard, true)
+    settle()
+    unwatch()
+    this.changes.disconnect()
     window.removeEventListener("keydown", this.keys, true)
     document.removeEventListener("focusin", this.focusMoved)
     this.sizes?.disconnect()
     this.release?.()
     this.release = null
+    // Set while the full view was open. LiveView may use the slot again.
+    this.slot.style.height = ""
 
     const active = document.activeElement
     if (!this.focused || (active && active !== document.body)) return
-    // To the next request, or to the conversation or log it came from.
-    const next = document.querySelector("[data-permission-expand]:not([hidden]), #messages, #events")
+    // To another request, or to the conversation or log it came from, which
+    // may come before the requests on the page.
+    const next =
+      [...document.querySelectorAll("[data-permission-expand]")].find(visible) ||
+      document.querySelector("#messages, #events")
     next?.focus({preventScroll: true})
   },
 }

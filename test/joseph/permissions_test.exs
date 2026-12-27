@@ -220,8 +220,15 @@ defmodule Joseph.PermissionsTest do
 
   test "arrives over MCP and the answer goes back as the result" do
     session = working_session()
-    # OpenCode's plugin says `partial` when it has only parts of a command.
-    request = Map.put(@request, "partial", true)
+    # The folder, and what OpenCode's plugin says of how it got a command.
+    request =
+      Map.merge(@request, %{
+        "cwd" => "/work/app",
+        "partial" => true,
+        "whole" => true,
+        "requested" => "make",
+        "evaluated" => ["make all"]
+      })
 
     line =
       Jason.encode!(%{
@@ -259,8 +266,12 @@ defmodule Joseph.PermissionsTest do
       "notification_type" => "permission_prompt",
       "title" => "Permission needed",
       "message" => "Path permission needed: /etc/hostname",
+      "workingDirectory" => "/work/app",
       "sessionId" => "not passed on"
     }
+
+    assert Permission.copilot_request(%{"cwd" => "/work"})["cwd"] == "/work"
+    refute Map.has_key?(Permission.copilot_request(%{"cwd" => 1}), "cwd")
 
     params = Permission.copilot_request(notification)
     line = Jason.encode!(%{jsonrpc: "2.0", id: 3, method: "joseph/permission", params: params})
@@ -275,6 +286,7 @@ defmodule Joseph.PermissionsTest do
     assert event.payload == %{
              "tool_name" => "Permission needed",
              "tool_input" => %{"message" => "Path permission needed: /etc/hostname"},
+             "cwd" => "/work/app",
              "screen" => true
            }
 

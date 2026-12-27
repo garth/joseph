@@ -501,19 +501,21 @@ html:has(.permission-card[open]) { overflow: hidden; }
    a line has its number once, and each row it wraps on to has an arrow.
    Neither is part of the text, so neither is copied.
    The letters are laid out in the order they are stored: with
-   bidi-override a right-to-left letter cannot move its neighbours. */
+   bidi-override a right-to-left letter cannot move its neighbours. The
+   override doesn't reach into a block or an inline block, so each has it. */
 .exact {
   --exact-row: 1.5em;
   --exact-gutter: calc(var(--exact-digits, 1) * 1ch + 1.75ch);
-  counter-reset: exact;
+  counter-reset: exact var(--exact-first, 0);
   line-height: var(--exact-row);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 8;
-  direction: ltr;
-  unicode-bidi: bidi-override;
 }
-.exact-inline, .exact-inline * { direction: ltr; unicode-bidi: bidi-override; }
+.exact, .exact *, .exact-inline, .exact-inline * { direction: ltr; unicode-bidi: bidi-override; }
+/* A name, a path or a short value. Every space in it takes up room, at a
+   row's end too. */
+.exact-inline { white-space: break-spaces; overflow-wrap: anywhere; }
 .exact-line {
   position: relative;
   display: block;
@@ -547,7 +549,6 @@ html:has(.permission-card[open]) { overflow: hidden; }
 /* A word starts a new row when it does not fit, and is broken only when it
    is longer than a row (whole_words/1). */
 .exact-word { display: inline-block; max-width: 100%; vertical-align: top; word-break: break-all; }
-.exact .exact-word { unicode-bidi: bidi-override; }
 .exact-tab { position: relative; }
 .exact-tab::before {
   content: "→" / "";

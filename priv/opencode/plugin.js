@@ -2,6 +2,7 @@
 // It tells the server where the agent's turns begin and end, and decides
 // or passes on the agent's permission questions.
 import { spawn } from "node:child_process"
+import { resolve } from "node:path"
 
 const JOSEPH = __JOSEPH__
 
@@ -62,12 +63,12 @@ function model(info) {
 const RESOURCE = { shell: "command", webfetch: "url", websearch: "query", grep: "pattern", glob: "pattern" }
 
 // The input of each tool call that has begun and not ended. A question
-// about a shell command names only the commands OpenCode found in it, without what joins them (pipes, conditions, redirections),
-// while the call has the command as the agent wrote it. No more than
-// CALLS_KEPT are kept, in case the end of one is never told. Some models
-// use a call's id again in a later message, so the key names the session
-// and the message too: another call's command must never be shown.
-const CALLS_KEPT = 200
+// about a shell command names only the commands OpenCode found in it, not
+// what joins them, while the call has the command as the agent wrote it.
+// No more than KEPT are kept, in case the end of one is never told. Some
+// models use a call's id again in a later message, so the key names the
+// session and the message too: another call's command must never be shown.
+const KEPT = 200
 const calls = new Map()
 const callKey = (session, message, id) => JSON.stringify([session, message, id])
 
@@ -75,35 +76,125 @@ function remember(type, data) {
   const key = callKey(data.sessionID, data.assistantMessageID, data.id)
 
   if (type === "session.tool.called") {
-    calls.set(key, data.input)
-    if (calls.size > CALLS_KEPT) calls.delete(calls.keys().next().value)
+    calls.set(key, { session: data.sessionID, input: data.input })
+    if (calls.size > KEPT) calls.delete(calls.keys().next().value)
   } else if (type === "session.tool.success" || type === "session.tool.failed") {
+    const ended = calls.get(key)
     calls.delete(key)
+    if (typeof ended?.input?.command === "string" && !called(ended.session, ended.input.command)) {
+      drop((one) => one.asked === ended.input.command && sessionOf(one) === ended.session)
+    }
   }
 }
 
+const called = (session, command) =>
+  [...calls.values()].some((call) => call.session === session && call.input?.command === command)
+
+// The shell commands OpenCode is about to run. Another plugin may change a
+// command, or the folder it runs in, after the agent asked for it, and
+// OpenCode asks about it once they have all had their turn. The object it
+// gives a plugin is the one it then runs the command from, so this keeps
+// the object, and reads it when the question comes. `asked` is the command
+// as it was before. OpenCode names the session in the command's
+// environment, and names no call.
+let running = []
+const sessionOf = (one) => one.invocation.env?.OPENCODE_SESSION_ID
+
+function hold(invocation) {
+  if (!invocation || typeof invocation !== "object") return
+  running.push({ invocation, asked: invocation.command })
+  if (running.length > KEPT) running.shift()
+}
+
+function drop(which) {
+  running = running.filter((one) => !which(one))
+}
+
+// The command this question is about, taken from the ones OpenCode is
+// about to run, or null when more than one could be meant.
+function take(event, command) {
+  const { sessionID, resources } = event
+  if (!sessionID || !resources?.length) return null
+
+  const found = running.filter(
+    (one) =>
+      sessionOf(one) === sessionID &&
+      typeof one.invocation.command === "string" &&
+      resources.every((part) => one.invocation.command.includes(part)) &&
+      // Not one that another call, running beside this one, asked for.
+      (!command || one.asked === command || !called(sessionID, one.asked)),
+  )
+  const kinds = new Set(found.map(({ invocation }) => JSON.stringify([invocation.command, invocation.cwd])))
+  if (kinds.size !== 1) return null
+  drop((one) => one === found[0])
+  return found[0].invocation
+}
+
+// The folder OpenCode works in (see `setup`).
+let folder = null
+
+function resolved(path) {
+  if (typeof path !== "string" || !path) return folder
+  return folder ? resolve(folder, path) : path
+}
+
 // What a permission question is about, as the web app shows it: what the
-// tool told OpenCode (such as a description, or the diff of an edit) and
-// the resources under their name. A shell command comes whole from its
-// call; `partial` says that only its parts were to be had.
-function request(event) {
+// tool told OpenCode (such as a description, or the diff of an edit), the
+// resources under their name, and `cwd`, the folder it happens in. What
+// the tool told OpenCode is never replaced by the call's own input.
+//
+// A shell command has one of these too:
+//   whole: true  the command is the one that will run. `requested` is what
+//                the agent asked for, when that was different.
+//   evaluated    what OpenCode checked, beside the command the agent asked
+//                for, which may not be what will run.
+//   partial      only the commands OpenCode found were to be had.
+function request(event, final) {
   const resources = event.resources ?? []
   const input = event.metadata && typeof event.metadata === "object" ? { ...event.metadata } : {}
   const key = RESOURCE[event.action] ?? "path"
+  const asked = { tool_name: event.action, tool_input: input }
+  if (folder) asked.cwd = folder
 
-  if (key === "command") {
-    const { type, messageID, id } = event.source ?? {}
-    const call = type === "tool" ? calls.get(callKey(event.sessionID, messageID, id)) : null
-    if (typeof call?.command === "string" && call.command) {
-      return { tool_name: event.action, tool_input: { ...input, ...call } }
-    }
-    input.command = resources.join("\n")
-    return { tool_name: event.action, tool_input: input, partial: true }
-  }
-  if (resources.length === 1) input[key] = resources[0]
+  if (key === "command") return shell(asked, resources, commandOf(event), final)
+
+  if (key in input) {
+    if (resources.length !== 1 || resources[0] !== input[key]) asked.evaluated = resources
+  } else if (resources.length === 1) input[key] = resources[0]
   else input[key === "path" ? "paths" : key] = resources
 
-  return { tool_name: event.action, tool_input: input }
+  return asked
+}
+
+// The input of the call a question is about, when it has a command.
+function commandOf(event) {
+  const { type, messageID, id } = event.source ?? {}
+  const call = type === "tool" ? calls.get(callKey(event.sessionID, messageID, id))?.input : null
+  return typeof call?.command === "string" && call.command ? call : null
+}
+
+function shell(asked, resources, call, final) {
+  const command = call?.command
+  const told = asked.tool_input
+  if (command) asked.tool_input = { ...call, ...told }
+  const input = asked.tool_input
+
+  if (final) {
+    if (typeof final.cwd === "string") asked.cwd = final.cwd
+    if (!("workdir" in told) && resolved(input.workdir) === asked.cwd) delete input.workdir
+    if ("command" in told && told.command !== final.command) asked.evaluated = [told.command]
+    input.command = final.command
+    asked.whole = true
+    if (command && command !== final.command) asked.requested = command
+  } else if (command) {
+    if (input.command !== command) asked.requested = command
+    if (typeof input.workdir === "string") asked.cwd = resolved(input.workdir)
+    asked.evaluated = resources
+  } else {
+    if (!("command" in told)) input.command = resources.join("\n")
+    asked.partial = true
+  }
+  return asked
 }
 
 async function forcePush(event) {
@@ -153,6 +244,14 @@ async function delivered() {
   clearTimeout(timer)
 }
 
+// An OpenCode without this hook still asks, and the request then shows what
+// OpenCode checked beside what the agent asked for.
+async function watchShell(ctx) {
+  try {
+    await ctx.shell?.hook("create.before", hold)
+  } catch {}
+}
+
 async function evaluate(event) {
   await delivered()
 
@@ -164,6 +263,9 @@ async function evaluate(event) {
     return
   }
 
+  // Taken whatever the answer will be, so that a command that needs no
+  // question is not kept.
+  const final = event.action === "shell" ? take(event, commandOf(event)?.command) : null
   const refusal = await forcePush(event)
 
   if (refusal) {
@@ -173,7 +275,7 @@ async function evaluate(event) {
   }
 
   if (JOSEPH.relay && event.effect === "ask") {
-    const { code, out } = await run(JOSEPH.cli, ["permission"], request(event))
+    const { code, out } = await run(JOSEPH.cli, ["permission"], request(event, final))
     let decision = null
 
     try {
@@ -209,6 +311,9 @@ export default {
       starting = false
       signal("turn_started", { session_id: JOSEPH.session, ...used })
     }
+
+    folder = ctx.location?.directory ?? null
+    if (JOSEPH.relay) await watchShell(ctx)
 
     signal("ready", { session_id: JOSEPH.session })
 

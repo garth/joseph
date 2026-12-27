@@ -1092,7 +1092,7 @@ defmodule JosephWeb.SessionLive do
   # A payload has string keys when read from the database and atom keys
   # when the event has just been written.
   defp request_fields(event),
-    do: Map.new(~w(tool_name tool_input screen partial), &{&1, get(event, &1)})
+    do: Map.new(JosephWeb.PermissionView.fields(), &{&1, get(event, &1)})
 
   defp get(event, key) do
     case event.payload do

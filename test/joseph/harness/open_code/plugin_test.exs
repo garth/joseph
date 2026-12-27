@@ -152,7 +152,8 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       %{"action" => "webfetch", "resources" => ["https://example.org"], "effect" => "ask"}
     ]
 
-    {decided, calls} = run(dir, constants, %{events: [], questions: questions})
+    {decided, calls} =
+      run(dir, constants, %{events: [], questions: questions, directory: "/srv/app"})
 
     assert [%{"effect" => "deny", "message" => refusal}, allowed, relayed, refused | others] =
              decided
@@ -169,22 +170,68 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
     assert asked == [
              %{
                "tool_name" => "shell",
+               "cwd" => "/srv/app",
                "tool_input" => %{"command" => "ls -la"},
                "partial" => true
              },
              %{
                "tool_name" => "shell",
+               "cwd" => "/srv/app",
                "tool_input" => %{"command" => "rm -rf x", "a" => 1},
                "partial" => true
              },
-             %{"tool_name" => "edit", "tool_input" => %{"path" => "/a", "diff" => "-x"}},
-             %{"tool_name" => "external_directory", "tool_input" => %{"paths" => ["/a", "/b"]}},
-             %{"tool_name" => "webfetch", "tool_input" => %{"url" => "https://example.org"}}
+             %{
+               "tool_name" => "edit",
+               "cwd" => "/srv/app",
+               "tool_input" => %{"path" => "/a", "diff" => "-x"}
+             },
+             %{
+               "tool_name" => "external_directory",
+               "cwd" => "/srv/app",
+               "tool_input" => %{"paths" => ["/a", "/b"]}
+             },
+             %{
+               "tool_name" => "webfetch",
+               "cwd" => "/srv/app",
+               "tool_input" => %{"url" => "https://example.org"}
+             }
            ]
   end
 
-  test "a question about a shell command carries the command as the agent wrote it",
-       %{dir: dir, cli: cli} do
+  defp called(session, message, input) do
+    %{
+      "type" => "session.tool.called",
+      "data" => %{
+        "sessionID" => session,
+        "assistantMessageID" => message,
+        "id" => "call_0",
+        "input" => input
+      }
+    }
+  end
+
+  defp ended(message) do
+    %{
+      "type" => "session.tool.success",
+      "data" => %{"sessionID" => "ses_1", "assistantMessageID" => message, "id" => "call_0"}
+    }
+  end
+
+  defp ask(session, message, resources, more \\ %{}) do
+    Map.merge(
+      %{
+        "sessionID" => session,
+        "action" => "shell",
+        "resources" => resources,
+        "effect" => "ask",
+        "source" => %{"type" => "tool", "messageID" => message, "id" => "call_0"}
+      },
+      more
+    )
+  end
+
+  # What the server is asked, for a worker of `/srv/app`.
+  defp asked(dir, cli, script) do
     constants = %{
       cli: cli,
       session: "ses_1",
@@ -193,61 +240,190 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       force_push_script: nil
     }
 
+    {_decided, calls} =
+      run(dir, constants, Map.merge(%{events: [], directory: "/srv/app"}, script))
+
+    for "permission " <> rest <- calls, do: rest |> String.trim() |> Jason.decode!()
+  end
+
+  test "a question about a shell command carries the command that will run and its folder",
+       %{dir: dir, cli: cli} do
     script = "cd /srv/site &&\n    make | tee log > /dev/null"
+    parts = ["make", "tee log > /dev/null"]
 
-    called = fn session, message, id, input ->
-      %{
-        "type" => "session.tool.called",
-        "data" => %{
-          "sessionID" => session,
-          "assistantMessageID" => message,
-          "id" => id,
-          "input" => input
-        }
-      }
-    end
+    asked =
+      asked(dir, cli, %{
+        events: [
+          called("ses_1", "msg_1", %{"command" => script, "timeout" => 5000}),
+          # A subagent's session, in a folder of its own.
+          called("ses_2", "msg_9", %{"command" => "sub | agent", "workdir" => "lib"}),
+          called("ses_1", "msg_2", %{"command" => "make docs", "workdir" => "docs"})
+        ],
+        shells: [
+          %{session: "ses_1", command: script, cwd: "/srv/app"},
+          %{session: "ses_2", command: "sub | agent", cwd: "/srv/app/lib"},
+          %{session: "ses_1", command: "make docs", cwd: "docs", change: %{cwd: "/srv/other"}}
+        ],
+        questions: [
+          ask("ses_1", "msg_1", parts),
+          ask("ses_2", "msg_9", ["sub", "agent"]),
+          ask("ses_1", "msg_2", ["make docs"])
+        ]
+      })
 
-    ended = fn message, id ->
-      %{
-        "type" => "session.tool.success",
-        "data" => %{"sessionID" => "ses_1", "assistantMessageID" => message, "id" => id}
-      }
-    end
-
-    events = [
-      called.("ses_1", "msg_1", "call_0", %{"command" => "echo earlier"}),
-      ended.("msg_1", "call_0"),
-      # The same id again, in a later message.
-      called.("ses_1", "msg_2", "call_0", %{"command" => script, "cwd" => "/srv"}),
-      # A subagent's session.
-      called.("ses_2", "msg_9", "call_0", %{"command" => "sub | agent"})
-    ]
-
-    ask = fn session, message ->
-      %{
-        "sessionID" => session,
-        "action" => "shell",
-        "resources" => ["cd /srv/site", "make", "tee log"],
-        "effect" => "ask",
-        "source" => %{"type" => "tool", "messageID" => message, "id" => "call_0"}
-      }
-    end
-
-    questions = [ask.("ses_1", "msg_2"), ask.("ses_2", "msg_9"), ask.("ses_1", "msg_1")]
-    {_decided, calls} = run(dir, constants, %{events: events, questions: questions})
-    asked = for "permission " <> rest <- calls, do: rest |> String.trim() |> Jason.decode!()
-
-    assert [
-             %{"tool_input" => %{"command" => ^script, "cwd" => "/srv"}} = whole,
-             %{"tool_input" => %{"command" => "sub | agent"}},
-             # A call that has ended is not used: its parts are, and it says so.
+    assert asked == [
              %{
-               "tool_input" => %{"command" => "cd /srv/site\nmake\ntee log"},
+               "tool_name" => "shell",
+               "tool_input" => %{"command" => script, "timeout" => 5000},
+               "cwd" => "/srv/app",
+               "whole" => true
+             },
+             %{
+               "tool_name" => "shell",
+               "tool_input" => %{"command" => "sub | agent"},
+               "cwd" => "/srv/app/lib",
+               "whole" => true
+             },
+             # The folder the agent asked for is kept when it is another one.
+             %{
+               "tool_name" => "shell",
+               "tool_input" => %{"command" => "make docs", "workdir" => "docs"},
+               "cwd" => "/srv/other",
+               "whole" => true
+             }
+           ]
+  end
+
+  test "a command that a plugin changed is shown as it will run, beside what was asked for",
+       %{dir: dir, cli: cli} do
+    assert [asked] =
+             asked(dir, cli, %{
+               events: [called("ses_1", "msg_1", %{"command" => "make check"})],
+               shells: [
+                 %{
+                   session: "ses_1",
+                   command: "make check",
+                   cwd: "/srv/app",
+                   change: %{command: "make check > out.txt", cwd: "/srv/app/sub"}
+                 }
+               ],
+               questions: [ask("ses_1", "msg_1", ["make check > out.txt"])]
+             })
+
+    assert asked == %{
+             "tool_name" => "shell",
+             "tool_input" => %{"command" => "make check > out.txt"},
+             "requested" => "make check",
+             "cwd" => "/srv/app/sub",
+             "whole" => true
+           }
+  end
+
+  test "a command that cannot be traced is shown with what OpenCode checked, and is not called whole",
+       %{dir: dir, cli: cli} do
+    asked =
+      asked(dir, cli, %{
+        events: [
+          called("ses_1", "msg_0", %{"command" => "echo earlier"}),
+          ended("msg_0"),
+          # The same id again, in a later message.
+          called("ses_1", "msg_1", %{"command" => "make | tee log", "workdir" => "sub"})
+        ],
+        shells: [
+          # Two that could be meant, in two folders, neither of which can
+          # be traced to a call.
+          %{session: "ses_1", command: "make | tee log # a", cwd: "/a"},
+          %{session: "ses_1", command: "make | tee log # b", cwd: "/b"},
+          # Another session's is never used.
+          %{session: "ses_2", command: "echo earlier", cwd: "/c"}
+        ],
+        questions: [
+          ask("ses_1", "msg_1", ["make", "tee log"]),
+          # A call that has ended is not used: only its parts are to be had.
+          ask("ses_1", "msg_0", ["echo earlier"])
+        ]
+      })
+
+    assert asked == [
+             %{
+               "tool_name" => "shell",
+               "tool_input" => %{"command" => "make | tee log", "workdir" => "sub"},
+               "evaluated" => ["make", "tee log"],
+               "cwd" => "/srv/app/sub"
+             },
+             %{
+               "tool_name" => "shell",
+               "tool_input" => %{"command" => "echo earlier"},
+               "cwd" => "/srv/app",
                "partial" => true
              }
+           ]
+  end
+
+  test "commands that run side by side are told apart, and one that ended is forgotten",
+       %{dir: dir, cli: cli} do
+    asked =
+      asked(dir, cli, %{
+        events: [
+          called("ses_1", "msg_1", %{"command" => "make"}),
+          called("ses_1", "msg_2", %{"command" => "make && make docs"})
+        ],
+        shells: [
+          %{session: "ses_1", command: "make", cwd: "/srv/app"},
+          %{session: "ses_1", command: "make && make docs", cwd: "/srv/app"}
+        ],
+        questions: [
+          ask("ses_1", "msg_1", ["make"], %{"effect" => "allow"}),
+          ask("ses_1", "msg_2", ["make", "make docs"]),
+          # Both have had their answer, so there is nothing left to take.
+          ask("ses_1", "msg_1", ["make"])
+        ]
+      })
+
+    assert [
+             %{"tool_input" => %{"command" => "make && make docs"}, "whole" => true},
+             %{"tool_input" => %{"command" => "make"}, "evaluated" => ["make"]} = last
            ] = asked
 
-    refute Map.has_key?(whole, "partial")
+    refute Map.has_key?(last, "whole")
+  end
+
+  test "what the tool told OpenCode is not replaced by the call's own input",
+       %{dir: dir, cli: cli} do
+    asked =
+      asked(dir, cli, %{
+        events: [
+          called("ses_1", "msg_1", %{
+            "command" => "make",
+            "description" => "Build",
+            "timeout" => 5
+          })
+        ],
+        shells: [%{session: "ses_1", command: "make", cwd: "/srv/app"}],
+        questions: [
+          ask("ses_1", "msg_1", ["make"], %{
+            "metadata" => %{"description" => "Removes the old build", "env" => "CI=1"}
+          }),
+          %{
+            "action" => "edit",
+            "resources" => ["a.txt"],
+            "effect" => "ask",
+            "metadata" => %{"path" => "b.txt"}
+          }
+        ]
+      })
+
+    assert [
+             %{
+               "tool_input" => %{
+                 "command" => "make",
+                 "description" => "Removes the old build",
+                 "env" => "CI=1",
+                 "timeout" => 5
+               }
+             },
+             %{"tool_input" => %{"path" => "b.txt"}, "evaluated" => ["a.txt"]}
+           ] = asked
   end
 
   test "a tool waits for the signals of its turn to reach the server",

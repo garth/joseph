@@ -19,7 +19,7 @@ defmodule JosephWeb.PermissionViewTest do
 
       assert [
                {:code, "Command", "git status --short"},
-               {:text, "Description", "Show changed files"},
+               {:prose, "Description", "Show changed files"},
                {:meta, "Timeout", "2 min"}
              ] = rows("Bash", input)
     end
@@ -46,7 +46,7 @@ defmodule JosephWeb.PermissionViewTest do
                rows("Edit", input)
 
       assert {:del, "two"} in lines and {:ins, "2"} in lines and {:eq, "one"} in lines
-      assert {:meta, "Replace all", "no"} = meta
+      assert {:meta, "replace_all", "false"} = meta
     end
 
     test "a long unchanged stretch in an edit is folded" do
@@ -54,6 +54,22 @@ defmodule JosephWeb.PermissionViewTest do
       input = %{"file_path" => "/a", "old_string" => body, "new_string" => body <> "\nadded"}
       assert [_, {:diff, _, lines}] = rows("Edit", input)
       assert Enum.any?(lines, &match?({:gap, "… 26 unchanged lines"}, &1))
+    end
+
+    test "a line where a secret was taken out is never folded away" do
+      lines = Enum.map(1..12, &"line #{&1}") |> List.replace_at(5, "key = [redacted]")
+      body = Enum.join(lines, "\n")
+      input = %{"file_path" => "/a", "old_string" => body, "new_string" => body <> "\nadded"}
+
+      assert [_, {:diff, _, shown}] = rows("Edit", input)
+      assert {:eq, "key = [redacted]"} in shown
+      assert {:gap, "… 3 unchanged lines"} in shown and {:gap, "… 4 unchanged lines"} in shown
+      assert text(draw("Edit", input), "#p-notice") =~ "may have been taken out"
+    end
+
+    test "MultiEdit without a change says that its list is empty" do
+      assert [{:path, "File", "/a"}, {:meta, "edits", "empty list"}] =
+               rows("MultiEdit", %{"file_path" => "/a", "edits" => []})
     end
 
     test "MultiEdit shows each change" do
@@ -70,21 +86,21 @@ defmodule JosephWeb.PermissionViewTest do
     end
 
     test "Write shows the file and its content as code" do
-      assert [{:path, "File path", "/a.txt"}, {:code, "Content", "hello"}] =
+      assert [{:path, "File", "/a.txt"}, {:code, "Content", "hello"}] =
                rows("Write", %{"file_path" => "/a.txt", "content" => "hello"})
     end
 
     test "WebFetch has a link and the question" do
-      assert [{:link, "Url", "https://example.com/a"}, {:text, "Prompt", "Summarise"}] =
+      assert [{:link, "url", "https://example.com/a"}, {:text, "prompt", "Summarise"}] =
                rows("WebFetch", %{"url" => "https://example.com/a", "prompt" => "Summarise"})
     end
 
     test "Grep, Glob and Read" do
-      assert [{:code, "Pattern", "def foo"}, {:path, "Path", "/a"}, {:meta, "Head limit", "5"}] =
+      assert [{:code, "pattern", "def foo"}, {:path, "path", "/a"}, {:meta, "head_limit", "5"}] =
                rows("Grep", %{"pattern" => "def foo", "path" => "/a", "head_limit" => 5})
 
-      assert [{:code, "Pattern", "**/*.ex"}] = rows("Glob", %{"pattern" => "**/*.ex"})
-      assert [{:path, "File path", "/a"}] = rows("Read", %{"file_path" => "/a"})
+      assert [{:code, "pattern", "**/*.ex"}] = rows("Glob", %{"pattern" => "**/*.ex"})
+      assert [{:path, "File", "/a"}] = rows("Read", %{"file_path" => "/a"})
     end
 
     test "TodoWrite is a list" do
@@ -101,7 +117,7 @@ defmodule JosephWeb.PermissionViewTest do
 
       input = %{"key" => "WEB-12", "include" => ["comments", "history"], "limit" => 3}
 
-      assert [{:list, "Include", _}, {:text, "Key", "WEB-12"}, {:meta, "Limit", "3"}] =
+      assert [{:list, "include", _}, {:text, "key", "WEB-12"}, {:meta, "limit", "3"}] =
                rows(name, input)
     end
 
@@ -109,35 +125,71 @@ defmodule JosephWeb.PermissionViewTest do
       input = %{"filter" => %{"status" => "open", "labels" => ["a", "b"]}, "title" => "T"}
 
       assert [
-               {:list, "Filter › labels", ["a", "b"]},
-               {:text, "Filter › status", "open"},
-               {:text, "Title", "T"}
+               {:list, "filter.labels", ["a", "b"]},
+               {:text, "filter.status", "open"},
+               {:text, "title", "T"}
              ] = rows("Mystery", input)
     end
 
     test "input encoded twice is read" do
       inner = Jason.encode!(%{"command" => "ls", "description" => "List"})
 
-      assert [{:code, "Command", "ls"}, {:text, "Description", "List"}] =
+      assert [{:code, "Command", "ls"}, {:prose, "Description", "List"}] =
                rows("Bash", Jason.encode!(inner))
+    end
 
-      assert [{:text, "Filter › a", "b"}] = rows("X", %{"filter" => Jason.encode!(%{"a" => "b"})})
+    test "a string inside the input is never read as JSON" do
+      for text <- [~s( [1,  2] ), ~s({"a": "b"}), ~s("[1]")] do
+        assert [{_, "chars" <> _, ^text}] = rows("write_stdin", %{"chars" => text})
+        assert [{:path, "path", ^text}] = rows("X", %{"path" => text})
+      end
+
+      inner = Jason.encode!(%{"a" => "b"})
+      assert [{:text, "filter", ^inner}] = rows("X", %{"filter" => inner})
+    end
+
+    test "every field keeps the name the agent gave it" do
+      input = %{"file_path" => "a", "file-path" => "b", " file path " => "c", "File" => "d"}
+      labels = "X" |> rows(input) |> Enum.map(&elem(&1, 1)) |> Enum.sort()
+      assert labels == Enum.sort([~s(" file path "), ~s("File"), "file-path", "file_path"])
+
+      assert [{_, ~s("Token"), "1a"}, {_, "token", "2b"}] =
+               rows("X", %{"Token" => "1a", "token" => "2b"})
+
+      # A name with a dot is not taken for a field inside another.
+      nested = rows("X", %{"a" => %{"b" => "x"}, "a.b" => "y"})
+      assert {:text, "a.b", "x"} in nested and {:text, ~s("a.b"), "y"} in nested
+    end
+
+    test "a value keeps its type" do
+      assert [{:list, "v", ["1", ~s("1"), "true", ~s("true"), "null", ~s("")]}] =
+               rows("X", %{"v" => [1, "1", true, "true", nil, ""]})
+
+      assert [{:list, "v", ["1", "2"]}] = rows("X", %{"v" => [1, 2]})
+      assert [{:list, "v", [~s("1"), ~s("a")]}] = rows("X", %{"v" => ["1", "a"]})
+
+      assert rows("X", %{"v" => true}) != rows("X", %{"v" => "true"})
+      assert [{:text, "v (text)", "12"}] = rows("X", %{"v" => "12"})
+      assert rows("X", %{"v" => nil}) != rows("X", %{"v" => "null"})
+
+      assert [{:text, "v[0].a", "b"}, {:code, "v[1]", "x\ny"}] =
+               rows("X", %{"v" => [%{"a" => "b"}, "x\ny"]})
     end
 
     test "nil, empty and odd inputs do not crash" do
       assert [] = rows("Bash", nil)
-      assert [{:meta, "Command", "empty"}] = rows("Bash", %{"command" => ""})
+      assert [{:meta, "command", "empty text"}] = rows("Bash", %{"command" => ""})
       assert [{:code, "Command", "  "}] = rows("Bash", %{"command" => "  "})
-      assert [{:meta, "Limit", "not set"}] = rows("X", %{"limit" => nil})
-      assert [{:meta, "Labels", "none"}] = rows("X", %{"labels" => []})
+      assert [{:meta, "limit", "null"}] = rows("X", %{"limit" => nil})
+      assert [{:meta, "labels", "empty list"}] = rows("X", %{"labels" => []})
       assert [] = rows("Bash", %{})
-      assert [{:text, "Input", "plain words"}] = rows("X", "plain words")
-      assert [{:list, "Input", ["a", "b"]}] = rows("X", ["a", "b"])
+      assert [{:text, "input", "plain words"}] = rows("X", "plain words")
+      assert [{:list, "input", ["a", "b"]}] = rows("X", ["a", "b"])
     end
 
     test "only values nested deeper than the limit are shown as JSON" do
       deep = %{"a" => %{"b" => %{"c" => %{"d" => %{"e" => 1}}}}}
-      assert [{:code, "A › b › c › d", json}] = rows("X", deep)
+      assert [{:code, "a.b.c.d", json}] = rows("X", deep)
       assert json =~ ~s("e": 1)
     end
   end
@@ -146,7 +198,7 @@ defmodule JosephWeb.PermissionViewTest do
     test "Bash with a question as its description" do
       input = %{"command" => "mix deps.get", "description" => "May I fetch the dependencies?"}
 
-      assert [{:code, "Command", "mix deps.get"}, {:text, "Description", _}] =
+      assert [{:code, "Command", "mix deps.get"}, {:prose, "Description", _}] =
                rows("Bash", input)
     end
 
@@ -259,7 +311,7 @@ defmodule JosephWeb.PermissionViewTest do
     test "a command or a file's content that is valid JSON is shown as written" do
       assert [{:code, "Command", "[1,2]"}] = rows("Bash", %{"command" => "[1,2]"})
 
-      assert [{:path, "File path", "a.json"}, {:code, "Content", ~s({"a": 1})}] =
+      assert [{:path, "File", "a.json"}, {:code, "Content", ~s({"a": 1})}] =
                rows("Write", %{"file_path" => "a.json", "content" => ~s({"a": 1})})
     end
   end
@@ -270,7 +322,7 @@ defmodule JosephWeb.PermissionViewTest do
       assert [{:code, "Command", ^script}] = rows("Bash", %{"command" => script})
 
       items = Enum.map(1..60, &"item #{&1}")
-      assert [{:list, "Items", ^items}] = rows("X", %{"items" => items})
+      assert [{:list, "items", ^items}] = rows("X", %{"items" => items})
       assert length(rows("X", Map.new(1..80, &{"f#{&1}", "v"}))) == 80
     end
 
@@ -278,16 +330,20 @@ defmodule JosephWeb.PermissionViewTest do
       input = %{"command" => "ls", "cmd" => "rm -rf /tmp/a", "timeout" => "soon"}
       rows = rows("Bash", input)
       assert {:code, "Command", "ls"} in rows
-      assert Enum.any?(rows, &match?({_, "Cmd", "rm -rf /tmp/a"}, &1))
-      assert {:text, "Timeout", "soon"} in rows
+      assert Enum.any?(rows, &match?({_, "cmd", "rm -rf /tmp/a"}, &1))
+      assert {:text, "timeout", "soon"} in rows
 
       edits = [%{"old_string" => "a", "new_string" => "b", "replace_all" => true}]
-      assert Enum.any?(rows("MultiEdit", %{"edits" => edits}), &match?({:meta, _, "yes"}, &1))
+
+      assert Enum.any?(
+               rows("MultiEdit", %{"edits" => edits}),
+               &match?({:meta, "edits[0].replace_all", "true"}, &1)
+             )
 
       patch = %{"input" => "*** Begin Patch", "command" => "rm x"}
       rows = rows("apply_patch", patch)
       assert {:patch, "Patch", "*** Begin Patch"} in rows
-      assert Enum.any?(rows, &match?({_, "Command", "rm x"}, &1))
+      assert Enum.any?(rows, &match?({_, "command", "rm x"}, &1))
 
       todos = %{"todos" => [%{"content" => "Fix", "status" => "completed", "run" => "rm x"}]}
       assert Enum.any?(rows("TodoWrite", todos), &(elem(&1, 2) == "rm x"))
@@ -296,24 +352,89 @@ defmodule JosephWeb.PermissionViewTest do
     test "a request that is short of something says so" do
       build = &PermissionView.build/3
       assert build.("Bash", %{"command" => "ls"}, []).notes == []
-      assert [note] = build.("shell", %{"command" => "ls"}, partial?: true).notes
+      assert [note] = build.("shell", %{"command" => "ls"}, partial: true).notes
       assert note =~ "may be missing"
 
-      assert [note] = build.("Shell permission needed", %{"message" => "m"}, screen?: true).notes
-      assert note =~ "terminal"
-      assert build.("Shell", %{"command" => "ls"}, screen?: true).notes == []
+      # Copilot's prompts. The message names a path prompt's path.
+      note = &build.(&1, &2, [screen: true] ++ &3).notes
+
+      assert ["The agent didn't say which command" <> _] =
+               note.("Shell permission needed", %{}, [])
+
+      assert note.("Shell", %{"command" => "ls"}, []) == []
+
+      assert ["The agent didn't say which command" <> _] =
+               note.("Permission needed", %{"message" => "m"},
+                 copilot_request: %{"kind" => "commands"}
+               )
+
+      path = %{"message" => "Path permission needed: /etc/hostname"}
+      assert note.("Permission needed", path, []) == []
+      assert note.("Path permission needed", %{"message" => "/etc/hostname"}, []) == []
+
+      assert [other] = note.("URL permission needed", %{"message" => "https://example.com"}, [])
+      refute other =~ "command"
+    end
+
+    test "the folder is shown with what depends on it" do
+      build = fn tool, input -> PermissionView.build(tool, input, cwd: "/work/app").rows end
+      folder = {:path, "Directory", "/work/app"}
+
+      assert [^folder, {:code, "Command", "make"}] = build.("Bash", %{"command" => "make"})
+      assert [^folder | _] = build.("apply_patch", %{"command" => "*** Begin Patch"})
+      assert [^folder, {:path, "File", "a.ex"}] = build.("Read", %{"file_path" => "a.ex"})
+      assert [{:path, "File", "/a.ex"}] = build.("Read", %{"file_path" => "/a.ex"})
+      assert [{:link, _, _}] = build.("WebFetch", %{"url" => "https://example.com"})
+
+      # The tool's own folder is there too, unless it is the same one.
+      input = %{"command" => "make", "workdir" => "/work/other"}
+      assert [^folder, _, {:path, "workdir", "/work/other"}] = build.("Bash", input)
+      assert [^folder, _] = build.("Bash", %{input | "workdir" => "/work/app"})
+
+      # An MCP server runs in a folder of its own.
+      input = %{"command" => "make", "cwd" => "/work/app"}
+      assert [{:code, "command", _}, {:path, "cwd", _}] = build.("mcp__a__run", input)
+    end
+
+    test "OpenCode's commands say how sure the panel is of them" do
+      build = &PermissionView.build("shell", %{"command" => "make"}, &1)
+
+      assert %{notes: [], rows: [{:code, "Command", "make"}]} = build.(whole: true)
+
+      # A worker from before the plugin could tell.
+      assert %{notes: ["This may not be the whole command." <> _]} = build.([])
+
+      assert %{notes: [note], rows: rows} = build.(whole: true, requested: "make all")
+      assert note =~ "changed after the agent asked"
+
+      assert rows == [
+               {:code, "Command", "make"},
+               {:code, "The agent asked for", "make all"}
+             ]
+
+      assert %{notes: [note], rows: rows} = build.(evaluated: ["cd a", "make b"])
+      assert note =~ "may differ"
+      assert {:code, "OpenCode checked", "cd a\nmake b"} in rows
+
+      assert %{notes: ["“Command” is what will run." <> _]} =
+               build.(whole: true, evaluated: ["make b"])
     end
   end
 
   describe "the component" do
     defp draw(tool, input, opts \\ []) do
-      view = PermissionComponents.view(tool, input, opts)
+      view =
+        opts
+        |> Map.new()
+        |> Map.merge(%{"tool_name" => tool, "tool_input" => input})
+        |> PermissionComponents.view()
 
       [&PermissionComponents.notice/1, &PermissionComponents.input/1]
       |> Enum.map_join(&render_component(&1, id: "p", view: view))
       |> LazyHTML.from_fragment()
     end
 
+    defp source(line), do: JosephWeb.VisibleText.source([line])
     defp count(doc, selector), do: doc |> LazyHTML.query(selector) |> Enum.count()
     defp text(doc, selector), do: doc |> LazyHTML.query(selector) |> LazyHTML.text()
 
@@ -342,6 +463,39 @@ defmodule JosephWeb.PermissionViewTest do
 
       assert count(doc, "#p-row-0 .exact-word .exact-lookalike") == 1
       assert count(doc, "#p-row-0 .exact-line:last-child .exact-word") == 0
+    end
+
+    test "a few hundred lines are drawn whole, and more in parts with every line in one" do
+      view = fn lines ->
+        script = Enum.map_join(1..lines, "\n", &"echo #{&1}")
+
+        PermissionComponents.view(%{
+          "tool_name" => "Bash",
+          "tool_input" => %{"command" => script}
+        })
+      end
+
+      assert [_] = view.(490).parts
+
+      parts = view.(1200).parts
+      assert length(parts) == 3
+      rows = for %{rows: [{0, :code, _label, body, range}]} <- parts, do: {body, range}
+      assert [{_, {1, last, 1200}}, {_, {next, _, 1200}}, {_, {_, 1200, 1200}}] = rows
+      assert next == last + 1
+
+      assert rows |> Enum.flat_map(&elem(&1, 0)) |> Enum.map_join("\n", &source/1) ==
+               Enum.map_join(1..1200, "\n", &"echo #{&1}")
+
+      # Many fields, many facts and very long lines fill a part too.
+      many = fn input ->
+        PermissionComponents.view(%{"tool_name" => "X", "tool_input" => input}).parts
+      end
+
+      # A field has a line for its name as well.
+      assert length(many.(Map.new(1..1200, &{"f#{&1}", "v"}))) == 5
+      assert length(many.(Map.new(1..1200, &{"f#{&1}", true}))) == 3
+      assert length(many.(%{"v" => Enum.map(1..1200, &"i#{&1}")})) == 3
+      assert length(many.(%{"v" => List.duplicate(String.duplicate("x", 20_000), 10)})) > 1
     end
 
     test "a diff is coloured by line, with its signs" do

@@ -8,30 +8,36 @@ defmodule JosephWeb.PermissionView do
   server's own: a label Joseph chose for the tool, and nothing from the
   request.
 
-  `build/2` gives the tool's display name and a list of rows. A row is one of
+  `build/1` gives the tool's display name and a list of rows. A row is one of
 
     * `{:code, label, text}`: a command or other text to read as written
     * `{:patch, label, text}`: a patch, drawn with added and removed lines
     * `{:diff, label, lines}`: an edit, `lines` being `{:eq | :del | :ins | :gap, text}`
-    * `{:text, label, text}`: prose
+    * `{:text, label, text}`: a value of one line
+    * `{:prose, label, text}`: the agent's own words about what it asks for
     * `{:path, label, path}`: a file or folder
     * `{:link, label, url}`: an address
     * `{:list, label, items}`: a short list of words
     * `{:meta, label, value}`: a small fact such as a timeout, shown as a chip
 
   Known tools (Bash and its Codex names, Edit, MultiEdit, Write, Read,
-  NotebookEdit, WebFetch, TodoWrite, `apply_patch`, MCP tools) get a layout
-  of their own. Anything else is laid out generically from the shape of its
+  TodoWrite, `apply_patch`) and Copilot's prompts get a layout of their own. Anything else is laid out generically from the shape of its
   values, with nothing printed as JSON except what lies deeper than
-  `@max_depth` levels. A string that is itself JSON, as an input that was
-  encoded twice is, is read first.
+  `@max_depth` levels. The input as a whole may be a string that holds JSON
+  and is then read. A string inside it is never read as anything else: it
+  is what the tool gets.
+
+  A field with no layout of its own has its key for a label, as the agent
+  wrote it (`field/1`), and its value keeps its type: `true` is not
+  `"true"`. Labels that start with a capital letter are the server's own.
 
   What a person approves is what they were shown, so every field of the
   input is in a row: text to its last blank line, a list to its last item,
   an empty value as "empty", and a field a layout has no place for as a row
   of its own. Only unchanged lines in the middle of an edit are left out,
   and a `:gap` says how many. When the request itself is short of something,
-  `build/3` puts that in `notes`.
+  `build/3` puts that in `notes`, which stay few and short: a warning on
+  every request is one that nobody reads.
   """
 
   @max_depth 3
@@ -47,8 +53,22 @@ defmodule JosephWeb.PermissionView do
                 pattern regex old_string new_string patch diff body)
   @path_keys ~w(file_path notebook_path path paths dir directory cwd target file filename
                 workdir working_directory folder root)
+  # Where a tool is told which folder to work in.
+  @folder_keys ~w(cwd workdir working_directory)
   @first ~w(command cmd message url query pattern file_path notebook_path path description
             prompt subagent_type)
+
+  # The fields of a request that say how to read its input.
+  @about ~w(screen cwd partial whole requested evaluated copilot_request)
+
+  @doc "The fields of a `permission_requested` event's payload that `build/1` reads."
+  def fields, do: ~w(tool_name tool_input) ++ @about
+
+  @doc "`build/3` for a request: a map with `fields/0`, their names as strings."
+  def build(%{} = request) do
+    opts = for key <- @about, value = request[key], do: {String.to_existing_atom(key), value}
+    build(request["tool_name"], request["tool_input"], opts)
+  end
 
   @doc """
   The tool as a person reads it and what it is for: `%{tool: "git", via:
@@ -56,33 +76,112 @@ defmodule JosephWeb.PermissionView do
   tool. `title?` is true when `tool_name` is a sentence (Copilot's
   notification title, "Path permission needed") and not a tool's name.
 
-  `notes` says in words what the request does not show. `:screen?` is true
-  for a prompt on the agent's own screen (Copilot's), whose request may hold
-  no more than the prompt's title, and `:partial?` for a command that
-  OpenCode gave only in parts.
+  `notes` says in words what the request does not show. The options are the
+  request's other fields:
+
+    * `:cwd`: the folder it happens in, shown with a command, a patch or a
+      path that depends on it, and not with an MCP tool, whose server has a
+      folder of its own
+    * `:screen`: true for a prompt on the agent's own screen (Copilot's),
+      whose request may hold no more than the prompt's title, and
+      `:copilot_request` with the `"kind"` of prompt it is
+    * `:partial`, `:whole`, `:requested` and `:evaluated`: how OpenCode's
+      plugin came by the command (`priv/opencode/plugin.js`)
   """
   def build(tool_name, input, opts \\ []) do
     {tool, via} = names(tool_name)
     input = normalise(input)
+    folder = if is_binary(opts[:cwd]) and opts[:cwd] != "" and is_nil(via), do: opts[:cwd]
+    rows = rows(tool_name, input)
+
+    # A folder the tool was told as well is said once when it is the same.
+    rows =
+      if folder && folder_matters?(rows) do
+        others = Map.reject(input, fn {key, value} -> key in @folder_keys and value == folder end)
+        [{:path, "Directory", folder} | rows(tool_name, others)]
+      else
+        rows
+      end
 
     %{
       tool: tool,
       via: via,
-      title?: is_binary(tool_name) and String.contains?(String.trim(tool_name), " "),
-      rows: rows(tool_name, input),
-      notes: notes(input, opts)
+      title?: title?(tool_name),
+      rows: beside_command(rows, opts),
+      notes: tool_name |> notes(input, Map.new(opts)) |> List.wrap()
     }
   end
 
-  defp notes(input, opts) do
-    [
-      opts[:screen?] && not is_binary(input["command"]) &&
-        "This is all the agent said about its prompt. It didn't say which command it wants to run, so look at the agent's terminal before you answer.",
-      opts[:partial?] &&
-        "The agent gave only the separate commands here, one to a line. What joins them, such as pipes, conditions and redirections, may be missing. The agent's terminal has the whole command."
-    ]
-    |> Enum.filter(&is_binary/1)
+  defp title?(name), do: is_binary(name) and String.contains?(String.trim(name), " ")
+
+  # What the agent asked for and what OpenCode checked, straight after the
+  # command they belong to.
+  defp beside_command(rows, opts) do
+    asked = if is_binary(opts[:requested]), do: [{:code, "The agent asked for", opts[:requested]}]
+
+    checked =
+      case opts[:evaluated] do
+        [_ | _] = parts -> [{:code, "OpenCode checked", Enum.map_join(parts, "\n", &to_string/1)}]
+        _ -> nil
+      end
+
+    {command, rest} = Enum.split_while(rows, &(not match?({:code, "Command", _}, &1)))
+    {own, rest} = Enum.split(rest, 1)
+    command ++ own ++ (asked || []) ++ (checked || []) ++ rest
   end
+
+  defp folder_matters?(rows) do
+    Enum.any?(rows, fn
+      {:code, label, _} -> label in ["Command", "command", "cmd"]
+      {:patch, _, _} -> true
+      {:path, _, path} -> relative?(path)
+      {:list, label, paths} when label in ["path", "paths"] -> Enum.any?(paths, &relative?/1)
+      _ -> false
+    end)
+  end
+
+  defp relative?(path), do: not String.starts_with?(path, ["/", "~"])
+
+  # At most one of these holds for a request.
+  defp notes(_tool, _input, %{partial: true}),
+    do:
+      "The agent gave only the separate commands here, one to a line. What joins them, such as pipes, conditions and redirections, may be missing. The agent's terminal has the whole command."
+
+  defp notes(_tool, _input, %{whole: true, requested: _}),
+    do: "The command was changed after the agent asked for it. “Command” is what will run."
+
+  defp notes(_tool, _input, %{whole: true, evaluated: _}),
+    do: "“Command” is what will run. OpenCode is asking about a different one."
+
+  defp notes("shell", %{"command" => command}, %{evaluated: _}) when is_binary(command),
+    do:
+      "What will run may differ from “Command”. “OpenCode checked” has the parts that OpenCode is asking about."
+
+  # OpenCode's plugin says how it came by a command since it can tell. One
+  # that was started earlier says nothing, and may have only parts of it.
+  defp notes("shell", %{"command" => command}, opts)
+       when is_binary(command) and not is_map_key(opts, :whole),
+       do: "This may not be the whole command. The agent's terminal has the command it asked for."
+
+  # Copilot names the path in a path prompt's message, so there is nothing
+  # to add.
+  defp notes(title, input, %{screen: true} = opts) do
+    kind = with %{"kind" => kind} <- opts[:copilot_request], do: kind
+    asked = Enum.map_join([title, input["message"]], " ", &if(is_binary(&1), do: &1, else: ""))
+
+    cond do
+      is_binary(input["command"]) or kind == "path" or asked =~ ~r/\bpath permission\b/i ->
+        nil
+
+      kind == "commands" or asked =~ ~r/\b(shell|command)\b/i ->
+        "The agent didn't say which command it wants to run, so look at its terminal before you answer."
+
+      true ->
+        "This is all the agent said about its prompt, so look at its terminal before you answer."
+    end
+  end
+
+  defp notes(_tool, _input, _opts), do: nil
 
   @doc """
   The body of a notification for a permission request, which leaves the
@@ -280,7 +379,7 @@ defmodule JosephWeb.PermissionView do
     file ++ [diff("Change", old, new)] ++ generic(Map.drop(input, ~w(old_string new_string)))
   end
 
-  defp rows("MultiEdit", %{"edits" => edits} = input) when is_list(edits) do
+  defp rows("MultiEdit", %{"edits" => [_ | _] = edits} = input) do
     changes =
       edits
       |> Enum.with_index(1)
@@ -288,10 +387,10 @@ defmodule JosephWeb.PermissionView do
         {%{"old_string" => old, "new_string" => new} = edit, n}
         when is_binary(old) and is_binary(new) ->
           rest = Map.drop(edit, ~w(old_string new_string))
-          [diff("Change #{n}", old, new)] ++ edit_rest(n, rest)
+          [diff("Change #{n}", old, new)] ++ generic(rest, "edits[#{n - 1}]")
 
         {other, n} ->
-          generic(%{"Change #{n}" => other})
+          value_rows("edits[#{n - 1}]", "edits", other, 1)
       end)
 
     {file, input} = file(input)
@@ -307,16 +406,41 @@ defmodule JosephWeb.PermissionView do
     end
   end
 
-  defp rows(_name, input), do: generic(input)
+  defp rows(name, %{"content" => content} = input)
+       when name in ["Write", "write"] and is_binary(content) and content != "" do
+    {file, input} = file(input)
+    file ++ [{:code, "Content", content}] ++ generic(Map.delete(input, "content"))
+  end
 
-  defp edit_rest(_n, rest) when rest == %{}, do: []
-  defp edit_rest(n, rest), do: value_rows("Change #{n}", "change", rest, 1)
+  defp rows(name, input) when name in ~w(Read Write Edit MultiEdit) do
+    {file, input} = file(input)
+    file ++ generic(input)
+  end
+
+  # A prompt on the agent's screen, whose input the server put together.
+  defp rows(name, input) do
+    if title?(name) do
+      known =
+        for {kind, label, key} <- [
+              {:code, "Command", "command"},
+              {:text, "Message", "message"},
+              {:path, "Target", "target"}
+            ],
+            is_binary(input[key]) and input[key] != "",
+            do: {{kind, label, input[key]}, key}
+
+      Enum.map(known, &elem(&1, 0)) ++ generic(Map.drop(input, Enum.map(known, &elem(&1, 1))))
+    else
+      generic(input)
+    end
+  end
 
   # A to-do item with nothing in it that the list would leave out.
   defp todo?(%{"content" => content} = todo) when is_binary(content) do
-    Map.keys(todo) -- ~w(content status activeForm) == [] and
+    Map.keys(todo) -- ~w(content status activeForm) == [] and not lines?(content) and
       todo["status"] in [nil, "pending", "in_progress", "completed"] and
-      (is_nil(todo["activeForm"]) or is_binary(todo["activeForm"]))
+      (is_nil(todo["activeForm"]) or
+         (is_binary(todo["activeForm"]) and not lines?(todo["activeForm"])))
   end
 
   defp todo?(_other), do: false
@@ -343,7 +467,7 @@ defmodule JosephWeb.PermissionView do
     {about, input} =
       case input do
         %{"description" => text} when is_binary(text) and text != "" ->
-          {[{:text, "Description", text}], Map.delete(input, "description")}
+          {[{:prose, "Description", text}], Map.delete(input, "description")}
 
         _ ->
           {[], input}
@@ -440,12 +564,14 @@ defmodule JosephWeb.PermissionView do
 
   # ---- anything else -------------------------------------------------
 
-  defp generic(input) when input == %{}, do: []
-
-  defp generic(input) do
+  # A row for each field, `under` being the field that holds them.
+  defp generic(input, under \\ nil, depth \\ 0) do
     input
     |> Enum.sort_by(fn {key, _value} -> {first_rank(key), key} end)
-    |> Enum.flat_map(fn {key, value} -> value_rows(label(key), key, value, 0) end)
+    |> Enum.flat_map(fn {key, value} ->
+      label = if under, do: "#{under}.#{field(key)}", else: field(key)
+      value_rows(label, key, value, depth)
+    end)
   end
 
   defp first_rank(key) do
@@ -455,72 +581,65 @@ defmodule JosephWeb.PermissionView do
     end
   end
 
-  defp label(key) do
-    key
-    |> to_string()
-    |> String.replace(["_", "-"], " ")
-    |> String.trim()
-    |> case do
-      "" -> "Value"
-      text -> String.upcase(String.first(text)) <> String.slice(text, 1..-1//1)
-    end
+  # A key as the agent wrote it. One that is more than a plain word is in
+  # quotes, so that no two keys look the same, and none like a label of the
+  # server's own or like the path to a field inside another.
+  defp field(key) do
+    if key =~ ~r/\A[a-z_][A-Za-z0-9_-]*\z/, do: key, else: Jason.encode!(key)
   end
 
-  defp value_rows(label, _key, nil, _depth), do: [{:meta, label, "not set"}]
+  # Empty and small values are chips, so that they differ from a text of
+  # the same letters.
+  defp value_rows(label, _key, value, _depth)
+       when is_nil(value) or is_boolean(value) or is_number(value),
+       do: [{:meta, label, Jason.encode!(value)}]
 
-  defp value_rows(label, _key, bool, _depth) when is_boolean(bool),
-    do: [{:meta, label, yes_no(bool)}]
-
-  defp value_rows(label, _key, number, _depth) when is_number(number),
-    do: [{:meta, label, to_string(number)}]
-
-  # A command, a file's content or other code is shown as written, even
-  # when it is valid JSON such as `[1,2]`.
-  defp value_rows(label, key, value, _depth) when is_binary(value) and key in @code_keys,
+  defp value_rows(label, key, value, _depth) when is_binary(value),
     do: string_row(label, key, value)
 
-  defp value_rows(label, key, value, depth) when is_binary(value) do
-    case decode(value) do
-      decoded when is_map(decoded) or is_list(decoded) -> value_rows(label, key, decoded, depth)
-      _plain -> string_row(label, key, value)
-    end
-  end
-
-  defp value_rows(label, _key, [], _depth), do: [{:meta, label, "none"}]
+  defp value_rows(label, _key, [], _depth), do: [{:meta, label, "empty list"}]
 
   defp value_rows(label, key, list, depth) when is_list(list) do
-    if Enum.all?(list, &(is_binary(&1) or is_number(&1) or is_boolean(&1))) do
-      [{:list, label, Enum.map(list, &to_string/1)}]
-    else
-      list
-      |> Enum.with_index(1)
-      |> Enum.flat_map(fn {item, n} ->
-        value_rows("#{label} #{n}", "#{key}.#{n}", item, depth + 1)
-      end)
+    cond do
+      Enum.all?(list, &(is_binary(&1) and not typed?(&1) and not lines?(&1))) ->
+        [{:list, label, list}]
+
+      # Written as JSON, 1 differs from "1".
+      Enum.all?(list, &(not is_map(&1) and not is_list(&1) and not lines?(&1))) ->
+        [{:list, label, Enum.map(list, &Jason.encode!/1)}]
+
+      true ->
+        list
+        |> Enum.with_index()
+        |> Enum.flat_map(fn {item, n} -> value_rows("#{label}[#{n}]", key, item, depth + 1) end)
     end
   end
 
-  defp value_rows(label, _key, map, _depth) when map == %{}, do: [{:meta, label, "none"}]
+  defp value_rows(label, _key, map, _depth) when map == %{}, do: [{:meta, label, "empty object"}]
 
-  defp value_rows(label, _key, %{} = map, depth) when depth < @max_depth do
-    map
-    |> stringify()
-    |> Enum.sort_by(fn {key, _value} -> {first_rank(key), key} end)
-    |> Enum.flat_map(fn {key, value} ->
-      value_rows("#{label} › #{String.downcase(label(key))}", key, value, depth + 1)
-    end)
-  end
+  defp value_rows(label, _key, %{} = map, depth) when depth < @max_depth,
+    do: map |> stringify() |> generic(label, depth + 1)
 
   # Only what lies deeper than a person will read as fields.
   defp value_rows(label, _key, deep, _depth),
     do: [{:code, label, Jason.encode!(deep, pretty: true)}]
 
+  defp lines?(value), do: is_binary(value) and String.contains?(value, "\n")
+
+  # Whether a text would be read as a number, as true, false or null, as a
+  # text in quotes or as nothing.
+  defp typed?(text) do
+    text == "" or String.starts_with?(text, "\"") or
+      match?({:ok, value} when not is_map(value) and not is_list(value), Jason.decode(text))
+  end
+
   defp string_row(label, key, value) do
     cond do
-      value == "" -> [{:meta, label, "empty"}]
-      key in @path_keys and not String.contains?(value, "\n") -> [{:path, label, value}]
+      value == "" -> [{:meta, label, "empty text"}]
+      key in @path_keys and not lines?(value) -> [{:path, label, value}]
       url?(value) -> [{:link, label, value}]
-      key in @code_keys or String.contains?(value, "\n") -> [{code_kind(value), label, value}]
+      key in @code_keys or lines?(value) -> [{code_kind(value), label, value}]
+      typed?(value) -> [{:text, "#{label} (text)", value}]
       true -> [{:text, label, value}]
     end
   end
@@ -559,14 +678,23 @@ defmodule JosephWeb.PermissionView do
     {:diff, label, lines}
   end
 
-  # A long run of unchanged lines keeps its ends and says how many it hides.
+  # A long run of unchanged lines keeps its ends and says how many it
+  # hides. A line where a secret was taken out always stays, because the
+  # panel says that something was.
   defp trim_equal(items) when length(items) > 2 * @context + 2 do
-    hidden = length(items) - 2 * @context
+    last = length(items) - @context
 
-    Enum.map(Enum.take(items, @context), &{:eq, &1}) ++
-      [{:gap, "… #{hidden} unchanged lines"}] ++
-      Enum.map(Enum.take(items, -@context), &{:eq, &1})
+    items
+    |> Enum.with_index()
+    |> Enum.chunk_by(fn {line, n} -> n < @context or n >= last or masked?(line) end)
+    |> Enum.flat_map(fn [{line, n} | _] = run ->
+      if n < @context or n >= last or masked?(line) or length(run) <= 2,
+        do: Enum.map(run, &{:eq, elem(&1, 0)}),
+        else: [{:gap, "… #{length(run)} unchanged lines"}]
+    end)
   end
 
   defp trim_equal(items), do: Enum.map(items, &{:eq, &1})
+
+  defp masked?(line), do: String.contains?(line, Joseph.Secrets.Scanner.markers())
 end
