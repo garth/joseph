@@ -84,6 +84,15 @@ defmodule Joseph.Subscriptions.ConnectionTest do
 
   defp stop_server do
     stop_supervised!(:connection)
+
+    # The dispatcher writes down that the apps were told after it has told
+    # the test. Stopped in the middle of that, it leaves the write undone
+    # and can take the test's database connection with it.
+    {:ok, supervisor} = ExUnit.fetch_test_supervisor()
+
+    for {:dispatcher, pid, _, _} <- Supervisor.which_children(supervisor),
+        do: :sys.get_state(pid)
+
     stop_supervised!(:dispatcher)
   end
 
