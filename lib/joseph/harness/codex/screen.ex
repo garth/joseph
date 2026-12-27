@@ -72,8 +72,12 @@ defmodule Joseph.Harness.Codex.Screen do
   ("Trust this folder?"), `login_prompt` (Codex is not signed in),
   `approval_prompt` (a command, an edit, a permission or a tool call to
   approve) and `dialog` for any other.
+
+  The server passes no options. A test gives `:timeout`, the milliseconds
+  the masking may take (`Joseph.Secrets.mask/2`), so that a busy machine
+  does not have the question withheld.
   """
-  def waiting(screen) when is_binary(screen) do
+  def waiting(screen, opts \\ []) when is_binary(screen) do
     lines =
       screen
       |> String.split("\n")
@@ -83,7 +87,7 @@ defmodule Joseph.Harness.Codex.Screen do
          chosen when is_integer(chosen) <- Enum.find_index(lines, &(&1 =~ @chosen)) do
       above = Enum.take(lines, first_option(lines, chosen))
       text = Enum.join(lines, "\n")
-      %{kind: kind(text), message: question(above)}
+      %{kind: kind(text), message: question(above, opts)}
     else
       _ -> nil
     end
@@ -114,10 +118,10 @@ defmodule Joseph.Harness.Codex.Screen do
   # that the nearest paragraph, as one line. What is above the answers is
   # masked whole before it is cut, so that a private key whose first line
   # is above the cut is still found.
-  defp question(above) do
+  defp question(above, opts) do
     paragraphs =
       above
-      |> masked_lines()
+      |> masked_lines(opts)
       |> Enum.take(-@question_lines)
       |> Enum.chunk_by(&(String.trim(&1) == ""))
       |> Enum.reject(fn [line | _] -> String.trim(line) == "" end)
@@ -131,8 +135,12 @@ defmodule Joseph.Harness.Codex.Screen do
     end
   end
 
-  defp masked_lines(lines),
-    do: lines |> Enum.join("\n") |> Joseph.Secrets.masked(rows: true) |> String.split("\n")
+  defp masked_lines(lines, opts) do
+    lines
+    |> Enum.join("\n")
+    |> Joseph.Secrets.masked([rows: true] ++ Keyword.take(opts, [:timeout]))
+    |> String.split("\n")
+  end
 
   @doc "A line or a screen without its control sequences."
   def plain(text), do: String.replace(text, @sequence, "")

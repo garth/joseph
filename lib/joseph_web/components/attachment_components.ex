@@ -22,6 +22,7 @@ defmodule JosephWeb.AttachmentComponents do
   use Phoenix.Component
 
   import JosephWeb.CoreComponents, only: [icon: 1]
+  import JosephWeb.JosephComponents, only: [progress_bar: 1]
 
   alias Joseph.Attachments
   alias JosephWeb.AttachmentUploads
@@ -94,19 +95,62 @@ defmodule JosephWeb.AttachmentComponents do
   The files waiting to be sent with the message: each with its name, its
   size, how far its upload has got or why it cannot be sent, and a button
   that takes it off again. A picture shows as a small copy of itself, which
-  the browser draws from the file it still holds. `notice` is what the
-  server last said about sending them.
+  the browser draws from the file it still holds. `unconfirmed` are the
+  files of a message that got no answer, which the server has stored: they
+  are listed first, and wait for that message to be sent again. `notice`
+  is what the server last said about sending them.
   """
   attr :id, :string, required: true
   attr :upload, :any, required: true
+  attr :unconfirmed, :list, default: []
   attr :notice, :string, default: nil
 
   def pending_attachments(assigns) do
-    assigns = assign(assigns, :count, length(assigns.upload.entries))
+    assigns =
+      assign(assigns, :count, length(assigns.upload.entries) + length(assigns.unconfirmed))
 
     ~H"""
     <div :if={@count > 0 or @notice} id={@id} class="basis-full space-y-1.5">
       <ul :if={@count > 0} id={"#{@id}-list"} aria-label="Files to send" class="flex flex-wrap gap-2">
+        <li
+          :for={file <- @unconfirmed}
+          id={"#{@id}-#{file.id}"}
+          data-state="unconfirmed"
+          class="flex min-w-0 max-w-full items-center gap-2 rounded-xl bg-well py-1 pl-1.5 ring-1 ring-warning/60"
+        >
+          <span class="grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg bg-(--glass-code) text-ink-muted">
+            <img
+              :if={Attachments.image?(file.content_type)}
+              src={Attachments.url_path(file.id, file.stored_name)}
+              alt=""
+              class="size-full object-cover"
+            />
+            <.icon
+              :if={not Attachments.image?(file.content_type)}
+              name="hero-document"
+              class="size-5"
+            />
+          </span>
+          <span class="min-w-0">
+            <span class="block max-w-44 truncate text-xs font-medium" title={file.name}>
+              {file.name}
+            </span>
+            <span class="block max-w-44 text-[11px] leading-tight text-ink-muted">
+              Waits for the message that got no answer
+            </span>
+          </span>
+          <button
+            type="button"
+            id={"#{@id}-#{file.id}-remove"}
+            phx-click="remove_unconfirmed"
+            phx-value-id={file.id}
+            aria-label={"Remove #{file.name}"}
+            title="Remove"
+            class={remove_class()}
+          >
+            <.icon name="hero-x-mark-mini" class="size-5" />
+          </button>
+        </li>
         <li
           :for={entry <- @upload.entries}
           id={"#{@id}-#{entry.ref}"}
@@ -142,20 +186,11 @@ defmodule JosephWeb.AttachmentComponents do
               class="flex items-center gap-1.5 text-[11px] tabular-nums text-ink-muted"
             >
               {Attachments.size_label(entry.client_size)}
-              <span
+              <.progress_bar
                 :if={not entry.done?}
-                role="progressbar"
-                aria-label={"Uploading #{entry.client_name}"}
-                aria-valuemin="0"
-                aria-valuemax="100"
-                aria-valuenow={entry.progress}
-                class="h-1 w-14 overflow-hidden rounded-full bg-(--glass-line)"
-              >
-                <span
-                  class="block h-full rounded-full bg-primary transition-[width] duration-200 motion-reduce:transition-none"
-                  style={"width: #{entry.progress}%"}
-                ></span>
-              </span>
+                value={entry.progress}
+                label={"Uploading #{entry.client_name}"}
+              />
               <span :if={not entry.done?}>{entry.progress}%</span>
             </span>
           </span>
@@ -166,7 +201,7 @@ defmodule JosephWeb.AttachmentComponents do
             phx-value-ref={entry.ref}
             aria-label={"Remove #{entry.client_name}"}
             title="Remove"
-            class="-my-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full text-ink-faint transition hover:text-error active:scale-[0.95] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+            class={remove_class()}
           >
             <.icon name="hero-x-mark-mini" class="size-5" />
           </button>
@@ -194,6 +229,14 @@ defmodule JosephWeb.AttachmentComponents do
       <span id={"#{@id}-status"} role="status" class="sr-only">{count_label(@count)}</span>
     </div>
     """
+  end
+
+  defp remove_class do
+    [
+      "-my-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full text-ink-faint",
+      "transition hover:text-error active:scale-[0.95] focus-visible:outline-2",
+      "focus-visible:-outline-offset-2 focus-visible:outline-primary"
+    ]
   end
 
   defp entry_errors(upload, entry), do: upload_errors(upload, entry)

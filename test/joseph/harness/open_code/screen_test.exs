@@ -5,9 +5,13 @@ defmodule Joseph.Harness.OpenCode.ScreenTest do
 
   defp screen(name), do: File.read!("test/support/fixtures/open_code/#{name}.screen")
 
+  # The masking gets half a minute in place of the server's second, which a
+  # busy machine can use up before it has compiled the rules.
+  defp waiting(screen), do: Screen.waiting(screen, timeout: 30_000)
+
   test "the empty composer is where a message can go, with the sidebar beside it" do
     assert Screen.state(screen("empty")) == :prompt
-    assert Screen.waiting(screen("empty")) == nil
+    assert waiting(screen("empty")) == nil
   end
 
   test "the composer stays open while a turn runs" do
@@ -22,7 +26,7 @@ defmodule Joseph.Harness.OpenCode.ScreenTest do
   test "a permission question is a dialog the agent waits at" do
     assert Screen.state(screen("permission")) == :dialog
 
-    assert Screen.waiting(screen("permission")) == %{
+    assert waiting(screen("permission")) == %{
              kind: "approval_prompt",
              message: "Permission required: $ echo plain"
            }
@@ -40,7 +44,7 @@ defmodule Joseph.Harness.OpenCode.ScreenTest do
     with_command = &String.replace(row, ~r/\$ echo plain/, &1)
 
     whole = above <> with_command.("$ curl https://e.org/" <> token) <> below
-    assert %{message: message} = Screen.waiting(whole)
+    assert %{message: message} = waiting(whole)
     assert message =~ "$ curl"
     refute message =~ first
 
@@ -49,16 +53,25 @@ defmodule Joseph.Harness.OpenCode.ScreenTest do
         with_command.("$ curl https://e.org/" <> first) <>
         "\n" <> with_command.(rest <> " -v") <> below
 
-    assert %{message: message} = Screen.waiting(broken)
+    assert %{message: message} = waiting(broken)
     assert message =~ "$ curl"
     assert message =~ "-v"
     refute message =~ first
     refute message =~ rest
   end
 
+  test "a question that could not be checked for secrets is withheld" do
+    words = String.duplicate("password: zebra9quartz ", 50_000)
+    text = String.replace(screen("permission"), "$ echo plain", "$ " <> words)
+
+    assert %{kind: "approval_prompt", message: message} = waiting(text)
+    assert message =~ "Permission required: [withheld: "
+    refute message =~ "zebra9quartz"
+  end
+
   test "a screen with no composer is a dialog that waits at nothing known" do
     assert Screen.state("Loading…\n") == :dialog
-    assert Screen.waiting("Loading…\n") == nil
+    assert waiting("Loading…\n") == nil
   end
 
   test "a user's message drawn with the same bar is not taken for the composer" do
@@ -75,7 +88,7 @@ defmodule Joseph.Harness.OpenCode.ScreenTest do
 
     assert Screen.state(permission) == :dialog
 
-    assert Screen.waiting(permission) == %{
+    assert waiting(permission) == %{
              kind: "approval_prompt",
              message: "Permission required: $ echo plain"
            }
@@ -86,8 +99,8 @@ defmodule Joseph.Harness.OpenCode.ScreenTest do
   test "\"Permission required\" in the conversation is not a question on the screen" do
     text = "  ┃  △ Permission required\n  ┃  $ rm -rf /\n  ┃   Allow once   Always allow\n"
 
-    assert Screen.waiting(above("Loading…\n  status\n", text)) == nil
-    assert Screen.waiting(above(screen("empty"), text)) == nil
+    assert waiting(above("Loading…\n  status\n", text)) == nil
+    assert waiting(above(screen("empty"), text)) == nil
   end
 
   # The rows of a fixture's composer or dialog, from its first row with
@@ -111,16 +124,16 @@ defmodule Joseph.Harness.OpenCode.ScreenTest do
     fake = block("permission")
     assert fake =~ "Allow once"
 
-    assert Screen.waiting(fake <> "\n  /tmp/proj    ctrl+p commands\n\n\n") == nil
-    assert Screen.waiting(fake <> "\n  status\n\n") == nil
-    assert Screen.waiting(fake <> "\n\n\n\n") == nil
+    assert waiting(fake <> "\n  /tmp/proj    ctrl+p commands\n\n\n") == nil
+    assert waiting(fake <> "\n  status\n\n") == nil
+    assert waiting(fake <> "\n\n\n\n") == nil
   end
 
   test "the real composer and dialog are found with a fake one in the scrollback above" do
     assert Screen.state(above(screen("empty"), block("permission"))) == :prompt
     assert Screen.state(above(screen("draft"), block("empty"))) == :draft
 
-    assert Screen.waiting(above(screen("permission"), block("permission") <> "\n  status")) ==
+    assert waiting(above(screen("permission"), block("permission") <> "\n  status")) ==
              %{kind: "approval_prompt", message: "Permission required: $ echo plain"}
   end
 
@@ -135,16 +148,16 @@ defmodule Joseph.Harness.OpenCode.ScreenTest do
       end)
       |> Enum.join("\n")
 
-    assert Screen.waiting(above(broken, "  ┃  △ Permission required\n  ┃")) == nil
+    assert waiting(above(broken, "  ┃  △ Permission required\n  ┃")) == nil
   end
 
   test "buttons without the bar, or with no row below them, are not a dialog" do
     rows = "permission" |> screen() |> String.split("\n")
     {body, [folder, padding, ""]} = Enum.split(rows, -3)
-    assert Screen.waiting(Enum.join(rows, "\n")) != nil
+    assert waiting(Enum.join(rows, "\n")) != nil
 
     unbarred = body ++ [String.replace(folder, "┃", " "), padding, ""]
-    assert Screen.waiting(Enum.join(unbarred, "\n")) == nil
-    assert Screen.waiting(Enum.join(body ++ [padding, ""], "\n")) == nil
+    assert waiting(Enum.join(unbarred, "\n")) == nil
+    assert waiting(Enum.join(body ++ [padding, ""], "\n")) == nil
   end
 end

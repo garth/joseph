@@ -10,6 +10,10 @@ defmodule Joseph.Harness.Codex.ScreenTest do
   @status "\e[39m  \e[38;2;246;226;183mGPT-5.6-Luna low\e[39m · \e[38;2;171;223;167m/work\e[39m\n" <>
             "  \e[1m←\e[0m for agents · \e[1m?\e[0m for shortcuts"
 
+  # The masking gets half a minute in place of the server's second, which a
+  # busy machine can use up before it has compiled the rules.
+  defp waiting(screen), do: Screen.waiting(screen, timeout: 30_000)
+
   test "the empty prompt, with its faint hint, takes a message" do
     screen = """
     › Run the shell command: echo hi.
@@ -76,7 +80,7 @@ defmodule Joseph.Harness.Codex.ScreenTest do
       screen = fixture("trust")
       assert Screen.state(screen) == :dialog
 
-      assert Screen.waiting(screen) == %{
+      assert waiting(screen) == %{
                kind: "trust_prompt",
                message:
                  "Trust this folder? Codex can read, edit, and run files here, subject to " <>
@@ -87,7 +91,7 @@ defmodule Joseph.Harness.Codex.ScreenTest do
     end
 
     test "finds the sign-in screen" do
-      assert Screen.waiting(fixture("login")) == %{
+      assert waiting(fixture("login")) == %{
                kind: "login_prompt",
                message: "Choose how you want to use Codex."
              }
@@ -111,7 +115,7 @@ defmodule Joseph.Harness.Codex.ScreenTest do
         Press enter to confirm or esc to cancel
       """
 
-      assert Screen.waiting(screen) == %{
+      assert waiting(screen) == %{
                kind: "approval_prompt",
                message: "Would you like to run the following command?"
              }
@@ -135,7 +139,7 @@ defmodule Joseph.Harness.Codex.ScreenTest do
         2. No, and tell Codex what to do differently (esc)
       """
 
-      assert %{kind: "approval_prompt", message: message} = Screen.waiting(screen)
+      assert %{kind: "approval_prompt", message: message} = waiting(screen)
       refute message =~ "b3BlbnNzaC1rZXk"
       assert message =~ "[private key redacted]"
     end
@@ -153,11 +157,19 @@ defmodule Joseph.Harness.Codex.ScreenTest do
         2. No, and tell Codex what to do differently (esc)
       """
 
-      assert %{kind: "approval_prompt", message: message} = Screen.waiting(screen)
+      assert %{kind: "approval_prompt", message: message} = waiting(screen)
       assert message =~ "Would you like to run curl"
       assert message =~ "now?"
       refute message =~ first
       refute message =~ rest
+    end
+
+    test "withholds a question that could not be checked for secrets" do
+      words = String.duplicate("password: zebra9quartz ", 50_000)
+      screen = "  Allow this? #{words}\n\n#{@marker} 1. Yes, proceed (y)\n  2. No (esc)\n"
+
+      assert %{kind: "approval_prompt", message: "[withheld: " <> _ = message} = waiting(screen)
+      refute message =~ "zebra9quartz"
     end
 
     test "names a dialog it does not know by what it says" do
@@ -168,13 +180,13 @@ defmodule Joseph.Harness.Codex.ScreenTest do
         2. Custom command
       """
 
-      assert Screen.waiting(screen) == %{kind: "dialog", message: "Choose a status line provider"}
+      assert waiting(screen) == %{kind: "dialog", message: "Choose a status line provider"}
     end
 
     test "finds nothing at the prompt, at work or on a screen that is still being drawn" do
-      assert Screen.waiting(fixture("idle")) == nil
+      assert waiting(fixture("idle")) == nil
 
-      assert Screen.waiting("""
+      assert waiting("""
              • Working (2s • esc to interrupt)
              #{@rule}
              #{@marker} \e[2mAsk Codex to do anything\e[0m
@@ -183,7 +195,7 @@ defmodule Joseph.Harness.Codex.ScreenTest do
              """) == nil
 
       # A numbered list the agent wrote above a draft is no dialog.
-      assert Screen.waiting("""
+      assert waiting("""
              › 1. First step
                2. Second step
              #{@rule}
@@ -192,8 +204,8 @@ defmodule Joseph.Harness.Codex.ScreenTest do
              #{@status}
              """) == nil
 
-      assert Screen.waiting("") == nil
-      assert Screen.waiting("Loading…\n") == nil
+      assert waiting("") == nil
+      assert waiting("Loading…\n") == nil
     end
   end
 

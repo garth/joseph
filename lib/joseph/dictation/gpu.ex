@@ -7,7 +7,11 @@ defmodule Joseph.Dictation.GPU do
   A job has a kind, which sets its place in the queue:
 
     * `:final`, a dictation's final Whisper pass, goes first;
-    * `:check`, the local model's yes or no on doubtful corrections, next;
+    * `:quick`, a question of the quick lane to the local model
+      (`Joseph.QuickAnswers`), next. Someone is looking at a locked phone
+      for its answer, which has to come in a few seconds, so the checks
+      that wait or run give way to it and get `{:error, :busy}`;
+    * `:check`, the local model's yes or no on doubtful corrections, then;
     * `:interim`, a pass for live text while the user speaks, last, and it
       is refused with `{:error, :busy}` rather than queued when anything
       is running or waiting.
@@ -18,7 +22,7 @@ defmodule Joseph.Dictation.GPU do
 
   use GenServer
 
-  @kinds [:final, :check, :interim]
+  @kinds [:final, :quick, :check, :interim]
 
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, :ok, opts ++ [name: __MODULE__])
@@ -48,6 +52,7 @@ defmodule Joseph.Dictation.GPU do
   end
 
   def handle_call({:run, kind, fun}, {pid, _tag} = from, state) do
+    state = if kind == :quick, do: drop_checks(state), else: state
     job = %{kind: kind, fun: fun, from: from, monitor: Process.monitor(pid)}
     {:noreply, next(%{state | queue: enqueue(state.queue, job)})}
   end
@@ -89,6 +94,24 @@ defmodule Joseph.Dictation.GPU do
     Process.demonitor(job.monitor, [:flush])
     GenServer.reply(job.from, result)
     {:noreply, next(%{state | running: nil})}
+  end
+
+  defp drop_checks(%{running: running, queue: queue} = state) do
+    {checks, queue} = Enum.split_with(queue, &(&1.kind == :check))
+    for job <- checks, do: refuse(job)
+
+    if running && running.kind == :check do
+      Task.shutdown(running.task, :brutal_kill)
+      refuse(running)
+      %{state | running: nil, queue: queue}
+    else
+      %{state | queue: queue}
+    end
+  end
+
+  defp refuse(job) do
+    Process.demonitor(job.monitor, [:flush])
+    GenServer.reply(job.from, {:error, :busy})
   end
 
   defp next(%{running: nil, queue: [job | rest]} = state) do

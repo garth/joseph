@@ -48,6 +48,20 @@ defmodule Joseph.Harness.ClaudeCode.Screen do
     end
   end
 
+  # A suggested prompt as Claude Code draws it in an empty box: the first
+  # letter in reverse video, where the cursor is, and all the rest faint.
+  # What a person has typed is never faint.
+  @suggestion ~r/^((?:\e\[39m)?#{@marker})\x{00A0}\e\[7m[^\e]\e\[0;2m[^\e]+(?:\e\[0m)?$/mu
+  @sequence ~r/\e\[[0-9;:?]*[A-Za-z]/
+
+  @doc """
+  A capture with its colours as plain text, without the prompt that Claude
+  Code suggests in an empty box, so that `state/1` reads that box as empty.
+  """
+  def without_suggestion(screen) do
+    screen |> String.replace(@suggestion, "\\1") |> String.replace(@sequence, "")
+  end
+
   # The lines between the last two ruled lines on the screen. Below the
   # prompt there is only the status line and its hints, so a pair of rules
   # further up is something else: a table in the conversation, say, above

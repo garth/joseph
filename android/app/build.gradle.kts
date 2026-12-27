@@ -35,15 +35,24 @@ android {
         // Android 14, the first with Health Connect built in.
         minSdk = 34
         targetSdk = 36
-        versionCode = 6
-        // From 0.3.0 the app catches push-to-talk keys for the page, which
-        // offers them only from that version on (appCatchesKeys in
-        // assets/js/ptt.js). From 0.3.1 a press names the key (appPress).
-        // From 0.4.0 the app lets the login page use the camera, and the
-        // page offers its QR scanner only from then on (login_scan.js).
-        versionName = "0.4.0"
+        // Android installs only a higher code over the app that is there: 6
+        // is 0.4.0, 7 is 0.4.1 and 8 is 0.5.0.
+        versionCode = 9
+        // The page offers what an app can do only from the version that
+        // does it. From 0.3.0 the app catches push-to-talk keys
+        // (appCatchesKeys in assets/js/ptt.js). From 0.3.1 a press names
+        // the key (appPress). From 0.4.0 the app lets the login page use
+        // the camera for its QR scanner (login_scan.js). From 0.4.1 it
+        // reads replies aloud (APP_SPEECH_SINCE in read_aloud.js) and can
+        // be the phone's assistant (APP_ASSIST_SINCE in assist.js). From
+        // 0.5.0 it shows a quick answer over the lock screen
+        // (APP_QUICK_SINCE in assist.js). From 0.6.0 it plays the
+        // server's voice (APP_PLAY_SINCE in server_voice.js).
+        versionName = "0.6.0"
 
         buildConfigField("String", "SERVER_URL", "\"${serverUrl.orEmpty()}\"")
+        // The name under the launcher icon and in Android's lists of apps.
+        manifestPlaceholders["appLabel"] = "Joseph"
     }
 
     buildFeatures {
@@ -68,7 +77,12 @@ android {
             // joseph.debug.suffix gives it another ending, such as .dev, so
             // that a build for a development server can sit beside the
             // debug build for the server in use, with a login of its own.
-            applicationIdSuffix = setting("joseph.debug.suffix") ?: ".debug"
+            val suffix = setting("joseph.debug.suffix") ?: ".debug"
+            applicationIdSuffix = suffix
+            // Named after its ending ("Joseph debug", "Joseph dev"), so that
+            // the copies on one phone can be told apart in the launcher and
+            // in Android's choice of digital assistant.
+            manifestPlaceholders["appLabel"] = "Joseph ${suffix.trimStart('.')}"
         }
         release {
             isMinifyEnabled = false

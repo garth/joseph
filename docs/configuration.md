@@ -49,7 +49,13 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `opencode.permissions` | `auto` | How OpenCode workers run: `auto` (OpenCode's `--auto`, which allows whatever OpenCode's own rules do not refuse; no sandbox) or `ask` (OpenCode's own rules, with each question sent to the web app as a permission request). |
 | `opencode.blockForcePush` | `true` | Refuse OpenCode workers a force push in either mode, with the same checks as `copilot.blockForcePush` except Copilot's `--deny-tool` rules. |
 | `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
+| `speech.enable` | `false` | A voice made on the server that reads Joseph's replies aloud, as `joseph-speech.service`. Without it nothing is read aloud, unless a device has been set to use its own voice. See [Reading aloud](setup.md#reading-aloud). |
+| `speech.voices` | `northern_english_male` | The voices that can be chosen in the settings, by name, each with a `model` (Piper's `.onnx` file) and a `config` (its `.onnx.json`). The default one stays when others are added. |
+| `speech.voice` | `"northern_english_male"` | The voice that reads until another is chosen in the settings. |
+| `speech.port` | `8785` | The port `joseph-speech` listens on, on 127.0.0.1. |
+| `speech.threads` | `4` | CPU threads used while speech is made. |
 | `sshDestination` | `null` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host`. Unset, it is `user` at `host`. See [Opening a workspace in a terminal](using.md#opening-a-workspace-in-a-terminal). |
+| `gitHosts` | `[ ]` | Hosts the server's own git may fetch from, besides github.com, gitlab.com, codeberg.org and bitbucket.org, such as `[ "git.example.com" ]`. A repository whose remote is on another host needs it here. Sets `JOSEPH_GIT_HOSTS`. See [How the server uses git](setup.md#how-the-server-uses-git). |
 | `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](setup.md#running-the-editor). |
 | `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
 | `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
@@ -90,6 +96,8 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_EDITOR_RUN_FILE` | A file whose contents differ for each run of the editor, written by whatever starts it, by which the server knows the editor has restarted. Unset, it goes by the socket file, which proves less. |
 | `JOSEPH_EDITOR_HOLD_FILE` | Where the server keeps the fact that the editor is shut, so that a restart of the server does not open it. Unset, `editor-hold` in the runtime location. |
 | `JOSEPH_SSH_DESTINATION` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host` or a host alone. The NixOS module sets it from `sshDestination`. Unset, the command names the app's host (`PHX_HOST`, or the host of `JOSEPH_URL`) and SSH logs in as the user's own name. |
+| `JOSEPH_GIT_JAIL` | The path of bubblewrap (`bwrap`), in which the server runs its own git commands on local files. The NixOS module sets it. Unset or empty, they run without a sandbox, still with the repository's hooks and filters turned off, and the server logs a warning at start. See [How the server uses git](setup.md#how-the-server-uses-git). |
+| `JOSEPH_GIT_HOSTS` | The hosts, separated by commas, that the server's own git may fetch from besides github.com, gitlab.com, codeberg.org and bitbucket.org. The NixOS module sets it from `gitHosts`. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_FILES_URL` | Not one you set: the server gives each agent the address of its own files area under this name, made from `JOSEPH_URL` (or `PHX_HOST` and `PORT`). Behind a proxy, a wrong `JOSEPH_URL` gives agents addresses that browsers cannot open. |
 | `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
@@ -108,13 +116,23 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_USAGE_ACTIVE_WITHIN`, `JOSEPH_USAGE_CLAUDE_EVERY`, `JOSEPH_USAGE_CLAUDE_FLOOR`, `JOSEPH_USAGE_CODEX_EVERY`, `JOSEPH_USAGE_CODEX_FLOOR`, `JOSEPH_USAGE_CODEX_IDLE`, `JOSEPH_USAGE_COPILOT_EVERY`, `JOSEPH_USAGE_COPILOT_FLOOR` | How often plan usage is read, in minutes. See [Plan usage](using.md#plan-usage). |
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. A whole number above 0; anything else stops the server at boot with an error that names the variable. `120` by default. |
 | `JOSEPH_TAILNET` | The ranges the tailnet gives addresses from, separated by commas, when they are not Tailscale's own (`100.64.0.0/10,fd7a:115c:a1e0::/48`). An address the Android app reports for adb is taken only inside them. |
-| `JOSEPH_PHONE_ADDRESSES` | The phone's own addresses on the tailnet, separated by commas, such as `100.64.0.5`. With it, an address the Android app reports for adb is taken only when it is one of these, and the tailnet is not asked. |
+| `JOSEPH_PHONE_ADDRESSES` | The phone's own addresses on the tailnet, separated by commas, such as `100.99.0.5`. With it, an address the Android app reports for adb is taken only when it is one of these, and the tailnet is not asked. |
 | `JOSEPH_TAILSCALE` | The `tailscale` program the server asks which node is the phone, when it is not the `tailscale` on the `PATH`. |
 | `JOSEPH_ADB` | The `adb` program `joseph phone adb-connect` runs, when it is not the `adb` on the `PATH`. Set it for the server, which hands it to the command with the address, since a task's shell is not given the server's variables. The same variable set in the shell the command runs in comes first. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |
 | `JOSEPH_DICTATION_INTERIM` | `0` or `false` turns live text off even with `JOSEPH_WHISPER_INTERIM_URL` set. |
 | `JOSEPH_DICTATION_INTERIM_EVERY` | Milliseconds of new audio between live passes, at least 200. `1000` by default. |
+| `JOSEPH_SPEECH_URL` | The address of `joseph-speech`, which makes the voice that reads replies aloud, such as `http://127.0.0.1:8785`. Without it the server has no voice. See [Reading aloud](setup.md#reading-aloud). |
+| `JOSEPH_SPEECH_VOICES` | The names of the voices it has, with commas between them. |
+| `JOSEPH_SPEECH_VOICE` | The one that reads until another is chosen in the settings. |
+| `JOSEPH_VOICE_URL` | The address of `joseph-voice`, the turn model that judges the end of speech in a dictation that a pause ends, such as `http://127.0.0.1:8784`. Without it no pause is judged. See [The end of speech](dictation.md#the-end-of-speech). |
+| `JOSEPH_DICTATION_TURN` | `shadow` (the default) logs the turn model's verdicts and acts on none, `on` acts on them, and `off` asks for none. |
+| `JOSEPH_QUICK` | `1` or `true` turns on quick answers at the lock screen: a short request spoken at the locked phone that needs nothing of the user's is answered without an unlock and without Joseph. Off without it. See [Quick answers at the lock screen](dictation.md#quick-answers-at-the-lock-screen). |
+| `JOSEPH_QUICK_ANSWERS` | What answers a question of general knowledge there: `local` (the default), the model at `JOSEPH_LLM_URL`, or `anthropic`, Anthropic's API. |
+| `JOSEPH_QUICK_MODEL` | The model asked with `anthropic`. `claude-haiku-5-5` by default. |
+| `JOSEPH_QUICK_KEY_FILE` | A file holding an Anthropic API key, for `anthropic`. The server reads the file at each request, and the key itself is never in the environment or the log. |
+| `JOSEPH_QUICK_PLACE`, `JOSEPH_QUICK_LATITUDE`, `JOSEPH_QUICK_LONGITUDE` | Optional: the place a quick answer gives the weather for when the phone cannot say where it is. Its name as the answer says it, and its coordinates in degrees, all three or none. |
 | `JOSEPH_LLM_URL` | The address of the local model's `llama-server`, for dictation's correction pass. |
 | `JOSEPH_LLM_RESTART_FILE` | A file the server writes when the local model needs a restart; the module watches it with a systemd path unit. |
 | `JOSEPH_WHISPER_RESTART_FILE` | The same for `whisper-server`, written when its text looks like a broken GPU's output. |
@@ -280,7 +298,7 @@ So the mode chooses the lane, and `repo_finish` chooses how strict the ending is
 
 A task works on a repository in one of two ways, called lanes:
 
-- On the branch lane the task gets a git worktree of the listed checkout, on a branch of its own. A new branch is cut from the remote's default branch as it is after a fetch, so a stale checkout does not give a task old files. If the fetch fails, the branch is cut from what the machine last saw of the remote, and in a repository with no remote from the checkout's current commit. The task ends by pushing its branch and opening a pull request.
+- On the branch lane the task gets a git worktree of the listed checkout, on a branch of its own. A new branch is cut from the remote's default branch as it is after a fetch, so a stale checkout does not give a task old files. If the fetch fails, the branch is cut from what the machine last saw of the remote, and `start_task`'s result (`fetch_failed`) and the task's brief say why. The same happens when the server would not fetch at all, for a host that is not in `gitHosts` for example, with the reason in `fetch_refused`. In a repository with no remote the branch is cut from the checkout's current commit. The task ends by pushing its branch and opening a pull request.
 - On the direct lane the task works on the repository's default branch itself and ends by pushing to it, with no pull request. One task works there at a time.
 
 Each repository has a git mode that says which lanes are open:
@@ -295,13 +313,13 @@ Set the mode with the repository, in the NixOS configuration:
 
 ```nix
 services.joseph.repos = {
-  albaticket = "/home/garth/src/albaticket";   # no mode of its own
+  shop = "/home/garth/src/shop";   # no mode of its own
   joseph = {
     path = "/home/garth/src/joseph";
     mode = "branch";
   };
-  fitness = {
-    path = "/home/garth/src/fitness";
+  notes = {
+    path = "/home/garth/src/notes";
     mode = "direct";
   };
 };

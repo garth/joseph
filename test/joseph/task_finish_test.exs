@@ -53,9 +53,11 @@ defmodule Joseph.TaskFinishTest do
 
   # Gives the repository a remote called origin that has its main branch.
   defp add_remote(%{source: source, remote: remote}) do
-    git!(source, ["init", "--quiet", "--bare", remote])
+    git!(source, ["init", "--quiet", "--bare", "--initial-branch", "main", remote])
     git!(source, ["remote", "add", "origin", remote])
     git!(source, ["push", "--quiet", "origin", "main"])
+    # For `gh`, which is told the repository's name. Nothing talks to it.
+    git!(source, ["remote", "add", "github", "https://github.com/example/app.git"])
   end
 
   defp repo_task(coordinator, branch \\ "task-one") do
@@ -341,7 +343,7 @@ defmodule Joseph.TaskFinishTest do
 
       File.write!(gh, """
       #!/bin/sh
-      echo "$@" > "#{base}/gh-args"
+      echo "$PWD: $@" > "#{base}/gh-args"
       echo "#{@pr}"
       """)
 
@@ -361,7 +363,10 @@ defmodule Joseph.TaskFinishTest do
 
       assert {:ok, %Session{pr_url: @pr}} = Tasks.complete_task(task, %{outcome: "done"})
       assert report(coordinator)["pr_url"] == @pr
-      assert File.read!(Path.join(base, "gh-args")) =~ "pr view task-one --json url"
+
+      # Away from the worktree, where it would run git, with the repository named.
+      assert File.read!(Path.join(base, "gh-args")) =~
+               "/: pr view task-one --repo example/app --json url"
     end
 
     test "a gh that fails, or is not there, changes nothing",

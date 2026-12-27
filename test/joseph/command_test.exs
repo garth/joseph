@@ -23,6 +23,18 @@ defmodule Joseph.CommandTest do
     assert out =~ "hi"
   end
 
+  # The ID of the group to kill comes down the output's pipe, and no
+  # file in the temporary folder, which other programs can write, holds it.
+  test "writes nothing in the temporary folder" do
+    script = ~s(ls -A "$1" | grep -c '^joseph-command-' || true)
+    assert {"0\n", 0} = Command.run("sh", ["-c", script, "sh", System.tmp_dir!()], timeout: 5_000)
+  end
+
+  test "keeps an output that looks like a process ID" do
+    assert {"123\n456\n", 0} = Command.run("printf", ["123\\n456\\n"], timeout: 5_000)
+    assert {"", 0} = Command.run("true", [], timeout: 5_000)
+  end
+
   test "raises as System.cmd does when there is no such program" do
     assert_raise ErlangError, fn ->
       Command.run("no-such-program-#{System.unique_integer([:positive])}", [], timeout: 1_000)
@@ -48,6 +60,24 @@ defmodule Joseph.CommandTest do
 
     assert gone?(shell)
     assert gone?(child)
+  end
+
+  @tag :capture_log
+  test "keeps no more output than the limit, and stops a program that writes more",
+       %{tmp_dir: dir} do
+    pids = Path.join(dir, "pids")
+    # Ignores the pipe closing, as a program that means to fill the
+    # server's memory would.
+    script =
+      "trap '' PIPE TERM; echo $$ > #{pids}; while :; do echo xxxxxxxxxxxxxxx 2>/dev/null; done"
+
+    assert {kept, 1} = Command.run("sh", ["-c", script], timeout: 30_000, max_output: 10_000)
+    assert byte_size(kept) == 10_000
+    [shell] = pids |> File.read!() |> String.split() |> Enum.map(&String.to_integer/1)
+    assert gone?(shell)
+
+    assert {"hello\n", 0} = Command.run("echo", ["hello"], timeout: 5_000, max_output: 6)
+    assert {"hello", 1} = Command.run("echo", ["hello"], timeout: 5_000, max_output: 5)
   end
 
   test "stops a program that ignores TERM", %{tmp_dir: dir} do

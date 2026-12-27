@@ -995,11 +995,11 @@ defmodule Joseph.ServerEnvTest do
     # the server's own, or shared with what it starts.
 
     # Read by the server and meant for what it starts as well: where a
-    # harness keeps its login, and the standard folders.
+    # harness keeps its login, the standard folders and `gh`'s host.
     @shared ~w(
       CLAUDE_CONFIG_DIR CODEX_HOME COPILOT_HOME COPILOT_CUSTOM_INSTRUCTIONS_DIRS
       XDG_RUNTIME_DIR XDG_DATA_HOME XDG_CONFIG_HOME
-      MIX_ESBUILD_PATH MIX_TAILWIND_PATH
+      MIX_ESBUILD_PATH MIX_TAILWIND_PATH GH_HOST
     )
 
     # A program started any other way gets the server's whole environment.

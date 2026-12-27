@@ -46,6 +46,7 @@ How an OpenCode worker differs from a Claude Code one:
 - In both modes an OpenCode worker is refused a force push, two of the three ways a Copilot worker is: the plugin runs the same check as Copilot's `preToolUse` hook on each shell command (and refuses the command if the check cannot run), and the worker's git runs with the same hooks of the server's, set through `GIT_CONFIG_*` in its environment. The Copilot section above says what they catch and what they miss. `opencode.blockForcePush = false` (`JOSEPH_OPENCODE_BLOCK_FORCE_PUSH=0`) turns both off.
 - Every agent is refused OpenCode's `question` tool, since nobody sits at the terminal to answer it, so a worker asks with the server's `request_input`.
 - A turn that fails on a rate limit or any other error is reported as **stopped on an error**, with OpenCode's kind of error and its message.
+- When a message gets no answer from the terminal, the other harnesses can report it themselves and the question goes away. OpenCode does not report the text, so you are always asked.
 - OpenCode takes a message typed while it works and gives it to the agent in the same turn. The server types one in only while the composer is empty; otherwise the message waits for the end of the turn. Before typing a message it clears any text OpenCode has left in the composer, which it can do after a failed turn.
 - A "Permission required" dialog that stays on the screen shows as **waiting at a prompt**.
 - OpenCode names the joseph tools `joseph_complete_task` and so on, and its instructions say so.

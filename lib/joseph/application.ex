@@ -15,6 +15,7 @@ defmodule Joseph.Application do
     # The configuration has read the server's secrets by now. Nothing the
     # server starts from here on is to inherit them (`Joseph.ServerEnv`).
     Joseph.ServerEnv.forget_secrets()
+    warn_without_git_jail()
 
     children = [
       # A tmux server left by an earlier run is not to go on keeping the
@@ -46,12 +47,19 @@ defmodule Joseph.Application do
       {DynamicSupervisor, name: Joseph.Terminal.Supervisor, strategy: :one_for_one},
       # The Android apps that have their own connection open (Joseph.Phone).
       {Registry, keys: :duplicate, name: Joseph.Phone.Registry},
+      # The nonces for showing that a phone was unlocked when its
+      # assistant gesture sent a message.
+      Joseph.Phone.Unlock,
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
       # The notices to the senders of messages a closing task never read.
       {Task.Supervisor, name: Joseph.Messages.TaskSupervisor},
       # The quick guesses at the topics of the user's messages.
       Joseph.Dictation.GPU,
+      # The quick lane's rate limit and its kept forecasts.
+      Joseph.QuickAnswers.Limiter,
+      # How much speech a device may ask for, and how much is made at once.
+      Joseph.Speech.Limiter,
       Joseph.ServerStatus,
       # The workspaces' sizes on disk, measured on request for the
       # workspaces overlay.
@@ -147,6 +155,19 @@ defmodule Joseph.Application do
 
         Process.sleep(wait)
         scrub_tmux(later)
+    end
+  end
+
+  # Without bubblewrap the server's git commands on local files run
+  # outside a sandbox (`Joseph.Workspaces.Git.Call`), which is the default
+  # outside the NixOS module.
+  defp warn_without_git_jail do
+    if Application.get_env(:joseph, :git_jail) in [nil, "", false] and
+         Application.get_env(:joseph, :warn_without_git_jail, true) do
+      Logger.warning(
+        "JOSEPH_GIT_JAIL is not set, so the server's git commands on local files run " <>
+          "without a sandbox"
+      )
     end
   end
 

@@ -753,6 +753,76 @@ defmodule JosephWeb.AppSocketTest do
     end
   end
 
+  describe "the screen lock" do
+    test "the app's unlock key and what it says of the lock are kept", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      {unlock, _private} = key_pair()
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      client = tell(client, %{type: "lock", key: unlock, secure: true})
+      wait_until(fn -> match?(%{unlock: true, lock_secure: true}, Phone.status(device.id)) end)
+      assert {:ok, ^unlock} = Phone.unlock_key(device.id)
+
+      # A later word with no key changes the lock and leaves the key.
+      tell(client, %{type: "lock", secure: false})
+      wait_until(fn -> match?(%{unlock: true, lock_secure: false}, Phone.status(device.id)) end)
+    end
+
+    test "changes that come fast are recorded once, as the app last said", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      configure(lock_every: 300)
+      [{first, _}, {second, _}, {last, _}] = for _ <- 1..3, do: key_pair()
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      Phone.subscribe()
+      id = device.id
+
+      client = tell(client, %{type: "lock", key: first, secure: true})
+      assert_receive {:phone_changed, ^id}, 1_000
+
+      client =
+        Enum.reduce(1..20, client, fn _n, client ->
+          client = tell(client, %{type: "lock", key: second, secure: true})
+          tell(client, %{type: "lock", key: first, secure: true})
+        end)
+
+      tell(client, %{type: "lock", key: last, secure: false})
+
+      assert_receive {:phone_changed, ^id}, 1_000
+      assert {:ok, ^last} = Phone.unlock_key(id)
+      assert Phone.status(id).lock_secure == false
+      refute_receive {:phone_changed, ^id}, 400
+    end
+
+    test "a key that is none, or the connection's own, is not taken, and the key is not logged",
+         %{port: port, phone: device, pair: {public, _private} = pair} do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      log =
+        capture_log(fn ->
+          client = tell(client, %{type: "lock", key: "bm90IGEga2V5", secure: true})
+          client = tell(client, %{type: "lock", key: public, secure: true})
+          # The connection goes on.
+          tell(client, %{type: "adb", port: nil})
+          wait_until(fn -> match?(%{adb: %{port: nil}}, Phone.status(device.id)) end)
+        end)
+
+      # The app has still not said how its lock stands.
+      assert {:error, :unsaid} = Phone.unlock_key(device.id)
+      assert log =~ "the unlock key of device #{device.id} was not taken (invalid_key)"
+      refute log =~ "bm90IGEga2V5"
+      refute log =~ public
+    end
+  end
+
   describe "the adb address" do
     alias Joseph.Phone.Adb
 
@@ -765,15 +835,15 @@ defmodule JosephWeb.AppSocketTest do
       client = join(port, pair)
       {%{"type" => "ready"}, client} = message(client)
 
-      client = tell(client, %{type: "adb", address: "100.64.0.5", port: 38_605, kind: "tls"})
+      client = tell(client, %{type: "adb", address: "100.99.0.5", port: 38_605, kind: "tls"})
       wait_until(fn -> match?(%{adb: %{port: 38_605}}, Phone.status(device.id)) end)
 
       # Dropped without a word to the app, and with one in the log that
       # names the device and not the address. The connection goes on.
       log =
         capture_log(fn ->
-          client = tell(client, %{type: "adb", address: "192.168.0.42", port: 5555, kind: "tcp"})
-          client = tell(client, %{type: "adb", address: "100.64.0.3", port: 5555, kind: "tcp"})
+          client = tell(client, %{type: "adb", address: "192.0.2.42", port: 5555, kind: "tcp"})
+          client = tell(client, %{type: "adb", address: "100.99.0.3", port: 5555, kind: "tcp"})
           client = tell(client, %{type: "adb"})
           client = say(client, {:ping, "x"})
           assert {{:pong, "x"}, _client} = frame(client)
@@ -781,9 +851,9 @@ defmodule JosephWeb.AppSocketTest do
 
       assert log =~ "was not taken from device #{device.id}"
       assert log =~ "the address is not the phone's"
-      refute log =~ "192.168.0.42"
-      refute log =~ "100.64.0.3"
-      assert %{adb: %{address: "100.64.0.5", port: 38_605}} = Phone.status(device.id)
+      refute log =~ "192.0.2.42"
+      refute log =~ "100.99.0.3"
+      assert %{adb: %{address: "100.99.0.5", port: 38_605}} = Phone.status(device.id)
 
       tell(client, %{type: "adb", port: nil})
       wait_until(fn -> match?(%{adb: %{port: nil}}, Phone.status(device.id)) end)
@@ -798,12 +868,12 @@ defmodule JosephWeb.AppSocketTest do
       client = join(port, pair)
       {%{"type" => "ready"}, client} = message(client)
 
-      client = tell(client, %{type: "adb", address: "100.64.0.5", port: 38_605, kind: "tls"})
+      client = tell(client, %{type: "adb", address: "100.99.0.5", port: 38_605, kind: "tls"})
       wait_until(fn -> match?(%{adb: %{port: 38_605}}, Phone.status(device.id)) end)
 
       client =
         Enum.reduce(1..50, client, fn n, client ->
-          tell(client, %{type: "adb", address: "100.64.0.5", port: 40_000 + n, kind: "tls"})
+          tell(client, %{type: "adb", address: "100.99.0.5", port: 40_000 + n, kind: "tls"})
         end)
 
       client = say(client, {:ping, "x"})
@@ -818,7 +888,7 @@ defmodule JosephWeb.AppSocketTest do
     } do
       client = join(port, pair)
       {%{"type" => "ready"}, client} = message(client)
-      :ok = Adb.report(device.id, %{"address" => "100.64.0.5", "port" => 38_605, "kind" => "tls"})
+      :ok = Adb.report(device.id, %{"address" => "100.99.0.5", "port" => 38_605, "kind" => "tls"})
 
       # Old enough to be asked for again.
       import Ecto.Query
@@ -829,7 +899,7 @@ defmodule JosephWeb.AppSocketTest do
 
       asking = Task.async(fn -> Adb.current() end)
       assert {%{"type" => "ask", "what" => "adb"}, client} = message(client)
-      tell(client, %{type: "adb", address: "100.64.0.5", port: 41_233, kind: "tls"})
+      tell(client, %{type: "adb", address: "100.99.0.5", port: 41_233, kind: "tls"})
 
       assert {:ok, %{port: 41_233, fresh: true, connected: true}} = Task.await(asking)
     end
@@ -837,6 +907,30 @@ defmodule JosephWeb.AppSocketTest do
 
   describe "where the phone is" do
     alias Joseph.Phone.Location
+
+    test "for a weather question the app is asked about where it is", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      client = tell(client, %{type: "state", location: true})
+      wait_until(fn -> Phone.status(device.id).location end)
+
+      asking = Task.async(fn -> Location.nearby(device.id) end)
+      assert {%{"type" => "ask", "what" => "weather", "id" => id}, client} = message(client)
+
+      tell(client, %{
+        type: "location",
+        id: id,
+        latitude: 51.51,
+        longitude: -0.13,
+        time: System.system_time(:millisecond)
+      })
+
+      assert {:ok, %{latitude: 51.51, longitude: -0.13}} = Task.await(asking)
+    end
 
     test "the app says whether Joseph may ask, and answers when it is asked", %{
       port: port,

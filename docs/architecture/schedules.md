@@ -12,6 +12,9 @@ These are build notes for people and agents changing the code: what each part do
 The store reads each file through `Joseph.VerifiedFile`, and a file or folder it cannot read keeps the version read before; [subscriptions.md](subscriptions.md#reading-the-folder) has the details, since the subscriptions' folder is read by the same store.
 A bad file is listed in `problems/0` and logged, and the others stay in use.
 `Joseph.Schedules.Scheduler` fires them: it ticks once a second (`tick:` in the same config, `nil` in tests, which call `Scheduler.run/1` with a time of their choosing) and keeps each schedule's next and last firing in the `schedules` table (`Joseph.Schedules.State`).
+A firing whose session does not answer in time stays due and is tried again at the next tick. The text for a session has the key `due:<instant>`, so it is queued once however often it is sent.
+A firing that starts a task is not tried again once the start has been asked for, because a second try could start a second task: it is recorded as failed, and Joseph's report says to look for the task first.
+A call that goes unanswered anywhere else in a tick is logged, and the next tick carries on.
 A firing delegates through the policy with the origin `schedule/<id>`, or sends the text to a session.
 `set/3` changes `tz`, `paused` or the workspace's `lane` in a file and leaves the rest alone; only `paused` has a button in the web app, and Joseph moves a zone or a lane by sending the whole schedule again.
 A `repo` workspace may name a `lane`; `write/2` and `set/3` refuse one the repository's git mode does not allow, and `problem/1` says when a schedule in use has come to have one (a file edited by hand, or a mode changed since), in which case each firing fails and is reported.

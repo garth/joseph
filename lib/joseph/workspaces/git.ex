@@ -1,9 +1,13 @@
 defmodule Joseph.Workspaces.Git do
   @moduledoc """
-  The git commands the server runs to manage worktrees.
+  The git commands the server runs to manage worktrees. They run through
+  `Joseph.Workspaces.Git.Call`, which keeps a repository from choosing
+  programs for the server to run.
   """
 
-  alias Joseph.Command
+  require Logger
+
+  alias Joseph.Workspaces.Git.{Call, Dirs}
 
   @doc "Runs git in `dir`. Returns `:ok` or `{:error, {:git, output}}`."
   def run(dir, args) do
@@ -12,13 +16,21 @@ defmodule Joseph.Workspaces.Git do
 
   @doc "Runs git in `dir`. Returns `{:ok, output}` or `{:error, {:git, output}}`."
   def output(dir, args) do
+    case output_or_refused(dir, args) do
+      {:refused, reason} -> {:error, {:git, reason}}
+      result -> result
+    end
+  end
+
+  # As `output/2`, with a command the server would not run given as
+  # `{:refused, reason}`, in the server's own words.
+  defp output_or_refused(dir, args) do
     limit = timeout(args)
 
-    case Command.run("git", ["-C", dir | args],
-           stderr_to_stdout: true,
-           env: env(),
-           timeout: limit
-         ) do
+    case Call.run(dir, args, timeout: limit) do
+      {:refused, reason} ->
+        {:refused, reason}
+
       {output, 0} ->
         {:ok, output}
 
@@ -26,7 +38,7 @@ defmodule Joseph.Workspaces.Git do
         {:error, {:git, String.trim(output)}}
 
       :timeout ->
-        {:error, {:git, "git #{subcommand(args)} gave no answer in #{words(limit)}"}}
+        {:error, {:git, "git #{hd(args)} gave no answer in #{words(limit)}"}}
     end
   rescue
     error in ErlangError -> {:error, {:git, Exception.message(error)}}
@@ -42,20 +54,11 @@ defmodule Joseph.Workspaces.Git do
   # where how long it takes depends on the size of the tree (`status`,
   # `worktree add`), so it gets the longer `:git_local_timeout` (ten
   # minutes), which is there only to end a hang.
-  @network ~w(fetch clone ls-remote push pull)
-
   defp timeout(args) do
-    if subcommand(args) in @network,
+    if Call.kind(args) == :network,
       do: Application.get_env(:joseph, :git_timeout, 60_000),
       else: Application.get_env(:joseph, :git_local_timeout, 600_000)
   end
-
-  # The command's name, past any `-c name=value` and other options that
-  # come before it.
-  defp subcommand(["-c", _setting | rest]), do: subcommand(rest)
-  defp subcommand(["-" <> _option | rest]), do: subcommand(rest)
-  defp subcommand([name | _]), do: name
-  defp subcommand([]), do: ""
 
   defp words(ms) when ms < 1000, do: "#{ms} ms"
   defp words(ms), do: "#{div(ms, 1000)} seconds"
@@ -117,18 +120,11 @@ defmodule Joseph.Workspaces.Git do
   # the path.
   defp porcelain_path(line), do: String.slice(line, 3..-1//1)
 
-  def repository?(dir), do: File.dir?(dir) and run(dir, ["rev-parse", "--git-dir"]) == :ok
+  @doc "Whether `dir` is in a git repository whose files are in order."
+  def repository?(dir), do: File.dir?(dir) and match?({:ok, _}, Dirs.find(dir))
 
   @doc "Whether `name` is a name git accepts for a branch."
-  def valid_branch?(name) do
-    match?(
-      {_, 0},
-      Command.run("git", ["check-ref-format", "--branch", name],
-        stderr_to_stdout: true,
-        timeout: timeout(["check-ref-format"])
-      )
-    )
-  end
+  def valid_branch?(name), do: run(nil, ["check-ref-format", "--branch", name]) == :ok
 
   def branch_exists?(dir, branch) do
     run(dir, ["show-ref", "--verify", "--quiet", "refs/heads/" <> branch]) == :ok
@@ -166,18 +162,82 @@ defmodule Joseph.Workspaces.Git do
   Fetches from `remote`. This talks to the network, so it is given up
   after `config :joseph, :git_timeout` milliseconds (a minute by default).
   """
-  def fetch(dir, remote), do: run(dir, ["fetch", "--quiet", remote])
+  def fetch(dir, remote), do: run(dir, ["fetch", "--quiet", "--", remote])
+
+  @doc """
+  Fetches from `remote` as `fetch/2` does, for a caller that passes on
+  what went wrong. A fetch the server would not run is `{:refused,
+  reason}`, and one that failed is `{:failed, reason}`, which is also
+  logged. Either reason is one of the server's own sentences and holds
+  nothing that git, the remote or the repository wrote.
+  """
+  def fetch_or_refused(dir, remote) do
+    case output_or_refused(dir, ["fetch", "--quiet", "--", remote]) do
+      {:ok, _output} ->
+        :ok
+
+      {:refused, reason} ->
+        {:refused, reason}
+
+      {:error, {:git, output}} ->
+        reason = why_failed(output)
+        Logger.warning("The server's git could not fetch in #{dir}, because #{reason}")
+        {:failed, reason}
+    end
+  end
+
+  @unreachable "the remote could not be reached, or did not answer in time"
+
+  @doc """
+  Whether a fetch, by what `fetch_or_refused/2` gave for it, failed because
+  the remote could not be reached or did not answer in time.
+  """
+  def unreachable?(fetched), do: fetched == {:failed, @unreachable}
+
+  # What git and SSH print, in the C locale `Call` runs them in, for each
+  # kind of failure, in the order they are looked for: SSH says that a host
+  # closed the connection after it refused a sign-in too.
+  @failures [
+    {~r/Bad owner or permissions|Bad configuration option|terminating, \d+ bad config|Host key verification failed|HOST IDENTIFICATION HAS CHANGED|No matching host key|cannot run |command not found|UNPROTECTED PRIVATE KEY/i,
+     "the server's own SSH setup did not allow it, such as its configuration files or its " <>
+       "known hosts"},
+    {~r/Permission denied \(|Authentication failed|could not read (Username|Password)|terminal prompts disabled|Too many authentication failures|returned error: 40[13]/i,
+     "the remote did not accept the server's sign-in"},
+    {~r/Could not resolve|Connection (refused|timed out|reset|closed)|Operation timed out|Network is unreachable|No route to host|Failed to connect|Could(n't| not) connect|unable to connect|gave no answer/i,
+     @unreachable}
+  ]
+
+  # Lines the remote wrote are left out, though all it could do with one
+  # is to have another of these sentences chosen.
+  defp why_failed(output) do
+    said = output |> String.split("\n") |> Enum.reject(&(&1 =~ ~r/\A\s*remote:/))
+
+    Enum.find_value(@failures, "of a problem the server does not recognise", fn {pattern, reason} ->
+      if Enum.any?(said, &(&1 =~ pattern)), do: reason
+    end)
+  end
+
+  @doc "The address of `remote`, or `nil` when there is no such remote."
+  def remote_url(dir, remote) do
+    case output(dir, ["remote", "get-url", "--", remote]) do
+      {:ok, url} -> String.trim(url)
+      _ -> nil
+    end
+  end
 
   @doc """
   The name of the default branch of `remote`, or `nil` when it cannot be
   found. The repository's own record of it (`refs/remotes/<remote>/HEAD`)
-  is used when there is one, and the remote is asked otherwise.
+  is used when there is one, and the remote is asked otherwise, unless
+  `ask: false` is given, as after a fetch that could not reach the remote: a
+  host that is down would have to be waited for twice.
   """
-  def default_branch(dir, remote) do
+  def default_branch(dir, remote, opts \\ []) do
     prefix = "refs/remotes/#{remote}/"
 
     with {:error, _} <- output(dir, ["symbolic-ref", "--quiet", prefix <> "HEAD"]),
-         {:ok, listing} <- output(dir, ["ls-remote", "--symref", remote, "HEAD"]),
+         true <- Keyword.get(opts, :ask, true),
+         {:ok, listing} <- output(dir, ["ls-remote", "--symref", "--", remote, "HEAD"]),
          [_, branch] <- Regex.run(~r{^ref: refs/heads/(\S+)\s+HEAD$}m, listing) do
       branch
     else
@@ -237,12 +297,18 @@ defmodule Joseph.Workspaces.Git do
   Removes the worktree at `path` and leaves its branch. Git refuses when
   the worktree has changes that are not committed or files it does not
   track, and nothing is removed then.
+
+  When the directory has gone already, git's record of it is removed. A
+  worktree that is locked keeps its record (`worktree_registered?/2`).
   """
   def remove_worktree(dir, path) do
     if File.dir?(path) do
       run(dir, ["worktree", "remove", path])
     else
-      run(dir, ["worktree", "prune"])
+      with {:ok, listing} <- output(dir, ["worktree", "list", "--porcelain"]) do
+        if listed?(listing, path), do: run(dir, ["worktree", "remove", path])
+        :ok
+      end
     end
   end
 
@@ -254,16 +320,18 @@ defmodule Joseph.Workspaces.Git do
   """
   def worktree_registered?(dir, path) do
     case output(dir, ["worktree", "list", "--porcelain"]) do
-      {:ok, listing} ->
-        path = Path.expand(path)
-
-        listing
-        |> String.split("\n")
-        |> Enum.any?(&(&1 == "worktree " <> path))
-
-      {:error, _} ->
-        true
+      {:ok, listing} -> listed?(listing, path)
+      {:error, _} -> true
     end
+  end
+
+  # Git lists each worktree by its path with every link followed.
+  defp listed?(listing, path) do
+    path = Dirs.real(path)
+
+    listing
+    |> String.split("\n")
+    |> Enum.any?(&(&1 == "worktree " <> path))
   end
 
   @doc """
@@ -296,7 +364,4 @@ defmodule Joseph.Workspaces.Git do
        end)}
     end
   end
-
-  # Git must not stop to ask for anything.
-  defp env, do: [{"GIT_TERMINAL_PROMPT", "0"}]
 end

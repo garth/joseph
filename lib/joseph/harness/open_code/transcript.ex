@@ -53,6 +53,8 @@ defmodule Joseph.Harness.OpenCode.Transcript do
 
       case Joseph.Command.run(command, ["session", "export", native_id, "--standalone"],
              timeout: @timeout,
+             # A long session's export is large, but not without end.
+             max_output: 64_000_000,
              cd: dir
            ) do
         {output, 0} ->

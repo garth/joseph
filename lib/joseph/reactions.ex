@@ -385,6 +385,9 @@ defmodule Joseph.Reactions do
   def explain({:not_accepting_input, _status}),
     do: "Joseph's conversation has ended, so the reaction was not sent."
 
+  def explain(:unanswered),
+    do: "Joseph's session is slow to answer. Press the reaction again: it is sent once at most."
+
   def explain(_other), do: "The reaction could not be sent."
 
   ## What a message shows

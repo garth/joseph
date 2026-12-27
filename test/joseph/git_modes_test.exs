@@ -303,6 +303,165 @@ defmodule Joseph.GitModesTest do
       assert %Workspace{lane: nil, branch: "two"} = Workspaces.get(task.workspace_id)
     end
 
+    test "a fetch the server refuses is told to the task and to Joseph",
+         %{coordinator: coordinator, source: source} = context do
+      push_from_elsewhere(context, "new.txt")
+      git!(source, ["remote", "set-url", "origin", "https://host.invalid/app.git"])
+      refused = "the remote's host is not one the server fetches from (gitHosts)"
+
+      assert {:ok, %{task: task, fetch_refused: ^refused}} = start(coordinator)
+
+      assert [brief] = Enum.map(Sessions.list_inputs(task.id), & &1.body)
+      assert brief =~ "the brief"
+      assert brief =~ "because #{refused}. The branch starts from what was last fetched"
+
+      # The branch is cut from what was last fetched, as before.
+      workspace = Workspaces.get(task.workspace_id)
+      refute File.exists?(Path.join(workspace.path, "new.txt"))
+      assert File.exists?(Path.join(workspace.path, "log.txt"))
+
+      assert {:ok, %{fetch_refused: ^refused}} =
+               Tools.call(coordinator, "start_task", %{
+                 "brief" => "a",
+                 "workspace" => %{"type" => "repo", "repo" => "app", "branch" => "two"}
+               })
+    end
+
+    # With the fetch refused and nothing in the checkout naming the
+    # remote's default branch, a task asking for that branch would get it.
+    test "no task gets a branch when the remote's default cannot be found",
+         %{coordinator: coordinator, source: source} do
+      git!(source, ["remote", "set-url", "origin", "https://host.invalid/app.git"])
+      git!(source, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"])
+      # So that git itself would let a worktree have the default branch.
+      git!(source, ["checkout", "--quiet", "-b", "elsewhere"])
+
+      for branch <- ["main", "two"] do
+        assert {:error, {:default_unknown, "app", reason}} =
+                 start(coordinator, %{lane: "branch", branch: branch})
+
+        assert reason =~ "not one the server fetches from (gitHosts)"
+        assert Workspaces.explain({:default_unknown, "app", reason}) =~ "because #{reason}"
+      end
+
+      assert Workspaces.explain({:default_unknown, "app"}) =~
+               "git remote set-head <remote> --auto"
+    end
+
+    # The checkout does not record the default branch, and a ref of its own
+    # is in the way of the remote's, so the fetch fails on this side.
+    test "a remote that answers is asked for its default branch after a failed fetch",
+         %{coordinator: coordinator, source: source} do
+      git!(source, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"])
+      git!(source, ["update-ref", "-d", "refs/remotes/origin/main"])
+      git!(source, ["update-ref", "refs/remotes/origin/main/x", "HEAD"])
+
+      {result, _log} = ExUnit.CaptureLog.with_log(fn -> start(coordinator) end)
+      assert {:ok, %{fetch_failed: "of a problem the server does not recognise"}} = result
+
+      {result, _log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          start(coordinator, %{lane: "branch", branch: "main"})
+        end)
+
+      assert {:error, {:default_branch, "app", "main"}} = result
+    end
+
+    test "a remote that could not be reached is not asked again",
+         %{coordinator: coordinator, source: source, base: base} do
+      asked = Path.join(base, "asked")
+      ssh = Path.join(base, "ssh")
+
+      File.write!(ssh, """
+      #!/bin/sh
+      case "$*" in *-G*) exit 0 ;; esac
+      echo connect >> '#{asked}'
+      echo 'ssh: connect to host h.example port 22: Connection refused' >&2
+      exit 255
+      """)
+
+      File.chmod!(ssh, 0o755)
+      old = {System.get_env("GIT_SSH_COMMAND"), Application.get_env(:joseph, :git_hosts)}
+
+      on_exit(fn ->
+        {command, hosts} = old
+        if command, do: System.put_env("GIT_SSH_COMMAND", command)
+        unless command, do: System.delete_env("GIT_SSH_COMMAND")
+        if hosts, do: Application.put_env(:joseph, :git_hosts, hosts)
+        unless hosts, do: Application.delete_env(:joseph, :git_hosts)
+      end)
+
+      System.put_env("GIT_SSH_COMMAND", ssh)
+      Application.put_env(:joseph, :git_hosts, ["h.example"])
+      git!(source, ["remote", "set-url", "origin", "h.example:app.git"])
+      git!(source, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"])
+
+      {result, _log} = ExUnit.CaptureLog.with_log(fn -> start(coordinator) end)
+
+      assert {:error, {:default_unknown, "app", reason}} = result
+      assert reason == "the remote could not be reached, or did not answer in time"
+      assert File.read!(asked) == "connect\n"
+    end
+
+    # A task can write the repository's configuration, so what it wrote
+    # must not come back in the server's words.
+    test "a refusal for the remote's name holds nothing of the repository's",
+         %{coordinator: coordinator, source: source} do
+      git!(source, ["remote", "rename", "origin", "x,made-up-words"])
+
+      assert {:ok, %{task: task, fetch_refused: refused}} = start(coordinator)
+      assert refused == "the server does not fetch from a remote with such a name"
+      assert [brief] = Enum.map(Sessions.list_inputs(task.id), & &1.body)
+      assert brief =~ "because #{refused}."
+      refute brief =~ "made-up-words"
+    end
+
+    test "a repository git does not read is refused in the server's words",
+         %{coordinator: coordinator, source: source} do
+      git!(source, ["config", "core.repositoryformatversion", "1"])
+      git!(source, ["config", "extensions.made-up-words.x", "1"])
+
+      {result, _log} = ExUnit.CaptureLog.with_log(fn -> start(coordinator) end)
+      assert {:error, {:git, reason}} = result
+      assert reason == "git does not read the repository's configuration"
+    end
+
+    test "a fetch that fails is told to the task and to Joseph, in the server's words",
+         %{coordinator: coordinator} = context do
+      push_from_elsewhere(context, "new.txt")
+      gone = Path.join(context.base, "made-up-words.git")
+      git!(context.source, ["remote", "set-url", "origin", gone])
+
+      {result, log} = ExUnit.CaptureLog.with_log(fn -> start(coordinator) end)
+      assert {:ok, %{task: task, fetch_failed: reason} = result} = result
+      assert reason == "of a problem the server does not recognise"
+      refute Map.has_key?(result, :fetch_refused)
+      assert log =~ "could not fetch in #{context.source}, because #{reason}"
+      refute log =~ "made-up-words"
+
+      assert [brief] = Enum.map(Sessions.list_inputs(task.id), & &1.body)
+      assert brief =~ "could not from the repository's remote, because #{reason}. The branch"
+      refute brief =~ "made-up-words"
+
+      # The branch is cut from what was last fetched.
+      workspace = Workspaces.get(task.workspace_id)
+      refute File.exists?(Path.join(workspace.path, "new.txt"))
+      assert File.exists?(Path.join(workspace.path, "log.txt"))
+
+      assert {:ok, %{fetch_failed: ^reason}} =
+               Tools.call(coordinator, "start_task", %{
+                 "brief" => "a",
+                 "workspace" => %{"type" => "repo", "repo" => "app", "branch" => "two"}
+               })
+    end
+
+    test "a fetch that works is not mentioned", %{coordinator: coordinator} do
+      assert {:ok, %{task: task} = result} = start(coordinator)
+      refute Map.has_key?(result, :fetch_failed)
+      assert [brief] = Enum.map(Sessions.list_inputs(task.id), & &1.body)
+      refute brief =~ "fetch"
+    end
+
     test "a request for the direct lane is refused, and nothing starts",
          %{coordinator: coordinator} do
       assert {:error, {:lane_closed, "app", "direct", "branch"}} =
@@ -604,6 +763,8 @@ defmodule Joseph.GitModesTest do
       assert second.status == "failed"
       assert [%{"reason" => reason}] = events(second, "workspace_not_ready")
       assert reason =~ "could not bring the checkout of the default branch at #{workspace.path}"
+      assert reason =~ "It did not fetch, because of a problem the server does not recognise"
+      refute reason =~ context.remote
     end
   end
 

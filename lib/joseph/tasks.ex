@@ -25,6 +25,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
   alias Joseph.Tasks.Endings
+  alias Joseph.Tasks.Handover
   alias Joseph.Widgets.Requests
 
   require Logger
@@ -117,7 +118,7 @@ defmodule Joseph.Tasks do
           with :ok <- check_peers(caller, peers, occupant, attrs[:peer_purpose]),
                {lines, refused} = link_peers(caller, occupant, peers, attrs[:peer_purpose]),
                {:ok, input} <-
-                 Sessions.send_input(occupant.id, %{
+                 send_brief(occupant.id, %{
                    body: brief <> lines,
                    sender: sender(caller),
                    attachments: attachments
@@ -147,8 +148,8 @@ defmodule Joseph.Tasks do
           with {:ok, task} <- create_in(workspace, session_attrs),
                {lines, refused} = link_peers(caller, task, peers, attrs[:peer_purpose]),
                {:ok, _input} <-
-                 Sessions.send_input(task.id, %{
-                   body: brief <> lines,
+                 send_brief(task.id, %{
+                   body: brief <> not_fetched_line(workspace) <> lines,
                    sender: sender(caller),
                    attachments: attachments
                  }) do
@@ -156,9 +157,20 @@ defmodule Joseph.Tasks do
 
             with {:ok, result} <-
                    started_or_queued(caller, Sessions.get_session(task.id), policy, rule),
-                 do: {:ok, refused_peers(result, refused)}
+                 do: {:ok, result |> refused_peers(refused) |> not_fetched(workspace)}
           end
       end
+    end
+  end
+
+  # A brief has a key, so that one a slow session gave no answer to can be
+  # sent again and is still queued once.
+  defp send_brief(session_id, attrs, tries \\ 3) do
+    attrs = Map.put_new_lazy(attrs, :idempotency_key, fn -> "brief:" <> Ecto.UUID.generate() end)
+
+    case Sessions.send_input(session_id, attrs) do
+      {:error, :unanswered} when tries > 1 -> send_brief(session_id, attrs, tries - 1)
+      result -> result
     end
   end
 
@@ -216,6 +228,31 @@ defmodule Joseph.Tasks do
 
     {Messages.brief_lines(task, Enum.reverse(links)), Enum.reverse(refused)}
   end
+
+  # A new worktree whose branch was cut from what was last fetched, because
+  # the server would not fetch or could not, says so to the task and to
+  # Joseph.
+  defp not_fetched_line(%Workspace{fetch_refused: reason}) when is_binary(reason),
+    do: not_fetched_line("did not fetch", reason)
+
+  defp not_fetched_line(%Workspace{fetch_failed: reason}) when is_binary(reason),
+    do: not_fetched_line("tried to fetch and could not", reason)
+
+  defp not_fetched_line(_workspace), do: ""
+
+  defp not_fetched_line(what, reason),
+    do:
+      "\n\nBefore making this worktree the server #{what} from the repository's remote, " <>
+        "because #{reason}. The branch starts from what was last fetched, " <>
+        "which may be out of date."
+
+  defp not_fetched(result, %Workspace{fetch_refused: reason}) when is_binary(reason),
+    do: Map.put(result, :fetch_refused, reason)
+
+  defp not_fetched(result, %Workspace{fetch_failed: reason}) when is_binary(reason),
+    do: Map.put(result, :fetch_failed, reason)
+
+  defp not_fetched(result, _workspace), do: result
 
   defp refused_peers(result, []), do: result
   defp refused_peers(result, refused), do: Map.put(result, :peers_refused, refused)
@@ -554,6 +591,9 @@ defmodule Joseph.Tasks do
   Sends `body` to a task as input. Returns the input, whose `state` says
   how far it has got: `delivered` to an agent that was waiting, `sent` to
   one in the middle of a turn, or `queued` until the agent can take it.
+  `unconfirmed` means that the terminal gave no answer when it was typed,
+  so nobody knows whether the agent has it. The user settles that on the
+  task's page.
 
   Whatever the state, the input is not dropped: the task cannot complete
   without its agent being shown it, and if the task fails or is cancelled
@@ -789,12 +829,11 @@ defmodule Joseph.Tasks do
 
   # A stored payload read back for a new context, masked as data, so
   # that a member's name says what its value is (`{"password": ...}`);
-  # one that cannot be checked that way has each string masked alone,
-  # which withholds a string it cannot check.
+  # one that cannot be checked that way is withheld whole.
   defp masked_payload(payload) do
     case Secrets.mask_data(payload) do
       {:ok, masked} -> masked
-      _ -> Secrets.masked_strings(payload)
+      _ -> %{"withheld" => Handover.withheld()}
     end
   end
 
@@ -1182,6 +1221,47 @@ defmodule Joseph.Tasks do
   end
 
   @doc """
+  Tells the session upstream of `session` that a message was typed into the
+  task's terminal and that nobody knows whether it arrived. The task gets
+  nothing more until the user chooses on its page
+  (`Joseph.Sessions.resolve_input/4`). `seq` is the number of the event
+  that said so.
+  """
+  def report_unconfirmed(%Session{} = session, input, seq) do
+    payload = told_input(session, input)
+    notify_upstream(session, "input_unconfirmed", payload, "unconfirmed:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that a message, or the start of
+  the task, has been held back for a while and is still tried. `payload`
+  has `:reason` and `:minutes`. It is told once for each message.
+  """
+  def report_waiting(%Session{} = session, input, payload) do
+    payload = Map.merge(payload, told_input(session, input))
+    key = "waiting:#{session.id}:#{payload.input_seq}"
+    notify_upstream(session, "input_waiting", payload, key)
+    :ok
+  end
+
+  # What the session upstream is told of an input: its text as it is when
+  # that session sent it, and masked otherwise.
+  defp told_input(_session, nil), do: %{}
+
+  defp told_input(session, input) do
+    target = upstream(session)
+    fields = %{sender: input.sender, body: input.body}
+
+    fields =
+      if target && input.sender == sender(target),
+        do: fields,
+        else: Secrets.masked_strings(fields)
+
+    Map.put(fields, :input_seq, input.seq)
+  end
+
+  @doc """
   Tells the session upstream of `session` that the task is busy in a long
   turn and has written no progress note, even after the server reminded
   it to. `payload` has `:quiet_since`, when the last note was written or
@@ -1222,6 +1302,24 @@ defmodule Joseph.Tasks do
   """
   def report_turn_failed(%Session{} = session, payload, seq) do
     notify_upstream(session, "turn_failed", payload, "turn_failed:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that its agent stopped in the
+  middle of a turn because the machine or the terminal server did, and that
+  the task is idle and waits for a message. `turn` is the number of the
+  event that began the turn, so it is told once for each turn.
+  """
+  def report_interrupted(%Session{} = session, turn) do
+    payload = %{
+      message:
+        "The task was interrupted: its agent stopped in the middle of a turn, as happens " <>
+          "when the machine restarts. The task has not failed. It is idle, keeps its " <>
+          "conversation, and does nothing more until it gets a message."
+    }
+
+    notify_upstream(session, "task_interrupted", payload, "interrupted:#{session.id}:#{turn}")
     :ok
   end
 
@@ -1290,7 +1388,7 @@ defmodule Joseph.Tasks do
                   do: fields,
                   else: Secrets.masked_strings(fields)
 
-              # `sent` inputs were typed into the session and may have been read.
+              # `sent` and `unconfirmed` inputs may have been read.
               Map.merge(fields, %{seq: input.seq, was: input.state})
             end
         }
@@ -1364,6 +1462,8 @@ defmodule Joseph.Tasks do
   `task_completed` or `task_failed`. When the session upstream is not
   Joseph, the widget requests and feeder writes in the report go to Joseph
   as well, in a report of their own, since nobody else can decide them.
+  With no conversation of Joseph's to take that one, it stays owed, also
+  when the session upstream has had its report.
 
   A report that any session was sent already is not sent again. Returns
   `:ok`, `{:error, :nobody_upstream}`, or `{:error, reason}` when a report
@@ -1378,7 +1478,15 @@ defmodule Joseph.Tasks do
     sent = deliver_once(upstream, session, key, &notify(&1, session, type, payload, key))
     widgets = Map.take(payload, ~w(widget_requests widgets_applied widgets_applied_more))
 
-    if widgets != %{} and joseph != nil and (upstream == nil or upstream.id != joseph.id) do
+    # Nothing more is due when the report itself brought them to Joseph, in
+    # whichever conversation, or is still to. The session that had it is not
+    # always the one upstream now, which can have closed since.
+    to_joseph? = upstream != nil and joseph != nil and upstream.id == joseph.id
+
+    with_report? =
+      (to_joseph? and sent != :ok) or Sessions.sent?(sender(session), key, kind: "coordinator")
+
+    if widgets != %{} and not with_report? do
       key = "widget_requests:#{session.id}"
 
       told =

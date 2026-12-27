@@ -1,7 +1,8 @@
 # Evaluation check for what services.joseph puts around the server: the
-# harness packages and gh on the PATH of the service and, with
+# harness packages, bash and gh on the PATH of the service and, with
 # installHarnesses, of the system; JOSEPH_CLAUDE_COMMAND; the nginx front,
-# with its warnings and assertion, whose configuration `nginx -t` reads.
+# with its warnings and assertion, whose configuration `nginx -t` reads;
+# and the unit's OOMPolicy.
 # Run with
 # `nix build .#checks.<system>.module`.
 { nixpkgs, pkgs }:
@@ -168,12 +169,24 @@ let
       ok = !(environment { } ? JOSEPH_CLAUDE_COMMAND);
     }
     {
+      name = "the server's git has its sandbox";
+      ok = (environment { }).JOSEPH_GIT_JAIL == "${pkgs.bubblewrap}/bin/bwrap";
+    }
+    {
+      name = "environment can turn the sandbox off";
+      ok = (environment { services.joseph.environment.JOSEPH_GIT_JAIL = ""; }).JOSEPH_GIT_JAIL == "";
+    }
+    {
       name = "claude.package names the command";
       ok = (environment withClaude).JOSEPH_CLAUDE_COMMAND == "${claude}/bin/claude";
     }
     {
       name = "claude.package is on the service's PATH";
       ok = onPath withClaude claude;
+    }
+    {
+      name = "bash is on the service's PATH";
+      ok = onPath { } pkgs.bashInteractive;
     }
     {
       name = "gh is on the service's PATH by default";
@@ -437,6 +450,12 @@ let
     {
       name = "another ExecStartPost is left alone";
       ok = failing { systemd.services.joseph.serviceConfig.ExecStartPost = [ "${pkgs.coreutils}/bin/true" ]; } == [ ];
+    }
+    {
+      # systemd's default, `stop`, takes the server down when the kernel
+      # kills a process of any agent.
+      name = "an agent's process that runs out of memory leaves the server up";
+      ok = (service { }).serviceConfig.OOMPolicy or "stop" == "continue";
     }
     {
       name = "the module's own unit passes its assertions";

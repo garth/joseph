@@ -121,6 +121,7 @@ defmodule Joseph.Coordinator do
       |> case do
         {:ok, session} ->
           with {:ok, started} <- Sessions.start(session.id) do
+            take_over_reports(started)
             report_open_questions(started)
             {:ok, started}
           end
@@ -133,6 +134,21 @@ defmodule Joseph.Coordinator do
           {:error, reason}
       end
     end
+  end
+
+  # The reports the last conversation had not read come first. One that
+  # cannot be queued now stays owed, and `Joseph.Tasks.Endings.Watch` tries
+  # again. A failure here must not stop the conversation.
+  defp take_over_reports(session) do
+    with {:error, problem} when is_binary(problem) <- Sessions.take_over_reports(session.id) do
+      Logger.warning("Reports of the last conversation not handed over yet: #{problem}")
+    end
+  catch
+    kind, reason ->
+      Logger.warning(
+        "Reports of the last conversation not handed over yet: " <>
+          Joseph.Failure.describe(kind, reason, __STACKTRACE__)
+      )
   end
 
   # A new conversation has none of the questions tasks asked the last
@@ -158,7 +174,10 @@ defmodule Joseph.Coordinator do
   said before in its context, but the old conversation is kept
   (`Joseph.History`): the new one's instructions name it, with when and
   how it ended, and Joseph reads what was said in it with its history
-  tools. Tasks carry on, and report to it. A task that waits for an
+  tools. Tasks carry on, and report to it. The reports the old
+  conversation had not read go to the new one, once
+  (`Joseph.Tasks.Handover`). What the user had sent that it had not read
+  does not: that stays in the old conversation. A task that waits for an
   answer to a question is reported to it again as it starts
   (`Joseph.Tasks.report_open_questions/1`).
 
@@ -262,7 +281,8 @@ defmodule Joseph.Coordinator do
 
     Each message you receive is either from the user or a report from a task. A report is a JSON \
     object whose type is task_completed, task_failed, input_requested, input_undelivered, \
-    stopped_without_report, turn_failed, task_blocked, task_long_running, chain_paused, \
+    input_unconfirmed, input_waiting, stopped_without_report, turn_failed, task_interrupted, \
+    task_blocked, task_long_running, chain_paused, \
     chain_still_paused, peer_no_reply, message_limit, task_stalled, task_progress, \
     task_progress_batch or task_no_progress, with the task it came from, or \
     schedule_fired, schedule_failed or schedule_skipped, from a schedule, or widget_stale, from \
@@ -283,7 +303,11 @@ defmodule Joseph.Coordinator do
     what changed, what needs attention). When a task asks for input you cannot give, ask the \
     user with notify_user and pass their answer on with send_to_task. An input_requested \
     report with replaces_open_question true is a new question from a task that had not yet \
-    had an answer to its last one: tell the user it replaces the earlier question.
+    had an answer to its last one: tell the user it replaces the earlier question. A report \
+    with carried_over was sent to your last conversation, which ended before it was known to \
+    have read it. reported_at is when it was first sent, so look at the task as it is now \
+    before you act on it. may_have_been_read true means your last conversation may have acted \
+    on it or told the user already: check its history first.
 
     The conversation has emoji reactions, as a chat app has, so that a short exchange stays \
     short. react_to_user puts one emoji on the user's latest message, and that is then your \
@@ -386,7 +410,27 @@ defmodule Joseph.Coordinator do
     delivered and sent mean the task has it. queued means it is held until the task can take \
     it. Either way the task cannot complete without being shown it. An input_undelivered report \
     means the task failed or was cancelled before it took the messages the report lists: \
-    start the work again some other way, or tell the user.
+    start the work again some other way, or tell the user. A message in the report whose \
+    was is unconfirmed may have reached the task after all.
+
+    An input_unconfirmed report means that a message was typed into a task's terminal, but the \
+    terminal gave no answer, so nobody knows whether it arrived. body is the message. The \
+    server neither repeats nor removes it, and later messages to the task wait behind it. \
+    Only the user can settle it, on the task's page, which has a button to send it again, \
+    which could repeat it, and one to drop it. Tell them straight away with notify_user: which \
+    task and which message, that it may have arrived, and to choose on the task's page. You \
+    have no tool for it. Do not send the same message with send_to_task instead.
+
+    An input_waiting report means that a message for a task, or the task's start, has waited \
+    for the number of minutes given and is still waiting. The server goes on trying, so \
+    nothing is lost. reason says why: terminal_timeout, the terminal gives no answer; \
+    unreadable, its screen cannot be read; not_started, it is not known whether the agent \
+    started; draft, a message to be sent again waits for the terminal's input box to be \
+    empty; dialog, the terminal shows a prompt or a screen the server does not know. Tell \
+    the user which task it is and why it waits. For a draft or a dialog, say that they can \
+    clear it in the terminal on the task's page. For a draft, tell them not to press Enter \
+    there, even if the text is the message: the server types the message in once the box is \
+    empty. The page also has a button to drop the message, which only the user can do.
 
     A stopped_without_report report means a task's turn ended and it neither asked for input \
     nor finished, even after the server reminded it once to use its tools. The task is idle \
@@ -412,6 +456,13 @@ defmodule Joseph.Coordinator do
     the model, or times is 3 or more, do not send it anything: tell the user what the error \
     says and ask what they want done. Tell the user in either case when the task had been \
     working for them.
+
+    A task_interrupted report means a task's agent stopped in the middle of a turn because \
+    the machine or the terminal server did, as at a reboot. The task has not failed: it is \
+    idle, keeps its conversation, and does nothing until it gets a message. Tell the user \
+    which task was interrupted and ask whether it should carry on. If they say so, tell it \
+    with send_to_task to carry on from where it stopped. When several tasks were \
+    interrupted at once, ask about them together.
 
     A task_blocked report means a task is in a turn and its agent is waiting at a prompt in \
     its own terminal, which you cannot answer and send_to_task cannot reach. message is what \

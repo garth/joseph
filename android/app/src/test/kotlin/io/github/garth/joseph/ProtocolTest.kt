@@ -111,13 +111,13 @@ class ProtocolTest {
 
     @Test
     fun theAppSaysWhereAdbIsOrThatItFoundNone() {
-        val found = JSONObject(Protocol.adb("100.64.0.5", 38605, "tls"))
+        val found = JSONObject(Protocol.adb("100.99.0.5", 38605, "tls"))
         assertEquals("adb", found.getString("type"))
-        assertEquals("100.64.0.5", found.getString("address"))
+        assertEquals("100.99.0.5", found.getString("address"))
         assertEquals(38605, found.getInt("port"))
         assertEquals("tls", found.getString("kind"))
 
-        for (none in listOf(Protocol.adb("100.64.0.5", null, null), Protocol.adb(null, 38605, "tls"))) {
+        for (none in listOf(Protocol.adb("100.99.0.5", null, null), Protocol.adb(null, 38605, "tls"))) {
             val message = JSONObject(none)
             assertEquals("adb", message.getString("type"))
             assertTrue(message.isNull("port"))
@@ -189,6 +189,20 @@ class ProtocolTest {
         for (code in listOf(4002, 1000, 1001, 1006, 1008, 1012, 1013, null)) {
             assertEquals(Protocol.After.RETRY, Protocol.after(code))
         }
+    }
+
+    @Test
+    fun theScreenLockIsToldWithTheUnlockKeyWhenThereIsOne() {
+        val told = JSONObject(Protocol.lock(byteArrayOf(1, 2, 3), secure = true))
+        assertEquals("lock", told.getString("type"))
+        assertEquals("AQID", told.getString("key"))
+        assertTrue(told.getBoolean("secure"))
+
+        // No key is said as no key, never as an empty one.
+        val none = JSONObject(Protocol.lock(null, secure = false))
+        assertEquals("lock", none.getString("type"))
+        assertEquals(false, none.has("key"))
+        assertEquals(false, none.getBoolean("secure"))
     }
 
     // The words are the server's (test/joseph_web/app_socket_test.exs).

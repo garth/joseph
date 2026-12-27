@@ -219,7 +219,9 @@ defmodule JosephWeb.SessionLive do
         />
 
         <section
-          :if={@session.attention && @session.attention != "awaiting_peer"}
+          :if={
+            @session.attention not in [nil, "awaiting_peer", "message_unconfirmed", "message_waiting"]
+          }
           id="attention"
           role="status"
           class="glass glass-card glass-warm p-3.5 text-sm"
@@ -235,6 +237,24 @@ defmodule JosephWeb.SessionLive do
             class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
           >{@attention_message}</pre>
         </section>
+
+        <.message_status
+          unconfirmed?={@unconfirmed != nil}
+          waiting?={@waiting != nil}
+          who={agent_name(@session)}
+        />
+        <.unconfirmed_message
+          :if={@unconfirmed}
+          input={elem(@unconfirmed, 0)}
+          hold={elem(@unconfirmed, 1)}
+          who={agent_name(@session)}
+        />
+        <.waiting_message
+          :if={@waiting}
+          session={@session}
+          waiting={@waiting}
+          who={agent_name(@session)}
+        />
 
         <%!-- The tasks Joseph linked this one to, which it can message. --%>
         <section :if={@peers != []} id="peers" class="glass glass-card p-3.5 text-sm">
@@ -363,13 +383,14 @@ defmodule JosephWeb.SessionLive do
                 form={@form}
                 upload={@uploads.attachments}
                 notice={@attachment_notice}
+                unconfirmed={@unconfirmed_files}
                 session={@session.id}
                 data-keep={"joseph:input:#{@session.id}"}
                 aria-describedby="input-help"
                 placeholder="Message the agent: logged, and delivered when it is ready"
               />
               <p id="input-help" class="px-1.5 pb-0.5 text-xs text-ink-muted">
-                A message here is queued, recorded in the log and never dropped. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
+                A message here is queued, recorded in the log and dropped only if you say so. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
               </p>
             </div>
             <.attach_form
@@ -524,7 +545,7 @@ defmodule JosephWeb.SessionLive do
   end
 
   @impl true
-  def handle_event("send", %{"message" => %{"body" => body}}, socket) do
+  def handle_event("send", %{"message" => %{"body" => body} = message}, socket) do
     # White space alone is not a message, unless files are attached to it.
     text = String.trim(body)
 
@@ -533,17 +554,19 @@ defmodule JosephWeb.SessionLive do
     else
       id = socket.assigns.session.id
       device = socket.assigns.current_device.id
+      key = message_key(message)
 
       send = fn attachments ->
         Sessions.send_input(id, %{
           body: text,
           sender: "user",
           device: device,
+          idempotency_key: key,
           attachments: attachments
         })
       end
 
-      case AttachmentUploads.deliver(socket, id, device, send) do
+      case AttachmentUploads.deliver(socket, id, device, key, send) do
         # Nothing was sent, and the box keeps what was typed.
         {:held, socket} ->
           {:noreply, socket}
@@ -583,6 +606,24 @@ defmodule JosephWeb.SessionLive do
 
   def handle_event("refresh_files", _params, socket) do
     {:noreply, assign(socket, :files, Joseph.Files.list(socket.assigns.session.id))}
+  end
+
+  def handle_event(event, params, socket) when event in ["resolve_message", "drop_waiting"] do
+    device = socket.assigns.current_device
+
+    result =
+      if event == "drop_waiting",
+        do: drop_waiting(params, device),
+        else: resolve_message(params, device)
+
+    {kind, message} =
+      case result do
+        {:ok, message} -> {:info, message}
+        {:error, message} -> {:error, message}
+      end
+
+    {:noreply,
+     socket |> put_flash(kind, message) |> load(Sessions.get_session(socket.assigns.session.id))}
   end
 
   def handle_event(decision, params, socket) when decision in ["allow", "deny"] do
@@ -660,6 +701,8 @@ defmodule JosephWeb.SessionLive do
     |> assign_code()
     |> assign_topics(session)
     |> assign(:permissions, Sessions.open_permissions(session.id))
+    |> assign(:unconfirmed, Sessions.unconfirmed_input(session.id))
+    |> assign(:waiting, Sessions.waiting_message(session))
     |> assign(:peers, Messages.page_links(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
   end
@@ -685,6 +728,10 @@ defmodule JosephWeb.SessionLive do
     |> assign(:topics, topics)
     |> assign(:colour, Joseph.Topics.colour(topics))
   end
+
+  # What the cards about its messages call the session's agent.
+  defp agent_name(%Session{kind: "coordinator"}), do: "Joseph"
+  defp agent_name(_session), do: "the task"
 
   # The latest progress note of a session that is still open.
   defp latest_note(%Session{id: id} = session) do
@@ -800,7 +847,15 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "input_sent"}), do: "Message typed in during the turn"
   defp event_title(%{type: "input_held"}), do: "Message waiting"
   defp event_title(%{type: "input_undelivered"}), do: "Message not delivered"
+
+  defp event_title(%{type: "input_requeued", payload: %{"reason" => "send_again"}}),
+    do: "Message to be sent again"
+
   defp event_title(%{type: "input_requeued"}), do: "Message queued again"
+  defp event_title(%{type: "input_unconfirmed"}), do: "Message may not have arrived"
+  defp event_title(%{type: "input_waiting"}), do: "Still waiting"
+  defp event_title(%{type: "input_wait_over"}), do: "No longer waiting"
+  defp event_title(%{type: "input_dropped"}), do: "Message dropped, though it may have arrived"
   defp event_title(%{type: "user_notified"}), do: "Said to the user"
   defp event_title(%{type: "policy_decision"} = event), do: "Policy: #{get(event, "decision")}"
 
@@ -844,7 +899,7 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp event_detail(%{type: type} = event)
-       when type in ~w(input_queued input_sent input_undelivered),
+       when type in ~w(input_queued input_sent input_undelivered input_unconfirmed),
        do: get(event, "body")
 
   # An input that was delivered when the turn ended has no body here: the
@@ -855,6 +910,7 @@ defmodule JosephWeb.SessionLive do
   defp event_detail(%{type: type} = event) when type in ~w(input_held input_requeued),
     do: get(event, "reason")
 
+  defp event_detail(%{type: "input_waiting"} = event), do: waiting_reason(get(event, "reason"))
   defp event_detail(%{type: "user_notified"} = event), do: get(event, "message")
 
   defp event_detail(%{type: "reacted_to_user"} = event),

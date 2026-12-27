@@ -80,7 +80,10 @@ defmodule Joseph.MCP.Tools do
           "the task whose pull request it reviews; the new task's brief then ends with " <>
           "who its peers are. A peer that cannot be linked stops the start, and the " <>
           "refusal says why; a link refused after the task was made is listed in " <>
-          "peers_refused.",
+          "peers_refused. When the server would not fetch from a repository's remote " <>
+          "before making a task's worktree, fetch_refused says why, and fetch_failed " <>
+          "does when its fetch failed. The branch then starts from what was last " <>
+          "fetched, which may be old, and the user should hear of it.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -209,8 +212,12 @@ defmodule Joseph.MCP.Tools do
           "and that now waits for a message, blocked for a task whose agent was waiting " <>
           "at a prompt in its terminal when last heard from, stalled for a task in a " <>
           "turn that has gone quiet, awaiting_peer for a task that waits, idle, for " <>
-          "the reply to a message it sent a peer, or peer_no_reply for one whose reply " <>
-          "did not come in time and that now waits for a message. For a task on a repository, workspace.lane is " <>
+          "the reply to a message it sent a peer, peer_no_reply for one whose reply " <>
+          "did not come in time and that now waits for a message, message_unconfirmed for " <>
+          "one with a message that may or may not have arrived, which the user settles on " <>
+          "the task's page, or " <>
+          "message_waiting for one that has not been able to take a message, or to " <>
+          "start, for some time. For a task on a repository, workspace.lane is " <>
           "branch (a branch of its own, in workspace.branch, and a pull request) or " <>
           "direct (the repository's default branch, with no pull request), and " <>
           "workspace.mode is the repository's git mode. started_at is when the task's " <>
@@ -335,8 +342,11 @@ defmodule Joseph.MCP.Tools do
       description:
         "Send a message to a task. The result's input.state says how far it has got: " <>
           "delivered (the task was waiting and has it), sent (typed into the task's " <>
-          "session while it works, to be read at its next step) or queued (held until " <>
-          "the task's turn ends or the prompt it is showing closes). In every case the " <>
+          "session while it works, to be read at its next step), queued (held until " <>
+          "the task's turn ends, the prompt it is showing closes or the messages before it " <>
+          "are settled), unconfirmed (typed in, but the terminal gave no answer, so it may " <>
+          "or may not have arrived; the user settles it on the task's page) or dropped (it " <>
+          "was unconfirmed and the user gave it up). Until it is dropped or cancelled the " <>
           "message is kept: a task cannot complete without being shown it, and if the " <>
           "task fails or is cancelled first you get an input_undelivered report that " <>
           "names it. A call with the same idempotency_key sends nothing more and " <>
@@ -1217,6 +1227,10 @@ defmodule Joseph.MCP.Tools do
         _ -> result
       end
 
+    # A new worktree cut from what was last fetched, because the server
+    # would not fetch or could not.
+    result = Map.merge(result, Map.take(delegated, [:fetch_refused, :fetch_failed]))
+
     case delegated do
       %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
       _ -> {:ok, result}
@@ -1647,6 +1661,12 @@ defmodule Joseph.MCP.Tools do
 
   defp message({:git, output}), do: "git failed: #{output}"
   defp message(:already_delivered), do: "the input has already been delivered"
+
+  defp message(:unanswered),
+    do:
+      "The server took too long to answer, so it is not known whether the message was taken, " <>
+        "and it may still arrive. Look with list_tasks or get_task before you repeat this. A " <>
+        "send_to_task repeated with the same idempotency_key does not add a second message."
 
   defp message({:invalid_transition, from, to}),
     do: "a session that is #{from} cannot become #{to}"

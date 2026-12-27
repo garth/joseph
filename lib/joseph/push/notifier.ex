@@ -29,7 +29,12 @@ defmodule Joseph.Push.Notifier do
   What goes to the apps, and what is taken back from them, is written to
   their outbox by this process itself, one after another, so a
   withdrawal never comes before the notification it is for. Only the
-  browsers' part, which waits on push services, runs in a task.
+  browsers' part, which waits on push services, runs in a task. A push
+  service that cannot be reached, or says to come back later, is tried
+  again after each of `@retries`, unless the notification no longer
+  matters by then: the request was decided, a page in use has shown the
+  conversation since, whether or not it is still open, or a newer
+  catch-up has gone out, which the older one would replace.
 
   A third thing is never held back for a page in use: a new device has
   logged in (`Joseph.Auth.subscribe/0`), because the person at a page is
@@ -108,6 +113,14 @@ defmodule Joseph.Push.Notifier do
 
   @generic_body "New message from Joseph"
 
+  # The waits before a push service that could not be reached is tried
+  # again.
+  @retries [2_000, 10_000, 30_000]
+
+  # Which of the state's `marks` is which.
+  @read_mark 1
+  @catch_up_mark 2
+
   # The waits before the devices not told of a login yet are tried again,
   # the last of them repeated for as long as `@alert_for`.
   @alert_retries [2_000, 10_000, 30_000, 120_000, 600_000]
@@ -125,7 +138,8 @@ defmodule Joseph.Push.Notifier do
   Starts the notifier. `opts[:deliver]` is the function that sends a
   notification, given the notification and the views it can be seen in;
   by default it queues it for the apps (`Joseph.Push.to_apps/2`) and
-  sends it to the browsers in a task (`Joseph.Push.to_browsers/2`).
+  sends it to the browsers in a task (`Joseph.Push.to_browsers/2`), with
+  `opts[:retries]` for the waits before each further try.
   `opts[:withdraw]` is the function that takes notifications back, given
   `{:tag, tag}` or `{:category, category}`; by default it is
   `Joseph.Push.withdraw/1`. `opts[:prune_every]` is how often what the
@@ -160,7 +174,8 @@ defmodule Joseph.Push.Notifier do
     config = Application.get_env(:joseph, :login_alert, [])
 
     state = %{
-      deliver: Keyword.get(opts, :deliver, &deliver/2),
+      deliver: Keyword.get(opts, :deliver),
+      retries: Keyword.get(opts, :retries, @retries),
       withdraw: Keyword.get(opts, :withdraw, &Push.withdraw/1),
       prune_every: prune_every,
       alert: Keyword.get(opts, :alert, &Push.tell/2),
@@ -174,6 +189,11 @@ defmodule Joseph.Push.Notifier do
       # while any of them is still open. Its notification is taken back
       # when the last is decided.
       catch_up: nil,
+      # What the tasks that try a push again read: when a page in use
+      # last showed the conversation, and the number of the latest
+      # catch-up. They are not sent a message for it, because one may
+      # have been asleep for half a minute.
+      marks: :atomics.new(2, signed: true) |> tap(&:atomics.put(&1, @read_mark, never())),
       # Whether a notification for a message may still be showing
       # somewhere. Nothing remembers across a restart, so it starts as
       # yes, and the first look at the conversation clears whatever is.
@@ -354,23 +374,21 @@ defmodule Joseph.Push.Notifier do
   def handle_info(_message, state), do: {:noreply, state}
 
   # While a page in use shows the conversation, the user has read what
-  # Joseph said, so notifications for its messages are taken back.
-  defp read(%{showing: false} = state), do: state
-
+  # Joseph said, so notifications for its messages are taken back, and
+  # those still to be tried again are not.
   defp read(state) do
-    case Presence.activity() do
-      {:active, views, _until} ->
-        if "dashboard" in views do
-          state.withdraw.({:category, "message"})
-          %{state | showing: false}
-        else
-          state
-        end
-
-      :away ->
-        state
+    with {:active, views, _until} <- Presence.activity(),
+         true <- "dashboard" in views do
+      :atomics.put(state.marks, @read_mark, System.monotonic_time())
+      if state.showing, do: state.withdraw.({:category, "message"})
+      %{state | showing: false}
+    else
+      _ -> state
     end
   end
+
+  # Before any time the clock can give.
+  defp never, do: System.monotonic_time() - System.convert_time_unit(1, :second, :native)
 
   defp sent(state, %{category: "message"}), do: %{state | showing: true}
   defp sent(state, _notification), do: state
@@ -435,12 +453,17 @@ defmodule Joseph.Push.Notifier do
 
     %{state | sending: %{task.ref => number}}
   catch
+    # `state` is the argument here, with the batch still among those that
+    # are ready, so it is taken out again: it waits like any other that
+    # did not go.
     :exit, reason ->
       Logger.warning(
         "Telling of new logins did not start: #{Joseph.Failure.describe(:exit, reason, __STACKTRACE__)}"
       )
 
-      state |> tell_again(Map.fetch!(state.batches, number)) |> send_next()
+      %{state | ready: ready}
+      |> tell_again(Map.fetch!(state.batches, number))
+      |> send_next()
   end
 
   defp send_next(state), do: state
@@ -659,7 +682,7 @@ defmodule Joseph.Push.Notifier do
   defp decide(item, state) do
     case Presence.activity() do
       :away ->
-        state.deliver.(item.notification, seen_in(item.event))
+        send_out(state, item.notification, seen_in(item.event), [item])
         sent(state, item.notification)
 
       {:active, views, until} ->
@@ -685,7 +708,7 @@ defmodule Joseph.Push.Notifier do
               state
 
             {notification, seen_in} ->
-              state.deliver.(notification, seen_in)
+              send_out(state, notification, seen_in, state.held)
               state |> sent(notification) |> standing_for(notification, state.held)
           end
 
@@ -878,13 +901,47 @@ defmodule Joseph.Push.Notifier do
   # The apps' part is a row in their outbox, written here and now, so
   # that what this process does next, a withdrawal among it, comes after
   # it. The browsers' part waits on push services, so it happens away
-  # from this process.
-  defp deliver(notification, seen_in) do
+  # from this process. `items` are what the notification is about, and
+  # none of them had been seen by now.
+  defp send_out(%{deliver: nil} = state, notification, seen_in, items) do
+    %{marks: marks, retries: retries} = state
+    sent_at = System.monotonic_time()
+
+    number =
+      if notification.tag == "catch-up", do: :atomics.add_get(marks, @catch_up_mark, 1)
+
     Push.to_apps(notification, seen_in: seen_in)
 
-    Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
-      Push.to_browsers(notification, seen_in: seen_in)
+    Task.Supervisor.start_child(Push.TaskSupervisor, fn ->
+      Push.to_browsers(notification,
+        seen_in: seen_in,
+        retries: retries,
+        wanted: fn ->
+          read? = :atomics.get(marks, @read_mark) >= sent_at
+          newest? = number in [nil, :atomics.get(marks, @catch_up_mark)]
+          newest? and wanted?(items, read?)
+        end
+      )
     end)
+  end
+
+  defp send_out(%{deliver: deliver}, notification, seen_in, _items),
+    do: deliver.(notification, seen_in)
+
+  # Whether a notification is still worth sending late: one of the things
+  # it is about is neither decided nor read. A database that does not
+  # answer is no reason to drop it.
+  defp wanted?(items, read?) do
+    views =
+      case Presence.activity() do
+        {:active, views, _until} -> views
+        :away -> []
+      end
+
+    views = if read?, do: ["dashboard" | views], else: views
+    Enum.any?(items, &(still_relevant?(&1) and not seen?(&1, views)))
+  rescue
+    _error -> true
   end
 
   @doc """

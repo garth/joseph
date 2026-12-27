@@ -1,6 +1,7 @@
 package io.github.garth.joseph
 
 import android.app.ForegroundServiceStartNotAllowedException
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -16,6 +17,7 @@ import android.net.Network
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -48,7 +50,11 @@ import java.util.concurrent.TimeUnit
  * tells the server where adb is reached on the phone ([AdbFinder]): when
  * it connects, when the network changes, when the phone is unlocked, and
  * when the server asks. And when the user has let it, it answers the
- * server's request for where the phone is ([Locator], [Where]).
+ * server's request for where the phone is ([Locator], [Where]), or about
+ * where, for a weather question ([Nearby]). It also
+ * tells the server how the screen lock stands, with the public half of
+ * the key that works only while the phone is unlocked ([UnlockKey]), so
+ * that the server can ask for proof of an unlock ([UnlockProof]).
  *
  * Staying connected costs the phone no timer of its own. The server
  * sends the keep-alive pings, and an arriving packet wakes a sleeping
@@ -68,6 +74,14 @@ class ConnectionService : Service() {
     private lateinit var adb: AdbFinder
     private lateinit var where: Where
     private lateinit var locator: Locator
+    private lateinit var nearby: Nearby
+    private val unlockKey = UnlockKey()
+
+    /** Making the unlock key can take a second, so it is done on a thread of its own. */
+    private val keys = Executors.newSingleThreadExecutor()
+
+    /** What the server was last told of the screen lock on the connection in use. */
+    private var toldLock: String? = null
 
     /** Looking for adb takes seconds, so it has a thread of its own, one look at a time. */
     private val looking = Executors.newSingleThreadExecutor()
@@ -80,9 +94,13 @@ class ConnectionService : Service() {
     private var tellWhatever = false
 
     // The phone was unlocked. Wireless debugging is often switched on just
-    // after, and Android says nothing of that itself.
+    // after, and Android says nothing of that itself. A screen lock that
+    // was set or removed is told then too.
     private val unlocked = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = tellAdb(always = false)
+        override fun onReceive(context: Context, intent: Intent) {
+            tellAdb(always = false)
+            tellLock()
+        }
     }
 
     private val client: OkHttpClient by lazy {
@@ -139,6 +157,7 @@ class ConnectionService : Service() {
         adb = AdbFinder(this)
         where = Where(this, notices)
         locator = Locator(where, where, System::currentTimeMillis)
+        nearby = Nearby(where, leave, System::currentTimeMillis)
         registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), Context.RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.connection_channel), NotificationManager.IMPORTANCE_LOW).apply {
@@ -167,7 +186,10 @@ class ConnectionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // The activity starts the service again when a switch of the
         // phone's has changed, so that the server hears of it.
-        if (intent?.action == ACTION_STATE) tellWhere()
+        if (intent?.action == ACTION_STATE) {
+            tellWhere()
+            tellLock()
+        }
 
         if (!foreground || !identity.enrolled) {
             stopSelf()
@@ -182,8 +204,10 @@ class ConnectionService : Service() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
         unregisterReceiver(unlocked)
         looking.shutdownNow()
+        keys.shutdownNow()
         // Android stops looking for where the phone is, and nobody is answered.
         locator.stop()
+        nearby.off()
         main.removeCallbacks(retry)
         generation++
         socket?.close(1000, null)
@@ -237,8 +261,10 @@ class ConnectionService : Service() {
                         Connection.set(Connection.State.CONNECTED)
                         // A new connection knows nothing of what the last was told.
                         told = null
+                        toldLock = null
                         tellAdb(always = true)
                         tellWhere()
+                        tellLock()
                     }
                 }
                 is Protocol.Message.Ask -> main.post {
@@ -246,6 +272,7 @@ class ConnectionService : Service() {
                         when (message.what) {
                             "adb" -> tellAdb(always = true)
                             "location" -> message.id?.let { locator.ask(it, Asker(number)) }
+                            "weather" -> message.id?.let { nearby.ask(it, Asker(number)) }
                         }
                     }
                 }
@@ -293,8 +320,29 @@ class ConnectionService : Service() {
     // is, so that it need not ask a phone that would answer "off". Turned
     // off, a fix that is being found is given up first.
     private fun tellWhere() {
-        if (!where.allowed) locator.off()
+        if (!where.allowed) {
+            locator.off()
+            nearby.off()
+        }
         if (Connection.state == Connection.State.CONNECTED) socket?.send(Protocol.state(where.allowed))
+    }
+
+    // Tells the server how the screen lock stands, when that differs from
+    // what it was told on this connection: whether the phone has a lock
+    // that asks for something, and the public half of the unlock key,
+    // which is made here the first time.
+    private fun tellLock() {
+        if (Connection.state != Connection.State.CONNECTED || keys.isShutdown) return
+        keys.execute {
+            val secure = getSystemService(KeyguardManager::class.java).isDeviceSecure
+            val lock = Protocol.lock(unlockKey.publicKey(), secure)
+            main.post {
+                if (Connection.state == Connection.State.CONNECTED && lock != toldLock) {
+                    toldLock = lock
+                    socket?.send(lock)
+                }
+            }
+        }
     }
 
     // The websocket a request for where the phone is came on, which is
@@ -346,6 +394,7 @@ class ConnectionService : Service() {
             Protocol.After.LOGGED_OUT_ELSEWHERE, Protocol.After.FORGET -> {
                 Log.i(TAG, "The server refused this app's key, so it is forgotten")
                 identity.forget()
+                unlockKey.forget()
                 // What the server sent is the logged-out device's. The
                 // app says itself that the connection is over, since a
                 // login warning the server had for it went with the device.
@@ -399,6 +448,13 @@ class ConnectionService : Service() {
     }
 
     companion object {
+        /**
+         * Whether the assistant gesture has the app open over the lock
+         * screen, which `MainActivity` says and [Nearby] asks. They run
+         * in one process, on its main thread.
+         */
+        val leave = Nearby.Leave(SystemClock::elapsedRealtime)
+
         private const val TAG = "JosephConnection"
         private const val CHANNEL = "connection"
         private const val NOTIFICATION = 1

@@ -22,6 +22,7 @@ The words these guides use:
 On NixOS the flake brings everything the server and its agents run, and the module puts it on their `PATH`:
 
 - tmux and git, and jq for the usage panel's Claude figures.
+- bubblewrap, in which the server runs its own git commands (see [How the server uses git](#how-the-server-uses-git)). It needs user namespaces, which NixOS allows by default.
 - GNU coreutils: `timeout` puts a time limit on git commands and, with `kill`, on the small `sh` helpers that open the files the server reads from the vault and the files areas (on Linux the server never opens such a file itself, so a FIFO put in its place cannot hold it up), `df` tells the clean-up of archived tasks when a disk runs short, and Copilot's catalogue and usage figures need a `dd` that takes `iflag=count_bytes`.
 - Claude Code, at the version the flake pins ([Harness versions](#harness-versions)). Workers run as the user the server runs as, with that user's tools, files and logins, so Claude Code is logged in as that user.
 - OpenAI's Codex CLI, pinned the same way and offered as the harness `codex` whether or not anyone has logged in to it. Log in with `codex login` before you choose it, or a task in it waits at Codex's sign-in screen; `codex.enable = false` stops offering it. See [Codex](harnesses.md#codex).
@@ -35,7 +36,7 @@ You bring:
 - A browser. Notifications, dictation and installing the app need the app to be reached over HTTPS, or from `localhost`. From any other device that means a host name, a certificate and a proxy in front: see [Behind a reverse proxy](#behind-a-reverse-proxy).
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 
-Without the NixOS module (a release or a checkout you run yourself), put tmux, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
+Without the NixOS module (a release or a checkout you run yourself), put tmux, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself, and set `JOSEPH_GIT_JAIL` to the path of `bwrap`. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
 
 ### What a task can reach
 
@@ -190,6 +191,7 @@ The module warns at build time when nginx does not listen for HTTPS on the virtu
 - The pages' WebSocket is compressed (permessage-deflate), which makes the first reply of a long conversation about an eighth of its size. nginx needs no setting for it: it hands the browser's offer to the server and passes the frames on as they are. A proxy that takes `Sec-WebSocket-Extensions` out of the request only turns the compression off.
 - The location for `/` covers everything else, `/vscode` included. The editor needs no location of its own, since its pages and its websocket come through the app (see [The editor](#running-the-editor)).
 - `url` must be the address in the browser's address bar, scheme and all. Login links and the addresses of tasks' files are made from it, the session cookie is `Secure` when it is `https`, and the app's sockets refuse any other origin. If you also reach the app by another address, such as an IP address on a private network, list it in `origins`.
+- When a device is logged out, a file on its way to it stops only if the proxy does not buffer responses. The server turns that off in nginx for each file it sends (`x-accel-buffering`). In another proxy, turn it off yourself.
 - Attaching files needs no larger `client_max_body_size` (see [Attaching files](using.md#attaching-files)).
 - With a certificate from a private CA, each device has to trust that CA, and the Android app is built with it (see [Building it](android.md#building-it)).
 
@@ -264,6 +266,39 @@ How the server tells one run from the next: name a file in `JOSEPH_EDITOR_RUN_FI
 The hold is kept in `JOSEPH_EDITOR_HOLD_FILE`, or `editor-hold` in the runtime location, so it is still there after the server restarts. Delete that file only when you have restarted the editor yourself and the server cannot see that you did.
 
 In development the editor works only at the address the server is configured with, `http://localhost:<PORT>`, since its websockets must come from that origin. `http://127.0.0.1:<PORT>` is another origin and gets no terminal.
+
+## Reading aloud
+
+Joseph's replies can be read aloud in a voice made on the server. It is off until you set:
+
+```nix
+services.joseph.speech.enable = true;
+```
+
+That adds `joseph-speech.service`, which runs [Piper](https://github.com/OHF-Voice/piper1-gpl) on the CPU and listens on `127.0.0.1:8785`, and points the server at it. The unit has no network but the loopback, no access to the GPU or to your files, and writes nothing of what it reads to a file or the journal. Each device then turns the reading on for itself: see [Reading replies aloud](using.md#reading-replies-aloud).
+
+Without it nothing is read aloud. A device with read-aloud turned on says that no voice is set up on the server, unless its user has let the device's own voice read.
+
+It needs about 1 GB of disk for Piper and its libraries, and for each voice, which is kept loaded, 250 to 600 MB of memory. The longest texts take the most, and it is not given back until the unit restarts; systemd stops the unit at 1 GB with one voice, and 512 MB more for each other voice. On a processor with 8 cores and 16 threads that had other work running, a sentence of 100 characters took a quarter of a second to make with the default 4 threads and half a second with 1, and a short reply was heard within half a second of appearing on the page. It uses no CPU while nothing is read.
+
+The default voice is `northern_english_male`, fetched from Piper's collection with a fixed hash. Others can be added under `speech.voices`, each with its model and configuration file, and then chosen in the web app's settings; `speech.voice` is the one that reads until somebody chooses. The [voice samples](https://rhasspy.github.io/piper-samples/) let you hear them first.
+
+```nix
+services.joseph.speech.voices.alba = {
+  model = pkgs.fetchurl {
+    url = "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9/en/en_GB/alba/medium/en_GB-alba-medium.onnx";
+    hash = "sha256-...";
+  };
+  config = pkgs.fetchurl {
+    url = "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9/en/en_GB/alba/medium/en_GB-alba-medium.onnx.json";
+    hash = "sha256-...";
+  };
+};
+```
+
+Piper and the script that runs it are under the GNU GPL, version 3 or later, and each voice has a licence of its own, in the `MODEL_CARD` beside it. The default voice was made from recordings under CC BY-SA 4.0. Using them on your own server asks nothing of you. If you pass Piper on, the GPL's terms apply, and if you pass the voice on, its makers must be credited and any version you change must carry the same licence. [NOTICE](../NOTICE) has the credits, and the GPL's text is in [nix/speech/COPYING](../nix/speech/COPYING).
+
+Without the NixOS module, run `nix/speech/joseph_speech.py` with a Python that has `piper-tts`, giving it `--voice NAME=/path/to/voice.onnx` for each voice (the `.onnx.json` beside it) and `--port`, and set [`JOSEPH_SPEECH_URL`, `JOSEPH_SPEECH_VOICES` and `JOSEPH_SPEECH_VOICE`](configuration.md#environment-variables).
 
 ## Connecting to an MQTT broker
 
@@ -344,6 +379,27 @@ Every log line from a session's process, or from the process that drives its ter
 | `joseph permission` | Agents' hooks | Passes a permission prompt to the server and waits for the decision. `joseph permission copilot` is Copilot's notification hook: a prompt on Copilot's screen becomes a permission request, which the server answers on the screen. OpenCode's plugin runs it for each question when `opencode.permissions` is `ask`. |
 | anything else | You | Goes to the release's own script (`start`, `remote`, `eval`). |
 
+## How the server uses git
+
+The server runs git itself, to make and remove worktrees, to see what a task has left uncommitted and to talk to the remote. Tasks can write to those repositories, so the server's git takes no program from a repository's own configuration: no hooks, no filters, no credential helper, no `core.sshCommand`. Git run by you or by an agent is not affected.
+
+- To reach a remote the server reads only three things from the global configuration of the user it runs as (`git config --global`): credential helpers, with their `username` and `useHttpPath`, and `core.sshCommand`. Other settings for remotes, such as a proxy or a certificate authority, go in `services.joseph.environment` as `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0` and so on, which agents get too. Nothing from a repository's own configuration is used for a remote but its URL.
+- The server fetches only from remotes on github.com, gitlab.com, codeberg.org and bitbucket.org, and from local paths. A repository whose remote is on another host, your own GitLab for example, needs that host in `services.joseph.gitHosts` (`JOSEPH_GIT_HOSTS` without the module). Without it, a task on the direct lane fails at the fetch, and one on the branch lane starts on a branch cut from what was last fetched, and its brief says why. Name the host as the remote's URL does: for an alias from `~/.ssh/config`, the alias.
+- An `ssh`, `git` or `user@host:path` address is fetched from only in a plain form: a user and a host made of letters, digits, `.`, `_` and `-`, an optional port, and a path of those characters with `/`, `~` and `+`. The server gives git the address as it read it, not the repository's text. Anything else, such as an IPv6 address or a `%` escape, is refused; use the host's name or an alias from `~/.ssh/config`.
+- A branch-lane task is refused when the server cannot tell which branch is the remote's default, as when it would not fetch and the checkout has no `refs/remotes/<remote>/HEAD`. `git remote set-head <remote> --auto` in the checkout records it.
+- Before a fetch the server checks that nothing it would write in the repository's git folder (its objects, the remote's branches and their logs) is a link, and refuses the fetch if something is. A link put there in the instant between that check and the fetch is not caught.
+- A fetch by the server updates the remote's branches (`refs/remotes/<remote>/*`) and nothing else, whatever fetch refspec the repository has.
+- Git LFS and git-crypt work through filters, and the server's git runs neither. A worktree the server makes for a repository that uses Git LFS has the pointers until someone runs `git lfs pull` in it. For git-crypt it has the encrypted text, and `git-crypt unlock` does not work in such a worktree, so give a repository that uses git-crypt the direct lane, `mode = "direct"` ([Git modes](configuration.md#git-modes)), and unlock its checkout yourself. Until a git command of yours or an agent's refreshes the checkout's index, the server can count files under such a filter as uncommitted and refuse to fast-forward the checkout; `git status` in the checkout clears it. With the sandbox on, the server's fast-forward of a direct-lane checkout then writes the pointers over the Git LFS files it changes, and `git status` calls the checkout clean, so run `git lfs pull` there after each sync. Expect the same of git-crypt's encrypted text, which has not been tried.
+- Remotes may use `file`, `git`, `http`, `https` and `ssh`. For another, set `GIT_ALLOW_PROTOCOL` in `services.joseph.environment` to the whole list, separated by colons.
+- Commands on local files run in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox. If it cannot start, those commands fail, and so do tasks in a repository. On a host without user namespaces, turn it off with `services.joseph.environment.JOSEPH_GIT_JAIL = ""`. Without it the server logs a warning at start. Git run without the sandbox still uses none of a repository's programs, but a fetch then keeps the settings the server writes for it in a private folder of the temporary folder, where another program running as the same user could change them while git runs.
+- A fetch over SSH uses the SSH configuration of the user the server runs as and the system's, includes and host key checks among them. In the sandbox SSH would refuse an included file that belongs to root, so the server gives it a read-only copy at the same path. OpenSSH's own rule still holds: a configuration file that somebody other than its owner can write to is refused.
+- To find those files the server runs `ssh -G` before each fetch, outside the sandbox and with five seconds to answer. The commands of any `Match exec` in the SSH configuration therefore run twice for a fetch, the first time outside the sandbox. If they take longer than the five seconds, SSH gets no copies, and a fetch that needs one fails.
+- An address that git's settings for the system or the server rewrite to SSH (`url.<base>.insteadOf`) is not covered. The server looks at the address the repository has, so SSH gets no copies for such a fetch, and it fails in the sandbox if the SSH configuration includes a file of root's. Give the remote its SSH address instead.
+- When a fetch fails before a task's worktree is made, the task starts from what was last fetched, and `start_task`'s result, the task's brief and the journal say so. The reason is one of four: the server's own SSH setup did not allow it, the remote did not accept the server's sign-in, the remote could not be reached or did not answer in time, or a problem the server does not recognise. On the direct lane the task is not started. To see what git says itself, run `git -C <checkout> fetch` as the user the server runs as.
+- A remote's host has ten seconds to take the connection, for each of its addresses, and a fetch has a minute in all. A `ConnectTimeout` in the SSH configuration replaces the ten seconds. When the SSH configuration reaches the host through a `ProxyCommand` or a `ProxyJump`, only the minute applies, unless you set a `ConnectTimeout`.
+- When the files that join a worktree to its repository do not agree, the server does not run git there. The journal has a line that begins "Git was not run in", which says which file is wrong. A refusal's reason, in a task's brief or what Joseph is told, is in the server's own words and never quotes the repository; the journal has the detail.
+- Every git command of the server runs through `sh` with `set -o pipefail`. The NixOS module puts bash on the service's path. Without it, the `sh` on the server's path must have `pipefail` (dash has it from 0.5.12, which Ubuntu 22.04 does not ship), or every git command of the server fails with status 125.
+
 ## Where things are kept
 
 - The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), what you chose under **Settings** (the harness, model, effort and progress level, how many days archived tasks' files are kept and the memory switch), when the widgets last changed and when you last looked at them, and each schedule's last and next run. Back it up with whatever you use.
@@ -358,6 +414,8 @@ Every log line from a session's process, or from the process that drives its ter
 ## Restarting and updating the service
 
 The unit has `KillMode=process`, so a restart of `joseph.service` stops the server alone. The tmux server and the agents in it keep running, and so does each agent's `joseph mcp` bridge, which connects again when the socket is back. Joseph, and any worker that was open before the restart, carries on in the same conversation. `GET /health` answers again once the server is back (see [Health check](#health-check)).
+
+The agents and the programs they run count towards the memory of `joseph.service`. With `OOMPolicy=continue`, the server stays up when the kernel kills one of them because the machine is out of memory. If the kernel kills the server itself, systemd starts it again.
 
 - A tool call made while the server is down waits for it for up to a minute. After that the agent gets an error that says the call was not made, and it can call again later.
 - A call that was in the middle of being handled when the server was killed gets an error that says nobody knows whether it took effect. On an ordinary stop the server finishes and answers such a call first.

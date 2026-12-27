@@ -22,6 +22,10 @@ defmodule Joseph.Workspaces.Workspace do
     field :ttl, :integer
     field :promoted_at, :utc_datetime_usec
     field :removed_at, :utc_datetime_usec
+    # Set on a new worktree whose branch was cut from what was last
+    # fetched: why the server would not fetch, or why its fetch failed.
+    field :fetch_refused, :string, virtual: true
+    field :fetch_failed, :string, virtual: true
 
     timestamps(type: :utc_datetime_usec)
   end

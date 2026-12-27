@@ -578,6 +578,14 @@ export const Visibility = {
 // space, and the style sheet uses it to show the button that stashes or
 // the one that opens the list of drafts. A draft is taken back (the
 // joseph:take-draft event, sent by the list) only into an empty box.
+//
+// Each message is sent with a key, in the form's [data-message-key] input,
+// and the server takes a key once. The box is emptied when the server says
+// it has the message. Until then a second press on send may be a repeat of
+// a message that did arrive, so it goes with the same key as long as the
+// text is the same and no new files are chosen. Session storage keeps the
+// key with the draft, under its name with ":attempt" after it, for a page
+// that is loaded again in between.
 const touch = window.matchMedia("(pointer: coarse)")
 
 // This tab's name, kept for as long as the tab is open, to tell which tab
@@ -621,6 +629,10 @@ function newLine(box) {
   box.dispatchEvent(new Event("input", {bubbles: true}))
 }
 
+// 16 random bytes in hex: a message's key.
+const newKey = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("")
+
 // Ctrl+S, or Cmd+S on a Mac, and nothing else held.
 const isStashChord = event =>
   (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s"
@@ -662,9 +674,24 @@ export const Composer = {
     // (the server marks the form then). This runs before LiveView hears
     // of the submit, so nothing is sent.
     this.submit = event => {
-      if (this.el.value.trim() !== "" || form.hasAttribute("data-has-attachments")) return
-      event.preventDefault()
-      event.stopImmediatePropagation()
+      const files = form.hasAttribute("data-has-attachments")
+      const waiting = this.waiting()
+      if (this.empty() && !files && !waiting) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        return
+      }
+      const text = this.el.value
+      let attempt = this.attempt
+      if (files || attempt?.text !== text || (attempt.emptied && !waiting)) {
+        attempt = {text, key: newKey()}
+        // While files wait for an earlier message the server holds any
+        // other, so the earlier one's key is kept: with its own text back
+        // in the box it can still go.
+        if (!waiting || !this.attempt) this.setAttempt(attempt)
+      }
+      const input = form.querySelector("[data-message-key]")
+      if (input) input.value = attempt.key
     }
     form.addEventListener("submit", this.submit, true)
 
@@ -706,7 +733,10 @@ export const Composer = {
     })
     this.resized.observe(this.el)
 
-    this.handleEvent("composer:clear", () => this.set(""))
+    this.handleEvent("composer:clear", () => {
+      this.setAttempt(null)
+      this.set("")
+    })
 
     // "Ask Joseph about this" on a widget (assets/js/widgets.js) puts a
     // line that names it here, after anything already typed. Nothing is
@@ -719,6 +749,7 @@ export const Composer = {
       this.el.scrollTop = this.el.scrollHeight
     })
 
+    this.attempt = this.keptAttempt()
     const kept = this.el.value === "" ? this.kept() : null
     // The text local storage need not hear of: this tab has not changed it.
     this.stored = kept ?? this.el.value
@@ -749,6 +780,11 @@ export const Composer = {
   changed() {
     this.grow()
     this.el.parentElement.classList.toggle("has-text", !this.empty())
+    // The user took the text away, so the same words typed again are a new
+    // message, unless files still wait for the first one.
+    if (this.attempt && this.attempt.text !== "" && this.el.value === "") {
+      this.setAttempt(this.waiting() ? {...this.attempt, emptied: true} : null)
+    }
     // The list of drafts is for an empty box. The style sheet has hidden
     // it already, and the server is told so that it stays closed.
     if (this.stashes && !this.empty() && document.getElementById("drafts-list")) {
@@ -759,6 +795,31 @@ export const Composer = {
   set(text) {
     this.el.value = text
     this.changed()
+  },
+  // Whether the box shows files of a message that got no answer.
+  waiting() {
+    return this.el.form.hasAttribute("data-unconfirmed")
+  },
+  // The last message sent that the server has not said it has: its text and
+  // key, and whether the box has been emptied since.
+  setAttempt(attempt) {
+    this.attempt = attempt
+    const name = this.el.dataset.keep
+    if (!name) return
+    try {
+      if (attempt) sessionStorage.setItem(`${name}:attempt`, JSON.stringify(attempt))
+      else sessionStorage.removeItem(`${name}:attempt`)
+    } catch (_error) {}
+  },
+  keptAttempt() {
+    const name = this.el.dataset.keep
+    if (!name) return null
+    try {
+      const attempt = JSON.parse(sessionStorage.getItem(`${name}:attempt`))
+      return typeof attempt?.text === "string" && typeof attempt?.key === "string" ? attempt : null
+    } catch (_error) {
+      return null
+    }
   },
   // Storage may be full or switched off, and the box works without.
   kept() {

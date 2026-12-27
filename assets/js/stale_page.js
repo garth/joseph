@@ -4,6 +4,9 @@
 // server as the connect param `reloaded`, so that a page still served old
 // files after its reload is not reloaded again and again.
 
+// How often a page that is busy is looked at again, in milliseconds.
+const LOOK_MS = 1000
+
 // Answers the mark (or null) and the address without it (or null when
 // there was none to take out), keeping the rest of the query and the
 // fragment.
@@ -27,13 +30,24 @@ export function reloadAddress(href, version) {
 // server's. The page is replaced with its own address as it is now, so the
 // reload adds no entry to the history and keeps a fragment set since the
 // page was loaded. `reloaded` is the mark this page was loaded with: a page
-// already reloaded for that version is not reloaded again.
-export function onReload(reloaded, location = window.location) {
+// already reloaded for that version is not reloaded again. While `busy`
+// says yes the reload waits, and it goes ahead at the second look in a row
+// that finds the page free, which leaves a message just sent time to go.
+export function onReload(reloaded, busy = () => false, location = window.location) {
   let done = false
+  const reload = version => location.replace(reloadAddress(location.href, version))
+  const whenFree = (version, free) => {
+    window.setTimeout(() => {
+      if (busy()) return whenFree(version, 0)
+      if (free === 1) return reload(version)
+      whenFree(version, free + 1)
+    }, LOOK_MS)
+  }
   return event => {
     const version = event.detail?.version
     if (done || typeof version !== "string" || version === reloaded) return
     done = true
-    location.replace(reloadAddress(location.href, version))
+    if (busy()) whenFree(version, 0)
+    else reload(version)
   }
 }

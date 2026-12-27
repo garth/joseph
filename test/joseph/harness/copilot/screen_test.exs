@@ -5,20 +5,24 @@ defmodule Joseph.Harness.Copilot.ScreenTest do
 
   defp screen(name), do: File.read!("test/support/fixtures/copilot/#{name}.screen")
 
+  # The masking gets half a minute in place of the server's second, which a
+  # busy machine can use up before it has compiled the rules.
+  defp waiting(screen), do: Screen.waiting(screen, timeout: 30_000)
+
   test "the empty prompt is where a message can go" do
     assert Screen.state(screen("idle")) == :prompt
-    assert Screen.waiting(screen("idle")) == nil
+    assert waiting(screen("idle")) == nil
   end
 
   test "a prompt with text in it is a draft" do
     assert Screen.state(screen("draft")) == :draft
-    assert Screen.waiting(screen("draft")) == nil
+    assert waiting(screen("draft")) == nil
   end
 
   test "the question about trusting a folder is a dialog the agent waits at" do
     assert Screen.state(screen("trust")) == :dialog
 
-    assert Screen.waiting(screen("trust")) == %{
+    assert waiting(screen("trust")) == %{
              kind: "trust_prompt",
              message: "Confirm folder trust: Do you trust the files in this folder?"
            }
@@ -27,7 +31,7 @@ defmodule Joseph.Harness.Copilot.ScreenTest do
   test "a permission prompt is a dialog the agent waits at" do
     assert Screen.state(screen("path")) == :dialog
 
-    assert Screen.waiting(screen("path")) == %{
+    assert waiting(screen("path")) == %{
              kind: "approval_prompt",
              message: "Allow path access: Do you want to allow this?"
            }
@@ -35,7 +39,7 @@ defmodule Joseph.Harness.Copilot.ScreenTest do
 
   test "a screen with neither a prompt nor marked answers waits at nothing" do
     assert Screen.state("Loading…\n") == :dialog
-    assert Screen.waiting("Loading…\n") == nil
+    assert waiting("Loading…\n") == nil
   end
 
   # First review of PR #241, M3: the question was cut to its last lines
@@ -54,7 +58,7 @@ defmodule Joseph.Harness.Copilot.ScreenTest do
       2. No (Esc)
     """
 
-    assert %{kind: "approval_prompt", message: message} = Screen.waiting(text)
+    assert %{kind: "approval_prompt", message: message} = waiting(text)
     refute message =~ "b3BlbnNzaC1rZXk"
     assert message =~ "[private key redacted]"
   end
@@ -73,10 +77,18 @@ defmodule Joseph.Harness.Copilot.ScreenTest do
     ╰──────────────────────────────────────────────╯
     """
 
-    assert %{kind: "dialog", message: message} = Screen.waiting(text)
+    assert %{kind: "dialog", message: message} = waiting(text)
     assert message =~ "Do you want to open"
     refute message =~ first
     refute message =~ rest
+  end
+
+  test "a question that could not be checked for secrets is withheld" do
+    words = String.duplicate("password: zebra9quartz ", 50_000)
+    text = "Allow this? #{words}\n\n❯ 1. Yes\n  2. No (Esc)\n"
+
+    assert %{kind: "approval_prompt", message: "[withheld: " <> _ = message} = waiting(text)
+    refute message =~ "zebra9quartz"
   end
 
   test "another dialog is named for what it says" do
@@ -93,6 +105,6 @@ defmodule Joseph.Harness.Copilot.ScreenTest do
     ╰#{rule}╯
     """
 
-    assert %{kind: "session_in_use", message: "Session in use" <> _} = Screen.waiting(text)
+    assert %{kind: "session_in_use", message: "Session in use" <> _} = waiting(text)
   end
 end

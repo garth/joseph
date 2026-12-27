@@ -64,5 +64,6 @@ The walk keeps what it worked out from each name and string for the rest of the 
 
 `test/support/fixtures/secrets/` holds the corpus (`leaks.txt`, shapes that must be masked, tried in JSON and prose too; `ordinary.txt`, ordinary text that must come through unchanged), run by `test/joseph/secrets_corpus_test.exs`.
 `mask_data/2` masks a map or list as one JSON document and `masked_strings/2` masks each string of a term of the server's own.
-Add a rule in `Joseph.Secrets.Rules` with tests in `test/joseph/secrets_test.exs` on the text as it is, in JSON once and twice and inside prose, and keep `test/joseph/secrets_bounds_test.exs`, which times the worst inputs, passing; a new gitleaks tag goes through `dev/secrets/update.sh`.
+Add a rule in `Joseph.Secrets.Rules` with tests in `test/joseph/secrets_test.exs` on the text as it is, in JSON once and twice and inside prose, and keep `test/joseph/secrets_bounds_test.exs`, which measures the work of the worst inputs, passing; a new gitleaks tag goes through `dev/secrets/update.sh`.
+That test counts reductions and the patterns compiled during a scan, because a time limit fails on a busy machine; a limit is raised only for a rule that needs the work, and a scan of a full-size text still has to fit in its one second.
 Masking a masked text leaves an ordinary text as it is, but in a contrived one a marker can change how another rule reads the line, so nothing relies on that.
