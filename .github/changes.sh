@@ -8,6 +8,10 @@
 # Usage: .github/changes.sh <base commit>
 set -euo pipefail
 
+# On purpose, for one run: "CI passed" has to be red when this script fails.
+echo "Failing on purpose." >&2
+exit 1
+
 # Names end with a NUL, so git writes each as it is, without quotes. They
 # are never printed: the runner reads commands from what a job prints, and
 # a pull request chooses its file names.
