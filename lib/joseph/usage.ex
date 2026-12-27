@@ -161,6 +161,35 @@ defmodule Joseph.Usage do
   end
 
   @doc """
+  Whether `error`, a harness's name for the kind of error a turn ended
+  in, means a plan's limit was hit. An error about billing, signing in or
+  the model is not one.
+  """
+  def limit_error?(error), do: error in @limit_errors
+
+  @doc """
+  When the allowance of `harness` that is used up comes back: the latest
+  reset among its windows that stand at 100 % and have not reset by
+  `now`. One model's window counts only for a session that runs that
+  model, or that leaves the model to the harness. Nil when no window is
+  known to be full.
+  """
+  def full_until(harness, model, now \\ DateTime.utc_now()) do
+    model = model && String.downcase(model)
+
+    Repo.all(
+      from w in Window,
+        where: w.harness == ^harness and w.percent >= 100.0 and w.resets_at > ^now,
+        select: {w.model, w.resets_at}
+    )
+    |> Enum.filter(fn {of, _resets_at} ->
+      of == nil or model == nil or String.contains?(model, String.downcase(of))
+    end)
+    |> Enum.map(&elem(&1, 1))
+    |> Enum.max(DateTime, fn -> nil end)
+  end
+
+  @doc """
   Records a reading: a map with `:harness`, `:source`, `:observed_at` and
   `:windows` (each with `:window`, `:label`, `:model`, `:minutes`,
   `:percent` and `:resets_at`), and optionally `:account` and `:plan`

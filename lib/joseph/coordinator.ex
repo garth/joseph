@@ -454,11 +454,26 @@ defmodule Joseph.Coordinator do
     A turn_failed report means a task's turn ended in an error, usually one from the model's \
     service, before it could report anything. error names the kind and message is the text. \
     The task is idle and does nothing until it gets a message. If the error looks passing \
-    (a rate limit, an overloaded or failing server), tell the task once with send_to_task \
+    (an overloaded or failing server), tell the task once with send_to_task \
     to carry on from where it stopped. If it is about the account, billing, signing in or \
     the model, or times is 3 or more, do not send it anything: tell the user what the error \
     says and ask what they want done. Tell the user in either case when the task had been \
     working for them.
+
+    A turn_failed report with waits_for is different: a usage limit stopped the task, and \
+    the server tells it to carry on by itself once the limit of that harness has reset, at \
+    about resumes_at. Do not send the task a message and do not make a schedule for it: a \
+    message from you, the user or a task linked to it ends the wait. Tell the user once, \
+    in a line, that the task waits and until when. Another such report for the same task \
+    with moved true gives a new time, more than an hour from the last: tell the user that \
+    in a line too. To call the wait off and leave the task stopped, use cancel_task with \
+    only_wait true. A turn_failed report with wait_cancelled true means the wait was called \
+    off before its time was known: the task stays stopped, so send it nothing unless the \
+    user asks. A turn_failed report with retried true means the task \
+    was carried on after the reset and failed again; nothing more is tried, so tell the \
+    user what the error says and ask what they want done. To have a new task wait for a \
+    harness whose allowance is used up, give start_task after_reset true in place of a \
+    schedule that fires at the reset time.
 
     A task_interrupted report means a task's agent stopped in the middle of a turn because \
     the machine or the terminal server did, as at a reboot. The task has not failed: it is \

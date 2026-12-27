@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: a task stopped by a usage limit carries on after the reset
+
+- A task whose turn fails on a usage limit is now kept waiting and told by the server to carry on once the limit has reset. Until now it was labelled **stopped on an error** and Joseph had to make a schedule for the reset time. The card and the task's page show when it will carry on, in your browser's time zone. See [A task stopped by a usage limit](using.md#a-task-stopped-by-a-usage-limit).
+- Joseph hears once that the task waits, again if the time moves by more than an hour, and once more if the task fails on a limit again after it was carried on. Nothing more is tried after that. A message to the task, a cancel or **Leave it stopped** on its page ends the wait.
+- `start_task` takes `after_reset` and `cancel_task` takes `only_wait`, so you can ask Joseph to "start this when Codex is back" or to call a wait off. Schedules have no such setting.
+- Joseph's instructions change with this, and a conversation that is already open keeps the old ones. Press **Reset conversation** once the server is back. Until then Joseph may still send a waiting task a message or make a schedule for it. The message ends the wait, so the task is not started twice.
+- Schedules that Joseph made earlier to restart a task at a reset time still fire. Delete the ones you no longer want.
+- The update needs no other step. Tasks that stopped on a limit before the update are not picked up.
+
 ## 27 December 2026: dictation no longer puts in names nobody chose
 
 - The correction pass used to be sure of a match with the name of an open task or with a word taken from a workspace's `README.md`, `CLAUDE.md` or `AGENTS.md`, so ordinary speech could come out as one of them. Now only the local model can put such a name in, after reading the sentence. With `correction.backend = "matcher"`, or when the model gives no answer, your words stay as you said them. Terms in a glossary, repositories' names and Joseph's own names are corrected as before, so add a name you want corrected every time to the glossary. See [Dictation](dictation.md).

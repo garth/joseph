@@ -121,7 +121,11 @@ defmodule JosephWeb.SessionLive do
           </div>
 
           <p class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-muted">
-            <.status status={@session.status} attention={@session.attention} />
+            <.status
+              status={@session.status}
+              attention={@session.attention}
+              wait_for={@session.wait_for}
+            />
             <span>
               {session_kind(@session)}
               <span :if={@session.harness} id="session-settings">
@@ -236,6 +240,23 @@ defmodule JosephWeb.SessionLive do
             id="attention-message"
             class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
           >{@attention_message}</pre>
+        </section>
+
+        <%!-- A task that waits for its harness's usage limit to reset. --%>
+        <section
+          :if={@session.wait_for}
+          id="reset-wait"
+          role="status"
+          class="glass glass-card flex flex-wrap items-center gap-x-4 gap-y-2 p-3.5"
+        >
+          <.reset_wait
+            id="reset-wait-line"
+            session={@session}
+            class="min-w-0 flex-1 text-sm text-ink"
+          />
+          <.action id="cancel-reset-wait" phx-click="cancel_wait">
+            {if @session.status == "queued", do: "Start now", else: "Leave it stopped"}
+          </.action>
         </section>
 
         <.message_status
@@ -606,6 +627,21 @@ defmodule JosephWeb.SessionLive do
     {:noreply, socket}
   end
 
+  # Ends the task's wait for a usage limit to reset: a task that had not
+  # started starts now, and one that stopped on the limit stays stopped.
+  def handle_event("cancel_wait", _params, socket) do
+    id = socket.assigns.session.id
+    meta = %{sender: "user", device: socket.assigns.current_device.id}
+
+    try do
+      Sessions.limit_wait(id, {:cancel, meta})
+    catch
+      :exit, _reason -> {:error, :unavailable}
+    end
+
+    {:noreply, load(socket, Sessions.get_session(id))}
+  end
+
   def handle_event("delete_files", _params, socket) do
     Joseph.Files.remove(socket.assigns.session.id)
     {:noreply, assign(socket, :files, [])}
@@ -900,6 +936,12 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "peer_unlinked"}), do: "Link to a peer ended"
   defp event_title(%{type: "peer_wait_over"}), do: "No reply from its peer in time"
   defp event_title(%{type: "peer_link_refused"}), do: "A peer could not be linked"
+
+  defp event_title(%{type: "limit_wait", payload: %{"action" => "cancelled"}}),
+    do: "No longer waits for the usage limit"
+
+  defp event_title(%{type: "limit_wait"}), do: "Waits for the usage limit to reset"
+  defp event_title(%{type: "limit_resumed"}), do: "The usage limit has reset"
   defp event_title(%{type: type}), do: type |> String.replace("_", " ") |> String.capitalize()
 
   defp event_detail(%{type: "status_changed"} = event), do: get(event, "reason")
@@ -970,6 +1012,25 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp event_detail(%{type: "permission_answered"} = event), do: get(event, "message")
+
+  defp event_detail(%{type: "limit_wait"} = event) do
+    case get(event, "action") do
+      "cancelled" ->
+        "Ended by #{who(get(event, "sender"))}."
+
+      _waiting ->
+        basis =
+          case get(event, "basis") do
+            "error" -> "the time the error gave"
+            "usage" -> "the usage figures"
+            _assumed -> "a guess, since no reset time is known"
+          end
+
+        "#{get(event, "harness")}, until #{utc(get(event, "until"))}, from #{basis}."
+    end
+  end
+
+  defp event_detail(%{type: "limit_resumed"}), do: "The task was told to carry on, or started."
   defp event_detail(%{type: "harness_started"} = event), do: get(event, "native_session_id")
 
   defp event_detail(%{type: "settings_in_use"} = event) do
@@ -991,9 +1052,11 @@ defmodule JosephWeb.SessionLive do
 
   defp event_detail(%{type: "turn_failed"} = event) do
     action =
-      if get(event, "action") == "reported",
-        do: "The turn ended in an error. Reported upstream.",
-        else: "The turn ended in an error again. Already reported, so only written down."
+      case get(event, "action") do
+        "waiting" -> "A usage limit ended the turn. The task waits for it to reset."
+        "reported" -> "The turn ended in an error. Reported upstream."
+        _noted -> "The turn ended in an error again. Already reported, so only written down."
+      end
 
     [action, get(event, "error"), get(event, "message")]
     |> Enum.reject(&is_nil/1)
@@ -1100,6 +1163,15 @@ defmodule JosephWeb.SessionLive do
   # when the event has just been written.
   defp request_fields(event),
     do: Map.new(JosephWeb.PermissionView.fields(), &{&1, get(event, &1)})
+
+  # The log's details are plain text, so an instant in one is given in UTC
+  # and says so. The line above the log has it in the browser's zone.
+  defp utc(text) do
+    case DateTime.from_iso8601(to_string(text)) do
+      {:ok, at, _offset} -> Calendar.strftime(at, "%H:%M UTC on %-d %B %Y")
+      _error -> text
+    end
+  end
 
   defp get(event, key) do
     case event.payload do
