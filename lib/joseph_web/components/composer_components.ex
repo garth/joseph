@@ -6,6 +6,11 @@ defmodule JosephWeb.ComposerComponents do
   grows with its text (the `Composer` hook), and a send button that is an
   icon alone.
 
+  On a narrow screen the send button is inside the outline too, and text
+  that is more than one line beside the buttons goes above them, across the
+  whole width (`.composer-box` in app.css, `place()` in the hook). The
+  buttons stay where they were.
+
   Its parts take their ids from `id`: the form is `<id>-form`, the well
   `<id>-box`, the box's wrapper `<id>-composer`, the box `<id>-body` and the
   send button `<id>-send`. The page puts the `attach_form/1` from
@@ -125,8 +130,9 @@ defmodule JosephWeb.ComposerComponents do
       <%!-- The box is the browser's to keep: it holds a draft and its own
       height, which a change from the server must not undo. The paperclip
       (and on the dashboard the stash button) is inside the box's outline,
-      so the text gets the form's width. --%>
-      <div id={"#{@id}-box"} class="glass-field min-w-0 flex-1">
+      so the text gets the form's width. On a narrow screen so is the send
+      button, which the box reaches under. --%>
+      <div id={"#{@id}-box"} class="composer-box glass-field min-w-0 flex-1">
         <div id={"#{@id}-composer"} phx-update="ignore" class="flex min-w-0 flex-1">
           <textarea
             id={"#{@id}-body"}
@@ -183,7 +189,7 @@ defmodule JosephWeb.ComposerComponents do
         type="submit"
         aria-label="Send"
         title="Send"
-        class="glass-btn-icon glass-shine shrink-0"
+        class="composer-send glass-btn-icon glass-shine shrink-0"
       >
         <.icon name="hero-paper-airplane" class="size-4.5" />
       </.action>
@@ -247,7 +253,7 @@ defmodule JosephWeb.ComposerComponents do
         title="Dictate: tap, or hold to talk"
         class={[
           "dictation-button relative my-1 me-1 grid size-8 shrink-0 cursor-pointer place-items-center",
-          "pointer-coarse:my-0 pointer-coarse:size-11",
+          "pointer-coarse:my-0 pointer-coarse:size-11 pointer-coarse:max-sm:me-0",
           "rounded-full text-ink-muted transition hover:bg-fill hover:text-ink active:scale-[0.95]",
           "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
         ]}

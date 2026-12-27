@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: more room for text in the phone's message box
+
+- On a narrow screen the message box gives text its whole width once it is more than one line, with the buttons in a row beneath it. The send button is now inside the box's outline there. On a touch screen the paperclip and the stash button are 44 pixels each way, where they were 32. The desktop's layout is as it was.
+- With the phone's keyboard open the box stops growing at four of these longer lines and then scrolls. With more of the page in view it still grows to six.
+- The update needs no step.
+
 ## 26 December 2026: permission requests show the whole command
 
 - A permission request shows its command at once, whole, with its lines and indentation. Until now a command over 8 lines or 360 characters was folded, some fields and spaces were dropped without a word, and the task's log showed the command in a proportional font, where a wrapped row looked like a new line. The directory the command runs in is shown above it when the server knows it. For Copilot that row is the session's directory. For half a second after the page changes under your finger, **Allow** and **Deny** are dimmed and take no press. A long request scrolls in its panel, a button opens it full screen, and one of more than about 500 lines comes in parts. [Using Joseph](using.md) describes the marks and notes in it.
