@@ -252,10 +252,12 @@ defmodule Joseph.MCP.Protocol do
   end
 
   # What a permission request keeps of what the hook sent. `cwd` is the
-  # folder the call runs in. The last five are OpenCode's, and say how the
-  # command shown came about (`priv/opencode/plugin.js`).
+  # folder the call runs in. `tool_use_id` is Claude
+  # Code's name for the call, which it gives again once the call is made.
+  # The five before it are OpenCode's, and say how the command shown came
+  # about (`priv/opencode/plugin.js`).
   @permission_fields ~w(tool_name tool_input permission_suggestions screen cwd
-                        partial whole requested requested_cwd evaluated)
+                        partial whole requested requested_cwd evaluated tool_use_id)
 
   # Sent by `joseph permission` from a harness's permission hook. The answer
   # comes when someone decides, which can be a long time later.
@@ -265,24 +267,35 @@ defmodule Joseph.MCP.Protocol do
   # gate`). One on the connector's `read` list is allowed at once and
   # nobody is asked. Any other is put to the person under the connector's
   # label, and when nobody decides, or the task has ended, it is refused
-  # in words the agent reads. A call that gets no answer at all, because
-  # the server went away, is refused by the gate itself.
+  # in words the agent reads. So is a tool that goes by a connector's name
+  # while its server is another one or is not known, a tool on the `read`
+  # list included, and the person is told so in place of the label. A call
+  # that gets no answer at all, because the server went away, is refused by
+  # the gate itself.
   defp request("joseph/permission", params, caller) when is_map(params) do
     request = Map.take(params, @permission_fields)
+    event = params["hook_event_name"]
+    planning? = params["permission_mode"] == "plan" and event == "PreToolUse"
 
-    case Joseph.Policy.connector(request["tool_name"]) do
+    case Joseph.Policy.connector(request["tool_name"], params["mcp_server"]) do
       {:read, _connector} ->
         {:ok, %{behavior: "allow"}}
 
-      {:change, connector} ->
-        request = Map.put(request, "connector", connector.label)
+      # Claude Code makes no such call in plan mode, whatever a hook allows,
+      # so nobody is asked about one.
+      _ when planning? ->
+        {:ok, %{behavior: "deny", message: Permission.planning()}}
+
+      {kind, connector} ->
+        label = if kind == :change, do: connector.label
+        request = Map.merge(request, about(kind, connector, event))
 
         case Joseph.Sessions.request_permission(caller.id, request) do
           {:ok, decision} ->
             {:ok, decision}
 
           {:error, _reason} ->
-            {:ok, %{behavior: "deny", message: Permission.unanswered(connector.label)}}
+            {:ok, %{behavior: "deny", message: Permission.unanswered(label)}}
         end
 
       nil ->
@@ -291,6 +304,13 @@ defmodule Joseph.MCP.Protocol do
           {:error, reason} -> {:error, @no_decision, "No decision: #{inspect(reason)}"}
         end
     end
+  end
+
+  # Sent by `joseph permission sent`, which Claude Code runs after a call to
+  # a connector's tool.
+  defp request("joseph/permission_sent", params, caller) when is_map(params) do
+    Joseph.Tasks.SentCheck.run(caller, params)
+    {:ok, %{}}
   end
 
   defp request("tools/call", %{"name" => name} = params, caller) when is_binary(name) do
@@ -315,6 +335,18 @@ defmodule Joseph.MCP.Protocol do
 
   defp request(method, _params, _caller) do
     {:error, @method_not_found, "Method not found: #{method}"}
+  end
+
+  # What the server adds to a request about a connector's tool. The rules
+  # in Claude Code's own settings are asked after the gate, so a request that
+  # comes from there (`PermissionRequest`) can be the second for one call.
+  defp about(kind, connector, event) do
+    about =
+      if kind == :change,
+        do: %{"connector" => connector.label, "connector_server" => connector.server},
+        else: %{"connector_unsure" => true}
+
+    if event == "PermissionRequest", do: Map.put(about, "own_rule", true), else: about
   end
 
   defp tool_result(result, error?) do

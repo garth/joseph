@@ -6,7 +6,8 @@ defmodule Joseph.Harness.Permission do
   Claude Code runs it as its `PermissionRequest` hook, with a description
   of the tool call on standard input, and as the `PreToolUse` hook on
   the tools of the policy's connectors (`joseph permission gate`,
-  `gate_output/2`). GitHub Copilot runs it as its
+  `gate_output/2`). After a call to one of those it runs `joseph
+  permission sent` (`sent/2`). GitHub Copilot runs it as its
   `notification` hook (`joseph permission copilot`), and a notification
   that it waits at a permission prompt is sent as a request with
   `"screen" => true`. The request travels over the MCP
@@ -22,6 +23,17 @@ defmodule Joseph.Harness.Permission do
   """
   def request(input, opts \\ []) when is_map(input) do
     Signal.request("joseph/permission", input, opts)
+  end
+
+  @doc """
+  Tells the server of a call to a connector's tool that has been made,
+  `input` being what Claude Code gave its `PostToolUse` or
+  `PostToolUseFailure` hook. The server compares it with what the person
+  allowed (`Joseph.Tasks.SentCheck`). What the tool answered stays here.
+  """
+  def sent(input, opts \\ []) when is_map(input) do
+    fields = ~w(tool_name tool_input tool_use_id mcp_server hook_event_name)
+    Signal.request("joseph/permission_sent", Map.take(input, fields), opts)
   end
 
   @doc """
@@ -60,9 +72,9 @@ defmodule Joseph.Harness.Permission do
   there is none, which is a refusal: Claude Code runs a call whose hook
   said nothing.
 
-  An allow gives the call's input back as it came. Claude Code takes the
-  input of the last hook to finish, so what another hook put in its place
-  while the person was deciding is not what is sent.
+  An allow gives the call's input back as it came, which undoes what
+  another hook put in its place while the person was deciding. What was
+  sent in the end is checked after the call (`sent/2`).
   """
   def gate_output(input, %{"behavior" => "allow"}) do
     output = %{hookEventName: "PreToolUse", permissionDecision: "allow"}
@@ -80,6 +92,12 @@ defmodule Joseph.Harness.Permission do
     do: {:refuse, message}
 
   def gate_output(_input, _decision), do: {:refuse, unanswered()}
+
+  @doc "What an agent in plan mode is told of a call that would ask the person."
+  def planning do
+    "Claude Code makes no such call in plan mode, so nobody was asked and nothing was sent. " <>
+      "Put what you want to send in your plan, and make the call after plan mode has ended."
+  end
 
   @doc """
   What an agent is told when a call to a connector was not allowed

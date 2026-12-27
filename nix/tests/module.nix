@@ -194,6 +194,18 @@ let
       ok = onPath withClaude claude;
     }
     {
+      name = "claude.guardRefusals loads Claude Code's guard, and nothing is written without it";
+      ok =
+        let
+          file = extra: (system extra).environment.etc."claude-code/managed-settings.d/50-joseph.json" or null;
+        in
+        file { } == null
+        &&
+          builtins.fromJSON (file { services.joseph.claude.guardRefusals = true; }).text == {
+            prependPlugins = [ "sec-default@builtin" ];
+          };
+    }
+    {
       name = "bash is on the service's PATH";
       ok = onPath { } pkgs.bashInteractive;
     }

@@ -59,7 +59,8 @@ defmodule JosephWeb.PermissionView do
             prompt subagent_type)
 
   # The fields of a request that say how to read its input.
-  @about ~w(screen cwd partial whole requested requested_cwd evaluated copilot_request connector)
+  @about ~w(screen cwd partial whole requested requested_cwd evaluated copilot_request connector
+            connector_server connector_unsure own_rule)
 
   @doc "The fields of a `permission_requested` event's payload that `build/1` reads."
   def fields, do: ~w(tool_name tool_input) ++ @about
@@ -89,12 +90,23 @@ defmodule JosephWeb.PermissionView do
     * `:partial`, `:whole`, `:requested`, `:requested_cwd` and `:evaluated`:
       how OpenCode's plugin came by the command (`priv/opencode/plugin.js`)
     * `:connector`: what the policy calls the MCP server, for a tool of a
-      connector (`Joseph.Policy.connector/1`). The server puts it in the
-      request, and it is shown as `via` in place of the server's name
+      connector (`Joseph.Policy.connector/2`). The server puts it in the
+      request, and it is shown as `via` in place of the server's name.
+      `:connector_server` is that name, and what follows it in `tool_name`
+      is shown whole, since the label no longer shows the rest
+    * `:connector_unsure`: true for a tool that goes by a connector's name
+      while its server is another one or is not known
+    * `:own_rule`: true for a request that comes from Claude Code's own
+      permission rules and not from the gate on connectors
   """
   def build(tool_name, input, opts \\ []) do
     {tool, via} = names(tool_name)
-    via = if is_binary(opts[:connector]) and via, do: opts[:connector], else: via
+
+    {tool, via} =
+      if is_binary(opts[:connector]) and via,
+        do: {connector_tool(tool_name, opts[:connector_server]) || tool, opts[:connector]},
+        else: {tool, via}
+
     input = normalise(input)
     folder = if is_binary(opts[:cwd]) and opts[:cwd] != "" and is_nil(via), do: opts[:cwd]
     rows = rows(tool_name, input)
@@ -114,8 +126,29 @@ defmodule JosephWeb.PermissionView do
       via: via,
       title?: title?(tool_name),
       rows: beside_command(rows, opts),
-      notes: tool_name |> notes(input, Map.new(opts)) |> List.wrap()
+      notes: (tool_name |> notes(input, Map.new(opts)) |> List.wrap()) ++ connector_notes(opts)
     }
+  end
+
+  # What follows the server in the tool's name. A request from before the
+  # server's name was kept has none.
+  defp connector_tool(tool_name, server) when is_binary(server) do
+    prefix = "mcp__#{server}__"
+
+    if String.starts_with?(tool_name, prefix) and tool_name != prefix,
+      do: String.replace_prefix(tool_name, prefix, "")
+  end
+
+  defp connector_tool(_tool_name, _server), do: nil
+
+  defp connector_notes(opts) do
+    [
+      opts[:connector_unsure] &&
+        "This tool goes by the name of one of your connectors, but it isn't certain that it belongs to it.",
+      opts[:own_rule] &&
+        "Claude Code's own rules ask about this call. If you have just allowed it, this is a second request for the same call."
+    ]
+    |> Enum.filter(&is_binary/1)
   end
 
   defp title?(name), do: is_binary(name) and String.contains?(String.trim(name), " ")
@@ -641,9 +674,10 @@ defmodule JosephWeb.PermissionView do
   defp value_rows(label, _key, %{} = map, depth) when depth < @max_depth,
     do: map |> stringify() |> generic(label, depth + 1)
 
-  # Only what lies deeper than a person will read as fields.
+  # Only what lies deeper than a person will read as fields. The label says
+  # that it is an object, because a text can hold the same letters.
   defp value_rows(label, _key, deep, _depth),
-    do: [{:code, label, Jason.encode!(deep, pretty: true)}]
+    do: [{:code, "#{label} (object)", Jason.encode!(deep, pretty: true)}]
 
   defp lines?(value), do: is_binary(value) and String.contains?(value, "\n")
 

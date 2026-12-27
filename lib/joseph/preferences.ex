@@ -425,24 +425,35 @@ defmodule Joseph.Preferences do
 
   @connectors "policy.connectors"
 
+  @no_connectors "it named connectors before and now says nothing of them, so nobody knows " <>
+                   "which tools have to ask. Put the list back, or write connectors: [] to " <>
+                   "have none"
+
   @doc """
   The policy's connectors for the launch of a task's agent:
   `{:ok, connectors}`, or the error `Joseph.Policy.load/0` gave.
 
-  Each time the policy can be read, whether it names any connector is
-  kept, under the key `policy.connectors`. A policy that cannot be read is
-  an error only when the last one that could be read named some: nobody
-  then knows which tools have to ask, so nothing may be launched. On a
-  server that has never had connectors it is `{:ok, []}`, and a slip in
-  the file does not keep a task from being resumed.
+  Once a policy has named connectors, that is kept under the key
+  `policy.connectors`, and only a policy that says `connectors: []` takes
+  it back. Until then a policy that cannot be read, or that says nothing of
+  connectors (the file is gone or empty, its front matter is broken, or the
+  key was left out), is an error: nobody then knows which tools have to
+  ask, so nothing may be launched. On a server that has never had
+  connectors it is `{:ok, []}`, and a slip in the file does not keep a task
+  from being resumed.
   """
   def connectors do
     case Policy.load() do
-      {:ok, %Policy{connectors: connectors}} ->
-        if connectors?() != (connectors != []),
-          do: store(@connectors, if(connectors != [], do: "true"))
-
+      {:ok, %Policy{connectors: [_ | _] = connectors}} ->
+        if not connectors?(), do: store(@connectors, "true")
         {:ok, connectors}
+
+      {:ok, %Policy{connectors_given?: true}} ->
+        store(@connectors, nil)
+        {:ok, []}
+
+      {:ok, %Policy{}} ->
+        if connectors?(), do: {:error, {:invalid_policy, [@no_connectors]}}, else: {:ok, []}
 
       {:error, _reason} = error ->
         if connectors?(), do: error, else: {:ok, []}

@@ -57,7 +57,8 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     Application.put_env(:joseph, ClaudeCode,
       command: command,
       args: ["--extra"],
-      config_file: Path.join(dir, "claude.json")
+      config_file: Path.join(dir, "claude.json"),
+      managed_dir: Path.join(dir, "managed")
     )
 
     session = %Session{id: Ecto.UUID.generate()}
@@ -367,9 +368,21 @@ defmodule Joseph.Harness.ClaudeCodeTest do
 
         # The dialog tools' hook stays, and the gate comes after it.
         assert [%{"matcher" => "AskUserQuestion" <> _}, gate] = settings["hooks"]["PreToolUse"]
-        assert gate["matcher"] == "mcp__(timesheet_example|tickets-example)__.*"
-        assert Regex.match?(~r/^#{gate["matcher"]}$/, "mcp__tickets-example__close_ticket")
-        refute Regex.match?(~r/^#{gate["matcher"]}$/, "mcp__timesheet_examples__add")
+        gated? = &Regex.match?(Regex.compile!(gate["matcher"]), &1)
+        assert gated?.("mcp__timesheet_example__whoami")
+        assert gated?.("mcp__tickets-example__close_ticket")
+        refute gated?.("mcp__timesheet_examples__add")
+        refute gated?.("mcp__other__mcp__timesheet_example__add")
+        refute gated?.("mcp__joseph__complete_task")
+        # A connector of the claude.ai account asks before it is listed.
+        assert gated?.("mcp__claude_ai_New_One__send")
+
+        # The server hears of the same tools' calls once they are made.
+        for event <- ~w(PostToolUse PostToolUseFailure) do
+          assert [%{"matcher" => matcher, "hooks" => [sent]}] = settings["hooks"][event]
+          assert matcher == gate["matcher"]
+          assert sent["command"] == "'/opt/joseph/bin/joseph' permission sent"
+        end
 
         assert [hook] = gate["hooks"]
         assert hook["command"] == "'/opt/joseph/bin/joseph' permission gate"
@@ -398,7 +411,23 @@ defmodule Joseph.Harness.ClaudeCodeTest do
       settings = settings_file(context)
       refute Map.has_key?(settings, "disableAllHooks")
       refute Map.has_key?(settings, "permissions")
+      refute Map.has_key?(settings["hooks"], "PostToolUse")
       assert [%{"matcher" => "AskUserQuestion" <> _}] = settings["hooks"]["PreToolUse"]
+    end
+
+    test "stop the launch while the machine's settings switch the gate off",
+         %{dir: dir, session: session, context: context} do
+      managed = Path.join(dir, "managed")
+      File.mkdir_p!(Path.join(managed, "managed-settings.d"))
+      File.write!(Path.join(managed, "managed-settings.json"), ~s({"disableAllHooks": true}))
+      gated = Map.put(context, :connectors, {:ok, @connectors})
+
+      assert {:error, {:gate_off, [problem]}} = ClaudeCode.start(session, "Fix it.", gated)
+      assert problem =~ "disableAllHooks"
+      refute File.exists?(Path.join(context.runtime_dir, "settings.json"))
+
+      # Without connectors there is no gate to switch off.
+      assert {:ok, _native_id} = ClaudeCode.start(session, "Fix it.", context)
     end
 
     test "stop the launch when nobody knows which tools have to ask",

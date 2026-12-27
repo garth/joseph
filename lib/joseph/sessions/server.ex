@@ -1020,6 +1020,11 @@ defmodule Joseph.Sessions.Server do
           {:error, {:invalid_policy, _problems}} ->
             note_held(state, input, :policy)
 
+          # The same for a machine whose Claude Code settings switch off the
+          # hook that asks before a connector is used.
+          {:error, {:gate_off, _problems}} ->
+            note_held(state, input, :gate_off)
+
           {:error, reason} ->
             harness_failed(state, reason)
         end

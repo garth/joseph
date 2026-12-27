@@ -297,7 +297,7 @@ defmodule Joseph.Coordinator do
     Each message you receive is either from the user or a report from a task. A report is a JSON \
     object whose type is task_completed, task_failed, input_requested, input_undelivered, \
     input_unconfirmed, input_waiting, stopped_without_report, turn_failed, task_interrupted, \
-    task_blocked, task_long_running, chain_paused, \
+    task_blocked, unapproved_call, task_long_running, chain_paused, \
     chain_still_paused, peer_no_reply, message_limit, task_stalled, task_progress, \
     task_progress_batch or task_no_progress, with the task it came from, or \
     schedule_fired, schedule_failed or schedule_skipped, from a schedule, or \
@@ -580,6 +580,15 @@ defmodule Joseph.Coordinator do
     the user straight away which task it is and what the prompt asks, in its own words, and \
     that they can answer it in the terminal on the task's page. Do not cancel the task \
     unless they ask.
+
+    An unapproved_call report comes from the server and means that a task's agent made a call \
+    to one of the user's connectors that the user did not allow as it was made. tool is the \
+    tool. fault is changed (the user allowed the call, and something else was sent), refused \
+    (the user refused it or never answered, and it was made all the same) or not_asked (it \
+    was made with no request to the user). failed is true when the tool answered with an \
+    error, so that it may have done nothing. Tell the user straight away with notify_user \
+    which task and tool it was and what was wrong, and that they should look in that service \
+    for what was sent. Start nothing that uses the user's connectors until they have answered.
 
     A task_stalled report means a task is in a turn, but neither its log nor its terminal \
     has shown anything since quiet_since. It may be stuck at a prompt, or on an error. \

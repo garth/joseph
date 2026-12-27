@@ -159,11 +159,37 @@ defmodule Joseph.PreferencesTest do
       assert {:error, {:invalid_policy, [problem]}} = Preferences.connectors()
       assert problem =~ "connectors must be a list"
 
-      # Taking the connectors out of a policy that reads is remembered too.
-      write_policy("workspaces:\n  git_mode: branch")
+      # An empty list is how a policy says that it has none any more, and
+      # that is remembered too.
+      write_policy("connectors: []")
       assert Preferences.connectors() == {:ok, []}
       write_policy("connectors: timesheet_example")
       assert Preferences.connectors() == {:ok, []}
+    end
+
+    test "a policy that has lost its list is an error where the last good one had some" do
+      write_policy(@listed)
+      assert {:ok, [_connector]} = Preferences.connectors()
+      path = Joseph.Policy.path()
+
+      lost = fn ->
+        assert {:error, {:invalid_policy, [problem]}} = Preferences.connectors()
+        problem
+      end
+
+      # The file is gone, and then comes back broken.
+      File.rm!(path)
+      assert lost.() =~ "connectors: []"
+      write_policy("connectors: timesheet_example")
+      assert lost.() =~ "connectors must be a list"
+
+      for text <- ["", "# Guidance", "---\n#{@listed}\n", "---\nconnectors:\n---\n"] do
+        File.write!(path, text)
+        assert lost.() =~ "says nothing of them"
+      end
+
+      write_policy(@listed)
+      assert {:ok, [_connector]} = Preferences.connectors()
     end
 
     test "are in the context a task's agent is launched with" do

@@ -235,6 +235,22 @@ defmodule Joseph.InputDeliveryTest do
     end
   end
 
+  test "a task keeps its message queued while the machine's settings switch its gate off",
+       %{coordinator: coordinator} do
+    task = task(coordinator)
+    :ok = Sessions.signal(task.id, "turn_ended")
+    Fake.exited(true)
+    Fake.refuse_resume({:gate_off, ["settings.json: disableAllHooks"]})
+
+    assert {:ok, %Input{state: "queued"}} = Tasks.send_to_task(coordinator, task.id, "later")
+
+    assert [%{"reason" => "gate_off"}] =
+             for(e <- Sessions.list_events(task.id), e.type == "input_held", do: e.payload)
+
+    assert JosephWeb.JosephComponents.waiting_reason("gate_off") =~ "Claude Code"
+    Fake.refuse_resume(nil)
+  end
+
   describe "a harness that takes input during a turn" do
     setup do
       Fake.mid_turn(true)
