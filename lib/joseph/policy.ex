@@ -132,6 +132,27 @@ defmodule Joseph.Policy do
     end
   end
 
+  @doc """
+  Reads the policy for a decision that protects something: whether a
+  task runs in the sandbox, and whether the server pushes for one. The
+  file itself has to be there and whole. Where `load/0` reads the starter
+  in place of a missing file, and takes front matter that opens and never
+  closes for the body, this gives `{:error, {:invalid_policy, problems}}`:
+  the starter sandboxes nothing and allows every push, so a file that was
+  lost or cut short would otherwise undo both.
+  """
+  def load_own do
+    case File.read(path()) do
+      {:ok, text} ->
+        if text =~ ~r/\A---[ \t]*\r?\n/ and not (text =~ ~r/\r?\n---[ \t]*(\r?\n|\z)/),
+          do: {:error, {:invalid_policy, ["#{path()}: the front matter opens and never closes"]}},
+          else: parse(text)
+
+      {:error, reason} ->
+        {:error, {:invalid_policy, ["#{path()}: #{:file.format_error(reason)}"]}}
+    end
+  end
+
   @doc "The starter AGENTS.md that ships with Joseph."
   def template, do: Application.app_dir(:joseph, "priv/templates/AGENTS.md")
 

@@ -2856,7 +2856,33 @@ defmodule Joseph.Sessions.Server do
   # branch's worktree must still be there with the branch this task asked
   # for checked out, which a task that worked there before may have
   # changed while this one waited. Any other session is launched at once.
+  #
+  # Whether the task runs in the sandbox is settled first, and a task
+  # that must and cannot is refused before anything is done to a
+  # checkout for it.
   defp prepare_and_launch(state) do
+    case sandbox_ready(state) do
+      {:ok, state} -> prepare_workspace(state)
+      {:error, reason} -> harness_failed(state, reason)
+    end
+  end
+
+  defp sandbox_ready(state) do
+    with {:ok, state} <- sandbox_mode(state),
+         %Session{sandbox: true} = session <- state.session,
+         {:ok, adapter} <- Harness.fetch(session.harness),
+         :ok <- Joseph.Sandbox.check(session, adapter) do
+      {:ok, state}
+    else
+      %Session{} -> {:ok, state}
+      # A harness the server does not know is `launch/1`'s to report.
+      :error -> {:ok, state}
+      {:error, {:sandbox, _why} = reason} -> {:error, reason}
+      {:error, reason} -> {:error, {:sandbox, reason}}
+    end
+  end
+
+  defp prepare_workspace(state) do
     workspace = Workspaces.get(state.session.workspace_id)
 
     if Workspaces.needs_preparing?(workspace) do

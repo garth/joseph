@@ -941,8 +941,8 @@ defmodule Joseph.Harness do
     and settings for you to read. Where the machine's Nix daemon is in it, a Nix shell can \
     build and fetch as usual. The user's own home folder, keys, other logins and other \
     projects are not in it, and neither are the machine's services. So a program that needs \
-    one of the user's logins does not work, and you have no sign-in for a git remote: the \
-    server pushes your branch for you when you call push_branch. This is on purpose. It is \
+    one of the user's logins does not work, and you have no sign-in for a git remote. This \
+    is on purpose. It is \
     not a fault to repair, so do not look for a way round it. When something you need is \
     missing, do the rest of the work without it, and say plainly in your report what you \
     could not do and what it would have needed. Do not stop or ask for it unless the task \
@@ -1020,31 +1020,51 @@ defmodule Joseph.Harness do
   # `workspaces.repo_finish` has it. The server checks the worktree when
   # the task completes, so this tells the agent what the check wants.
   defp repo_finish(%Session{} = session) do
-    with %Workspace{type: "repo"} = workspace <- Workspaces.get(session.workspace_id),
-         finish when finish != "none" <- Joseph.Policy.repo_finish() do
-      if session.sandbox, do: sandbox_finish(workspace), else: lane_finish(workspace, finish)
+    with %Workspace{type: "repo"} = workspace <- Workspaces.get(session.workspace_id) do
+      case {session.sandbox, Joseph.Policy.repo_finish()} do
+        {true, "none"} -> sandbox_repo(workspace)
+        {true, _finish} -> sandbox_repo(workspace) <> sandbox_finish(workspace)
+        {_outside, "none"} -> ""
+        {_outside, finish} -> lane_finish(workspace, finish)
+      end
     else
       _ -> ""
     end
   end
 
+  # A task in the sandbox on a repository works in a repository of its
+  # own (Joseph.Workspaces.Copy), which cannot reach the remote.
+  defp sandbox_repo(%Workspace{branch: branch}) do
+    """
+
+    Your working directory is a git repository of your own for this task, on the branch \
+    #{branch}, which is yours. It was made from the user's repository as the server last \
+    fetched it, and has the remote's branches under the remote's name, such as origin/main. \
+    git fetch, git pull and git push fail in it, since the sandbox has no sign-in for the \
+    remote. When you need the remote's latest commits, as before you merge its default \
+    branch, call fetch_remote and the server brings them. Only the branch #{branch} is kept \
+    when the task is over: another branch, a stash or a tag that you make there goes with \
+    the folder.
+    """
+  end
+
   # A task in the sandbox has no key or login to push with, so the server
   # pushes its branch (Joseph.Workspaces.Push), unless the policy keeps
-  # the repository's work on the machine.
+  # the repository's work on the machine. A policy that cannot be read
+  # allows no push, as `Joseph.Workspaces.Push` has it.
   defp sandbox_finish(%Workspace{branch: branch, repo: repo}) do
     push? =
-      case Joseph.Policy.load() do
+      case Joseph.Policy.load_own() do
         {:ok, policy} -> Joseph.Policy.push?(policy, repo)
-        _ -> true
+        _ -> false
       end
 
     """
 
-    You are working in a git worktree of a repository, on the branch #{branch}, which is \
-    yours for this task. If you changed anything, commit all of your work on #{branch}. \
+    If you changed anything, commit all of your work on #{branch}. \
     #{sandbox_push(push?)} Do not merge into the default branch.
 
-    complete_task checks the worktree. If it holds changes that are not committed#{if push?, do: " or commits that are not pushed", else: ""}, the task \
+    complete_task checks the repository. If it holds changes that are not committed#{if push?, do: " or commits that are not pushed", else: ""}, the task \
     is not completed and the answer says what is left. A task that changed nothing needs no \
     commit.
     """
@@ -1060,7 +1080,7 @@ defmodule Joseph.Harness do
 
   defp sandbox_push(false) do
     "Work on this repository is not pushed without the user's word, so do not try: the " <>
-      "commits are kept in the repository on this machine. Call complete_task with " <>
+      "branch is kept in the user's repository on this machine. Call complete_task with " <>
       "unpushed_reason saying that this repository's work stays on the machine until the " <>
       "user says otherwise."
   end

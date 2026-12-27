@@ -8,7 +8,8 @@ defmodule Joseph.SandboxStartTest do
   import Joseph.SessionHelpers
 
   alias Joseph.Harness.Fake
-  alias Joseph.{Sandbox, Sessions, Tasks}
+  alias Joseph.{Sandbox, Sessions, Tasks, Workspaces}
+  alias Joseph.Workspaces.Workspace
 
   @usable usable?()
 
@@ -39,7 +40,13 @@ defmodule Joseph.SandboxStartTest do
   describe "with nothing turned on" do
     test "a task starts as it always has, sandbox set up or not", %{joseph: joseph} do
       for set_up? <- [false, true] do
-        if set_up?, do: set_up()
+        # A server with a sandbox reads its own policy file and never the
+        # starter, so it has one here, with nothing in it.
+        if set_up? do
+          set_up()
+          write_policy("")
+        end
+
         task = start(joseph)
         id = task.id
         assert_receive {:harness, :start, ^id, _brief}
@@ -53,22 +60,87 @@ defmodule Joseph.SandboxStartTest do
     end
   end
 
+  describe "on a server with a sandbox, a policy that is lost" do
+    setup do
+      set_up()
+      Fake.sandbox(true)
+      :ok
+    end
+
+    defp refused(joseph) do
+      before = {length(Sessions.list_sessions()), Joseph.Repo.aggregate(Workspace, :count)}
+      assert {:error, {:sandbox, :policy_unreadable}} = Tasks.start_task(joseph, %{brief: "b"})
+
+      assert before ==
+               {length(Sessions.list_sessions()), Joseph.Repo.aggregate(Workspace, :count)}
+
+      assert Workspaces.explain({:sandbox, :policy_unreadable}) =~ "Nothing was started."
+    end
+
+    test "starts nothing where the file is missing, in place of the starter", %{joseph: joseph} do
+      refute File.exists?(Joseph.Policy.path())
+      refused(joseph)
+    end
+
+    test "starts nothing where its front matter never closes", %{joseph: joseph} do
+      write_policy("sandbox:\n  workspaces:\n    scratch: on\n")
+      whole = File.read!(Joseph.Policy.path())
+      assert {:ok, :on, _rule} = Sandbox.wanted("scratch", nil)
+
+      # The same file cut short reads as a body with no settings at all.
+      [cut, _rest] = String.split(whole, "\n---\n", parts: 2)
+      File.write!(Joseph.Policy.path(), cut <> "\n\n# Guidance\n")
+      assert {:ok, %Joseph.Policy{}} = Joseph.Policy.load()
+      refused(joseph)
+    end
+
+    test "leaves a task that is in the sandbox in it", %{joseph: joseph} do
+      write_policy("sandbox:\n  workspaces:\n    scratch: on\n")
+      task = start(joseph)
+      File.rm!(Joseph.Policy.path())
+      assert {:ok, :on, _} = Sandbox.decide(settled(task))
+    end
+  end
+
   describe "turned on for a kind of task" do
     setup do
       write_policy("sandbox:\n  workspaces:\n    scratch: on\n")
     end
 
-    test "a task that cannot be sandboxed does not start, and says why", %{joseph: joseph} do
+    test "a task that cannot be sandboxed is not made, and Joseph is told why", %{joseph: joseph} do
       # No sandbox is set up on the server.
+      before = {length(Sessions.list_sessions()), Joseph.Repo.aggregate(Workspace, :count)}
+      assert {:error, {:sandbox, :not_set_up} = reason} = Tasks.start_task(joseph, %{brief: "b"})
+
+      assert before ==
+               {length(Sessions.list_sessions()), Joseph.Repo.aggregate(Workspace, :count)}
+
+      assert Workspaces.explain(reason) == Sandbox.explain(:not_set_up)
+      assert Workspaces.explain(reason) =~ "Nothing was started."
+    end
+
+    test "a harness that cannot run in the sandbox is not started bare", %{joseph: joseph} do
+      set_up()
+
+      assert {:error, {:sandbox, {:harness, harness}} = reason} =
+               Tasks.start_task(joseph, %{brief: "b"})
+
+      assert Workspaces.explain(reason) == Sandbox.explain({:harness, harness})
+    end
+
+    test "a task whose sandbox cannot be made does not start, and says why", %{joseph: joseph} do
+      # The sandbox's program is there and makes nothing.
+      set_up(command: System.find_executable("false"))
+      Fake.sandbox(true)
       task = start(joseph)
       id = task.id
       refute_receive {:harness, :start, ^id, _}, 200
       session = settled(task)
       assert session.status == "failed"
-      # It is marked before anything is tried, so nothing later runs it bare.
+      # It is marked when it is made, so nothing later runs it bare.
       assert session.sandbox
       assert [%{"reason" => reason}] = events(task, "harness_error")
-      assert reason == Sandbox.explain(:not_set_up)
+      assert reason == Sandbox.explain(:unusable)
       assert reason =~ "Nothing was started."
       assert events(task, "harness_started") == []
 
@@ -77,16 +149,6 @@ defmodule Joseph.SandboxStartTest do
                event.payload |> Jason.encode!() |> String.contains?("Nothing was started.")
              end) or
                Enum.any?(Sessions.list_inputs(joseph.id), &(&1.content =~ "Nothing was started."))
-    end
-
-    test "a harness that cannot run in the sandbox is not started bare", %{joseph: joseph} do
-      set_up()
-      task = start(joseph)
-      id = task.id
-      refute_receive {:harness, :start, ^id, _}, 200
-      assert settled(task).status == "failed"
-      assert [%{"reason" => reason}] = events(task, "harness_error")
-      assert reason == Sandbox.explain({:harness, task.harness})
     end
 
     test "a task of another kind is not touched", %{joseph: joseph} do

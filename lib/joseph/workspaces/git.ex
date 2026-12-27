@@ -64,6 +64,135 @@ defmodule Joseph.Workspaces.Git do
   defp words(ms), do: "#{div(ms, 1000)} seconds"
 
   @doc """
+  Whether the server can run git confined to one folder, which a task's
+  own repository needs (`confined/3`).
+  """
+  def confined?, do: Call.confined?()
+
+  @doc """
+  Runs git in a repository the server only ever sees confined
+  (`Joseph.Workspaces.Git.Call.confined/3`, which has the options): a
+  sandboxed task's own, or the listed checkout while commits pass
+  between the two. Returns `{:ok, output}` or `{:error, {:git, output}}`.
+
+  The output of a failure can hold what a task wrote, so a caller logs
+  it and says what went wrong in the server's own words.
+  """
+  def confined(dir, args, opts \\ []) do
+    limit = Application.get_env(:joseph, :git_local_timeout, 600_000)
+
+    case Call.confined(dir, args, [timeout: limit] ++ opts) do
+      {:refused, reason} -> {:error, {:git, reason}}
+      {output, 0} -> {:ok, output}
+      {output, _status} -> {:error, {:git, String.trim(output)}}
+      :timeout -> {:error, {:git, "git #{hd(args)} gave no answer in #{words(limit)}"}}
+    end
+  rescue
+    error in ErlangError -> {:error, {:git, Exception.message(error)}}
+  end
+
+  @carried "commits"
+
+  @doc """
+  Runs `fun` with a new folder of the server's own, for what carries
+  commits from one repository to another, and removes the folder
+  afterwards. `{:error, {:git, reason}}` when it cannot be made.
+  """
+  def with_folder(fun) do
+    case Call.with_folder(fun) do
+      {:refused, reason} -> {:error, {:git, reason}}
+      result -> result
+    end
+  end
+
+  @doc """
+  Writes a bundle, the file that carries commits, in `folder` with the
+  commits `revs` name in the repository at `dir`, which is only read. A
+  revision that the repository lacks is passed over, so `revs` can end
+  with `--not` and the ids of commits the other side already has. `:ok`,
+  `:empty` when there is no commit to carry, or `{:error, {:git,
+  output}}`.
+  """
+  def bundle(dir, folder, revs) do
+    args = ["bundle", "create", "--quiet", Path.join(folder, @carried), "--ignore-missing" | revs]
+
+    case confined(dir, args, folder: {:write, folder}) do
+      {:ok, _output} ->
+        :ok
+
+      {:error, {:git, output}} = error ->
+        if output =~ "Refusing to create empty bundle", do: :empty, else: error
+    end
+  end
+
+  @doc """
+  Makes an empty repository with no checkout in `folder`, beside nothing
+  else, for `take/4` to fill and to be taken from in turn. Its settings
+  are git's own.
+  """
+  def empty(folder) do
+    path = Path.join(folder, @carried)
+
+    with :ok <- File.mkdir(path),
+         {:ok, _output} <-
+           confined(path, ["init", "--quiet", "--bare", "--template="], write: :all) do
+      {:ok, path}
+    else
+      {:error, {:git, _output}} = error -> error
+      {:error, reason} -> {:error, {:git, "the folder could not be made: #{inspect(reason)}"}}
+    end
+  end
+
+  @doc """
+  Takes into the repository at `dir` the commits that `folder` carries,
+  as a bundle or as the repository `empty/1` made there, and sets the
+  refs that `refspecs` name. `write` is `:all` for a repository git may
+  write all of, and `:git` for the listed checkout, where only the git
+  folder is written and every object that comes in is checked.
+  """
+  def take(dir, folder, refspecs, write) do
+    args =
+      ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"] ++
+        ["--", Path.join(folder, @carried) | refspecs]
+
+    with {:ok, _output} <- confined(dir, args, write: write, folder: {:read, folder}), do: :ok
+  end
+
+  @id ~r/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/
+  @ref ~r{\Arefs/[A-Za-z0-9._/@+#=-]+\z}
+
+  @doc """
+  The refs of the repository at `dir` that `args` pick out, as
+  `git for-each-ref` takes them: a map of each ref's full name to the id
+  of what it points at. With `:confined` git runs as `confined/3` runs
+  it, for a repository a task wrote. A line that is not an id and a
+  plain name is left out, and more than #{5000} refs are an error.
+  """
+  def refs(dir, args, how \\ :listed) do
+    args = ["for-each-ref", "--format=%(objectname) %(refname)" | args]
+
+    with {:ok, listing} <- if(how == :confined, do: confined(dir, args), else: output(dir, args)) do
+      lines = String.split(listing, "\n", trim: true)
+
+      if length(lines) > 5000,
+        do: {:error, {:git, "the repository has more refs than the server reads"}},
+        else: {:ok, lines |> Enum.flat_map(&ref_line/1) |> Map.new()}
+    end
+  end
+
+  defp ref_line(line) do
+    with [id, name] <- String.split(line, " ", parts: 2),
+         true <- id =~ @id and name =~ @ref and not String.contains?(name, "..") do
+      [{name, id}]
+    else
+      _other -> []
+    end
+  end
+
+  @doc "Whether `text` is a commit's id, written out in full."
+  def id?(text), do: is_binary(text) and text =~ @id
+
+  @doc """
   What the worktree at `dir` holds that exists nowhere else. `branch` is
   the branch the worktree was made for.
 
@@ -195,13 +324,20 @@ defmodule Joseph.Workspaces.Git do
   end
 
   @doc """
-  Pushes `branch` to the branch of the same name on `remote`, and nothing
-  else. It is never forced, so a remote whose branch has commits that
-  this one lacks refuses it, and it runs no hook of the repository's. The
-  answers are `fetch_or_refused/2`'s.
+  Pushes the commit with the id `commit` to `branch` on `remote`, and
+  nothing else: no other branch and no tag. It is never forced, so a
+  remote whose branch has commits that this one lacks refuses it, and it
+  runs no hook of the repository's. The branch's name is checked as it
+  was when the branch was made (`valid_branch?/1`). The answers are
+  `fetch_or_refused/2`'s.
   """
-  def push_or_refused(dir, remote, branch) do
-    case output_or_refused(dir, ["push", "--", remote, branch]) do
+  def push_or_refused(dir, remote, commit, branch) do
+    pushed =
+      if valid_branch?(branch),
+        do: output_or_refused(dir, ["push", "--", remote, commit, branch]),
+        else: {:refused, "git does not take #{inspect(branch)} as a branch's name"}
+
+    case pushed do
       {:ok, _output} ->
         :ok
 
@@ -383,27 +519,6 @@ defmodule Joseph.Workspaces.Git do
   refuses a locked worktree and one with submodules.
   """
   def move_worktree(dir, from, to), do: run(dir, ["worktree", "move", from, to])
-
-  @doc """
-  The branch checked out in the worktree at `path`, as the repository in
-  `dir` lists it: `{:ok, branch}`, with `nil` for a worktree on no
-  branch, or `:none` when the repository lists no worktree there or its
-  list cannot be read.
-
-  Git is run in `dir` alone, so the answer comes from the repository's
-  own record of the worktree and never from the files in the worktree's
-  folder.
-  """
-  def worktree_branch(dir, path) do
-    path = Dirs.real(path)
-
-    with {:ok, worktrees} <- worktrees(dir),
-         %{branch: branch} <- Enum.find(worktrees, &(&1.path == path)) do
-      {:ok, branch}
-    else
-      _ -> :none
-    end
-  end
 
   @doc """
   The worktrees on git's list for the repository in `dir`, the main one

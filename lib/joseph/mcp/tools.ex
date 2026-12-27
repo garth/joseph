@@ -829,6 +829,17 @@ defmodule Joseph.MCP.Tools do
       }
     },
     %{
+      name: "fetch_remote",
+      roles: [:worker],
+      description:
+        "Have the server fetch from the repository's remote and bring what is new into " <>
+          "your repository, in place of git fetch. You run in a sandbox with no sign-in " <>
+          "for the remote, so git fetch and git pull fail there. Afterwards the remote's " <>
+          "branches are in your repository under the remote's name, such as origin/main, " <>
+          "to merge or rebase on, with the tags on them.",
+      inputSchema: %{type: "object", properties: %{}}
+    },
+    %{
       name: "fail_task",
       roles: [:worker],
       description: "End your task as failed, with the reason.",
@@ -876,7 +887,10 @@ defmodule Joseph.MCP.Tools do
   # only on a repository.
   defp available?(%{name: "memory"}, caller, role), do: MemoryTools.available?(caller, role)
   # A task outside the sandbox pushes for itself.
-  defp available?(%{name: "push_branch"}, caller, _role), do: caller.sandbox == true
+  # One in it on a repository has a repository of its own, which the
+  # server pushes from and fetches for.
+  defp available?(%{name: name}, caller, _role) when name in ~w(push_branch fetch_remote),
+    do: caller.sandbox == true and is_binary(caller.branch)
   defp available?(_tool, _caller, _role), do: true
 
   # The harnesses are configuration, so what start_task may be given is
@@ -1142,6 +1156,10 @@ defmodule Joseph.MCP.Tools do
          do: {:ok, {:pushed, pushed}}
   end
 
+  defp run(caller, "fetch_remote", _args) do
+    with {:ok, fetched} <- Joseph.Workspaces.Push.fetch(caller), do: {:ok, {:fetched, fetched}}
+  end
+
   defp run(caller, "memory", args) do
     with {:ok, text} <- MemoryTools.run(caller, MCP.role(caller), args),
          do: {:ok, {:memory, text}}
@@ -1355,6 +1373,17 @@ defmodule Joseph.MCP.Tools do
      %{pushed: true, branch: pushed.branch, remote: pushed.remote}
      |> then(&if(pushed.pr_url, do: Map.put(&1, :pr_url, pushed.pr_url), else: &1))
      |> then(&if(pushed.note, do: Map.put(&1, :note, pushed.note), else: &1))}
+  end
+
+  defp result({:ok, {:fetched, %{remote: remote, asked: asked}}}) do
+    note =
+      if asked,
+        do: "Your repository has the remote's branches as they are now, under #{remote}/.",
+        else:
+          "The server asked the remote moments ago and did not ask again. Your " <>
+            "repository has the remote's branches as they were then, under #{remote}/."
+
+    {:ok, %{fetched: true, remote: remote, note: note}}
   end
 
   defp result({:ok, {:phone_location, fix}}) do
@@ -1759,6 +1788,7 @@ defmodule Joseph.MCP.Tools do
 
   defp message({:git, output}), do: "git failed: #{output}"
   defp message({:push, reason}), do: "the branch was not pushed: #{reason}"
+  defp message({:fetch, reason}), do: "nothing was fetched: #{reason}"
   defp message(:already_delivered), do: "the input has already been delivered"
 
   defp message(:unanswered),

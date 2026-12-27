@@ -168,7 +168,9 @@ defmodule Joseph.Sessions.Session do
       :config_version,
       :progress,
       :wait_for,
-      :wait_until
+      :wait_until,
+      :sandbox,
+      :sandbox_rule
     ])
     |> validate_required([:kind, :origin])
     |> validate_inclusion(:kind, @kinds)

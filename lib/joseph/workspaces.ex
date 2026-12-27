@@ -67,7 +67,7 @@ defmodule Joseph.Workspaces do
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Vault
-  alias Joseph.Workspaces.{Git, Workspace}
+  alias Joseph.Workspaces.{Copy, Git, Workspace}
 
   @default_scratch_ttl 7 * 24 * 60 * 60
 
@@ -162,13 +162,20 @@ defmodule Joseph.Workspaces do
   def create(%{type: "repo", repo: repo} = spec, opts) when is_binary(repo) do
     with {:ok, source} <- source(repo),
          {:ok, lane} <- lane(repo, spec[:lane], spec[:branch], opts[:git_mode]) do
+      sandbox? = opts[:sandbox] == true
+
       case lane do
+        # The sandbox cannot hold the listed checkout apart, so nothing is
+        # done to it for a task that could not start there.
+        "direct" when sandbox? ->
+          {:error, {:sandbox, :direct_lane}}
+
         "direct" ->
           direct(source, repo)
 
         "branch" ->
           with {:ok, branch} <- branch(spec[:branch], opts[:name]) do
-            branch_worktree(source, repo, branch, 3)
+            branch_worktree(source, repo, branch, sandbox?, 3)
           end
       end
     end
@@ -298,6 +305,16 @@ defmodule Joseph.Workspaces do
     if File.dir?(path), do: direct_unsaved(path, workspace.branch)
   end
 
+  # A task's own repository is asked by itself, with git confined to it.
+  def unsaved(%Workspace{type: "repo", copy: true, removed_at: nil, path: path} = workspace) do
+    if File.dir?(path) do
+      case source(workspace.repo) do
+        {:ok, source} -> Copy.unsaved(source, path, workspace.branch)
+        {:error, _reason} -> {:error, {:git, "the repository is not listed any more"}}
+      end
+    end
+  end
+
   def unsaved(%Workspace{type: "repo", removed_at: nil, path: path, branch: branch}) do
     if File.dir?(path), do: Git.unsaved(path, branch)
   end
@@ -403,13 +420,71 @@ defmodule Joseph.Workspaces do
     end
   end
 
+  @doc """
+  The address of the open pull request from the workspace's branch, in
+  the repository `remote` names, against `base`, or `nil`. `gh` is asked
+  for the open pull requests of that branch and base, and one counts
+  only when its branch, the repository that branch is in and its base
+  are exactly those. So a branch whose name is also a pull request's
+  number, or another repository's branch of the same name, finds
+  nothing.
+  """
+  def open_pull_request_of(%Workspace{type: "repo", repo: listed, branch: branch}, remote, base)
+      when is_binary(branch) and is_binary(base) do
+    with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
+         gh when is_binary(gh) <- System.find_executable(command),
+         source when is_binary(source) <- repo_path(listed),
+         repo when is_binary(repo) <- github_repo(source),
+         # A remote whose address names no repository `gh` knows is taken
+         # for the same repository, as `open_pull_request/5` takes it.
+         pushed = repo_name(Git.remote_url(source, remote) || "") || repo,
+         args =
+           ["pr", "list", "--repo", repo, "--head", branch, "--base", base, "--state", "open"] ++
+             ["--limit", "100", "--json"] ++
+             ["url,headRefName,baseRefName,headRepository,headRepositoryOwner"],
+         {output, 0} <- gh(gh, args, Application.get_env(:joseph, :gh_timeout, 10_000)),
+         {:ok, found} when is_list(found) <- Jason.decode(output) do
+      [name, owner | _] = pushed |> String.split("/") |> Enum.reverse()
+
+      Enum.find_value(found, fn
+        %{"headRefName" => ^branch, "baseRefName" => ^base, "url" => url} = pull
+        when is_binary(url) ->
+          if same_name?(get_in(pull, ["headRepositoryOwner", "login"]), owner) and
+               same_name?(get_in(pull, ["headRepository", "name"]), name),
+             do: web_address(url)
+
+        _other ->
+          nil
+      end)
+    else
+      _ -> nil
+    end
+  end
+
+  def open_pull_request_of(_workspace, _remote, _base), do: nil
+
+  defp same_name?(a, b) when is_binary(a) and is_binary(b),
+    do: String.downcase(a) == String.downcase(b)
+
+  defp same_name?(_a, _b), do: false
+
   defp owner(repo), do: repo |> String.split("/") |> Enum.at(-2)
 
   defp github_repo(path) do
+    with remote when is_binary(remote) <- pull_request_remote(path),
+         do: repo_name(Git.remote_url(path, remote))
+  end
+
+  @doc """
+  The remote of the checkout at `path` whose repository `gh` opens and
+  looks up pull requests in: `upstream`, `github` or the one pushed to,
+  the first whose address names a repository `gh` knows. `nil` for none.
+  """
+  def pull_request_remote(path) do
     ["upstream", "github", Git.remote(path)]
     |> Enum.reject(&is_nil/1)
-    |> Enum.find_value(fn remote ->
-      with url when is_binary(url) <- Git.remote_url(path, remote), do: repo_name(url)
+    |> Enum.find(fn remote ->
+      with url when is_binary(url) <- Git.remote_url(path, remote), do: repo_name(url) != nil
     end)
   end
 
@@ -652,6 +727,9 @@ defmodule Joseph.Workspaces do
 
   # Removes a worktree and git's record of it, and checks that git has let
   # go of its branch.
+  # A task's own repository is not on git's list of worktrees.
+  defp forget_worktree(%Workspace{type: "repo", copy: true}), do: :ok
+
   defp forget_worktree(%Workspace{type: "repo", repo: repo, path: path, branch: branch}) do
     with {:ok, source} <- source(repo),
          :ok <- Git.remove_worktree(source, path) do
@@ -871,6 +949,32 @@ defmodule Joseph.Workspaces do
     end
   end
 
+  # A task's own repository goes once the commits on its branch are in
+  # the listed checkout, or on a remote. One with changes that are not
+  # committed is kept, as a worktree is, and so is one whose branch the
+  # server could not take.
+  defp remove(%Workspace{type: "repo", copy: true, path: path} = workspace) do
+    with true <- File.dir?(path),
+         {:ok, source} <- source(workspace.repo),
+         {:ok, []} <- Copy.uncommitted(path),
+         {:ok, _id} <- Copy.snapshot(source, path, workspace.branch),
+         {:ok, _} <- File.rm_rf(path) do
+      mark_removed(workspace)
+    else
+      false ->
+        mark_removed(workspace)
+
+      {:ok, [_ | _]} ->
+        {:kept, {:git, "the task's repository has changes that are not committed"}}
+
+      {:error, reason} ->
+        {:kept, reason}
+
+      {:error, reason, file} ->
+        {:kept, {:file, file, reason}}
+    end
+  end
+
   defp remove(%Workspace{type: "repo"} = workspace) do
     case forget_worktree(workspace) do
       :ok -> mark_removed(workspace)
@@ -921,18 +1025,81 @@ defmodule Joseph.Workspaces do
     end
   end
 
-  # The worktree for `branch`: the one kept for it, or a new one. The
-  # default branch is the direct lane's and never a task branch's, whether
-  # the worktree is new or kept.
-  defp branch_worktree(source, repo, branch, tries) do
+  # A repository of the task's own for `branch`, in the place and under
+  # the name a worktree would have, for a task that runs in the sandbox
+  # (`Joseph.Workspaces.Copy`). The listed checkout may not have the
+  # branch checked out, in itself or in a worktree: git would then refuse
+  # to take the task's commits into it.
+  defp add_copy(source, repo, branch) do
+    id = Ecto.UUID.generate()
+    name = String.replace(branch, "/", "-") <> "-" <> String.slice(id, 0, 8)
+    path = Path.join(worktrees_dir(repo), name)
+
+    {base, default, fetched} = base(source)
+
+    with :ok <- not_default(repo, branch, default, fetched),
+         :ok <- not_checked_out(source, repo, branch),
+         :ok <- make_dir(Path.dirname(path)),
+         :ok <- Copy.create(source, path, branch, base),
+         {:ok, workspace} <-
+           insert_worktree(source, %Workspace{
+             id: id,
+             type: "repo",
+             path: path,
+             repo: repo,
+             branch: branch,
+             copy: true
+           }) do
+      case fetched do
+        :ok -> {:ok, workspace}
+        {:refused, reason} -> {:ok, %{workspace | fetch_refused: reason}}
+        {:failed, reason} -> {:ok, %{workspace | fetch_failed: reason}}
+      end
+    end
+  end
+
+  defp not_checked_out(source, repo, branch) do
+    case Git.worktrees(source) do
+      {:ok, worktrees} ->
+        if Enum.any?(worktrees, &(&1.branch == branch and not &1.prunable)),
+          do: {:error, {:branch_checked_out, repo, branch}},
+          else: :ok
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  # The workspace for `branch`: the one kept for it, or a new one, which
+  # is a repository of the task's own when `copy?` and a worktree
+  # otherwise. The default branch is the direct lane's and never a task
+  # branch's, whether the workspace is new or kept.
+  #
+  # One kept in the other form, from before the sandbox was turned on or
+  # off for the repository, is removed as an archive would remove it, and
+  # the branch then gets a new one. It stays, and the task does not
+  # start, while a task uses it or it holds work that is not saved.
+  defp branch_worktree(source, repo, branch, copy?, tries) do
     case live_worktree(repo, branch) do
       nil ->
-        add_worktree(source, repo, branch)
+        if copy?, do: add_copy(source, repo, branch), else: add_worktree(source, repo, branch)
+
+      %Workspace{copy: kept} = workspace when kept != copy? ->
+        case release(workspace) do
+          {:removed, _workspace} when tries > 1 ->
+            branch_worktree(source, repo, branch, copy?, tries - 1)
+
+          {:kept, :already_removed} when tries > 1 ->
+            branch_worktree(source, repo, branch, copy?, tries - 1)
+
+          _kept ->
+            {:error, {:workspace_form, repo, branch, copy?}}
+        end
 
       workspace ->
         with :ok <- not_default(repo, branch, lane_default(source)) do
           case reuse_worktree(source, workspace, branch) do
-            :again when tries > 1 -> branch_worktree(source, repo, branch, tries - 1)
+            :again when tries > 1 -> branch_worktree(source, repo, branch, copy?, tries - 1)
             :again -> {:error, {:workspace_exists, repo, branch}}
             result -> result
           end
@@ -963,6 +1130,12 @@ defmodule Joseph.Workspaces do
               with {:ok, _workspace} <- put_right_missing(workspace), do: :again
 
             {:error, {:worktree_branch, _path, _branch, nil}} = error ->
+              error
+
+            # A task's own repository belongs to its branch, which is what
+            # the server takes from it: its row is never given another.
+            {:error, {:worktree_branch, _path, _branch, _current}} = error
+            when workspace.copy ->
               error
 
             {:error, {:worktree_branch, path, _branch, current}} ->
@@ -1008,7 +1181,10 @@ defmodule Joseph.Workspaces do
 
       branch ->
         if workspace.removed_at == nil and File.dir?(path) do
-          case Git.current_branch(path) do
+          current =
+            if workspace.copy, do: Copy.current_branch(path), else: Git.current_branch(path)
+
+          case current do
             ^branch -> :ok
             current -> {:error, {:worktree_branch, path, branch, current}}
           end
@@ -1478,6 +1654,29 @@ defmodule Joseph.Workspaces do
         "started there. Ask the user to switch that worktree back to #{branch} or remove " <>
         "it, or give the task another branch"
 
+  def explain({:workspace_form, repo, branch, true}),
+    do:
+      "the branch #{branch} of #{repo} has a worktree from a task that ran outside the " <>
+        "sandbox, which a task still uses or which holds work that is not saved, and a " <>
+        "task in the sandbox needs a repository of its own. Finish and archive that task " <>
+        "first, or give this one another branch"
+
+  def explain({:workspace_form, repo, branch, false}),
+    do:
+      "the branch #{branch} of #{repo} has a sandboxed task's own repository, which a " <>
+        "task still uses or which holds work that is not saved, and a task outside the " <>
+        "sandbox needs a worktree. Finish and archive that task first, or give this one " <>
+        "another branch"
+
+  def explain({:branch_checked_out, repo, branch}),
+    do:
+      "the branch #{branch} is checked out in the listed checkout of #{repo} or in a " <>
+        "worktree of it, so the server could not take a sandboxed task's commits into " <>
+        "it. Ask the user to switch that checkout to another branch, or give the task " <>
+        "another branch"
+
+  def explain({:sandbox, reason}), do: Joseph.Sandbox.explain(reason)
+
   def explain({:branch_in_use, repo, branch}),
     do:
       "a task's worktree has #{branch}, the default branch of #{repo}, checked out, so " <>
@@ -1530,7 +1729,10 @@ defmodule Joseph.Workspaces do
       workspace |> Ecto.Changeset.change() |> Ecto.Changeset.unique_constraint([:repo, :branch])
 
     with {:error, _changeset} <- Repo.insert(changeset) do
-      Git.remove_worktree(source, workspace.path)
+      if workspace.copy,
+        do: File.rm_rf(workspace.path),
+        else: Git.remove_worktree(source, workspace.path)
+
       {:error, {:workspace_exists, workspace.repo, workspace.branch}}
     end
   end

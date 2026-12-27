@@ -119,6 +119,106 @@ defmodule Joseph.Workspaces.Git.Call do
     end
   end
 
+  # What the server runs in a repository it only ever sees confined.
+  @confined ~w(init remote fetch checkout bundle status rev-parse for-each-ref rev-list update-ref)
+
+  @doc """
+  Runs git with `args` in the repository at `dir`, inside a sandbox that
+  holds that one folder and nothing else of the machine: no network, no
+  home, no other repository and none of the user's settings. It is how
+  the server runs git on a sandboxed task's own repository, which the
+  task wrote every file of, and how it moves commits between that
+  repository and the listed checkout
+  (`Joseph.Workspaces.Copy`).
+
+  Nothing is read from `dir` before the sandbox is up, and no git runs
+  outside it, so there is no setting, link or hook in the repository
+  that the server acts on with its own reach. Without a sandbox for git
+  (`config :joseph, :git_jail`) the answer is `{:refused, reason}`.
+
+  Options:
+
+    * `:timeout`, the limit in milliseconds
+    * `:write`: `:none` (the default) binds the folder read-only, `:all`
+      lets git write in it, and `:git` lets it write in its `.git` folder
+      alone, which then has to be a folder
+    * `:folder`, `{:read, path}` or `{:write, path}`: one more folder to
+      see, for what carries commits from one repository to the other
+  """
+  @spec confined(String.t(), [String.t()], keyword()) ::
+          Command.result() | {:refused, String.t()}
+  def confined(dir, [command | _] = args, opts) when command in @confined do
+    timeout = Keyword.fetch!(opts, :timeout)
+    dir = Dirs.real(dir)
+
+    with jail when is_binary(jail) <- jail() || {:refused, "the server has no sandbox for git"},
+         {:ok, folders} <- confined_folders(dir, Keyword.get(opts, :write, :none)) do
+      git = Dirs.real(git())
+      folder = List.wrap(Keyword.get(opts, :folder))
+
+      # What comes into the listed checkout is checked object by object,
+      # as a careful remote checks a push: it is there that a commit is
+      # later read with the server's own reach.
+      settings =
+        if opts[:write] == :git, do: @settings ++ [{"fetch.fsckObjects", "true"}], else: @settings
+
+      variables =
+        @variables ++
+          Map.to_list(ServerEnv.git_variables(settings)) ++
+          [
+            {"PATH", Path.dirname(git)},
+            {"HOME", "/var/empty"},
+            {"LC_ALL", "C.UTF-8"},
+            {"GIT_CONFIG_NOSYSTEM", "1"},
+            {"GIT_CONFIG_GLOBAL", "/dev/null"},
+            # A bundle is fetched from a file, and from nowhere else.
+            {"GIT_ALLOW_PROTOCOL", "file"},
+            {"GIT_COMMITTER_NAME", "Joseph"},
+            {"GIT_COMMITTER_EMAIL", "joseph@localhost"}
+          ]
+
+      apart(
+        jail,
+        (~w(--die-with-parent --unshare-all --clearenv --dev /dev --tmpfs /tmp --dir /var/empty) ++
+           Enum.flat_map(~w(/nix/store /usr /bin /lib /lib64), &["--ro-bind-try", &1, &1]) ++
+           binds(folders ++ folder) ++
+           for({name, value} when is_binary(value) <- variables, do: ["--setenv", name, value]))
+        |> List.flatten()
+        |> Kernel.++(["--", git, "-C", dir | args]),
+        cd: "/",
+        timeout: timeout
+      )
+    end
+  end
+
+  defp confined_folders(dir, write) do
+    dot_git = Path.join(dir, ".git")
+
+    cond do
+      not match?({:ok, %File.Stat{type: :directory}}, File.lstat(dir)) ->
+        {:refused, "not a folder: #{dir}"}
+
+      write == :none ->
+        {:ok, [{:read, dir}]}
+
+      write == :all ->
+        {:ok, [{:write, dir}]}
+
+      write == :git and match?({:ok, %File.Stat{type: :directory}}, File.lstat(dot_git)) ->
+        {:ok, [{:read, dir}, {:write, dot_git}]}
+
+      true ->
+        {:refused, "the repository's git folder is not a folder inside its checkout"}
+    end
+  end
+
+  @doc """
+  Runs `fun` with a new folder that only the server's user can open, and
+  removes it afterwards with what is in it.
+  """
+  @spec with_folder((String.t() -> result)) :: result | {:refused, String.t()} when result: var
+  def with_folder(fun), do: private_folder(fun)
+
   @doc """
   The settings in `file`, a configuration file of the user's own, with
   those of the files it includes: `{:ok, [{key, value}]}` in the order
@@ -319,6 +419,9 @@ defmodule Joseph.Workspaces.Git.Call do
 
   defp git, do: System.find_executable("git") || raise(ErlangError, original: :enoent)
 
+  @doc "Whether a sandbox for git is set up, which `confined/3` needs."
+  def confined?, do: jail() != nil
+
   defp jail do
     case Application.get_env(:joseph, :git_jail) do
       jail when jail in [nil, "", false] -> nil
@@ -443,7 +546,7 @@ defmodule Joseph.Workspaces.Git.Call do
     with {:ok, options, remote, rest} <- remote_args(args),
          {:ok, url} <- remote_url(config, remote, dirs, command),
          {:ok, url} <- Hosts.check(url),
-         :ok <- receiver(command, url, dirs.common_dir),
+         :ok <- receiver(command, url),
          :ok <- unlinked(dirs.common_dir),
          {:ok, text} <- private_config(own, config, remote, url) do
       args =
@@ -457,13 +560,16 @@ defmodule Joseph.Workspaces.Git.Call do
             ["ls-remote", "--upload-pack=git-upload-pack" | options] ++ ["--", remote | rest]
 
           "push" ->
-            # The one branch, to the branch of the same name, and with no
-            # `+`: the remote refuses a push that would take commits away.
-            [branch] = rest
+            # The one commit, to the one branch, and with no `+`: the
+            # remote refuses a push that would take commits away. The
+            # commit is named by its id, so what is sent is what the
+            # caller checked, wherever a branch has moved since. No tag
+            # goes with it, whatever `push.followTags` says.
+            [commit, branch] = rest
 
             ["push", "--receive-pack=git-receive-pack", "--recurse-submodules=no"] ++
-              ["--no-verify", "--porcelain", "--", remote] ++
-              ["refs/heads/#{branch}:refs/heads/#{branch}"]
+              ["--no-verify", "--no-follow-tags", "--porcelain", "--", remote] ++
+              ["#{commit}:refs/heads/#{branch}"]
         end
 
       links =
@@ -557,25 +663,13 @@ defmodule Joseph.Workspaces.Git.Call do
   # write to that repository wrote them. So the server pushes to a host
   # and never to a path. `config :joseph, :git_push_local` lets the tests
   # push to one.
-  #
-  # Nor does it push from a repository that borrows objects from another
-  # place: the branch could then name a commit of some other repository on
-  # the machine, which the push would send.
-  defp receiver("push", url, common_dir) do
-    cond do
-      Hosts.host(url) == :local and not Application.get_env(:joseph, :git_push_local, false) ->
-        {:refused, "the server does not push to a repository on this machine"}
-
-      exists?(Path.join(common_dir, "objects/info/alternates")) ->
-        {:refused,
-         "the repository borrows objects from another, and the server does not push those"}
-
-      true ->
-        :ok
-    end
+  defp receiver("push", url) do
+    if Hosts.host(url) == :local and not Application.get_env(:joseph, :git_push_local, false),
+      do: {:refused, "the server does not push to a repository on this machine"},
+      else: :ok
   end
 
-  defp receiver(_command, _url, _common_dir), do: :ok
+  defp receiver(_command, _url), do: :ok
 
   # A fetch writes the repository's objects, its remote-tracking refs and
   # their logs, through the links above, and git follows a link it finds
@@ -654,15 +748,21 @@ defmodule Joseph.Workspaces.Git.Call do
 
   # The options, the remote's name and what follows it. A fetch takes the
   # remote's name alone. A push takes no option of the caller's, and the
-  # remote's name and one branch's, which is all it pushes.
-  defp remote_args(["push", "--", remote, branch]) do
-    if name?(remote) and name?(branch) and not String.ends_with?(branch, ".lock"),
-      do: {:ok, [], remote, [branch]},
+  # remote's name, one commit's id and one branch's name, which is all it
+  # pushes. The caller has had git check the branch's name
+  # (`Joseph.Workspaces.Git.valid_branch?/1`), as it was checked when the
+  # branch was made; here it only has to be nothing a refspec reads as
+  # more than a name.
+  defp remote_args(["push", "--", remote, commit, branch]) do
+    if name?(remote) and commit =~ ~r/\A([0-9a-f]{40}|[0-9a-f]{64})\z/ and plain?(branch),
+      do: {:ok, [], remote, [commit, branch]},
       else: {:refused, "the server does not push a branch, or to a remote, with such a name"}
   end
 
-  defp remote_args(["push" | _]),
-    do: raise(ArgumentError, "git push takes --, the remote and one branch, and nothing else")
+  defp remote_args(["push" | _]) do
+    raise ArgumentError,
+          "git push takes --, the remote, one commit and one branch, and nothing else"
+  end
 
   defp remote_args([command | args]) do
     case Enum.split_while(args, &(&1 != "--")) do
@@ -681,14 +781,20 @@ defmodule Joseph.Workspaces.Git.Call do
       not String.contains?(name, "..")
   end
 
+  defp plain?(branch) do
+    branch != "" and not String.starts_with?(branch, "-") and
+      not String.contains?(branch, "..") and
+      not (branch =~ ~r/[\s\x00-\x1f\x7f:*?\[\\^~]/)
+  end
+
   # The address a fetch uses, which is the remote's first. An empty one
   # takes back those before it. A path is taken from the top of the
   # checkout, as git does, since the command does not run there.
   #
-  # A push goes to the remote's address for pushes when it has one, as
-  # git's own does, so a remote that was given one to keep pushes away
-  # keeps them away from the server's too. Git pushes to each of several,
-  # and the server to none.
+  # A push goes to that same address and to no other. What the server
+  # knows of the remote it asked at that address: which branch is its
+  # default, and which repository a pull request belongs to. So a remote
+  # with an address of its own for pushes is not pushed to.
   defp remote_url(config, remote, dirs, command) do
     key = "remote.#{remote}."
 
@@ -701,7 +807,7 @@ defmodule Joseph.Workspaces.Git.Call do
     end
 
     pushes = if command == "push", do: addresses.(key <> "pushurl"), else: []
-    urls = if pushes == [], do: addresses.(key <> "url"), else: pushes
+    urls = addresses.(key <> "url")
 
     cond do
       last(config, key <> "vcs") ->
@@ -710,8 +816,10 @@ defmodule Joseph.Workspaces.Git.Call do
       urls == [] ->
         {:refused, "the remote has no address"}
 
-      length(pushes) > 1 ->
-        {:refused, "the remote has several addresses to push to, and the server pushes to one"}
+      pushes != [] ->
+        {:refused,
+         "the remote has an address of its own for pushes (remote.#{remote}.pushurl), and " <>
+           "the server pushes only to the address it fetches from"}
 
       true ->
         url = hd(urls)

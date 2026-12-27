@@ -136,10 +136,22 @@ defmodule Joseph.Sandbox do
 
   def decide(%Session{} = session) do
     workspace = Workspaces.get(session.workspace_id)
+    wanted(type(workspace), repo(workspace))
+  end
 
-    case Policy.load() do
+  @doc """
+  How a task in a workspace of `type`, in the repository `repo` when it
+  has one, is to start, as the policy stands now: what `decide/1` gives.
+  It is asked before a task's workspace is made, since a sandboxed task
+  on a repository gets a repository of its own and no worktree.
+
+  On a server with a sandbox the policy file itself must be there and
+  whole (`Joseph.Policy.load_own/0`).
+  """
+  def wanted(type, repo) do
+    case if(command(), do: Policy.load_own(), else: Policy.load()) do
       {:ok, policy} ->
-        {mode, rule} = Policy.sandboxed?(policy, type(workspace), repo(workspace))
+        {mode, rule} = Policy.sandboxed?(policy, type, repo)
         {:ok, mode, rule}
 
       {:error, _} ->
@@ -161,20 +173,35 @@ defmodule Joseph.Sandbox do
   appears.
   """
   def check(%Session{} = session, adapter) do
-    cond do
-      command() == nil ->
-        {:error, :not_set_up}
+    workspace = Workspaces.get(session.workspace_id)
 
-      not Harness.sandbox?(adapter) ->
-        {:error, {:harness, session.harness}}
-
-      match?(%Workspace{type: "repo", lane: "direct"}, Workspaces.get(session.workspace_id)) ->
-        {:error, :direct_lane}
-
-      true ->
-        probe(command())
+    with :ok <- able(adapter, session.harness, type(workspace), workspace && workspace.lane),
+         :ok <- own_repository(workspace) do
+      probe(command())
     end
   end
+
+  @doc """
+  Whether a task with the harness `adapter`, called `harness`, could run
+  in the sandbox in a workspace of `type` on the lane `lane`: `:ok`, or
+  `{:error, reason}` for `explain/1`. Nothing is tried and nothing is
+  made, so it can be asked before the task has a workspace.
+  """
+  def able(adapter, harness, type, lane) do
+    cond do
+      command() == nil -> {:error, :not_set_up}
+      not Harness.sandbox?(adapter) -> {:error, {:harness, harness}}
+      type == "repo" and lane == "direct" -> {:error, :direct_lane}
+      type == "repo" and not Workspaces.Git.confined?() -> {:error, :no_git_jail}
+      true -> :ok
+    end
+  end
+
+  # A sandboxed task on a repository works in a repository of its own
+  # (`Joseph.Workspaces.Copy`). A worktree shares the listed checkout's
+  # git folder, which no sandbox is given.
+  defp own_repository(%Workspace{type: "repo", copy: false}), do: {:error, :shared_worktree}
+  defp own_repository(_workspace), do: :ok
 
   defp probe(command) do
     args =
@@ -213,7 +240,7 @@ defmodule Joseph.Sandbox do
          socket when is_binary(socket) <- Joseph.MCP.tasks_socket_path() || {:error, :no_socket},
          {:ok, home, tmp} <- folders(session.id),
          {:ok, attachments} <- attach(session.id, Map.get(context, :attachments, [])),
-         {:ok, git} <- git(workspace),
+         :ok <- own_repository(workspace),
          {:ok, granted} <- granted(workspace, needs) do
       nix = nix_socket()
 
@@ -222,20 +249,21 @@ defmodule Joseph.Sandbox do
         tmp: tmp,
         cwd: context.cwd,
         write:
-          [context.cwd | git.write] ++
+          [context.cwd] ++
             List.wrap(context.env["JOSEPH_FILES_DIR"]) ++
             granted.write ++ Map.get(needs, :write, []),
         read:
-          git.read ++
-            [context.runtime_dir, Path.dirname(socket)] ++
+          [context.runtime_dir, Path.dirname(socket)] ++
             git_files() ++ nix ++ granted.read ++ Map.get(needs, :read, []),
         read_at: [{attachments, Joseph.Attachments.root()}] ++ git_settings(session.id)
       }
 
-      git = ServerEnv.git_settings() ++ [{"maintenance.auto", "false"}, {"gc.auto", "0"}]
+      # The settings the server's own environment gives git pass the same
+      # list as the user's files: one of them can hold a credential.
+      settings = Enum.filter(ServerEnv.git_settings(), &git_setting?/1)
 
       env =
-        git
+        settings
         |> ServerEnv.git_variables()
         |> Map.put("HOME", user_home())
         |> Map.merge(if nix == [], do: %{}, else: %{"NIX_REMOTE" => "daemon"})
@@ -250,7 +278,7 @@ defmodule Joseph.Sandbox do
   # folders, stops the task: it was asked for, so the task is not to run
   # without it, and a slip in the policy is not to undo the sandbox.
   defp granted(workspace, needs) do
-    with {:ok, policy} <- Policy.load(),
+    with {:ok, policy} <- Policy.load_own(),
          folders = Policy.sandbox_folders(policy, repo(workspace)),
          kept = kept(needs),
          nil <- Enum.find(folders, fn {path, _access} -> not grantable?(path, kept) end) do
@@ -356,7 +384,7 @@ defmodule Joseph.Sandbox do
     with {:ok, settings} <- read_settings(files) do
       text =
         settings
-        |> Enum.filter(fn {key, value} -> key in @git_settings and plain?(value) end)
+        |> Enum.filter(&git_setting?/1)
         |> Map.new()
         |> Enum.sort()
         |> Enum.map_join(fn {key, value} ->
@@ -376,6 +404,9 @@ defmodule Joseph.Sandbox do
       end
     end)
   end
+
+  defp git_setting?({key, value}),
+    do: is_binary(key) and String.downcase(key) in @git_settings and plain?(value)
 
   # One line of text that is not long.
   defp plain?(value),
@@ -550,8 +581,15 @@ defmodule Joseph.Sandbox do
   defp why({:home, _reason}),
     do: "the server could not make the task's own home folder: its log says why"
 
-  defp why({:workspace, reason}) when is_binary(reason),
-    do: "its worktree is not one the server can mount: " <> reason
+  defp why(:no_git_jail),
+    do:
+      "a sandboxed task on a repository gets a repository of its own, which the server " <>
+        "makes and reads with git in a sandbox too, and this server has none for git"
+
+  defp why(:shared_worktree),
+    do:
+      "its workspace is a worktree of the listed checkout, made before the sandbox was " <>
+        "turned on for it. Start the task again, so that it gets a repository of its own"
 
   defp why(_other), do: "the server could not make one: its log says why"
 
@@ -575,62 +613,6 @@ defmodule Joseph.Sandbox do
 
   defp folder(path) do
     with :ok <- File.mkdir_p(path), do: File.chmod(path, 0o700)
-  end
-
-  ## The git folders of a task branch's worktree
-
-  defp git(%Workspace{type: "repo", lane: "direct"}), do: {:error, :direct_lane}
-
-  defp git(%Workspace{type: "repo", repo: repo, path: path}) do
-    with {:listed, listed} when is_binary(listed) <- {:listed, Workspaces.repo_path(repo)},
-         {:ok, %Dirs{} = main} <- Dirs.find(listed),
-         {:ok, %Dirs{} = dirs} <- Dirs.find(path),
-         :ok <- of_repository(dirs, main),
-         shared = for(name <- ~w(objects refs logs), do: Path.join(dirs.common_dir, name)),
-         shared = Enum.filter(shared, &File.exists?/1),
-         :ok <- real_folders([dirs.common_dir, dirs.git_dir | shared]) do
-      {:ok, %{read: [dirs.common_dir], write: [dirs.git_dir | shared]}}
-    else
-      {:listed, _} -> {:error, {:workspace, "the repository #{repo} is not listed any more"}}
-      {:error, :none} -> {:error, {:workspace, "it is not a git checkout"}}
-      {:error, reason} when is_binary(reason) -> {:error, {:workspace, mount_refusal(reason)}}
-    end
-  end
-
-  defp git(_workspace), do: {:ok, %{read: [], write: []}}
-
-  # A worktree of the listed repository itself, whose own git folder is
-  # directly under that repository's `worktrees`.
-  defp of_repository(%Dirs{} = dirs, %Dirs{} = main) do
-    cond do
-      not Dirs.linked?(dirs) ->
-        {:error, "it is not a worktree of a task branch"}
-
-      dirs.common_dir != main.common_dir ->
-        {:error, "it belongs to another repository than the one the task was given"}
-
-      Path.dirname(dirs.git_dir) != Path.join(main.common_dir, "worktrees") ->
-        {:error, "its git folder is not where the repository keeps its worktrees"}
-
-      true ->
-        :ok
-    end
-  end
-
-  defp real_folders(paths) do
-    Enum.find_value(paths, :ok, fn path ->
-      case File.lstat(path) do
-        {:ok, %File.Stat{type: :directory}} -> nil
-        _ -> {:error, "a git folder that should be a folder is not one"}
-      end
-    end)
-  end
-
-  # What `Dirs.find/1` says names paths, which a task chose. The user is
-  # told that the files do not agree, and the log has the rest.
-  defp mount_refusal(reason) do
-    log("a worktree was not mounted in the sandbox", reason)
-    "the files that join it to its repository do not agree"
   end
 
   defp log(what, reason) when is_binary(reason) do
