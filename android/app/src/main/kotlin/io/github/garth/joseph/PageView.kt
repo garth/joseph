@@ -68,8 +68,23 @@ class PageView(context: Context, private val released: () -> Unit) : WebView(con
         if (touch.focusChanged(hasWindowFocus)) super.onWindowFocusChanged(hasWindowFocus)
     }
 
+    /**
+     * Has the page shown for a moment while the app is out of sight, so that
+     * Chromium does not freeze it yet ([PageAwake]). Nothing is drawn: the
+     * window itself stays hidden.
+     */
+    fun stir() {
+        super.onWindowVisibilityChanged(VISIBLE)
+        // What the window is by then: the user may have come back.
+        postDelayed({ super.onWindowVisibilityChanged(windowVisibility) }, STIR_MS)
+    }
+
     /** The page asks to hear when the touch in progress ends: at once if none is. */
     fun watchRelease() {
         if (touch.watch()) released()
+    }
+
+    private companion object {
+        const val STIR_MS = 100L
     }
 }

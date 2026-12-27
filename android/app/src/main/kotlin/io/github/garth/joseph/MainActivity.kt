@@ -250,8 +250,25 @@ class MainActivity : ComponentActivity() {
     /** When read-aloud may read with the phone locked. */
     private val lockedReading = LockedReading(SystemClock::elapsedRealtime)
 
+    /** Whether the reading's service is wanted (holdReading). */
+    private var holding = false
+
     /** Looks again at whether the reading's service is needed, once the time for the next reply or for the gesture's is over. */
     private val holdAgain = Runnable { holdReading() }
+
+    /** Keeps the page going while something is read, or waited for, out of sight. */
+    private val pageAwake = PageAwake(SystemClock::uptimeMillis)
+    private val stirPage = Runnable {
+        // The page is told first, so that it does not take this for the
+        // user coming back (assets/js/stir.js).
+        tellPage(JSONObject().put("type", "stir"))
+        web.postDelayed({
+            if (isDestroyed) return@postDelayed
+            web.stir()
+            pageAwake.stirred()
+            keepPageAwake()
+        }, STIR_AFTER_MS)
+    }
 
     /** Stops the reading, and the wait for the gesture's reply too: the notification's button, and the page when the user stops it there. */
     private val stopAllReading: () -> Unit = {
@@ -427,6 +444,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         ConnectionService.start(this)
+        pageAwake.shown()
+        keepPageAwake()
         lookAgain()
     }
 
@@ -434,6 +453,8 @@ class MainActivity : ComponentActivity() {
     // by itself: only the next gesture does that.
     override fun onStop() {
         super.onStop()
+        pageAwake.hidden()
+        keepPageAwake()
         if (unlockGivenUp()) tellPage(JSONObject().put("type", "unlock-failed"))
         if (!overLock) return
         // A stop that Android sends late can come after a new gesture. The
@@ -479,6 +500,7 @@ class MainActivity : ComponentActivity() {
         player.stop()
         speechStarted?.shutdown()
         web.removeCallbacks(holdAgain)
+        web.removeCallbacks(stirPage)
         ReadingService.close(stopAllReading)
         web.destroy()
         super.onDestroy()
@@ -1300,6 +1322,13 @@ class MainActivity : ComponentActivity() {
         val what = ReadingHold.what(player.reading || speechStarted?.reading == true, due)
         if (what == ReadingHold.For.REPLY) web.postDelayed(holdAgain, due)
         ReadingService.want(stopAllReading, what)
+        holding = what != null
+        keepPageAwake()
+    }
+
+    private fun keepPageAwake() {
+        web.removeCallbacks(stirPage)
+        pageAwake.dueIn(holding)?.let { web.postDelayed(stirPage, it) }
     }
 
     // holdAgain runs on a clock that stops while the phone sleeps, so a wait
@@ -1666,5 +1695,8 @@ class MainActivity : ComponentActivity() {
 
         /** How long the unlock waits for the cover to be drawn, at most. */
         const val DRAWN_WAIT_MS = 250L
+
+        /** How long the page has to hear that it is about to be stirred. */
+        const val STIR_AFTER_MS = 100L
     }
 }

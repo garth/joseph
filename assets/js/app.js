@@ -46,7 +46,8 @@ import {TopicPicker} from "./topic_picker"
 import {WidgetsArrange, WidgetsPanel, WidgetTime} from "./widgets"
 import {OverlayBack, OverlayPanel} from "./overlay"
 import {WidgetTabs} from "./widget_tabs"
-import {inApp, watchAndroid} from "./android"
+import {inApp, onApp, watchAndroid} from "./android"
+import {ignoreStirs} from "./stir"
 import {pageAwake, KeepScreenOnSetting} from "./wake_lock"
 import {installDropZone} from "./drop_zone"
 import {cardFocusTarget} from "./card_focus"
@@ -160,6 +161,7 @@ watchAndroid()
 checkOrigin({app: inApp()})
 // Keeps the screen on, where this device has that switched on.
 pageAwake()
+ignoreStirs(onApp)
 installDropZone()
 
 // The service worker shows notifications and makes Joseph installable.
