@@ -32,6 +32,11 @@ defmodule Joseph.Workspaces.IconSvg do
       place in the file or be a picture written into it, as a link must.
     * There is no DOCTYPE (so no entity), no processing instruction (so
       no `xml-stylesheet`), and nothing after the root element.
+    * No `use` draws something that holds a `use` itself. Each level of
+      such a chain multiplies what the browser draws, so a small file
+      could ask for more shapes than any browser can draw.
+
+  A side the root gives that is over `@max_side` counts as not given.
 
   A deny-list of patterns, as the first version had, misses what it does
   not foresee: `<s:script>` under another prefix, `&#104;ref`, `u\\72l()`,
@@ -141,7 +146,9 @@ defmodule Joseph.Workspaces.IconSvg do
   # at-rule's name (`@media(`) is not a function.
   @css_function ~r/(?<![@\w-])(-?[a-zA-Z_][\w-]*)\(/u
   @css_at_rule ~r/@([\w-]*)/u
-  @css_url ~r/url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"'()]*))\s*\)/iu
+  # The quantifiers are possessive, so that a value which matches nowhere
+  # is given up in one pass over it.
+  @css_url ~r/url\(\s*+(?:"([^"]*+)"|'([^']*+)'|([^\s"'()]*+))\s*+\)/iu
   @css_url_start ~r/url\(/iu
 
   @script_address ~r/(?:java|vb)script\s*:/i
@@ -149,8 +156,13 @@ defmodule Joseph.Workspaces.IconSvg do
   @inline_raster ~r/\Adata:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+\/=\s]*)\z/i
 
   # The encoding the XML declaration names, when it names one. The prolog
-  # is short, so it is looked at in the first bytes only.
-  @encoding ~r/\A(?:\x{FEFF})?\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([^"']*)["']/u
+  # is short, so it is looked at in the first bytes only. Those bytes can
+  # end part way through a character, so the pattern reads bytes.
+  @encoding ~r/\A(?:\xEF\xBB\xBF)?\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([^"']*)["']/
+
+  # The longest side an SVG may say it has. A browser scales an SVG, so
+  # the number is only kept for choosing between icons.
+  @max_side 1_000_000
 
   @doc """
   Checks `text` as an SVG icon: `{:ok, %{width:, height:}}`, with the size
@@ -189,13 +201,15 @@ defmodule Joseph.Workspaces.IconSvg do
   end
 
   defp parse(text) do
-    state = %{stack: [], size: nil, css: []}
+    state = %{stack: [], size: nil, css: [], used: MapSet.new(), holders: MapSet.new()}
 
     case :xmerl_sax_parser.stream(text, event_fun: &event/3, event_state: state) do
-      {:ok, %{size: size}, rest} when is_binary(rest) ->
-        if String.trim(rest) == "",
-          do: {:ok, size},
-          else: {:error, "something after the root element"}
+      {:ok, %{size: size} = state, rest} when is_binary(rest) ->
+        cond do
+          String.trim(rest) != "" -> {:error, "something after the root element"}
+          not MapSet.disjoint?(state.used, state.holders) -> {:error, "a use inside a use"}
+          true -> {:ok, size}
+        end
 
       {:ok, _state, _rest} ->
         {:error, "something after the root element"}
@@ -243,12 +257,13 @@ defmodule Joseph.Workspaces.IconSvg do
       end
 
     element(uri, local, attributes)
-    %{state | stack: [{uri, local} | state.stack]}
+    state = if uri == @svg_ns and local == "use", do: used(state, attributes), else: state
+    %{state | stack: [{uri, local, id(attributes)} | state.stack]}
   end
 
   defp event({:endElement, _uri, _local, _qname}, _location, state) do
     case state.stack do
-      [{@svg_ns, "style"} | rest] ->
+      [{@svg_ns, "style", _id} | rest] ->
         state.css |> Enum.reverse() |> IO.iodata_to_binary() |> css()
         %{state | stack: rest, css: []}
 
@@ -257,7 +272,7 @@ defmodule Joseph.Workspaces.IconSvg do
     end
   end
 
-  defp event({:characters, chars}, _location, %{stack: [{@svg_ns, "style"} | _]} = state),
+  defp event({:characters, chars}, _location, %{stack: [{@svg_ns, "style", _id} | _]} = state),
     do: %{state | css: [to_string(chars) | state.css]}
 
   defp event({:startDTD, _name, _public, _system}, _location, _state),
@@ -267,6 +282,32 @@ defmodule Joseph.Workspaces.IconSvg do
     do: refuse("a processing instruction (<?#{target}?>), such as a style sheet")
 
   defp event(_event, _location, state), do: state
+
+  defp id(attributes) do
+    Enum.find_value(attributes, fn
+      {"", "id", value} -> String.trim(value)
+      _ -> nil
+    end)
+  end
+
+  # A `use`: what it draws, and the elements it is inside, which now hold
+  # a `use`. The two are compared once the whole file is read, since a
+  # `use` may come before what it draws.
+  defp used(state, attributes) do
+    targets =
+      for {uri, "href", value} <- attributes,
+          uri in ["", @xlink_ns],
+          "#" <> target <- [String.trim(value)],
+          do: target
+
+    holders = for {_uri, _local, id} <- state.stack, id != nil, do: id
+
+    %{
+      state
+      | used: MapSet.union(state.used, MapSet.new(targets)),
+        holders: MapSet.union(state.holders, MapSet.new(holders))
+    }
+  end
 
   # Elements and attributes ----------------------------------------------------
 
@@ -418,7 +459,9 @@ defmodule Joseph.Workspaces.IconSvg do
       end
 
     case view_box do
-      [_x, _y, w, h] when is_number(w) and is_number(h) and w > 0 and h > 0 ->
+      [_x, _y, w, h]
+      when is_number(w) and is_number(h) and w > 0 and h > 0 and w <= @max_side and
+             h <= @max_side ->
         %{width: round(w), height: round(h)}
 
       _ ->
@@ -430,7 +473,11 @@ defmodule Joseph.Workspaces.IconSvg do
 
   defp side(value) do
     value = value |> String.trim() |> String.replace_suffix("px", "")
-    with n when is_number(n) and n > 0 <- number(value), do: round(n)
+
+    case number(value) do
+      n when is_number(n) and n > 0 and n <= @max_side -> round(n)
+      _ -> nil
+    end
   end
 
   defp number(text) do

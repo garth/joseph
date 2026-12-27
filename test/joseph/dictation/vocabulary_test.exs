@@ -171,6 +171,87 @@ defmodule Joseph.Dictation.VocabularyTest do
       File.write!(root <> "/README.md", "ZZZ ZZZ and more\n")
       assert Vocabulary.harvest(%{session_id: session.id}) == ["ZZZ"]
     end
+
+    # Review of PR #213, finding 2: a word of a capital, a small letter,
+    # many capitals and an underscore cost the old pattern so much
+    # backtracking that the regex engine gave up and raised.
+    test "a long run of capitals in a file costs nothing and loses no term", %{
+      root: root,
+      session: session
+    } do
+      word = "Xa" <> String.duplicate("A", 60) <> "_KEY"
+
+      File.write!(
+        root <> "/CLAUDE.md",
+        "QQQ QQQ\n" <>
+          String.duplicate("Set #{word} and X509CERTIFICATEAUTHORITYBUNDLE_PATH first.\n", 200)
+      )
+
+      {micros, terms} = :timer.tc(fn -> Vocabulary.harvest(%{session_id: session.id}) end)
+      assert "QQQ" in terms
+      assert micros < 2_000_000
+    end
+
+    # Finding 4: the harvest is a help and no more, so a failure in it
+    # must not end the dictation that asked for it.
+    test "a harvest that fails gives no terms and says so in the log", %{session: session} do
+      # A database error, undone with the test's transaction.
+      Joseph.Repo.query!("ALTER TABLE workspaces RENAME TO workspaces_away")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Vocabulary.harvest(%{session_id: session.id}) == []
+        end)
+
+      assert log =~ "no terms from the workspace's files"
+    end
+
+    # Finding 3: the files were read by their paths, so a link led out of
+    # the workspace and a FIFO held the read.
+    test "only a regular file of the workspace is harvested", %{root: root, session: session} do
+      outside = Path.join(System.tmp_dir!(), "outside-#{System.unique_integer([:positive])}.md")
+      File.write!(outside, "ZQXV ZQXV and OutsideOnlyWord\n")
+      on_exit(fn -> File.rm(outside) end)
+      File.ln_s!(outside, root <> "/README.md")
+      File.write!(root <> "/AGENTS.md", "QQQ QQQ\n")
+
+      assert Vocabulary.harvest(%{session_id: session.id}) == ["QQQ"]
+
+      {_, 0} = System.cmd("mkfifo", [root <> "/CLAUDE.md"])
+      task = Task.async(fn -> Vocabulary.harvest(%{session_id: session.id}) end)
+      assert Task.yield(task, 2_000) == {:ok, ["QQQ"]}
+    end
+
+    # Finding 5: the glossary's entries are checked for secrets, and the
+    # harvested terms were not.
+    test "a line that holds a secret gives no term", %{root: root, session: session} do
+      File.write!(
+        root <> "/CLAUDE.md",
+        "The test login is\npassword: SwordFishTango\nFooBarBaz\n# Ångström Zorblax\n"
+      )
+
+      context = %{session_id: session.id}
+
+      # A heading with a letter outside ASCII is still read whole.
+      assert Vocabulary.harvest(context) == ["FooBarBaz", "Zorblax"]
+      refute Vocabulary.prompt(context) =~ "SwordFishTango"
+    end
+
+    # Finding 1: terms nobody chose are for the model to judge.
+    test "harvested terms and task names are unsure, unless a glossary has them too", %{
+      path: path,
+      root: root,
+      session: session
+    } do
+      File.write!(path, "- FooBarBaz\n")
+      File.write!(root <> "/README.md", "FooBarBaz and DoNow\n")
+      running_session(%{name: "Deploy staging"})
+
+      unsure = Vocabulary.unsure_terms(%{session_id: session.id})
+      assert "DoNow" in unsure and "Deploy staging" in unsure
+      refute "FooBarBaz" in unsure
+      assert unsure -- Vocabulary.match_terms(%{session_id: session.id}) == []
+    end
   end
 
   test "open task names are match terms, without the identifier-like ones" do

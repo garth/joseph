@@ -120,6 +120,76 @@ defmodule Joseph.Workspaces.IconImageTest do
     end
   end
 
+  describe "SVG that costs too much, or that the check once failed on" do
+    @ns ~s(xmlns="http://www.w3.org/2000/svg")
+
+    test "a character that the first 512 bytes end part way through is no fault" do
+      for pad <- 456..466 do
+        svg = ~s(<svg #{@ns}><title>) <> String.duplicate("a", pad) <> "éééé</title></svg>"
+        assert {:ok, %{type: "image/svg+xml"}} = IconImage.check(svg)
+      end
+
+      latin = ~s(<?xml version="1.0" encoding="ISO-8859-1"?><svg #{@ns}/>)
+      assert {:error, text} = IconImage.check(latin)
+      assert text =~ "an encoding other than UTF-8"
+
+      assert {:error, text} = IconImage.check("\uFEFF" <> latin)
+      assert text =~ "an encoding other than UTF-8"
+    end
+
+    test "a use of something that holds a use is refused, before it or after" do
+      chain = fn levels ->
+        defs =
+          for i <- 1..levels, into: "" do
+            ~s(<g id="a#{i}"><use href="#a#{i - 1}"/><use xlink:href="#a#{i - 1}"/></g>)
+          end
+
+        ~s(<svg #{@ns} xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 16 16">) <>
+          ~s(<use href="#a#{levels}"/><defs><rect id="a0" width="1" height="1"/>#{defs}</defs></svg>)
+      end
+
+      plain =
+        ~s(<svg #{@ns}><use href="#r"/><use href="#r"/><rect id="r" width="1" height="1"/></svg>)
+
+      assert {:ok, _} = IconImage.check(plain)
+
+      for levels <- [1, 2, 30] do
+        assert {:error, text} = IconImage.check(chain.(levels))
+        assert text =~ "a use inside a use"
+      end
+
+      itself = ~s(<svg #{@ns}><g id="s"><use href="#s"/></g></svg>)
+      assert {:error, text} = IconImage.check(itself)
+      assert text =~ "a use inside a use"
+    end
+
+    test "a side too long to be a size counts as not given" do
+      for size <- [
+            ~s(viewBox="0 0 1e100 1e100"),
+            ~s(viewBox="0 0 99999999999999999999 99999999999999999999"),
+            ~s(width="1e30" height="99999999999999999999px")
+          ] do
+        assert {:ok, %{width: nil, height: nil}} = IconImage.check(~s(<svg #{@ns} #{size}/>))
+      end
+
+      assert {:ok, %{width: 7, height: 9}} =
+               IconImage.check(~s(<svg #{@ns} viewBox="0 0 1e100 1e100" width="7" height="9"/>))
+
+      assert {:ok, %{width: 1_000_000, height: 2}} =
+               IconImage.check(~s(<svg #{@ns} viewBox="0 0 1000000 2"/>))
+    end
+
+    test "a url() that is never closed is refused without a long wait" do
+      unit = "url(" <> String.duplicate(" ", 4400) <> "'x url(#a) "
+      svg = ~s(<svg #{@ns}><style>) <> String.duplicate(unit, 110) <> "</style></svg>"
+
+      {micros, result} = :timer.tc(fn -> IconImage.check(svg) end)
+      assert {:error, text} = result
+      assert text =~ "a url() that cannot be read"
+      assert micros < 2_000_000
+    end
+  end
+
   describe "SVG" do
     test "a plain SVG passes, with the size of its viewBox" do
       assert {:ok, %{type: "image/svg+xml", data: @svg, width: 32, height: 32}} =

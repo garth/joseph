@@ -61,6 +61,8 @@ defmodule Joseph.Workspaces.IconFinder do
   @max_pages 8
   @max_refs 16
   @read_timeout 5_000
+  # How long the check of one file found may take.
+  @check_timeout 2_000
 
   @doc """
   The best favicon in the folder `root`: `{:ok, icon}`, with `icon` as
@@ -125,13 +127,37 @@ defmodule Joseph.Workspaces.IconFinder do
   defp read(root, segments) do
     case VerifiedFile.read_whole(root, segments, IconImage.max_bytes(), timeout: @read_timeout) do
       {:ok, bytes} ->
-        case IconImage.check(bytes) do
+        case check(bytes) do
           {:ok, icon} -> [Map.put(icon, :origin, Enum.join(segments, "/"))]
-          {:error, _text} -> []
+          _ -> []
         end
 
       _ ->
         []
+    end
+  end
+
+  # The check of a file found, in a process of its own. A file the check
+  # fails on, or takes too long over, is passed over like one it refuses,
+  # so that the next file is still looked at.
+  defp check(bytes) do
+    timeout =
+      :joseph
+      |> Application.get_env(:workspace_icons, [])
+      |> Keyword.get(:check_timeout, @check_timeout)
+
+    task =
+      Task.Supervisor.async_nolink(Joseph.Workspaces.IconSupervisor, fn ->
+        try do
+          IconImage.check(bytes)
+        rescue
+          _error -> :failed
+        end
+      end)
+
+    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      _ -> :failed
     end
   end
 

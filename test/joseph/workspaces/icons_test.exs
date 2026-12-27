@@ -415,4 +415,37 @@ defmodule Joseph.Workspaces.IconsTest do
       assert_receive :backfill, 1_000
     end
   end
+
+  describe "a favicon the check fails on or takes too long over" do
+    setup %{app: app} do
+      settings = Application.get_env(:joseph, :workspace_icons)
+      on_exit(fn -> Application.put_env(:joseph, :workspace_icons, settings) end)
+      File.write!(Path.join(app, "static/favicon.png"), png(32, 32))
+      :ok
+    end
+
+    test "is passed over for the next one within the time allowed", %{app: app} do
+      Application.put_env(:joseph, :workspace_icons, detect: false, check_timeout: 100)
+
+      slow =
+        ~s(<svg xmlns="http://www.w3.org/2000/svg" ) <>
+          Enum.map_join(1..30_000, " ", &~s(data-a#{&1}="")) <> "/>"
+
+      File.write!(Path.join(app, "static/favicon.svg"), slow)
+
+      {micros, found} = :timer.tc(fn -> Joseph.Workspaces.IconFinder.find(app) end)
+      assert {:ok, %{type: "image/png", origin: "static/favicon.png"}} = found
+      assert micros < 1_500_000
+    end
+
+    test "an SVG with a huge size is kept, with no size", %{app: app} do
+      svg = ~s(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1e100 1e100"/>)
+      File.write!(Path.join(app, "static/favicon.svg"), svg)
+
+      assert {:ok, %Icon{type: "image/svg+xml", width: nil, height: nil}} =
+               Icons.detect("repo", "app", app, force: true)
+
+      assert {:ok, %Icon{width: nil}} = Icons.set("repo", "plain", svg, "test")
+    end
+  end
 end

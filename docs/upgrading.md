@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: dictation no longer puts in names nobody chose
+
+- The correction pass used to be sure of a match with the name of an open task or with a word taken from a workspace's `README.md`, `CLAUDE.md` or `AGENTS.md`, so ordinary speech could come out as one of them. Now only the local model can put such a name in, after reading the sentence. With `correction.backend = "matcher"`, or when the model gives no answer, your words stay as you said them. Terms in a glossary, repositories' names and Joseph's own names are corrected as before, so add a name you want corrected every time to the glossary. See [Dictation](dictation.md).
+- A line of those three files that holds something that looks like a secret gives no terms, and a file that is a link is not read.
+- A project's icon that changes while the workspaces list is open shows there at once. An SVG icon in which a `use` draws something that holds another `use` is now refused.
+- The update needs no step.
+
 ## 27 December 2026: finished tasks are archived by themselves
 
 - A task that completed or was cancelled is now archived by the server once it has been finished for 14 days. Until now a task stayed in the Finished group until you or Joseph archived it. **Settings**, under **Archived tasks**, has the number of days, and 0 turns this off. See [Archived tasks](using.md#archived-tasks).

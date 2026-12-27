@@ -49,9 +49,14 @@ defmodule Joseph.Widgets.Widget do
   that what it holds is not known; a series with no points has no file
   and no entry. It is what a crash part way through a write is put right
   by (`Joseph.Widgets`' sweep), never what a reader checks a file
-  against, since a series file may be edited by hand. A `data.json` with
-  no `series` was written by an earlier release, and says nothing of the
-  files.
+  against, since a series file may be edited by hand. Not every edit
+  made by hand is kept, though. Points added in the file's own format,
+  an instant and a value to a line, are kept. A line with a plain date,
+  a file with no line that can be read, and a file made by hand for a
+  series that has no points yet can be dropped or written over by a
+  later write, so a new series is started through Joseph. A `data.json`
+  with no `series` was written by an earlier release, and says nothing
+  of the files.
 
   `width` and `hidden` are the user's arrangement from `layout.json`
   (`Joseph.Widgets.Layout`), never part of these files: `width` is `nil`

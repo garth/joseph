@@ -2038,8 +2038,10 @@ defmodule JosephWeb.DashboardLive do
   # The drafts changed. When this page made the change it has the new list
   # already, and what it says about the change stays as it is.
   @impl true
-  def handle_info({:workspace_icon, _kind, _name}, socket),
-    do: {:noreply, load_tasks(socket, false)}
+  def handle_info({:workspace_icon, _kind, _name}, socket) do
+    send_update(JosephWeb.WorkspacesComponent, id: "workspaces-menu", icon_changed: true)
+    {:noreply, load_tasks(socket, false)}
+  end
 
   def handle_info(:drafts_changed, socket) do
     if Drafts.list() == socket.assigns.drafts,

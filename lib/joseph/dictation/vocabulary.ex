@@ -29,8 +29,10 @@ defmodule Joseph.Dictation.Vocabulary do
   because Whisper copies the style of its prompt.
   """
 
+  require Logger
+
   alias Joseph.Dictation.Matcher
-  alias Joseph.{Secrets, Sessions, Vault, Workspaces}
+  alias Joseph.{Secrets, Sessions, Vault, VerifiedFile, Workspaces}
 
   # Names that come up in any conversation with Joseph.
   @builtin ~w(Joseph LiveView Phoenix Elixir NixOS nixos-rebuild systemd tailnet Claude Fable Opus Sonnet Haiku)
@@ -109,13 +111,24 @@ defmodule Joseph.Dictation.Vocabulary do
   acronyms and names in `README.md`, `CLAUDE.md` and `AGENTS.md` (capitals
   of two to six letters used at least twice, CamelCase words, and
   uncommon capitalised words of headings), the most used first, at most a
-  dozen. Cached for as long as the files stay as they are.
+  dozen. Cached for as long as the files stay as they are. Only a regular
+  file in the workspace's folder is read, never a link (`Joseph.VerifiedFile`),
+  and a line that holds a secret gives no term. The terms are a help and
+  no more, so a failure here gives none and never stops a dictation.
   """
   def harvest(context \\ %{}) do
     case workspace(context) do
       {_key, path} -> harvest_path(path)
       nil -> []
     end
+  rescue
+    error ->
+      Logger.warning(
+        "Dictation: no terms from the workspace's files: " <>
+          Joseph.Failure.describe(:error, error, __STACKTRACE__)
+      )
+
+      []
   end
 
   # {key, directory} of the session's workspace, or nil.
@@ -139,7 +152,7 @@ defmodule Joseph.Dictation.Vocabulary do
     files =
       for name <- @harvest_files,
           path = Path.join(dir, name),
-          {:ok, %{mtime: mtime, size: size}} <- [File.stat(path, time: :posix)],
+          {:ok, %{type: :regular, mtime: mtime, size: size}} <- [File.lstat(path, time: :posix)],
           do: {path, mtime, size}
 
     key = {__MODULE__, :harvest, files}
@@ -162,21 +175,26 @@ defmodule Joseph.Dictation.Vocabulary do
   end
 
   defp read_head({path, _mtime, _size}) do
-    case File.open(path, [:read, :binary]) do
-      {:ok, io} ->
-        text = IO.binread(io, @harvest_bytes)
-        File.close(io)
-        if is_binary(text) and String.valid?(text), do: text, else: ""
-
-      _error ->
-        ""
+    with {:ok, file} <- VerifiedFile.open(Path.dirname(path), [Path.basename(path)]),
+         read = VerifiedFile.pread(file, 0, @harvest_bytes),
+         :ok <- VerifiedFile.close(file),
+         {:ok, text} <- read,
+         true <- String.valid?(text) do
+      text
+    else
+      _unread -> ""
     end
   end
 
   @doc false
   def harvest_text(text) do
+    # The terms go to the speech and correction models, as the glossary's
+    # do (`checked/1`), so a line that holds a secret gives none.
+    lines = text |> String.split(~r/\R/u) |> Enum.reject(&Secrets.secret?/1)
+    text = Enum.join(lines, "\n")
+
     heading_words =
-      for line <- String.split(text, ~r/\R/),
+      for line <- lines,
           [_, heading] <- [Regex.run(~r/^\s*\#{1,6}\s+(.+)$/, line)],
           [word] <- Regex.scan(~r/\b[A-Z][A-Za-z0-9]{3,}\b/u, heading),
           not Matcher.common?(String.downcase(word)),
@@ -188,7 +206,7 @@ defmodule Joseph.Dictation.Vocabulary do
           do: word
 
     camel =
-      for [word] <- Regex.scan(~r/\b[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+\b/u, text), do: word
+      for [word] <- Regex.scan(~r/\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b/u, text), do: word
 
     counts = Enum.frequencies(acronyms ++ camel ++ heading_words)
     # An acronym once is more likely a shout than a name.
@@ -266,6 +284,31 @@ defmodule Joseph.Dictation.Vocabulary do
     |> Enum.map(&String.trim/1)
     |> Enum.reject(&(&1 == ""))
     |> Enum.uniq_by(&String.downcase/1)
+  end
+
+  @doc """
+  The match terms that nobody chose: the names of open tasks and the
+  workspace's harvested terms, without those the glossaries, the
+  repositories or Joseph's own names give too. A transcript that sounds
+  like one is changed only when the local model agrees
+  (`Joseph.Dictation.Matcher.candidates/3`), since ordinary speech
+  sounds like a task's name ("fix the logging") far more often than it
+  means it.
+  """
+  def unsure_terms(context \\ %{}) do
+    chosen =
+      [
+        Enum.map(workspace_glossary(context), & &1.term),
+        Enum.map(glossary(), & &1.term),
+        Enum.map(Workspaces.repos(), & &1.name),
+        @builtin
+      ]
+      |> List.flatten()
+      |> MapSet.new(&String.downcase(String.trim(&1)))
+
+    (harvest(context) ++ open_tasks())
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&MapSet.member?(chosen, String.downcase(&1)))
   end
 
   @doc """
