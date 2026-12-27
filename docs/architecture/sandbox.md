@@ -87,7 +87,7 @@ A process that can open the main MCP socket with no token is taken for the serve
 The sign-in's folder is the one thing of the user's that a sandboxed Claude Code task can write, and every such task has the same one. What follows from that is accepted, and an operator should know it:
 
 - A task can read the sign-in. The network is the machine's own in this phase, so a task that was led astray by text it read could use the sign-in as the account, or send it elsewhere. The file also holds the sign-ins of connectors added from Claude Code.
-- A task can change or remove the file. Every Claude Code session on the server, Joseph's own included, then signs in again or stops at the sign-in screen until the user runs `/login` once.
+- A task can change or remove the file. Every Claude Code session on the server, Joseph's own included, then signs in again or stops at the sign-in screen until the user runs `/login` once. Claude Code does the same by itself when the provider refuses a sign-in: it empties the two tokens in the file and keeps the rest. That was seen with Claude Code 2.1.357 and an invented sign-in.
 - A sign-in that was copied stays good until the user signs out of that session on claude.ai, so a new `/login` on the machine does not by itself end a copy's use.
 
 The token file is the other choice ([setup.md](../setup.md#claude-codes-sign-in)): a task then has a token that lasts a year and no part in the user's own sign-in, and no claude.ai connectors. The server reads `.credentials.json` in the shared folder for the usage figures (`Joseph.Usage.ClaudeApi`) only as a plain file there, never through a link.
