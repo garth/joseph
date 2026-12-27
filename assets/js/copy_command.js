@@ -7,11 +7,9 @@
 //
 // A click anywhere on the page is looked at here, so a button LiveView
 // draws later, or one in an overlay's portal, needs nothing of its own.
-// The toast is the root layout's #copy-toast, a status region that
-// LiveView never redraws: it shows for a few seconds and is read out by
-// screen readers. The focus stays on the button.
+// The toast (toast.js) says so. The focus stays on the button.
 
-const SHOW_MS = 4000
+import {hideToast, showToast} from "./toast.js"
 
 // What the toast says for `el` after a copy that worked (`ok`) or not.
 export function copyMessage(el, ok) {
@@ -53,29 +51,17 @@ export async function writeClipboard(text, {nav = navigator, doc = document} = {
 // Wires up `toast`, the root layout's #copy-toast. Answers a function
 // that undoes it, for the tests.
 export function installCopyCommand(toast, {doc = document, write = writeClipboard} = {}) {
-  let timer = null
-
-  const say = text => {
-    clearTimeout(timer)
-    toast.textContent = text
-    toast.setAttribute("data-shown", "")
-    timer = setTimeout(() => {
-      toast.removeAttribute("data-shown")
-      toast.textContent = ""
-    }, SHOW_MS)
-  }
-
   const onClick = async event => {
     const button = event.target.closest && event.target.closest("[data-copy-command]")
     if (!button) return
     event.preventDefault()
     const ok = await write(button.getAttribute("data-copy-command"))
-    say(copyMessage(button, ok))
+    showToast(copyMessage(button, ok), toast)
   }
 
   doc.addEventListener("click", onClick)
   return () => {
-    clearTimeout(timer)
+    hideToast(toast)
     doc.removeEventListener("click", onClick)
   }
 }
