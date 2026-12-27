@@ -31,11 +31,17 @@ defmodule Joseph.Usage.ClaudeApi do
   dotfiles store, the file is only read, and it is read as the server's
   own user, so a link reaches nothing that user could not read anyway.
   In the folder the server keeps the sign-in in, a link is not followed:
-  sandboxed tasks write to that folder, and they are not that user.
+  sandboxed tasks write to that folder, and they are not that user. The
+  file there is opened once through `Joseph.VerifiedFile` and checked
+  and read as it is open (`Joseph.Harness.ClaudeCode.Login.read/1`), so
+  what a task puts in its place between a look and the read is never
+  read.
 
   `Joseph.Usage.Collector` asks at most every 15 minutes, one request at
   a time, and later still when Anthropic says to wait.
   """
+
+  alias Joseph.Harness.ClaudeCode.Login
 
   @endpoint "https://api.anthropic.com/api/oauth/usage"
   @harness "claude-code"
@@ -77,9 +83,7 @@ defmodule Joseph.Usage.ClaudeApi do
   # What is taken from the credentials file. The token is a closure. The
   # file's time says from when its account can have been in use.
   defp login(path) do
-    with {:ok, %File.Stat{type: :regular, size: size, mtime: mtime}} when size <= @max_file_bytes <-
-           stat(path),
-         {:ok, text} <- File.read(path),
+    with {:ok, text, mtime} <- credentials(path),
          {:ok, %{} = file} <- decode(text),
          %{} = oauth <- file["claudeAiOauth"],
          token when is_binary(token) and token != "" <- oauth["accessToken"] do
@@ -117,14 +121,27 @@ defmodule Joseph.Usage.ClaudeApi do
     end
   end
 
-  # In the folder the server keeps the sign-in in, the file itself has to
-  # be a plain one: sandboxed tasks write to that folder.
-  defp stat(path) do
+  # The file's text and the time it was written. Sandboxed tasks write to
+  # the folder the server keeps the sign-in in, so the file there is
+  # opened once and checked and read as it is open
+  # (`Joseph.Harness.ClaudeCode.Login.read/1`). Anywhere else it is the
+  # user's own, and a link to it is followed.
+  defp credentials(path) do
     shared = Joseph.Harness.ClaudeCode.login_dir()
 
-    if shared && Path.dirname(path) == Path.expand(shared),
-      do: File.lstat(path, time: :posix),
-      else: File.stat(path, time: :posix)
+    if shared && Path.dirname(path) == Path.expand(shared) do
+      case Login.read(Path.dirname(path)) do
+        {:ok, %{text: text, mtime: mtime}} -> {:ok, text, mtime}
+        {:error, :no_file} -> {:error, :enoent}
+        {:error, _reason} -> {:error, :unreadable}
+      end
+    else
+      with {:ok, %File.Stat{type: :regular, size: size, mtime: mtime}}
+           when size <= @max_file_bytes <- File.stat(path, time: :posix),
+           {:ok, text} <- File.read(path) do
+        {:ok, text, mtime}
+      end
+    end
   end
 
   # "max" and "default_claude_max_20x" make "Max 20x".

@@ -69,6 +69,87 @@ defmodule Joseph.Usage.ClaudeApiTest do
     assert ClaudeApi.fetch() == {:error, :unreadable}
   end
 
+  describe "in the folder the server keeps the sign-in in, which sandboxed tasks write to," do
+    setup %{tmp_dir: dir, credentials: path} do
+      Application.put_env(:joseph, :claude_login_dir, dir)
+      on_exit(fn -> Application.delete_env(:joseph, :claude_login_dir) end)
+      Req.Test.stub(ClaudeApi, fn _conn -> flunk("asked with a file that is not the sign-in") end)
+
+      # What is the user's, and not for a task to hand to the server.
+      elsewhere = Path.join(dir, "elsewhere.json")
+      File.cp!(path, elsewhere)
+      %{elsewhere: elsewhere}
+    end
+
+    test "a link put in the file's place after the look is not read",
+         %{credentials: path, elsewhere: elsewhere} do
+      Process.put({Joseph.Harness.ClaudeCode.Login, :before_open}, fn path ->
+        File.rm!(path)
+        File.ln_s!(elsewhere, path)
+      end)
+
+      assert ClaudeApi.fetch() == {:error, :unreadable}
+      assert File.read_link!(path) == elsewhere
+    end
+
+    test "a FIFO put in the file's place after the look is not waited for",
+         %{credentials: path} do
+      Process.put({Joseph.Harness.ClaudeCode.Login, :before_open}, fn path ->
+        File.rm!(path)
+        {_, 0} = System.cmd("mkfifo", [path])
+      end)
+
+      assert ClaudeApi.fetch() == {:error, :unreadable}
+      assert File.lstat!(path).type == :other
+    end
+
+    test "a file with another name, or one others can write, is not read",
+         %{credentials: path, elsewhere: elsewhere} do
+      File.rm!(path)
+      File.ln!(elsewhere, path)
+      assert ClaudeApi.fetch() == {:error, :unreadable}
+
+      File.rm!(path)
+      File.cp!(elsewhere, path)
+      File.chmod!(path, 0o666)
+      assert ClaudeApi.fetch() == {:error, :unreadable}
+
+      File.chmod!(path, 0o644)
+      answer()
+      assert {:ok, _reading} = ClaudeApi.fetch()
+    end
+
+    test "a FIFO, a folder or no file is as it is anywhere else", %{credentials: path} do
+      File.rm!(path)
+      assert ClaudeApi.fetch() == {:error, :not_signed_in}
+
+      {_, 0} = System.cmd("mkfifo", [path])
+      task = Task.async(fn -> ClaudeApi.fetch() end)
+      assert Task.await(task, 2_000) == {:error, :unreadable}
+
+      File.rm!(path)
+      File.mkdir_p!(path)
+      assert ClaudeApi.fetch() == {:error, :unreadable}
+
+      File.rmdir!(path)
+      File.write!(path, String.duplicate(" ", 1_048_577))
+      assert ClaudeApi.fetch() == {:error, :unreadable}
+
+      File.write!(path, "{}")
+      assert ClaudeApi.fetch() == {:error, :not_signed_in}
+
+      File.write!(path, "{\"claudeAiOauth\": ")
+      assert ClaudeApi.fetch() == {:error, :not_json}
+    end
+
+    test "the file's time is the time of the file that was read", %{credentials: path} do
+      File.touch!(path, 1_800_000_000)
+      answer()
+      assert {:ok, reading} = ClaudeApi.fetch()
+      assert reading.account_since == ~U[2027-01-15 08:00:00Z]
+    end
+  end
+
   test "reads each model's limit with the account and plan", %{credentials: path} do
     answer()
     assert {:ok, reading} = ClaudeApi.fetch(credentials: path)

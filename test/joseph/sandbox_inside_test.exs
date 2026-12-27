@@ -16,6 +16,7 @@ defmodule Joseph.SandboxInsideTest do
   @moduletag skip: !usable?() && "bubblewrap cannot make a sandbox here"
 
   @token "invented-token-for-the-sandbox-test"
+  @sign_in ~s({"claudeAiOauth":{"accessToken":"invented-sign-in-for-the-sandbox-test"}})
 
   # What the stand-in tries. It writes one line for each thing it could
   # see, read or do, and the test says which lines there may be.
@@ -127,7 +128,8 @@ defmodule Joseph.SandboxInsideTest do
     # for it on a server with no such folder.
     login = Path.join(dir, "login")
     File.mkdir_p!(login)
-    File.write!(Path.join(login, ".credentials.json"), ~s({"invented":"sign-in"}))
+    File.chmod!(login, 0o700)
+    File.write!(Path.join(login, ".credentials.json"), @sign_in)
     Application.put_env(:joseph, :claude_login_dir, login)
 
     token_file = Path.join(dir, "claude-token")
@@ -391,7 +393,7 @@ defmodule Joseph.SandboxInsideTest do
     # commit to under the user's name. The Nix daemon was not asked, so
     # its socket is not.
     assert line(lines, "login=") == login
-    assert line(lines, "sign-in=") == ~s({"invented":"sign-in"})
+    assert line(lines, "sign-in=") == @sign_in
     assert "renewed the sign-in" in lines
     assert File.read!(Path.join(login, ".credentials.json")) == "renewed\n"
     assert line(lines, "token=") == ""
@@ -467,14 +469,31 @@ defmodule Joseph.SandboxInsideTest do
     refute screen =~ @token
   end
 
+  @tag :capture_log
   test "with nothing to sign in with, nothing is started", context do
     %{session: session, command: command, dir: dir, login: login} = context
     File.write!(command, "#!/bin/sh\ntouch \"$JOSEPH_FILES_DIR/started\"\nexec cat\n")
     File.chmod!(command, 0o755)
     {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
 
-    # A folder for the sign-in with no sign-in in it, and then neither a
-    # folder nor a token.
+    # A folder for the sign-in that others can reach, one with no sign-in
+    # in it, and then neither a folder nor a token.
+    File.chmod!(login, 0o755)
+    assert ClaudeCode.sandbox_needs() == {:error, :no_claude_login}
+
+    assert Harness.launch_context(session, ClaudeCode, []) ==
+             {:error, {:sandbox, :no_claude_login}}
+
+    assert ClaudeCode.start(session, "the brief", launch) ==
+             {:error, {:sandbox, :no_claude_login}}
+
+    File.chmod!(login, 0o700)
+    File.write!(Path.join(login, ".credentials.json"), "{}")
+    assert ClaudeCode.sandbox_needs() == {:error, :no_claude_login}
+
+    assert ClaudeCode.start(session, "the brief", launch) ==
+             {:error, {:sandbox, :no_claude_login}}
+
     File.rm!(Path.join(login, ".credentials.json"))
     assert ClaudeCode.sandbox_needs() == {:error, :no_claude_login}
 

@@ -1,0 +1,318 @@
+defmodule Joseph.Harness.ClaudeCode.Login do
+  @moduledoc """
+  The checks on the folder the server keeps Claude Code's sign-in in
+  (`Joseph.Harness.ClaudeCode.login_dir/0`), and the one way the server
+  reads the file in it.
+
+  Every sandboxed Claude Code task is given that folder to write to, so
+  it has to be a folder of the sign-in's own, apart from everything a
+  task may not reach, and closed to other users. `folder/1` takes it
+  only when it is
+
+    * given as an absolute path with no `.` or `..` in it;
+    * a folder itself, and not a link to one;
+    * the server's user's own, with no access for its group or for
+      others (mode 0700);
+    * not the user's home, and not a folder that holds it;
+    * not Claude Code's own folder (`~/.claude`, and `CLAUDE_CONFIG_DIR`
+      when the server has one), nor inside it, nor a folder that holds
+      it: the conversations and settings there are not for a task;
+    * apart from the server's own folders (the runtime folder, the
+      files, the attachments, the configuration, the vault, the
+      sandboxes, the workspaces and the scratch folders): neither inside
+      one nor holding one;
+    * not the database's folder, nor a folder that holds it. It may be
+      inside that folder, because on many machines the database is in
+      the folder that holds everything else.
+
+  Folders are compared by where they really are, with every link on the
+  way followed (`Joseph.Workspaces.Git.Dirs.real/1`).
+
+  The tasks write `.credentials.json` there, so the server takes nothing
+  about it from its path. `read/1` opens it once through
+  `Joseph.VerifiedFile`, which gives only a plain file with one name at
+  that very place and never follows a link or waits on a FIFO, and then
+  checks and reads the open file: it has to belong to the server's user,
+  be closed to writing by its group and by others, and hold no more than
+  a mebibyte. Claude Code renews the sign-in by writing a new file and
+  renaming it over the old one, and such a file passes.
+
+  `check/1` is what a sandboxed start asks: the folder, and a sign-in in
+  the file (`sign_in/1`). What is wrong goes to the log in the server's
+  own words, and never anything the file holds.
+  """
+
+  import Bitwise
+
+  require Logger
+
+  alias Joseph.{Paths, VerifiedFile}
+  alias Joseph.Workspaces.Git.Dirs
+
+  @name ".credentials.json"
+  @max_bytes 1_048_576
+
+  # A test puts something in the file's place just before it is opened,
+  # with a function under this key in the reading process's dictionary
+  # (`Joseph.VerifiedFile`'s `:before_open`).
+  @before_open {__MODULE__, :before_open}
+
+  # The server's own folders, which the sign-in's folder must be apart
+  # from, with the words the log has for each.
+  @roots [
+    runtime: "runtime folder",
+    files: "folder of the tasks' files",
+    uploads: "folder of attachments",
+    config: "configuration folder",
+    vault: "vault",
+    sandboxes: "folder of the sandboxes",
+    workspaces: "folder of the workspaces",
+    scratch: "scratch folder"
+  ]
+
+  @doc "Where the sign-in's file is in the folder `dir`."
+  def file(dir), do: Path.join(dir, @name)
+
+  @doc """
+  The sign-in's folder for a sandboxed task, when `dir` may be given to
+  one and holds a sign-in: `{:ok, path}`, the folder to mount and to name
+  to Claude Code. Anything else is `{:error, :no_claude_login}`, with the
+  cause in the log.
+  """
+  def check(dir) do
+    with {:ok, path} <- folder(dir),
+         :ok <- sign_in(path) do
+      {:ok, path}
+    else
+      {:error, reason} ->
+        Logger.error(
+          "Sandbox: the folder of Claude Code's sign-in (JOSEPH_CLAUDE_LOGIN_DIR) was not " <>
+            "given to a task: " <> explain(reason)
+        )
+
+        {:error, :no_claude_login}
+    end
+  end
+
+  @doc """
+  Whether `dir` may be the sign-in's folder of sandboxed tasks (see the
+  moduledoc): `{:ok, path}` with the path to use, or `{:error, reason}`
+  for `explain/1`.
+  """
+  def folder(dir) when is_binary(dir) do
+    with :ok <- plain_path(dir),
+         path = Path.expand(dir),
+         :ok <- private(path),
+         :ok <- apart(Dirs.real(path)) do
+      {:ok, path}
+    end
+  end
+
+  def folder(_dir), do: {:error, :not_absolute}
+
+  defp plain_path(dir) do
+    if Path.type(dir) == :absolute and Enum.all?(Path.split(dir), &(&1 not in [".", ".."])),
+      do: :ok,
+      else: {:error, :not_absolute}
+  end
+
+  # The folder itself, by its own name: a link in its place is not
+  # followed.
+  defp private(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :directory, uid: owner, mode: mode}} ->
+        cond do
+          owner != uid() -> {:error, :not_owned}
+          (mode &&& 0o077) != 0 -> {:error, :open_to_others}
+          true -> :ok
+        end
+
+      {:ok, %File.Stat{type: :symlink}} ->
+        {:error, :link}
+
+      {:ok, %File.Stat{}} ->
+        {:error, :not_a_folder}
+
+      {:error, _reason} ->
+        {:error, :no_folder}
+    end
+  end
+
+  defp apart(real) do
+    home = Dirs.real(Joseph.Sandbox.user_home())
+
+    cond do
+      within?(home, real) ->
+        {:error, :home}
+
+      Enum.any?(claude_folders(home), &(within?(real, &1) or within?(&1, real))) ->
+        {:error, :claude_folder}
+
+      root = Enum.find(roots(), fn {_key, path} -> within?(real, path) or within?(path, real) end) ->
+        {:error, {:server_folder, elem(root, 0)}}
+
+      within?(database_dir(), real) ->
+        {:error, {:server_folder, :database}}
+
+      true ->
+        :ok
+    end
+  end
+
+  # Where Claude Code keeps everything else of the user's.
+  defp claude_folders(home) do
+    configured = [
+      System.get_env("CLAUDE_CONFIG_DIR"),
+      Application.get_env(:joseph, :claude_config_dir)
+    ]
+
+    [
+      Path.join(home, ".claude")
+      | for(dir <- configured, is_binary(dir) and dir != "", do: Dirs.real(dir))
+    ]
+  end
+
+  defp roots, do: for({key, _words} <- @roots, do: {key, Dirs.real(Paths.get(key))})
+
+  defp database_dir do
+    case Application.get_env(:joseph, Joseph.Repo, [])[:database] do
+      path when is_binary(path) -> path |> Path.dirname() |> Dirs.real()
+      _ -> nil
+    end
+  end
+
+  defp within?(nil, _folder), do: false
+
+  defp within?(path, folder),
+    do: path == folder or String.starts_with?(path, String.trim_trailing(folder, "/") <> "/")
+
+  @doc """
+  Whether the file in the folder `dir` holds a sign-in Claude Code can
+  use: `:ok`, or `{:error, reason}` for `explain/1`. It is one when the
+  file is JSON with an access token under `claudeAiOauth`.
+  """
+  def sign_in(dir) do
+    with {:ok, %{text: text}} <- read(dir) do
+      case Jason.decode(text) do
+        {:ok, %{"claudeAiOauth" => %{"accessToken" => token}}}
+        when is_binary(token) and token != "" ->
+          :ok
+
+        {:ok, _other} ->
+          {:error, :no_sign_in}
+
+        {:error, _error} ->
+          {:error, :not_json}
+      end
+    end
+  end
+
+  @doc """
+  Reads the sign-in's file in the folder `dir`: `{:ok, %{text: text,
+  mtime: seconds}}`, with the time the file was last written, or
+  `{:error, reason}`: `:no_file`, `:refused` (not a plain file with one
+  name at that place, or one that could not be opened in time),
+  `:file_not_owned`, `:file_open_to_writing`, `:too_large`, or what the
+  read gave.
+
+  The file is opened once, and what is checked and read is the open
+  file.
+  """
+  def read(dir) do
+    # This look only tells a file that is not there from one that is
+    # refused. Nothing else is taken from it.
+    case File.lstat(file(dir)) do
+      {:error, :enoent} -> {:error, :no_file}
+      _ -> read_open(dir)
+    end
+  end
+
+  defp read_open(dir) do
+    case VerifiedFile.open(dir, [@name], before_open: Process.get(@before_open)) do
+      {:ok, file} ->
+        try do
+          with {:ok, stat} <- stat(file),
+               :ok <- own(stat),
+               {:ok, text} <- VerifiedFile.read(file, @max_bytes) do
+            {:ok, %{text: text, mtime: stat.mtime}}
+          end
+        after
+          VerifiedFile.close(file)
+        end
+
+      :error ->
+        {:error, :refused}
+    end
+  end
+
+  defp stat(%{fd: fd}) do
+    with {:ok, info} <- :file.read_file_info(fd, time: :posix),
+         do: {:ok, File.Stat.from_record(info)}
+  end
+
+  # Claude Code writes the file for its user alone. Reading is not
+  # looked at: only who may change what the server and the tasks sign in
+  # with.
+  defp own(%File.Stat{uid: owner, mode: mode, size: size}) do
+    cond do
+      owner != uid() -> {:error, :file_not_owned}
+      (mode &&& 0o022) != 0 -> {:error, :file_open_to_writing}
+      size > @max_bytes -> {:error, :too_large}
+      true -> :ok
+    end
+  end
+
+  # The user the server runs as, or `nil` when that cannot be read, which
+  # no file belongs to.
+  defp uid do
+    case File.stat("/proc/self") do
+      {:ok, %File.Stat{uid: uid}} -> uid
+      {:error, _reason} -> nil
+    end
+  end
+
+  @doc "What is wrong with the folder or its file, in words for the log."
+  def explain(:not_absolute), do: "it is not an absolute path with no . or .. in it"
+  def explain(:no_folder), do: "the folder is not there"
+  def explain(:link), do: "it is a symbolic link, and has to be the folder itself"
+  def explain(:not_a_folder), do: "it is not a folder"
+  def explain(:not_owned), do: "it does not belong to the user the server runs as"
+
+  def explain(:open_to_others),
+    do: "its group or other users have access to it, and it has to be closed to them (mode 0700)"
+
+  def explain(:home), do: "it is the user's home folder, or holds it"
+
+  def explain(:claude_folder),
+    do:
+      "it is Claude Code's own folder, or is inside it or holds it, and the sign-in has to " <>
+        "be in a folder of its own"
+
+  def explain({:server_folder, :database}), do: "it is the database's folder, or holds it"
+
+  def explain({:server_folder, key}),
+    do: "it is inside the server's #{Keyword.fetch!(@roots, key)}, or holds it"
+
+  def explain(:no_file), do: "#{@name} is not in it"
+
+  def explain(:refused),
+    do:
+      "#{@name} in it is not a plain file with one name, or could not be opened in time: " <>
+        "a link is not followed"
+
+  def explain(:file_not_owned),
+    do: "#{@name} in it does not belong to the user the server runs as"
+
+  def explain(:file_open_to_writing),
+    do: "#{@name} in it can be written by its group or by other users"
+
+  def explain(:too_large), do: "#{@name} in it holds more than #{@max_bytes} bytes"
+  def explain(:not_json), do: "#{@name} in it is not JSON"
+
+  def explain(:no_sign_in),
+    do:
+      "#{@name} in it holds no sign-in: run /login in a Claude Code that keeps its sign-in " <>
+        "in this folder"
+
+  def explain(reason), do: "#{@name} in it could not be read: #{Joseph.Failure.name(reason)}"
+end
