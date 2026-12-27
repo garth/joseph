@@ -250,6 +250,24 @@ defmodule JosephWeb.EditorProxy.SocketTest do
     assert {{:close, 1008, _reason}, _client} = frame(client)
   end
 
+  test "a frame from a device whose logout was never heard is not passed on", %{
+    port: port,
+    cookie: cookie,
+    socket: socket
+  } do
+    EditorUpstream.configure(socket, frame_recheck: 0)
+    {:ok, client} = open(port, "/vscode/oss-dev", [@origin, cookie])
+    {{:text, _account}, client} = frame(client)
+    client = say(client, {:text, "still here"})
+    assert {{:text, "still here"}, client} = frame(client)
+
+    Joseph.Repo.update_all(Joseph.Auth.Device, set: [revoked_at: DateTime.utc_now()])
+    client = say(client, {:text, "typed after the logout"})
+    assert {{:close, 1008, _reason}, _client} = frame(client)
+    assert_received {:editor_frame, "still here"}
+    refute_received {:editor_frame, "typed after the logout"}
+  end
+
   # The Copilot review's last item: the editor going away with no close
   # frame left the browser's side open.
   test "the editor going away without a word closes the browser's side", %{

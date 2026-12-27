@@ -12,19 +12,22 @@ defmodule JosephWeb.EditorProxy.Upstream do
   # Headers that belong to one connection and are never passed on.
   @hop ~w(connection keep-alive proxy-authenticate proxy-authorization proxy-connection
           te trailer transfer-encoding upgrade expect)
-  # The body goes to the editor in chunks as it is read, so its length is
-  # never restated from a header the browser wrote.
-  @framing ~w(content-length)
-  # What the editor has no use for and is not shown: a credential the
-  # browser holds for this origin, and the address of the page of the app
-  # the browser came from. Nor is it told what a proxy in front of this
+  # The request headers the editor is shown: those its server reads
+  # (openvscode-server 1.109.5: `Host`, `Cookie`, `Origin`,
+  # `Accept-Language`, `If-None-Match` and the four `X-` ones its page
+  # sends for an extension's files) and those that say what answer is
+  # wanted. Every other header stays here: a credential the browser holds
+  # for this origin, the address of the page the browser came from, a
+  # header the app's own pages add, and what a proxy in front of this
   # server said of the request (`Forwarded`, `X-Original-Host` and every
-  # `X-Forwarded-*`, dropped by `withheld?/1`): the editor builds the
-  # addresses in its page from `X-Forwarded-Prefix` and names its own host
-  # in the page from `X-Original-Host` or `X-Forwarded-Host`. It is served
-  # under one fixed path here, and the host it is told is the one the
-  # request was made to.
-  @withheld ~w(authorization referer forwarded x-original-host)
+  # `X-Forwarded-*`). The editor builds the addresses in its page from
+  # `X-Forwarded-Prefix` and names its own host in the page from
+  # `X-Original-Host` or `X-Forwarded-Host`. It is served under one fixed
+  # path here, and the host it is told is the one the request was made to.
+  # The body goes on in chunks, so its length is never restated either.
+  @passed ~w(accept accept-encoding accept-language content-type cookie host if-modified-since
+             if-none-match origin range x-client-commit x-client-name x-client-version
+             x-machine-id)
   # The types of a file of the editor's package that a browser never shows
   # as a page with scripts of its own. Anything else it serves is
   # sandboxed, whatever the request said it was for.
@@ -48,10 +51,12 @@ defmodule JosephWeb.EditorProxy.Upstream do
 
   The editor may be shut while this runs (`Joseph.Editor.Guard`), for a
   device logged out after the proxy's own checks. The hold is looked at
-  again before the request is sent, with each piece of its body and with
-  each piece of the answer, and from then on nothing more is passed
-  either way: the request is answered 503 if nothing has been sent back
-  yet, and the connection is dropped if something has.
+  again, and the request's own device looked up again, before the
+  request is sent, with each piece of its body and with each piece of
+  the answer. Once the editor is shut or the device logged out, nothing
+  more is passed either way: the request is answered 503 or 401 if
+  nothing has been sent back yet, and the connection is dropped if
+  something has.
 
   A body is passed on piece by piece up to the limit and no further: the
   piece that would take it past the limit is not sent, the connection to
@@ -59,8 +64,8 @@ defmodule JosephWeb.EditorProxy.Upstream do
   """
   def forward(conn, socket, cookie) do
     with {:ok, mint} <- connect(socket),
-         {:ok, mint} <- still_open(mint),
-         {:ok, mint, ref, conn} <- request(mint, conn, cookie) do
+         {:ok, mint} <- still_open(mint, conn),
+         {:ok, mint, ref, conn} <- request(mint, conn) do
       respond(conn, mint, ref, cookie)
     else
       {:error, :too_large, conn} ->
@@ -70,11 +75,11 @@ defmodule JosephWeb.EditorProxy.Upstream do
           "That is more than the editor takes in one request."
         )
 
-      {:error, :held, conn} ->
-        held(conn)
+      {:error, reason, conn} when reason in [:held, :logged_out] ->
+        stopped(conn, reason)
 
-      {:error, :held} ->
-        held(conn)
+      {:error, reason} when reason in [:held, :logged_out] ->
+        stopped(conn, reason)
 
       {:error, reason, conn} ->
         unavailable(conn, reason)
@@ -99,40 +104,52 @@ defmodule JosephWeb.EditorProxy.Upstream do
   def target(%Plug.Conn{request_path: path, query_string: query}), do: path <> "?" <> query
 
   @doc """
-  The request headers to pass on: everything but the headers of the
-  connection itself, `Authorization`, `Referer`, `Forwarded`,
-  `X-Original-Host`, every `X-Forwarded-*` header and the session cookie
-  named `cookie`, which the editor has no use for and must not see.
+  The request headers to pass on: the few the editor has a use for
+  (`@passed`), less any its `Connection` header names, and of the
+  cookies only the editor's own, whose names begin `vscode-` or
+  `vscode.`. The session cookie and every other cookie of this origin
+  stay here.
   """
-  def request_headers(conn, cookie) do
+  def request_headers(conn) do
     named = connection_named(conn.req_headers)
 
     for {name, value} <- conn.req_headers,
-        name not in @hop and name not in @framing and not withheld?(name) and
-          name not in named,
-        value = if(name == "cookie", do: without_cookie(value, cookie), else: value),
+        name in @passed and name not in named,
+        value = if(name == "cookie", do: own_cookies(value), else: value),
         value != "",
         do: {name, value}
   end
 
-  defp withheld?(name), do: name in @withheld or String.starts_with?(name, "x-forwarded-")
+  # Why nothing more of this request may pass, if that is so: since the
+  # proxy let it through, the editor was shut or its device logged out.
+  defp stop(conn) do
+    device = conn.assigns[:current_device]
 
-  # The editor was shut after the proxy let this request through.
-  defp still_open(mint) do
-    if Joseph.Editor.Guard.held?() do
+    cond do
+      Joseph.Editor.Guard.held?() -> :held
+      not Joseph.Auth.active_device?(device && device.id) -> :logged_out
+      true -> nil
+    end
+  end
+
+  defp still_open(mint, conn) do
+    if reason = stop(conn) do
       Mint.HTTP.close(mint)
-      {:error, :held}
+      {:error, reason}
     else
       {:ok, mint}
     end
   end
 
-  defp held(conn) do
+  defp stopped(conn, :held) do
     conn
     |> put_resp_header("retry-after", "2")
     |> put_resp_header(JosephWeb.EditorProxy.editor_header(), "restarting")
     |> JosephWeb.EditorProxy.refuse(503, JosephWeb.EditorProxy.restarting())
   end
+
+  defp stopped(conn, :logged_out),
+    do: JosephWeb.EditorProxy.refuse(conn, 401, "Log in to Joseph first.")
 
   defp connection_named(headers) do
     for {"connection", value} <- headers,
@@ -140,18 +157,18 @@ defmodule JosephWeb.EditorProxy.Upstream do
         do: String.downcase(name)
   end
 
-  defp without_cookie(value, cookie) do
+  defp own_cookies(value) do
     value
     |> String.split(";")
     |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == "" or cookie_name(&1) == cookie))
+    |> Enum.filter(&(cookie_name(&1) =~ ~r/\Avscode[-.]/))
     |> Enum.join("; ")
   end
 
   defp cookie_name(pair), do: pair |> String.split("=", parts: 2) |> hd() |> String.trim()
 
-  defp request(mint, conn, cookie) do
-    headers = request_headers(conn, cookie)
+  defp request(mint, conn) do
+    headers = request_headers(conn)
 
     if body?(conn) do
       with {:ok, mint, ref} <-
@@ -188,21 +205,21 @@ defmodule JosephWeb.EditorProxy.Upstream do
         {:error, :too_large, conn}
 
       {:ok, data, conn} ->
-        with {:ok, mint} <- still_open(mint),
+        with {:ok, mint} <- still_open(mint, conn),
              {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, data),
              {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, :eof) do
           {:ok, mint, ref, conn}
         else
-          {:error, :held} -> {:error, :held, conn}
+          {:error, reason} -> {:error, reason, conn}
           {:error, mint, reason} -> closed(mint, reason, conn)
         end
 
       {:more, data, conn} ->
-        with {:ok, mint} <- still_open(mint),
+        with {:ok, mint} <- still_open(mint, conn),
              {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, data) do
           send_body(mint, ref, conn, room - byte_size(data))
         else
-          {:error, :held} -> {:error, :held, conn}
+          {:error, reason} -> {:error, reason, conn}
           {:error, mint, reason} -> closed(mint, reason, conn)
         end
 
@@ -225,7 +242,7 @@ defmodule JosephWeb.EditorProxy.Upstream do
   # `{status, headers}` until the response has begun, then `:streaming`
   # or `:sent`.
   defp respond(conn, mint, ref, cookie, state \\ {nil, nil}) do
-    case recv(mint) do
+    case recv(mint, conn) do
       {:ok, mint, responses} ->
         case Enum.reduce_while(responses, {conn, state}, &step(&1, &2, ref, cookie)) do
           {:done, conn} ->
@@ -246,12 +263,13 @@ defmodule JosephWeb.EditorProxy.Upstream do
     end
   end
 
-  # What the editor sent is passed on only while the editor is open: what
-  # arrives once it is shut is dropped with the connection.
-  defp recv(mint) do
+  # What the editor sent is passed on only while the editor is open and
+  # the device logged in: what arrives after that is dropped with the
+  # connection.
+  defp recv(mint, conn) do
     with {:ok, mint, responses} <- Mint.HTTP.recv(mint, 0, @receive_timeout) do
-      if Joseph.Editor.Guard.held?(),
-        do: {:error, mint, :held, []},
+      if reason = stop(conn),
+        do: {:error, mint, reason, []},
         else: {:ok, mint, responses}
     end
   end
@@ -292,7 +310,9 @@ defmodule JosephWeb.EditorProxy.Upstream do
   # Before the response began, the browser can be told. After that the
   # connection is dropped, so that a file cut short is not taken, and
   # cached, as a whole one.
-  defp cut_off(conn, {_status, _headers}, :held), do: held(conn)
+  defp cut_off(conn, {_status, _headers}, reason) when reason in [:held, :logged_out],
+    do: stopped(conn, reason)
+
   defp cut_off(conn, {_status, _headers}, reason), do: unavailable(conn, reason)
 
   defp cut_off(_conn, _state, reason) do

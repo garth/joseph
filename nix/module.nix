@@ -227,6 +227,20 @@ let
   # each listen address when there are no such lines.
   vhost = config.services.nginx.virtualHosts.${cfg.host};
   appLocation = vhost.locations."/";
+  unloggedLocation = {
+    proxyPass = lib.mkDefault appLocation.proxyPass;
+    proxyWebsockets = lib.mkDefault appLocation.proxyWebsockets;
+    recommendedProxySettings = lib.mkDefault appLocation.recommendedProxySettings;
+    basicAuth = lib.mkDefault appLocation.basicAuth;
+    basicAuthFile = lib.mkDefault appLocation.basicAuthFile;
+    extraConfig = lib.mkMerge [
+      (lib.mkDefault (withoutErrorLog appLocation.extraConfig))
+      (lib.mkDefault ''
+        access_log off;
+        error_log /dev/null;
+      '')
+    ];
+  };
   # nginx's settings without the `error_log` ones. The text is read a word
   # at a time, as nginx reads it: the name in a comment or a value is not
   # the setting, and a `;` in quotes does not end one.
@@ -2139,20 +2153,10 @@ in
             # host's changes to it included, with both logs off. `access_log
             # off` puts out any other access log beside it, but nginx writes
             # to every error log a location names, so a host's is left out.
-            locations."/login/link/" = {
-              proxyPass = lib.mkDefault appLocation.proxyPass;
-              proxyWebsockets = lib.mkDefault appLocation.proxyWebsockets;
-              recommendedProxySettings = lib.mkDefault appLocation.recommendedProxySettings;
-              basicAuth = lib.mkDefault appLocation.basicAuth;
-              basicAuthFile = lib.mkDefault appLocation.basicAuthFile;
-              extraConfig = lib.mkMerge [
-                (lib.mkDefault (withoutErrorLog appLocation.extraConfig))
-                (lib.mkDefault ''
-                  access_log off;
-                  error_log /dev/null;
-                '')
-              ];
-            };
+            locations."/login/link/" = unloggedLocation;
+            # The editor's addresses name folders and hold the tokens its
+            # connections come back with, so they are not logged either.
+            locations."/vscode/" = mkIf cfg.editor.enable unloggedLocation;
           };
         };
       })

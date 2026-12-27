@@ -54,7 +54,10 @@ defmodule JosephWeb.EditorProxy do
        answered 503, and a request that was being passed on is cut
        (`JosephWeb.EditorProxy.Upstream`). The editor is shut before the
        device is revoked, so this covers a request that passed the login
-       just before its device was logged out. A browser opening the page
+       just before its device was logged out. The request's device is
+       looked up again as well, when the request is sent and with each
+       piece, and a request of a device that is logged out is answered
+       401 or cut. A browser opening the page
        is told so by a page that asks again by itself, which is why this
        comes after the rules above: a request from another site is never
        answered with a page of this origin that then asks for the editor.
@@ -66,11 +69,14 @@ defmodule JosephWeb.EditorProxy do
        every other parameter: it can name an extension to load and run
        from any folder.
 
-  What goes to the editor has the session cookie, `Authorization`,
-  `Referer`, `Forwarded`, `X-Original-Host` and every `X-Forwarded-*`
-  header taken out of it (the editor builds its page's addresses from
-  `X-Forwarded-Prefix` and names its host in the page from the other
-  two), and what comes back cannot set that cookie. A request's body is
+  Of a request's headers the editor gets the few it reads and those
+  that say what answer is wanted, and of its cookies only the editor's
+  own (`JosephWeb.EditorProxy.Upstream.request_headers/1`). The session
+  cookie, `Authorization`, `Referer`, `Forwarded`, `X-Original-Host` and
+  every `X-Forwarded-*` header are not among them (the editor builds its
+  page's addresses from `X-Forwarded-Prefix` and names its host in the
+  page from the other two), and what comes back cannot set the session
+  cookie. A request's body is
   passed on up to 100 MB and not a byte further.
   Every response says `nosniff`, `X-Frame-Options: SAMEORIGIN`,
   `Cross-Origin-Resource-Policy: same-origin` and `Referrer-Policy:
@@ -132,7 +138,7 @@ defmodule JosephWeb.EditorProxy do
          :ok <- open(conn),
          :ok <- page(conn, rest, device) do
       if upgrade?(conn),
-        do: Socket.upgrade(conn, socket, opts.cookie, device),
+        do: Socket.upgrade(conn, socket, device),
         else: conn |> renew_cookie() |> Upstream.forward(socket, opts.cookie)
     else
       {:refuse, conn} -> conn

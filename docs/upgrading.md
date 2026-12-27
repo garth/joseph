@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: what the editor is sent, and nginx's log of it
+
+- The editor is sent only the request headers it reads and its own cookies, whose names begin `vscode`. The proxy looks a request's device up again as it passes each piece on, and an open connection's before a frame when its last look is more than a second old. The editor works as it did.
+- With `nginx.enable` and the editor on, nginx has a `/vscode/` location that is the one for `/` with its access and error logs off, so the editor's addresses, which name folders, are no longer in nginx's logs. If you wrote `locations."/"` yourself, add such a location with `access_log off;` ([setup.md](setup.md#running-the-editor)).
+- The update needs no other step.
+
 ## 27 December 2026: the editor's start-up step and three small rules of its proxy
 
 - `joseph-editor.service` no longer has `services.joseph.environment` in its unit. The editor's start script, which runs as the server's user, sets the same variables for the editor, so its terminal has what it had. The unit's first step, which writes the run's ID as root, is given none of them. If your own configuration adds to `systemd.services.joseph-editor.environment`, move those variables to `services.joseph.environment`.

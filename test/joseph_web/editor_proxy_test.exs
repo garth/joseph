@@ -137,7 +137,6 @@ defmodule JosephWeb.EditorProxyTest do
         |> put_req_header("x-forwarded-for", "10.0.0.9")
         |> put_req_header("x-forwarded-proto", "https")
         |> put_req_header("forwarded", "for=10.0.0.9;host=evil.example")
-        |> put_req_header("x-requested-with", "XMLHttpRequest")
         |> get("/vscode/static/x.js")
 
       headers = account(conn)["headers"]
@@ -147,7 +146,29 @@ defmodule JosephWeb.EditorProxyTest do
       refute Map.has_key?(headers, "x-original-host")
       # The one host the editor is told is the request's own.
       refute "other.example" in Map.values(headers)
-      assert headers["x-requested-with"] == "XMLHttpRequest"
+    end
+
+    test "the editor is shown the headers it reads and no other", %{conn: conn} do
+      read = [
+        {"accept-language", "en-GB"},
+        {"if-none-match", ~s(W/"1-2-3")},
+        {"origin", origin()},
+        {"x-client-name", "VSCode"},
+        {"x-machine-id", "m1"}
+      ]
+
+      kept = [{"x-requested-with", "XMLHttpRequest"}, {"x-csrf-token", "t"}, {"sec-ch-ua", "b"}]
+
+      conn =
+        Enum.reduce(read ++ kept, conn, fn {name, value}, conn ->
+          put_req_header(conn, name, value)
+        end)
+
+      headers = account(get(conn, "/vscode/static/x.js"))["headers"]
+
+      for {name, value} <- read, do: assert(headers[name] == value)
+      for {name, _value} <- kept, do: refute(Map.has_key?(headers, name))
+      refute Map.has_key?(headers, "sec-fetch-site")
     end
 
     test "a body is passed on up to the limit and not a byte further", %{
@@ -178,13 +199,16 @@ defmodule JosephWeb.EditorProxyTest do
       end
     end
 
-    test "the session cookie stays here and other cookies go through", %{conn: conn} do
+    test "only the editor's own cookies go through", %{conn: conn} do
       conn =
         conn
-        |> put_req_header("cookie", "vscode-theme=dark; _joseph_key=SECRET; other=1")
+        |> put_req_header(
+          "cookie",
+          "vscode-tkn=t; _joseph_key=SECRET; other=1; vscode.nls.locale=de; xvscode-a=1; vscode=2"
+        )
         |> get("/vscode/static/x.js")
 
-      assert account(conn)["headers"]["cookie"] == "vscode-theme=dark; other=1"
+      assert account(conn)["headers"]["cookie"] == "vscode-tkn=t; vscode.nls.locale=de"
 
       alone =
         build_conn()
@@ -507,6 +531,42 @@ defmodule JosephWeb.EditorProxyTest do
           |> JosephWeb.EditorProxy.Upstream.forward(socket, "_joseph_key")
 
         assert response(conn, 503) =~ "restarting"
+      end
+
+      refute_received {:editor_request, _}
+    end
+  end
+
+  describe "a device logged out, with the editor left open, while its request is passed on" do
+    test "before any of the answer: nothing of it is passed back", %{conn: conn} do
+      refused = get(conn, "/vscode/logged-out-first")
+      assert response(refused, 401) =~ "Log in"
+      refute Joseph.Editor.Guard.held?()
+    end
+
+    test "part way through the answer: the rest is dropped with the connection", %{conn: conn} do
+      capture_log(fn ->
+        error =
+          assert_raise EditorProxy.Error, fn -> get(conn, "/vscode/logged-out-midway") end
+
+        assert error.message =~ ":logged_out"
+      end)
+    end
+
+    test "before the request is sent: it never reaches the editor", %{
+      conn: conn,
+      device: device,
+      socket: socket
+    } do
+      Repo.update_all(Joseph.Auth.Device, set: [revoked_at: DateTime.utc_now()])
+
+      for method <- ["GET", "POST"] do
+        conn =
+          %{conn | method: method, request_path: "/vscode/x", path_info: ~w(vscode x)}
+          |> Plug.Conn.assign(:current_device, device)
+          |> EditorProxy.Upstream.forward(socket, "_joseph_key")
+
+        assert response(conn, 401)
       end
 
       refute_received {:editor_request, _}

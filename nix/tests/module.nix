@@ -157,6 +157,7 @@ let
 
   nginxConfs = {
     "nginx.enable alone" = nginxConf { };
+    "nginx.enable with the editor" = nginxConf { services.joseph.editor.enable = true; };
     "nginx.enable with the server on ::" = nginxConf { services.joseph.listenAddress = "::"; };
     "nginx.enable with the location the guide used to give" = nginxConf documentedLocation;
     "nginx.enable with the timeouts on the virtual host" = nginxConf hostTimeouts;
@@ -291,6 +292,18 @@ let
         && !lib.hasInfix "app.log" changed.extraConfig
         && !lib.hasInfix "syslog" changed.extraConfig
         && lib.hasInfix "access_log off;" changed.extraConfig;
+    }
+    {
+      # The editor's addresses hold folder paths and its connections' tokens.
+      name = "nginx logs no address of the editor, and has no location for one that is off";
+      ok =
+        let
+          on = (vhost (lib.recursiveUpdate tls { services.joseph.editor.enable = true; })).locations;
+        in
+        on."/vscode/" == on."/login/link/"
+        && on."/vscode/".proxyWebsockets
+        && lib.hasInfix "proxy_read_timeout 1h" on."/vscode/".extraConfig
+        && !((vhost tls).locations ? "/vscode/");
     }
     {
       # Only the setting goes, and nothing is taken for it that is not one.
