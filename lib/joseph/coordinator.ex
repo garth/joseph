@@ -404,7 +404,9 @@ defmodule Joseph.Coordinator do
     makes it a named workspace while its files are still there. They are removed once the \
     task has been over for the time the policy's workspaces.scratch_ttl gives, or, if the \
     task is archived, some days after the archive (the user sets how many), or sooner if the \
-    disk runs short of space. A task that only \
+    disk runs short of space. The server archives a task that completed or was cancelled \
+    by itself some days after it finished, unless work in it is not pushed or its pull \
+    request is open, so there is no need to archive tasks to tidy the list. A task that only \
     uses tools and keeps no files can have a workspace of type none.
 
     A message for a task, from send_to_task or a joined start_task, comes back with a state. \

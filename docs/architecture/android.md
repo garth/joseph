@@ -44,7 +44,6 @@ It compiles against API 37 and targets 36.
 Push-to-talk (#114): the page says `ptt-key` with the key the app is to catch (`VolumeDown`, `VolumeUp`, `HeadsetHook` or null), the app catches it in `dispatchKeyEvent`, so the volume does not change, and says `ptt` with `down` and `source` once on the press and once on the release, the press also naming the key (`key`, from 0.3.1, built by `PushToTalk.message`) so that the page can ignore a press of a key it has just replaced; it forgets the key at each page start, releases what is held in `onPause`, and releases the key alone in `onWindowFocusChanged` when the window loses the focus without pausing (the notification shade, a dialog), since the key's release then goes to that window (`PushToTalk.lostFocus`).
 The page offers these keys only from app version 0.3.0 (`versionName` in `app/build.gradle.kts`, checked by `appSince` in `assets/js/android.js`), so bump that when the app's side of a message changes.
 A Flic button is to send the same `ptt` message with `source: "flic"`, with `PushToTalk.stale` for its queued events ([push-to-talk-plan.md](../push-to-talk-plan.md)).
-Issues #51 to #56 hold what is planned.
 Checked by hand on the Pixel on 2026-12-09 against a development server; nothing runs the app's tests from `mix test`.
 
 ### The camera
@@ -118,7 +117,7 @@ The WebView's `mediaPlaybackRequiresUserGesture` is off, so that a dictation a b
 
 ## The app's own connection: `Joseph.Phone`
 
-`Joseph.Phone`: the Android app's own connection to the server, the first part of `docs/android-phone-plan.md` (issues #51, #53 and #55; Garth's decisions of 2026-12-15 are at its end, and its location track is deferred).
+`Joseph.Phone`: the Android app's own connection to the server, the first part of `docs/android-phone-plan.md` (issues #51, #53 and #55; Garth's decisions of 2026-12-15 are at its end, and its location track was dropped).
 The app's pages log in with a cookie; its native code proves who it is with a P-256 key pair made in the Android Keystore (`Identity.kt`, StrongBox where there is one, not tied to the screen lock).
 `enrol/3` stores the public key (X.509 SubjectPublicKeyInfo in Base64, exactly the 26-byte P-256 prefix and a point that is on the curve) in `app_keys` for a device, one for each device at most and a key for one device only (`{:error, :key_in_use}`), and is called only by the settings overlay, which is logged in as that device: the `Phone` hook (`assets/js/phone.js`, on `#phone`, "This phone", in `JosephWeb.SettingsComponent`, drawn only once the app has answered) passes `connection-state`, `connect`, `app-key`, `enrolled`, `disconnect` and `disconnected` between the settings and the app through `onApp/2` and `tellApp/1` in `assets/js/android.js`, and sends its events with `pushEventTo(this.el, ...)`.
 A component hears no broadcast, so `SettingsComponent.on_mount/4` subscribes the page to `Phone.topic/0` through `JosephWeb.OverlayFeed.attach/3`, which passes `{:phone_changed, device_id}` on as `changed: [:phone]`.
@@ -193,7 +192,7 @@ With `targetSdk` 37 the browse needs `ACCESS_LOCAL_NETWORK`.
 
 ## Where the phone is: `Joseph.Phone.Location`
 
-`Joseph.Phone.Location`: where the phone is now, when Joseph asks, the fourth part of the plan (#53): one fix on request, with no tracking and no record on the server of where the phone was (the plan's continuous track is deferred).
+`Joseph.Phone.Location`: where the phone is now, when Joseph asks, the fourth part of the plan (#53): one fix on request, with no tracking and no record on the server of where the phone was (the plan's continuous track was dropped).
 Copies exist elsewhere and the moduledoc, the settings and `docs/setup.md` say where: the fix is in Joseph's transcript and reaches the model, and what Joseph writes from it is kept like any message or brief, so the tool's description and each answer's `note` tell Joseph not to repeat the coordinates.
 Joseph's tool `get_phone_location` (`:coordinator` alone, no arguments) calls `fix/1`, which asks the app over its connection (`{:phone, :ask, "location", id}` on `Phone.device_topic/1`, which `JosephWeb.AppSocket` sends as `{"type": "ask", "what": "location", "id"}`) and waits thirty seconds for `{"type": "location", "id", "latitude", "longitude", "accuracy", "time", "provider"}` or `{"type": "location", "id", "error"}`, passed on by `answered/2` on `Location.topic/1` to the caller and kept nowhere; the caller drops what is left in its mailbox when it stops waiting (`forget/0`).
 `read/1` there takes only a place on earth and only the reasons the app is known to give (`off`, `permission`, `background`, `notifications`, `too_often`, `disabled`, `timeout`, `unavailable`), so nothing the app writes reaches Joseph as free text.

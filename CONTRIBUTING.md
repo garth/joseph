@@ -1,6 +1,6 @@
 # Contributing to Joseph
 
-Thank you for considering a contribution. Joseph is at an early stage, so please open an issue to discuss anything larger than a small fix before you start work. The design is described in [docs/design-spec.md](docs/design-spec.md).
+Thank you for considering a contribution. Joseph is at an early stage, so please open an issue to discuss anything larger than a small fix before you start work. Report a security fault privately, as [SECURITY.md](SECURITY.md) says, and not in an issue. The design is described in [docs/design-spec.md](docs/design-spec.md).
 
 ## Licence and the contributor licence agreement
 

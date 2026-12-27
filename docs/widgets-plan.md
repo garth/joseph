@@ -1,6 +1,6 @@
 # Widgets: the plan for building issue #104
 
-*Status, 14 December 2026: phases 1 to 4 are built, with pictures, bars from a list and tabs beside phase 4, and the display parts of phase 7 (dials, area charts, buckets and the stale report). Phases 5 and 6 and the rest of phase 7 (hand edits and input from a widget) are not built. Each phase below says so in its first line. The notes on built phases are a record of what each pull request did; `Joseph.Widgets` and the design spec hold what the code does now.*
+*Status, 14 December 2026: phases 1 to 4 are built, with pictures, bars from a list and tabs beside phase 4, and the display parts of phase 7 (dials, area charts, buckets and the stale report). Phases 5 and 6 and the rest of phase 7 (hand edits and input from a widget) were not built, and Garth dropped them on 27 December 2026. Each phase below says so in its first line. The notes on built phases are a record of what each pull request did; `Joseph.Widgets` and the design spec hold what the code does now.*
 
 Issue #104 holds the design for widgets that Joseph builds and keeps up to date. This note breaks that design into pull requests and proposes answers to its open questions. Each phase is one pull request of about 1,000 lines or less, tests not counted, so that each can be reviewed in one round. The issue's own two phases (display, then input) become seven, the first of them in two parts.
 
