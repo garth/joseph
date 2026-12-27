@@ -567,7 +567,7 @@ defmodule Joseph.SandboxInsideTest do
        context do
     %{session: session, command: command, dir: dir} = context
     nix = Path.join(dir, "nix")
-    File.write!(nix, "#!/bin/sh\necho '{\"trusted\":false}'\n")
+    File.write!(nix, "#!/bin/sh\necho '{\"trusted\":false,\"url\":\"daemon\"}'\n")
     File.chmod!(nix, 0o755)
     set_up(Keyword.put(context.settings, :nix, nix))
 
