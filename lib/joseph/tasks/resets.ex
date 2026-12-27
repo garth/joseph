@@ -48,7 +48,7 @@ defmodule Joseph.Tasks.Resets do
   # No limit takes longer than this to reset, in seconds.
   @furthest 8 * 86_400
 
-  # "resets 9pm (America/New_York)" and "resets Dec 13, 9:30pm (Europe/Vienna)".
+  # "resets 9pm (America/Chicago)" and "resets Dec 13, 9:30pm (Europe/Lisbon)".
   @text ~r/[Rr]esets?(?: at)? (?:([A-Z][a-z]{2})[a-z]* (\d{1,2}),? (?:at )?)?(\d{1,2})(?::(\d{2}))? ?([ap]m) \(([A-Za-z0-9_\/+-]+)\)/
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)

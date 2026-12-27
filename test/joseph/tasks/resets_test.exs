@@ -99,27 +99,27 @@ defmodule Joseph.Tasks.ResetsTest do
     @at ~U[2026-12-13 20:00:00Z]
 
     test "reads a time that names its zone" do
-      text = "You've hit your limit · resets 9pm (America/New_York)"
-      assert Resets.from_text(text, @at) == ~U[2026-12-14 02:00:00Z]
+      text = "You've hit your limit · resets 9pm (America/Chicago)"
+      assert Resets.from_text(text, @at) == ~U[2026-12-14 03:00:00Z]
 
-      assert Resets.from_text("resets Dec 13, 9pm (America/New_York)", @at) ==
-               ~U[2026-12-14 02:00:00Z]
+      assert Resets.from_text("resets Dec 13, 9pm (America/Chicago)", @at) ==
+               ~U[2026-12-14 03:00:00Z]
 
-      assert Resets.from_text("Limit reached. Resets at 9:30am (Europe/Vienna).", @at) ==
-               ~U[2026-12-14 08:30:00Z]
+      assert Resets.from_text("Limit reached. Resets at 9:30am (Europe/Lisbon).", @at) ==
+               ~U[2026-12-14 09:30:00Z]
     end
 
     test "takes a time that has gone by today for tomorrow's" do
-      assert Resets.from_text("resets 9pm (America/New_York)", ~U[2026-12-14 03:00:00Z]) ==
-               ~U[2026-12-15 02:00:00Z]
+      assert Resets.from_text("resets 9pm (America/Chicago)", ~U[2026-12-14 04:00:00Z]) ==
+               ~U[2026-12-15 03:00:00Z]
     end
 
     test "reads nothing from a time with no zone, an unknown zone or a far day" do
       codex = "You've hit your usage limit. Upgrade to Pro or try again at 9:15 PM."
       assert Resets.from_text(codex, @at) == nil
       assert Resets.from_text("resets 9pm (Mars/Olympus)", @at) == nil
-      assert Resets.from_text("resets Jan 30, 9pm (America/New_York)", @at) == nil
-      assert Resets.from_text("resets Dec 12, 9pm (America/New_York)", @at) == nil
+      assert Resets.from_text("resets Jan 30, 9pm (America/Chicago)", @at) == nil
+      assert Resets.from_text("resets Dec 12, 9pm (America/Chicago)", @at) == nil
       assert Resets.from_text("API Error: Rate limit reached", @at) == nil
       assert Resets.from_text(nil, @at) == nil
     end

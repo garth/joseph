@@ -453,7 +453,7 @@ defmodule Joseph.Coordinator do
     A turn_failed report means a task's turn ended in an error, usually one from the model's \
     service, before it could report anything. error names the kind and message is the text. \
     The task is idle and does nothing until it gets a message. If the error looks passing \
-    (a rate limit, an overloaded or failing server), tell the task once with send_to_task \
+    (an overloaded or failing server), tell the task once with send_to_task \
     to carry on from where it stopped. If it is about the account, billing, signing in or \
     the model, or times is 3 or more, do not send it anything: tell the user what the error \
     says and ask what they want done. Tell the user in either case when the task had been \

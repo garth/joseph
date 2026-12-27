@@ -1024,7 +1024,7 @@ defmodule JosephWeb.SessionLive do
             _assumed -> "a guess, since no reset time is known"
           end
 
-        "#{get(event, "harness")}, until #{get(event, "until")}, from #{basis}."
+        "#{get(event, "harness")}, until #{utc(get(event, "until"))}, from #{basis}."
     end
   end
 
@@ -1161,6 +1161,15 @@ defmodule JosephWeb.SessionLive do
   # when the event has just been written.
   defp request_fields(event),
     do: Map.new(JosephWeb.PermissionView.fields(), &{&1, get(event, &1)})
+
+  # The log's details are plain text, so an instant in one is given in UTC
+  # and says so. The line above the log has it in the browser's zone.
+  defp utc(text) do
+    case DateTime.from_iso8601(to_string(text)) do
+      {:ok, at, _offset} -> Calendar.strftime(at, "%H:%M UTC on %-d %B %Y")
+      _error -> text
+    end
+  end
 
   defp get(event, key) do
     case event.payload do

@@ -63,6 +63,8 @@ defmodule JosephWeb.ResetWaitTest do
     assert has_element?(view, "#reset-wait-line time[datetime='2026-12-13T21:18:00.000000Z']")
     assert has_element?(view, "#cancel-reset-wait", "Leave it stopped")
     refute has_element?(view, "#attention")
+    # The log is plain text, so it gives the time in UTC and says so.
+    assert has_element?(view, "#events", "until 21:18 UTC on 13 December 2026")
 
     view |> element("#cancel-reset-wait") |> render_click()
 
