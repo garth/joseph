@@ -1960,6 +1960,7 @@ defmodule Joseph.Messages do
     guarded(:end_closed_links, fn -> end_closed_links() end)
     guarded(:stranded, fn -> stranded(now) end)
     guarded(:undelivered, fn -> undelivered(now) end)
+    guarded(:task_waits, fn -> Joseph.Tasks.check_waits(now) end)
 
     case Preferences.policy() do
       {:ok, policy} ->

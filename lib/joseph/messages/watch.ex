@@ -4,6 +4,9 @@ defmodule Joseph.Messages.Watch do
   milliseconds (a minute; `nil`, as in tests, leaves the process out):
   links of tasks that have closed are ended, and Joseph gets the
   `peer_no_reply`, `chain_still_paused` and `task_long_running` reports.
+  Tasks whose wait for something is over (`Joseph.Tasks.check_waits/1`)
+  are told to look again, and one that has waited for a day in all is
+  reported (`task_still_waiting`).
   Each report has an idempotency key and is written down once sent, so a
   restart sends none of them twice.
   """

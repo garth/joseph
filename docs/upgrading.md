@@ -11,6 +11,26 @@ The notes are kept as they were written, so an older one can name a page that ha
 - What is typed in the terminal while the connection is lost is dropped now, on a computer as well. It used to be kept and sent when the connection came back.
 - The Android app shows the same page, so it needs no new version, and the update needs no step.
 
+## 27 December 2026: the editor's preferences are the same in every browser
+
+- Your settings (the theme among them), shortcuts, tasks and snippets in the editor used to be kept in each browser. The server now keeps them too, in `preferences` in `services.joseph.editor.dataDir`, and every browser you log in with gets them, in every project and task folder.
+- The update needs no step. What a browser already has goes to the server the first time you open the editor in it, so open it first in the browser whose preferences you like best. A browser that comes later takes the server's files in place of its own. Its own are not combined with them: each is kept whole in `preferences/kept`, for you to copy from.
+- Reload an editor tab that was open during the update.
+- Whether you trust a folder is still remembered by each browser. A theme from an extension that contains code still waits until the folder is trusted: see [Preferences](using.md#preferences) for the ways round that.
+- If you run the editor without the NixOS module, set `JOSEPH_EDITOR_PREFERENCES_DIR` to have this. Without it, each browser keeps its own.
+
+## 27 December 2026: a task can wait for something that is not a person
+
+- A task that waits for something such as a long backup now says so with a tool of its own, `report_waiting`. Its card and page say what it waits for and by when it looks again, under the label **waiting**. It is not in **Needs you**, and it is reminded only when that time has passed. Until now such a task had to ask a question, which put it in the list with nothing to answer.
+- Joseph hears of a task that has waited for a day in all, and again for each further day, and tells you.
+- The update needs no step. A task whose agent was running during the update gets the tool when it connects again, but its instructions do not mention it until the agent is started again. A task that asked a question only to pause keeps its row until the question is answered: tell Joseph to have the task carry on and use `report_waiting`.
+
+## 27 December 2026: answered questions leave Needs you at once
+
+- A question you answer, with a button or a reply, now leaves **Needs you** at once on the page you answered it on. That page used to keep the row, with a tick, until you folded the group, closed the panel on a phone or turned the list's page, so on a computer a page left open collected every question answered on it. The number in the heading never counted those rows.
+- For a second after a row comes or goes, a tap on an answer in the list is not sent, because the rows have just moved, and a line on the page says so. It makes no difference whether you answered here or on another device. An answer given with the keyboard is always sent.
+- The update needs no step. An open page changes when it reloads after the update.
+
 ## 27 December 2026: connectors that ask before they change anything
 
 - `AGENTS.md` takes a new setting, `connectors`: the MCP servers whose tools change something outside the machine, with a label and the tools of each that only read. A Claude Code task then stops at a permission request before any other call to one, and **Allow** covers that one call. See [Connectors that ask first](configuration.md#connectors-that-ask-first) and [Permission requests for connectors](using.md#permission-requests-for-connectors).

@@ -72,6 +72,19 @@ defmodule Joseph.Paths do
     end
   end
 
+  @doc """
+  As `private_dir/1`, for a folder whose parent is not the server's to
+  close, such as one the operator named: the parent is only checked, as
+  each folder above it is.
+  """
+  def own_dir(dir) do
+    dir = Path.expand(dir)
+
+    with :ok <- ancestors(Path.dirname(dir), uid()),
+         :ok <- own(dir),
+         do: {:ok, dir}
+  end
+
   # Makes a folder the server's user alone may open, or checks one that is
   # there: it must be a folder, not a link, and belong to that user.
   defp own(path) do
