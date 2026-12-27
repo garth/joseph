@@ -426,11 +426,11 @@ defmodule Joseph.Sessions.Server do
 
   # A worker says what it waits for, when that is not a person, and until
   # when (`Joseph.Tasks.declare_wait/4`). It takes effect when the turn
-  # ends, or now for a worker already at rest. A question that is open is
-  # what the task waits for, and it must stay in sight, so nothing is
-  # recorded over it. The same goes for a worker at rest that someone has to
-  # look at, or that waits for a usage limit: a job it left in the
-  # background cannot say that all is well.
+  # ends. A question that is open is what the task waits for, and it must
+  # stay in sight, so nothing is recorded over it. A worker at rest can only
+  # renew a wait it is in: a job it left in the background cannot say that
+  # all is well after a failure or a stop, not even in the moments before
+  # the reminder.
   def handle_call({:declare_wait, reason, until, meta}, _from, state) do
     cond do
       state.session.kind != "worker" or Session.closed?(state.session) ->
@@ -441,7 +441,7 @@ defmodule Joseph.Sessions.Server do
 
       state.session.status == "idle" and
           (state.session.wait_for != nil or
-             state.session.attention not in [nil, "waiting", "awaiting_peer"]) ->
+             state.session.attention not in ["waiting", "awaiting_peer"]) ->
         reply({:error, :stopped}, state)
 
       true ->

@@ -214,11 +214,18 @@ defmodule Joseph.TaskWaitTest do
     assert [_] = Needs.list()
   end
 
-  test "a task at rest with nothing to look at can still say that it waits", %{task: task} do
+  test "nor in the moments before the reminder, but it can renew a wait", %{task: task} do
     Application.put_env(:joseph, :unreported_stop_grace, nil)
-    :ok = stop(task)
+    args = %{"reason" => "the second copy", "minutes" => 60}
+    :ok = stop(task, "Shall I use the other disk?")
+    assert %Session{status: "idle", attention: nil} = get(task)
+    assert {:error, _} = Tools.call(get(task), "report_waiting", args)
+
+    :ok = wake(task)
     {:ok, _} = declare(task)
-    assert %Session{status: "idle", attention: "waiting"} = get(task)
+    :ok = stop(task)
+    assert {:ok, _} = Tools.call(get(task), "report_waiting", args)
+    assert %{reason: "the second copy"} = Sessions.waits([get(task)])[task.id]
   end
 
   test "a turn that ends after the time it gave has the task look again at once", %{task: task} do

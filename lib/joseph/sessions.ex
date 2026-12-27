@@ -766,7 +766,7 @@ defmodule Joseph.Sessions do
   the time `until`, a UTC `DateTime` (`Joseph.Tasks.declare_wait/4`).
   `meta` takes `:sender`. Returns `{:ok, event}`, `{:error, :question_open}`
   while a question of the worker's own is open, `{:error, :stopped}` for a
-  worker at rest that someone has to look at, or that waits for a usage
+  worker at rest that is not waiting already, or that waits for a usage
   limit, or `{:error, :closed}`.
   """
   def declare_wait(session_id, reason, %DateTime{} = until, meta),

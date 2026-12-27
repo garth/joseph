@@ -1725,8 +1725,8 @@ defmodule Joseph.MCP.Tools do
 
   defp message(:stopped),
     do:
-      "the task has already stopped, and what it stopped on still has to be looked at, so " <>
-        "this was not recorded. Call it in a turn of the task's own."
+      "the task has already stopped without saying that it waits, so this was not " <>
+        "recorded. Call it in a turn of the task's own, before that turn ends."
 
   defp message(:invalid_wait_minutes) do
     first..last//_ = Tasks.wait_minutes()

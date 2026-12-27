@@ -874,7 +874,7 @@ defmodule Joseph.Tasks do
   Nobody is told of the wait until the task has waited for a day in all
   (`report_still_waiting/3`). While a question of the task's is open it is
   refused with `{:error, :question_open}`: the task then waits for a person,
-  whatever it says here. A task at rest that someone has to look at is
+  whatever it says here. A task at rest that is not waiting already is
   refused with `{:error, :stopped}`, so that a job it left in the background
   cannot take a failure or a stop out of sight.
   """
