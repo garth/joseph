@@ -101,6 +101,53 @@ defmodule JosephWeb.SecureCookieTest do
     assert html_response(login, 200)
   end
 
+  # A browser counts the cookie's lifetime from when it was last set, and
+  # the server decides how long a device stays logged in, so the cookie
+  # must never be what logs out a browser in use.
+  @tag :logged_out
+  test "the cookie outlasts the server's 30 days, and a page renews it when it is a week old" do
+    conn = log_in_by_link()
+    assert conn.resp_cookies[@cookie].max_age > 2 * Joseph.Auth.unused_days() * 24 * 60 * 60
+
+    settled = conn |> recycle() |> get(~p"/") |> recycle() |> get(~p"/")
+    assert set_cookie(settled) == nil
+
+    # `renewed` is when that was; a browser that logged in before has none.
+    now = System.os_time(:second)
+    session = get_session(settled)
+
+    for {renewed, then} <- [
+          {now - 6 * 86_400, now - 6 * 86_400},
+          {now - 8 * 86_400, now},
+          {nil, now}
+        ] do
+      page = build_conn() |> init_test_session(%{session | "renewed" => renewed}) |> get(~p"/")
+      assert html_response(page, 200)
+      assert_in_delta get_session(page, "renewed"), then, 5
+    end
+
+    # A browser that only ever opens the editor has its cookie renewed
+    # too, here with a page that says the folder is not a workspace's.
+    Joseph.EditorUpstream.start()
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      editor =
+        build_conn()
+        |> init_test_session(%{session | "renewed" => now - 8 * 86_400})
+        |> put_req_header("sec-fetch-site", "none")
+        |> put_req_header("sec-fetch-dest", "document")
+        |> put_req_header("sec-fetch-mode", "navigate")
+        |> get("/vscode/?folder=/made/up/and/gone")
+
+      assert html_response(editor, 403)
+      assert_in_delta get_session(editor, "renewed"), now, 5
+    end)
+
+    # Only a login is renewed.
+    login = get(build_conn(), ~p"/login")
+    assert get_session(login, "renewed") == nil
+  end
+
   # A browser can open the editor from a bookmark and never ask for a
   # page of the app.
   @tag :logged_out

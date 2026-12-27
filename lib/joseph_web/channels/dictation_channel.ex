@@ -538,7 +538,7 @@ defmodule JosephWeb.DictationChannel do
     do: fail(socket, "unauthorised")
 
   def handle_info(:check_device, socket) do
-    if Auth.active_device?(socket.assigns.device) do
+    if Auth.check_in(socket.assigns.device) do
       check_later()
       {:noreply, socket}
     else

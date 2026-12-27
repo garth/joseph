@@ -1,4 +1,6 @@
 defmodule Joseph.Auth do
+  @unused_days 30
+
   @moduledoc """
   Who may use the web app.
 
@@ -15,6 +17,16 @@ defmodule Joseph.Auth do
   session cookie; the server keeps the token's hash, so a device can be
   revoked and a copy of the database does not let anyone in. The device's
   ID is what events record as the `device` behind an action.
+
+  A device that is not used for #{@unused_days} days is logged out. The
+  server decides that, by one rule that every look at a device goes
+  through (`active_devices/2` in a query, `active?/2` for a device in
+  hand), so it holds for a page, an open connection, the editor, the
+  Android app and a copy of the cookie alike. Use is a request
+  (`touch/1`), or a page, a terminal, an editor tab or the app's
+  connection being open (`check_in/1`). Neither can bring back a device
+  whose time has run out. `Joseph.Auth.Expiry` then revokes it, which
+  ends what it left behind. However old a login is, use keeps it.
 
   Every new device is announced, whichever way it logged in: a line in
   the server's log, and `{:device_logged_in, device}` to whoever called
@@ -50,6 +62,10 @@ defmodule Joseph.Auth do
   @min_password 10
   @topic "auth:devices"
   @default_iterations 600_000
+  # How old the record of a device's last use may be before a request, or
+  # an open connection, writes it again, in seconds.
+  @touch_every 60
+  @check_in_every 5 * 60
 
   ## Login links
 
@@ -257,32 +273,87 @@ defmodule Joseph.Auth do
 
   ## Devices
 
-  @doc "The device that holds `token`, unless it has been revoked."
+  @doc "How many days a device may go unused before it is logged out."
+  def unused_days, do: @unused_days
+
+  @doc """
+  The devices of `query` that can still log in at `now`: not revoked, and
+  used in the last #{@unused_days} days. Everything that lets a device
+  in, or sends it something, asks this or `active?/2`.
+  """
+  def active_devices(query \\ Device, now \\ DateTime.utc_now()) do
+    from d in query,
+      where:
+        is_nil(d.revoked_at) and
+          coalesce(d.last_seen_at, d.inserted_at) >
+            type(^unused_since(now), :utc_datetime_usec)
+  end
+
+  @doc "`active_devices/2` for a device that has been read."
+  def active?(%Device{} = device, now \\ DateTime.utc_now()) do
+    is_nil(device.revoked_at) and
+      DateTime.after?(device.last_seen_at || device.inserted_at, unused_since(now))
+  end
+
+  defp unused_since(now), do: DateTime.add(now, -@unused_days, :day)
+
+  @doc "The device that holds `token`, unless it has been logged out."
   def get_device_by_token(token) when is_binary(token) do
-    Repo.one(from d in Device, where: d.token_hash == ^hash(token) and is_nil(d.revoked_at))
+    Repo.one(from d in active_devices(), where: d.token_hash == ^hash(token))
   end
 
   def get_device_by_token(_token), do: nil
 
-  @doc "Whether the device `id` exists and has not been revoked."
-  def active_device?(id) when is_binary(id) do
+  @doc "Whether the device `id` exists and can still log in."
+  def active_device?(id), do: active_device(id) != nil
+
+  defp active_device(id) when is_binary(id) do
     case Ecto.UUID.cast(id) do
-      {:ok, id} -> Repo.exists?(from d in Device, where: d.id == ^id and is_nil(d.revoked_at))
-      :error -> false
+      {:ok, id} -> Repo.one(from d in active_devices(), where: d.id == ^id)
+      :error -> nil
     end
   end
 
-  def active_device?(_id), do: false
+  defp active_device(_id), do: nil
 
   @doc "Notes that a device has just been used, at most once a minute."
-  def touch(%Device{} = device) do
+  def touch(%Device{} = device), do: touch(device, @touch_every)
+
+  # Only a device that can still log in is written to, so a use that comes
+  # too late, or beside a logout, brings nothing back.
+  defp touch(device, every) do
     now = DateTime.utc_now()
 
-    if device.last_seen_at == nil or DateTime.diff(now, device.last_seen_at) > 60 do
-      Repo.update_all(from(d in Device, where: d.id == ^device.id), set: [last_seen_at: now])
+    if device.last_seen_at == nil or DateTime.diff(now, device.last_seen_at) > every do
+      Repo.update_all(from(d in active_devices(Device, now), where: d.id == ^device.id),
+        set: [last_seen_at: now]
+      )
     end
 
     :ok
+  end
+
+  @doc """
+  `active_device?/1` for a connection that is open: it asks from time to
+  time, and being open is use of the device (`note_use/1`).
+  """
+  def check_in(id), do: active_device?(id) and note_use(id) == :ok
+
+  @doc """
+  Notes that the device `id` has a connection open. A tab or an app that
+  stays connected makes no requests, and would otherwise be logged out
+  while in use. It is written down at most every #{div(@check_in_every, 60)} minutes, and a
+  write that fails is left to the connection's next check. Returns `:ok`.
+  """
+  def note_use(id) do
+    if device = active_device(id), do: touch(device, @check_in_every)
+    :ok
+  rescue
+    error ->
+      Logger.warning(
+        "The use of a device was not recorded, and is at its next check: " <>
+          Joseph.Failure.describe(:error, error, __STACKTRACE__)
+      )
   end
 
   @doc """
@@ -326,8 +397,8 @@ defmodule Joseph.Auth do
   @doc "The zone reported most recently by any device that can still log in, or `nil`."
   def last_time_zone do
     Repo.one(
-      from d in Device,
-        where: is_nil(d.revoked_at) and not is_nil(d.time_zone),
+      from d in active_devices(),
+        where: not is_nil(d.time_zone),
         order_by: [desc: d.time_zone_at, desc: d.id],
         limit: 1,
         select: d.time_zone
@@ -357,8 +428,7 @@ defmodule Joseph.Auth do
   @doc "Devices that can still log in, most recently used first."
   def list_devices do
     Repo.all(
-      from d in Device,
-        where: is_nil(d.revoked_at),
+      from d in active_devices(),
         order_by: [desc: coalesce(d.last_seen_at, d.inserted_at), desc: d.id]
     )
   end
@@ -381,7 +451,9 @@ defmodule Joseph.Auth do
   (`logged_out_elsewhere?/1`).
   """
   def revoke_device(id, by \\ nil) do
-    if active_device?(id) do
+    # Not `active_device?/1`: a device whose time has run out can log in
+    # no more, and still has to be revoked.
+    if unrevoked?(id) do
       Joseph.Editor.Guard.restart()
 
       {count, _} =
@@ -401,6 +473,37 @@ defmodule Joseph.Auth do
     end
 
     :ok
+  end
+
+  defp unrevoked?(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> Repo.exists?(from d in Device, where: d.id == ^id and is_nil(d.revoked_at))
+      :error -> false
+    end
+  end
+
+  @doc """
+  Revokes the devices that have gone unused for #{@unused_days} days at
+  `now` (`revoke_device/2`), and returns how many there were. They could
+  not log in any more as it was. This ends what is left of them, such as
+  a terminal in the editor and what waited for their app.
+  """
+  def revoke_unused(now \\ DateTime.utc_now()) do
+    active = from d in active_devices(Device, now), select: d.id
+
+    ids =
+      Repo.all(
+        from d in Device,
+          where: is_nil(d.revoked_at) and d.id not in subquery(active),
+          select: d.id
+      )
+
+    for id <- ids do
+      revoke_device(id)
+      Logger.info("Device #{id} was not used for #{@unused_days} days and has been logged out")
+    end
+
+    length(ids)
   end
 
   # What waited for the device's Android app is the words of

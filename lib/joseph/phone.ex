@@ -214,7 +214,7 @@ defmodule Joseph.Phone do
   holds and another device has logged the app's out, which only the
   holder of its key is told; `{:error, :refused}` when the origin is not one
   of the server's (`JosephWeb.Origins`), the key is not enrolled, its
-  device is revoked, or the signature is not the key's; or
+  device is logged out, or the signature is not the key's; or
   `{:error, :unavailable}` when the key could not be read, which says
   nothing about the app, so it should try again.
   """
@@ -229,7 +229,7 @@ defmodule Joseph.Phone do
            fetch_by_key(Base.encode64(@spki_prefix <> point)),
          true <- valid?(key, signed(origin, nonce), signature) do
       cond do
-        is_nil(device.revoked_at) -> {:ok, key}
+        Auth.active?(device) -> {:ok, key}
         Auth.logged_out_elsewhere?(device) -> {:error, :logged_out_elsewhere}
         true -> {:error, :refused}
       end
@@ -336,9 +336,9 @@ defmodule Joseph.Phone do
   def unlock_key(device_id) when is_binary(device_id) do
     case Repo.one(
            from k in Key,
-             join: d in Device,
+             join: d in ^Auth.active_devices(),
              on: d.id == k.device_id,
-             where: k.device_id == ^device_id and is_nil(d.revoked_at)
+             where: k.device_id == ^device_id
          ) do
       nil -> {:ok, nil}
       %Key{unlock_key: nil, lock_secure: nil} = key -> unsaid(key.app_version)
@@ -375,7 +375,7 @@ defmodule Joseph.Phone do
   """
   def current?(%Key{public_key: public_key, device_id: device_id}) do
     case fetch_by_key(public_key) do
-      {:ok, {%Key{device_id: ^device_id}, %Device{revoked_at: nil}}} -> true
+      {:ok, {%Key{device_id: ^device_id}, %Device{} = device}} -> Auth.active?(device)
       {:ok, _} -> false
       {:error, :unavailable} -> :unknown
     end
@@ -481,9 +481,8 @@ defmodule Joseph.Phone do
   def statuses do
     Repo.all(
       from k in Key,
-        join: d in Device,
-        on: d.id == k.device_id,
-        where: is_nil(d.revoked_at)
+        join: d in ^Auth.active_devices(),
+        on: d.id == k.device_id
     )
     |> Map.new(&{&1.device_id, status_of(&1)})
   end

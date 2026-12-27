@@ -1,6 +1,9 @@
 defmodule Joseph.AuthTest do
   use Joseph.DataCase
 
+  import ExUnit.CaptureLog
+  import Joseph.DeviceHelpers
+
   alias Joseph.Auth
   alias Joseph.Auth.{Device, QR, Throttle}
   alias Joseph.MCP.Protocol
@@ -333,6 +336,129 @@ defmodule Joseph.AuthTest do
 
       assert {:error, {:wait, _}} = Auth.check_password("correct horse battery")
       assert {:error, {:wait, _}} = Auth.log_in_with_password("correct horse battery", "x")
+    end
+  end
+
+  describe "a device that is not used" do
+    setup do
+      {:ok, device, token} =
+        Auth.create_login_link() |> token() |> Auth.redeem_login_link("Phone")
+
+      %{device: device, token: token}
+    end
+
+    test "is logged in just under 30 days on", %{device: device, token: token} do
+      almost_unused(device)
+      assert %Device{} = found = Auth.get_device_by_token(token)
+      assert Auth.active?(found)
+      assert Auth.active_device?(device.id)
+      assert [_] = Auth.list_devices()
+    end
+
+    test "is logged out just over 30 days on", %{device: device, token: token} do
+      unused(device)
+      assert Auth.get_device_by_token(token) == nil
+      refute Auth.active?(Repo.get!(Device, device.id))
+      refute Auth.active_device?(device.id)
+      assert Auth.list_devices() == []
+    end
+
+    test "is out at 30 days exactly, in a query and in hand", %{device: device} do
+      now = ~U[2027-03-31 12:00:00.000000Z]
+
+      for {used, active} <- [
+            {~U[2027-03-01 12:00:00.000001Z], true},
+            {~U[2027-03-01 12:00:00.000000Z], false},
+            {~U[2027-03-01 11:59:59.999999Z], false}
+          ] do
+        Repo.update_all(Device, set: [last_seen_at: used])
+        assert Auth.active?(%{device | last_seen_at: used}, now) == active
+        assert Repo.exists?(Auth.active_devices(Device, now)) == active
+      end
+    end
+
+    test "with no use on record is counted from its login", %{device: device} do
+      now = DateTime.utc_now()
+
+      for {days, active} <- [{29, true}, {31, false}] do
+        at = DateTime.add(now, -days, :day)
+        Repo.update_all(Device, set: [last_seen_at: nil, inserted_at: at])
+        assert Auth.active_device?(device.id) == active
+        assert Auth.active?(Repo.get!(Device, device.id)) == active
+      end
+    end
+
+    test "however old its login, stays logged in while it is used", %{device: device} do
+      Repo.update_all(Device, set: [inserted_at: DateTime.add(DateTime.utc_now(), -900, :day)])
+      almost_unused(device)
+      assert Auth.active_device?(device.id)
+      assert Auth.revoke_unused() == 0
+    end
+
+    test "is not brought back by a use that comes too late", %{device: device} do
+      then = unused(device)
+      Auth.touch(Repo.get!(Device, device.id))
+      Auth.note_use(device.id)
+      refute Auth.check_in(device.id)
+      assert last_used(device) == then
+    end
+
+    test "is not brought back by a use beside its logout", %{device: device} do
+      held = %{Repo.get!(Device, device.id) | last_seen_at: nil}
+      Auth.revoke_device(device.id)
+      then = last_used(device)
+      Auth.touch(held)
+      assert last_used(device) == then
+    end
+
+    test "being open is use, written down every five minutes at most", %{device: device} do
+      then = last_used(device, 4 * 60)
+      assert Auth.check_in(device.id)
+      assert last_used(device) == then
+
+      last_used(device, 6 * 60)
+      assert Auth.check_in(device.id)
+      assert just_used?(device)
+    end
+
+    test "a use that cannot be written leaves the device logged in", %{device: device} do
+      last_used(device, 6 * 60)
+      Repo.query!("PRAGMA query_only = ON")
+      log = capture_log(fn -> assert Auth.check_in(device.id) end)
+      Repo.query!("PRAGMA query_only = OFF")
+      assert log =~ "not recorded"
+    end
+
+    test "is revoked, by nobody, and the others are left alone", %{device: device} do
+      {:ok, kept, _token} = Auth.create_login_link() |> token() |> Auth.redeem_login_link("Mac")
+      almost_unused(kept)
+      unused(device)
+
+      assert Auth.revoke_unused() == 1
+      assert %{revoked_at: %DateTime{}, revoked_by: nil} = Repo.get!(Device, device.id)
+      assert Repo.get!(Device, kept.id).revoked_at == nil
+      assert Auth.revoke_unused() == 0
+    end
+
+    test "is revoked by the server's own look", %{device: device} do
+      unused(device)
+      start_supervised!({Joseph.Auth.Expiry, 20})
+      wait_until(fn -> Repo.get!(Device, device.id).revoked_at end)
+    end
+
+    test "the server looks for such devices when its setting is there" do
+      refute Enum.any?(Joseph.Application.timed(), &match?({Joseph.Auth.Expiry, _}, &1))
+      Application.put_env(:joseph, :device_expiry, 1_000)
+      on_exit(fn -> Application.put_env(:joseph, :device_expiry, nil) end)
+      assert {Joseph.Auth.Expiry, 1_000} in Joseph.Application.timed()
+    end
+
+    defp wait_until(check, tries \\ 200) do
+      cond do
+        check.() -> :ok
+        tries == 0 -> flunk("the condition never held")
+        true -> Process.sleep(10) && wait_until(check, tries - 1)
+      end
     end
   end
 

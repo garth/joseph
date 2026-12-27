@@ -131,7 +131,7 @@ defmodule JosephWeb.TerminalChannel do
     do: {:stop, :normal, socket}
 
   def handle_info(:check_device, socket) do
-    if Auth.active_device?(socket.assigns.device_id) do
+    if Auth.check_in(socket.assigns.device_id) do
       check_later()
       {:noreply, socket}
     else

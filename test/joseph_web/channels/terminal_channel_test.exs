@@ -5,6 +5,7 @@ defmodule JosephWeb.TerminalChannelTest do
   @moduletag :tmux
 
   import Phoenix.ChannelTest
+  import Joseph.DeviceHelpers
   import Joseph.SessionHelpers
 
   alias Joseph.Auth
@@ -102,6 +103,24 @@ defmodule JosephWeb.TerminalChannelTest do
       device |> Ecto.Changeset.change(revoked_at: DateTime.utc_now()) |> Joseph.Repo.update!()
       assert_receive {:DOWN, ^ref, :process, _pid, :normal}, 1_000
     end
+  end
+
+  test "an open terminal is use of its device, and does not bring back one that is logged out",
+       %{id: id, socket: socket, device: device} do
+    Application.put_env(:joseph, TerminalChannel, recheck: 30)
+    on_exit(fn -> Application.delete_env(:joseph, TerminalChannel) end)
+    {:ok, _, channel} = attach(socket, id)
+    Process.unlink(channel.channel_pid)
+    ref = Process.monitor(channel.channel_pid)
+
+    almost_unused(device)
+    refute_receive {:DOWN, ^ref, :process, _pid, _reason}, 150
+    assert just_used?(device)
+
+    then = unused(device)
+    assert_receive {:DOWN, ^ref, :process, _pid, :normal}, 1_000
+    assert last_used(device) == then
+    assert {:error, %{reason: "unauthorised"}} = attach(socket, id)
   end
 
   test "a token that names no device is refused", %{id: id, socket: socket} do

@@ -8,6 +8,7 @@ defmodule JosephWeb.EditorProxy.SocketTest do
   use JosephWeb.ConnCase
 
   import ExUnit.CaptureLog
+  import Joseph.DeviceHelpers
 
   alias Joseph.EditorUpstream
 
@@ -258,6 +259,23 @@ defmodule JosephWeb.EditorProxy.SocketTest do
 
     Joseph.Repo.update_all(Joseph.Auth.Device, set: [revoked_at: DateTime.utc_now()])
     assert {{:close, 1008, _reason}, _client} = frame(client)
+  end
+
+  test "an open websocket is use of its device, and does not bring back one that is logged out",
+       %{port: port, socket: socket} do
+    {cookie, device} = another_browser()
+    EditorUpstream.configure(socket, recheck: 30)
+    {:ok, client} = open(port, "/vscode/oss-dev", [@origin, cookie])
+    {{:text, _account}, client} = frame(client)
+
+    almost_unused(device)
+    Process.sleep(150)
+    assert just_used?(device)
+
+    then = unused(device)
+    assert {{:close, 1008, _reason}, _client} = frame(client)
+    assert last_used(device) == then
+    assert {:refused, 401} = open(port, "/vscode/oss-dev", [@origin, cookie])
   end
 
   test "a frame from a device whose logout was never heard is not passed on", %{

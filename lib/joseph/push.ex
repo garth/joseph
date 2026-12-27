@@ -337,9 +337,8 @@ defmodule Joseph.Push do
   defp subscriptions(left, opts) do
     query =
       from s in Subscription,
-        join: d in Device,
-        on: d.id == s.device_id,
-        where: is_nil(d.revoked_at)
+        join: d in ^Joseph.Auth.active_devices(),
+        on: d.id == s.device_id
 
     query = if left == :everyone, do: query, else: where(query, [s], s.id in ^left)
 

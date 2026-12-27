@@ -605,6 +605,16 @@ defmodule Joseph.PushTest do
       refute_received {:pushed, "/first"}
     end
 
+    test "sends nothing to a device that was not used for 30 days" do
+      almost = subscribed("almost")
+      gone = subscribed("gone")
+      Joseph.DeviceHelpers.almost_unused(almost)
+      Joseph.DeviceHelpers.unused(gone)
+      push_service(self(), fn _path -> 201 end)
+
+      assert Push.notify(%{title: "x"}) == 1
+    end
+
     test "tells devices by their ids, one logged out since among them, and says who is left" do
       [gone, fine, busy, refuses, other] =
         for name <- ~w(gone fine busy refuses other), do: subscribed(name)

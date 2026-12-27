@@ -33,7 +33,6 @@ defmodule Joseph.Phone.Adb do
 
   require Logger
 
-  alias Joseph.Auth.Device
   alias Joseph.Phone
   alias Joseph.Phone.{Key, Tailnet}
   alias Joseph.Repo
@@ -100,9 +99,9 @@ defmodule Joseph.Phone.Adb do
     holder =
       Repo.one(
         from k in Key,
-          join: d in Device,
+          join: d in ^Joseph.Auth.active_devices(),
           on: d.id == k.device_id,
-          where: k.adb_address == ^address and k.device_id != ^device_id and is_nil(d.revoked_at),
+          where: k.adb_address == ^address and k.device_id != ^device_id,
           order_by: k.adb_at,
           limit: 1,
           select: k.device_id
@@ -239,9 +238,8 @@ defmodule Joseph.Phone.Adb do
   defp phone do
     Repo.one(
       from k in Key,
-        join: d in Device,
+        join: d in ^Joseph.Auth.active_devices(),
         on: d.id == k.device_id,
-        where: is_nil(d.revoked_at),
         order_by: [desc: not is_nil(k.adb_port), asc: k.inserted_at, asc: k.id],
         limit: 1,
         select: {k, d}

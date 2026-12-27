@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: a device not used for 30 days is logged out
+
+- A browser or app that is not used for 30 days is now logged out by the server and has to log in again. Until now only the browser forgot its login, after 60 days. Opening a page is use, and so is a tab left open or the Android app staying connected, so a device you use stays logged in however long ago it logged in. A phone or browser that only receives notifications and is never opened is logged out too, and gets no more. See [Logging out](using.md#logging-out).
+- For the devices already logged in, the update takes the newest sign of use the server has: a request, a time zone the page reported, or the app connecting or losing its connection. One with none in the last 30 days is logged out when the server starts. Log in again with `joseph login`.
+- Logging out an unused device restarts the editor, as any logout does, which closes the terminals open in it. The server looks for such devices when it starts and then every hour.
+- The session cookie now lasts 400 days in the browser and is renewed as you use the app. It no longer decides how long you stay logged in.
+- While the editor is shut after a logout, the server keeps that in a second file as well, beside the database (`joseph.db-editor-hold`), and tries again when it could not write one of the two. If you ever delete the hold file by hand, as the [install guide](setup.md#running-the-editor) describes, stop the server and delete both.
+- The update needs no step. The Android app needs no new version.
+
 ## 27 December 2026: what the editor is sent, and nginx's log of it
 
 - The editor is sent only the request headers it reads and one cookie, `vscode.nls.locale`, which is the only one its server reads. The proxy looks a request's device up again as it passes each piece on, and an open connection's before a frame when its last look is more than a second old, and once more when the editor has answered a new connection. Each answer of the editor's asks nginx not to buffer it, so an answer cut off by a logout stops at the browser too. The editor works as it did.

@@ -13,8 +13,8 @@ defmodule Joseph.Editor.Guard do
     1. notes which run of the editor is the one to end (`identity/0`)
        and holds the editor shut: while `held?/0`, `JosephWeb.EditorProxy`
        passes nothing on, for any device, and cuts what it was passing;
-    2. writes the hold to a file (`:hold_file`, below), so that it
-       outlives the server;
+    2. writes the hold to two files (below), so that it outlives the
+       server;
     3. tells every open websocket of the editor to close
        (`subscribe/0`), so no browser goes on talking to the old process;
     4. asks for the restart by writing the file `config :joseph, :editor,
@@ -47,7 +47,7 @@ defmodule Joseph.Editor.Guard do
   file whose contents differ for each run of the editor. The NixOS module
   has systemd write the unit's invocation ID there as root before each
   start, in a folder the server's user cannot write to, so that user
-  cannot forge the run file. It can still delete the hold file and
+  cannot forge the run file. It can still delete the hold files and
   restart the server (see below). Without a run file
   the identity is the socket's device, inode and change time, which a
   process of that user can change (`touch`, or a socket of its own in its
@@ -56,10 +56,21 @@ defmodule Joseph.Editor.Guard do
   ## What the hold outlives
 
   The hold is kept in `:persistent_term`, so it outlives a crash of this
-  process, and in `:hold_file` (`JOSEPH_EDITOR_HOLD_FILE`, or
-  `editor-hold` in the runtime location), so it outlives the server: a
-  server that starts with that file is held from its first request and
-  asks for the restart again. A hold file that cannot be read is a hold.
+  process, and in two files, so it outlives the server: `:hold_file`
+  (`JOSEPH_EDITOR_HOLD_FILE`, or `editor-hold` in the runtime location)
+  and a copy beside the database, named after it
+  (`joseph.db-editor-hold`; `:hold_copy` names another place). A server
+  that starts with either is held from its first request and asks for the
+  restart again. A hold file that cannot be read is a hold, and two that
+  name different runs are a hold on a run that is not known.
+
+  The runtime location can be out of order, or be made afresh while the
+  server is down, and the copy is for that. It is where the database is
+  because a logout has to be written there too. A file that could not be
+  written is tried again at every look for as long as the hold lasts. A
+  logout is not refused for want of either: the editor is shut in this
+  run of the server whatever the files say.
+
   The hold is taken before the device is revoked, so a server that stops
   between the two starts held, and the worst a crash does is restart the
   editor for a logout that did not happen.
@@ -72,7 +83,7 @@ defmodule Joseph.Editor.Guard do
   contain someone who had a shell there: a process can leave the control
   group before the restart (`systemd-run --user`, a tmux server of the
   same user, cron), and one running as the server's user can delete the
-  hold file. The login is the boundary, as it is for a task's terminal.
+  hold files. The login is the boundary, as it is for a task's terminal.
   """
 
   use GenServer
@@ -177,7 +188,7 @@ defmodule Joseph.Editor.Guard do
 
   @doc false
   # For tests: forgets what this run of the server knows of the hold, as a
-  # restart of the server does. The hold file stays.
+  # restart of the server does. The hold files stay.
   def forget, do: locked(fn -> :persistent_term.erase(@key) end)
 
   # The hold: `:open`, or `{:held, identity, asked}` with the identity of
@@ -209,10 +220,12 @@ defmodule Joseph.Editor.Guard do
   defp locked(fun), do: :global.trans({@lock, self()}, fun, [node()])
 
   defp put(:open) do
-    case File.rm(hold_file()) do
-      :ok -> :ok
-      {:error, :enoent} -> :ok
-      {:error, reason} -> Logger.error("Editor: could not remove the hold file (#{reason})")
+    for file <- hold_files() do
+      case File.rm(file) do
+        :ok -> :ok
+        {:error, :enoent} -> :ok
+        {:error, reason} -> Logger.error("Editor: could not remove a hold file (#{reason})")
+      end
     end
 
     :persistent_term.put(@key, :open)
@@ -221,24 +234,50 @@ defmodule Joseph.Editor.Guard do
   defp put({:held, identity, _asked} = hold) do
     # Shut for this run of the server first, then for the next.
     :persistent_term.put(@key, hold)
-    file = hold_file()
+    results = write_hold(identity)
 
-    with :ok <- File.mkdir_p(Path.dirname(file)),
-         :ok <- Joseph.PrivateFile.write(file, (identity || @unknown) <> "\n") do
-      :ok
-    else
-      {:error, reason} ->
-        Logger.error(
-          "Editor: could not write the hold file (#{Joseph.Failure.name(reason)}); " <>
-            "the hold will not outlive the server"
-        )
+    for {:error, reason} <- results do
+      Logger.error(
+        "Editor: could not write a hold file (#{Joseph.Failure.name(reason)}); trying again. " <>
+          if(:ok in results,
+            do: "The other one is written, so the hold outlives the server",
+            else: "Until one is written the hold does not outlive the server"
+          )
+      )
+    end
+
+    :ok
+  end
+
+  # Writes the hold to each file that would not be read as it already.
+  defp write_hold(identity) do
+    for file <- hold_files() do
+      with false <- read_hold(file) == {:held, identity, nil},
+           :ok <- File.mkdir_p(Path.dirname(file)),
+           :ok <- Joseph.PrivateFile.write(file, (identity || @unknown) <> "\n") do
+        :ok
+      else
+        true -> :ok
+        {:error, reason} -> {:error, reason}
+      end
     end
   end
 
-  # What the file says. Anything but no file at all is a hold.
-  defp read_hold do
-    file = hold_file()
+  # Tries again what `put/1` could not write, which it has logged.
+  defp keep({:held, identity, _asked} = hold),
+    do: locked(fn -> if loaded() == hold, do: write_hold(identity) end)
 
+  # What the files say. Anything but no file at all is a hold, and files
+  # that do not agree do not say which run it is on.
+  defp read_hold do
+    case hold_files() |> Enum.map(&read_hold/1) |> Enum.reject(&(&1 == :open)) |> Enum.uniq() do
+      [] -> :open
+      [hold] -> hold
+      _ -> {:held, nil, nil}
+    end
+  end
+
+  defp read_hold(file) do
     case File.lstat(file) do
       {:error, :enoent} ->
         :open
@@ -262,6 +301,17 @@ defmodule Joseph.Editor.Guard do
     case setting(:hold_file) do
       file when is_binary(file) and file != "" -> file
       _ -> Path.join(Joseph.Paths.get(:runtime), "editor-hold")
+    end
+  end
+
+  defp hold_files, do: Enum.uniq([hold_file() | List.wrap(hold_copy())])
+
+  defp hold_copy do
+    database = Joseph.Repo.config()[:database]
+
+    case setting(:hold_copy) do
+      file when is_binary(file) and file != "" -> file
+      _ -> if is_binary(database), do: database <> "-editor-hold"
     end
   end
 
@@ -302,6 +352,8 @@ defmodule Joseph.Editor.Guard do
         {:noreply, %{state | hold: :open, asked_at: nil}}
 
       hold ->
+        keep(hold)
+
         # With no editor configured the proxy serves nothing, and there is
         # nothing to ask for or to see. The hold stands for when there is.
         if Editor.socket(),

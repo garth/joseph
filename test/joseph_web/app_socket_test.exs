@@ -7,6 +7,7 @@ defmodule JosephWeb.AppSocketTest do
   use JosephWeb.ConnCase
 
   import ExUnit.CaptureLog
+  import Joseph.DeviceHelpers
   import Joseph.PhoneHelpers
 
   alias Joseph.Auth
@@ -439,6 +440,27 @@ defmodule JosephWeb.AppSocketTest do
     )
 
     assert {{:close, 4001, "logged out"}, _client} = frame(client)
+  end
+
+  test "being connected is use of the phone, and does not bring back one that is logged out", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    configure(recheck: 30)
+    client = join(port, pair)
+    {%{"type" => "ready"}, client} = message(client)
+
+    almost_unused(device)
+    wait_until(fn -> just_used?(device) end)
+
+    then = unused(device)
+    assert {{:close, 4001, "logged out"}, _client} = frame(client)
+    assert last_used(device) == then
+
+    client = join(port, pair)
+    assert {{:close, 4001, "refused"}, _client} = frame(client)
+    assert last_used(device) == then
   end
 
   # A stand-in for `Phone.current?/1` that reads the key as usual until

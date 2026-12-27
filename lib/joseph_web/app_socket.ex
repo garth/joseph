@@ -390,6 +390,8 @@ defmodule JosephWeb.AppSocket do
 
     case current?(state.key) do
       true ->
+        # Being connected is use of the device: the app makes no requests.
+        Joseph.Auth.note_use(state.key.device_id)
         {:ok, %{state | unknown: 0}}
 
       false ->

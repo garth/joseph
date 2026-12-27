@@ -51,7 +51,8 @@ end
 #
 # JOSEPH_EDITOR_HOLD_FILE is where the server keeps the fact that the
 # editor is shut, so that it is still shut after the server restarts:
-# editor-hold in the runtime location unless set.
+# editor-hold in the runtime location unless set. The server keeps a copy
+# beside the database whatever this says.
 if config_env() != :test do
   case System.get_env("JOSEPH_EDITOR_SOCKET") do
     socket when socket in [nil, ""] ->

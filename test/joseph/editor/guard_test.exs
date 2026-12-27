@@ -246,10 +246,13 @@ defmodule Joseph.Editor.GuardTest do
     File.rm!(file)
 
     # The server stops and starts: what it kept in memory is gone.
-    Guard.forget()
-    assert Guard.held?()
+    log =
+      capture_log(fn ->
+        Guard.forget()
+        assert Guard.held?()
+        wait_until(fn -> File.exists?(file) end)
+      end)
 
-    log = capture_log(fn -> wait_until(fn -> File.exists?(file) end) end)
     assert log =~ "since before the server started"
     Process.sleep(40)
     assert Guard.held?()
@@ -285,10 +288,136 @@ defmodule Joseph.Editor.GuardTest do
     refute File.exists?(hold)
   end
 
+  # The two places the hold is kept in, both in a folder of the test's.
+  defp hold_files do
+    dir = Path.join(System.tmp_dir!(), "ed-holds-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(dir) end)
+    {Path.join(dir, "run/hold"), Path.join(dir, "data/hold")}
+  end
+
+  # The runtime location out of order: the logout went through, the hold
+  # was not on disk, and restarting the server opened the editor again
+  # with the logged-out device's terminals still in it.
+  test "a hold that cannot be written in one place outlives the server in the other", %{
+    socket: socket,
+    restart_file: restart
+  } do
+    {hold, copy} = hold_files()
+    settings = [restart_file: restart, hold_file: hold, hold_copy: copy, restart_poll: 10]
+    EditorUpstream.configure(socket, settings)
+
+    File.mkdir_p!(hold |> Path.dirname() |> Path.dirname())
+
+    for {broken, written} <- [{hold, copy}, {copy, hold}] do
+      # Where its folder should be there is a file.
+      File.rm_rf!(Path.dirname(broken))
+      File.write!(Path.dirname(broken), "")
+
+      log = capture_log(fn -> assert Guard.restart() == :asked end)
+      assert log =~ "could not write a hold file"
+      assert log =~ "the hold outlives the server"
+      assert File.read!(written) == Guard.identity() <> "\n"
+
+      File.rm!(restart)
+
+      capture_log(fn ->
+        Guard.forget()
+        assert Guard.held?()
+
+        # What the broken one says is not known, so the server asks for
+        # the run that is there to be restarted.
+        wait_until(fn -> File.exists?(restart) end)
+        EditorUpstream.restart(socket)
+        wait_until(fn -> not Guard.held?() end)
+      end)
+
+      refute File.exists?(written)
+      File.rm!(Path.dirname(broken))
+    end
+  end
+
+  test "a hold that could not be written at all is written once it can be", %{
+    socket: socket,
+    restart_file: restart
+  } do
+    {hold, copy} = hold_files()
+    settings = [restart_file: restart, hold_file: hold, hold_copy: copy, restart_poll: 10]
+    EditorUpstream.configure(socket, settings)
+    root = hold |> Path.dirname() |> Path.dirname()
+    File.write!(root, "")
+
+    log =
+      capture_log(fn ->
+        assert Guard.restart() == :asked
+        Process.sleep(60)
+      end)
+
+    # The logout is not refused for it, and it is said once for each.
+    assert Guard.held?()
+    assert log =~ "does not outlive the server"
+    assert length(String.split(log, "could not write a hold file")) == 3
+
+    File.rm!(root)
+    held = Guard.identity() <> "\n"
+    wait_until(fn -> File.read(hold) == {:ok, held} and File.read(copy) == {:ok, held} end)
+
+    # And one that is lost while the hold lasts is written again.
+    File.rm!(hold)
+    wait_until(fn -> File.read(hold) == {:ok, held} end)
+    Guard.forget()
+    assert Guard.held?()
+  end
+
+  test "hold files that name different runs are a hold on the run that is there", %{
+    socket: socket,
+    restart_file: restart
+  } do
+    {hold, copy} = hold_files()
+    settings = [restart_file: restart, hold_file: hold, hold_copy: copy, restart_poll: 10]
+    EditorUpstream.configure(socket, settings)
+    for file <- [hold, copy], do: File.mkdir_p!(Path.dirname(file))
+
+    # One left from an earlier hold, which could not be written since.
+    now = Guard.identity()
+    File.write!(hold, now <> "\n")
+    EditorUpstream.restart(socket)
+    File.write!(copy, Guard.identity() <> "\n")
+    refute Guard.identity() == now
+
+    capture_log(fn ->
+      Guard.forget()
+      assert Guard.held?()
+      wait_until(fn -> File.exists?(restart) end)
+      Process.sleep(40)
+      assert Guard.held?()
+
+      EditorUpstream.restart(socket)
+      wait_until(fn -> not Guard.held?() end)
+    end)
+
+    refute File.exists?(hold) or File.exists?(copy)
+  end
+
+  test "with nothing named, the copy is beside the database", %{socket: socket} do
+    copy = Joseph.Repo.config()[:database] <> "-editor-hold"
+    refute File.exists?(copy)
+    EditorUpstream.configure(socket, hold_copy: nil, restart_poll: 10)
+    capture_log(fn -> assert Guard.restart() == :asked end)
+    assert File.read!(copy) == Guard.identity() <> "\n"
+    Guard.reset()
+    refute File.exists?(copy)
+  end
+
   test "a hold file that cannot be read is a hold", %{socket: socket, restart_file: restart} do
-    hold = Path.join(System.tmp_dir!(), "ed-hold-#{System.unique_integer([:positive])}")
-    on_exit(fn -> File.rm_rf(hold) end)
-    EditorUpstream.configure(socket, restart_file: restart, hold_file: hold, restart_poll: 10)
+    {hold, copy} = hold_files()
+    File.mkdir_p!(Path.dirname(hold))
+
+    settings = [restart_file: restart, hold_file: hold, hold_copy: copy, restart_poll: 10]
+    EditorUpstream.configure(socket, settings)
+
+    # The guard's process is away, so it writes nothing while these are tried.
+    :ok = Supervisor.terminate_child(Joseph.Supervisor, Guard)
+    on_exit(fn -> Supervisor.restart_child(Joseph.Supervisor, Guard) end)
 
     for make <- [
           fn -> File.write!(hold, "") end,
@@ -306,6 +435,7 @@ defmodule Joseph.Editor.GuardTest do
     File.rm_rf!(hold)
     File.write!(hold, "unknown\n")
     Guard.forget()
+    {:ok, _pid} = Supervisor.restart_child(Joseph.Supervisor, Guard)
 
     capture_log(fn ->
       wait_until(fn -> File.read(hold) == {:ok, Guard.identity() <> "\n"} end)

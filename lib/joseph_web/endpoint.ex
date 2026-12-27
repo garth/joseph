@@ -9,8 +9,14 @@ defmodule JosephWeb.Endpoint do
     key: "_joseph_key",
     signing_salt: "qgodERxL",
     same_site: "Lax",
-    # A browser stays logged in for this long without being used.
-    max_age: 60 * 24 * 60 * 60
+    # How long a browser keeps the cookie, which is not how long it stays
+    # logged in: the server logs a device out once it has gone unused for
+    # 30 days (`Joseph.Auth`), whatever the cookie says. The browser counts
+    # from when the cookie was last set, and a tab that stays connected
+    # sets none, so the cookie has to last longer than that. This is the
+    # longest browsers allow, and a page renews it
+    # (`JosephWeb.Auth.renew_cookie/2`).
+    max_age: 400 * 24 * 60 * 60
   ]
 
   # A socket only reads the cookie, so what `session_options/0` adds to
