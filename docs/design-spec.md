@@ -8,14 +8,14 @@ Joseph is a self-hosted system with one agent the user talks to. That agent is c
 
 **Names.** In this document *Joseph* is the agent the user talks to, except where the word plainly names the product, as in installing it or its licence. The program that runs is *the server*, and what it shows in a browser is *the web app*. A *task* is a piece of work Joseph hands out, a *worker* is the agent that does it, and a *session* is one agent's conversation with its log and terminal: each task is a session and so is Joseph's own. The agent was first called the coordinator, and identifiers keep that word: the session kind `coordinator`, the `coordinator:` section of the policy, the module `Joseph.Coordinator`, the variable `JOSEPH_COORDINATOR`. Each of them names Joseph.
 
-**What is built.** This document describes the whole design. Parts that are not built yet are marked *planned*, and [MVP scope and roadmap](#mvp-scope-and-roadmap) says where each phase stands, and is the one place that does. This document is the design and its reasons. What a user does is in [using.md](using.md), the settings are in [configuration.md](configuration.md), and how the code is put together (modules, DOM ids, test helpers) is in [architecture/](architecture/); where this document names a module, it is as a pointer into those notes. Joseph is now developed in Joseph: work on its repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request that is then merged.
+**What is built.** This document describes Joseph as it is now, with the reasons. It holds no plans: Garth decided on 27 December 2026 that the design document describes only the present. A change that builds something describes it here in the same pull request, and an idea that is wanted later is one line under [Later](#later), at the end of [MVP scope and roadmap](#mvp-scope-and-roadmap), and nowhere else in this document. What a user does is in [using.md](using.md), the settings are in [configuration.md](configuration.md), and how the code is put together (modules, DOM ids, test helpers) is in [architecture/](architecture/); where this document names a module, it is as a pointer into those notes. Joseph is now developed in Joseph: work on its repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request that is then merged.
 
 **Goals**
 
 - One conversation partner (text, voice, any device) that delegates, tracks and summarises.
 - Workers that behave like persistent terminal sessions: started, resumed, attached to and archived reliably.
 - Delegation behaviour configured in AGENTS.md and enforced by the server, not left to prompting alone.
-- The whole system, host included, versioned as code and manageable by Joseph itself.
+- The whole system, host included, versioned as code.
 
 **Scope.** Joseph is source-available under the PolyForm Noncommercial 1.0.0 licence at [github.com/garth/joseph](https://github.com/garth/joseph), and runs entirely on a single machine. Network security, file sync and backups are left to the user; the server only needs configurable locations on disk and a configurable listen address.
 
@@ -28,7 +28,7 @@ Joseph is a self-hosted system with one agent the user talks to. That agent is c
 3. **Rules in code, judgement in prompts.** AGENTS.md guides Joseph; limits, routing and permissions are enforced by the server.
 4. **Agent-agnostic.** Joseph and the workers are interchangeable harnesses behind one MCP interface.
 5. **Everything is an event.** Every session is an append-only, numbered event stream that any number of clients can follow and replay.
-6. **Everything is versioned.** Host, service and runtime configuration live in git; every change records its reason and origin.
+6. **Configuration is versioned.** The host, the service and AGENTS.md are configured from files kept in git.
 7. **One voice to the user.** Only Joseph contacts the user; other sessions and schedules go through it.
 8. **Provenance over trust.** Instructions found in emails, files, web pages or task output can be suggested, never applied, without the user.
 9. **Rare settings are changed by asking Joseph.** A setting that is rarely used and would clutter the UI gets no form or control. Joseph changes it through its tools when the user asks. If no tool can make the change, add a tool, not a UI control. Show the current value read-only where that helps, and always document the chat route for the user, with an example request, in [Things you change by asking Joseph](using.md#things-you-change-by-asking-joseph). Garth set this rule on 15 December 2026: "For rarely used config that would clutter the UI, use Joseph chat itself to make the change. Just make sure that the user knows it can be done that way by documenting it."
@@ -53,14 +53,14 @@ A session is the unit of everything: Joseph's conversation with the user, and ea
 
 **Attach model.**
 
-- Any number of clients attach to any session at once. Browsers do today, on a desktop or a phone. *Planned:* an agent attaching over MCP, and voice.
+- Any number of clients attach to any session at once. They are browsers, on a desktop or a phone, and the Android app.
 - Terminal access is tmux-style multi-attach with an optional *take control* lock: one client types, others watch. The server tells every client how many are attached, and the web app shows the lock only while there is more than one; a client on its own types and sets the pane's size with nothing to press. When the clients come down to one, the server lets the lock go.
 - Copy and paste go through the server. A program that uses the mouse, as Claude Code does, selects and copies on the host, into a tmux paste buffer or with an OSC 52 sequence. The server sets tmux's `set-clipboard` to `on`, so both end up as a paste buffer, and tmux reports each new buffer to the control-mode client. The server reads the buffer and sends the text (1 MB at most) to the attached clients, which write it to the browser's clipboard, or hold it for the Copy button when the browser refuses. A paste is a message from the client with the text. The server asks tmux whether the pane has bracketed paste on, wraps the text in the marks if so, removes any end mark inside it and types it. No message or escape sequence asks a client for its clipboard, so a program can write to the user's clipboard and cannot read it. A watcher without control receives copies and cannot paste.
-- Presence records which device has which page open, whether it is on screen and when it was last used. The server uses it to send no notification while the user is using any page, and to hold one back from a device that already shows the news. *Planned:* Joseph uses it to choose how and when to reach the user.
+- Presence records which device has which page open, whether it is on screen and when it was last used. The server uses it to send no notification while the user is using any page, and to hold one back from a device that already shows the news.
 
 **Coordination rules.**
 
-- Approvals: the first answer from an authenticated client wins; other clients see it as resolved. So far the only approvals are answers to permission requests.
+- Approvals: the first answer from an authenticated client wins; other clients see it as resolved. The only approvals are answers to permission requests.
 - Sends, cancels and archives carry idempotency keys, so retries and stale clients are harmless.
 - Clients connect *to* Joseph's session; they never act as Joseph themselves. One brain, many windows.
 
@@ -107,7 +107,6 @@ Each message that someone other than the server sends the worker allows one remi
   - `all`: as `important`, and routine notes go too, batched. The session server sends whatever routine notes have come since the last batch as one `task_progress_batch` report, at most once in `:progress_batch_every` (5 minutes) for a task, with up to ten notes (`left_out` counts the rest) and the key `task_progress_batch:<session id>:<last note seq>`. A `progress_relayed` event marks each batch. Joseph gives one short line, or nothing if the notes add nothing.
 - *One task's own level.* `start_task` takes `progress` (`off`, `important` or `all`), which is kept on the session row and comes before the setting for that task. `get_task`, and `list_tasks` with `full`, give it as `progress`, or `default` for a task that follows the setting. A request that joins a running session leaves that session's level as it was. Schedules do not take it yet: a task a schedule starts follows the setting, and a schedule has a `report` key of its own (see [Schedules](#messaging-and-scheduling)).
 - *Push notifications.* None was added for progress. An important note or a report of no progress reaches the user through Joseph's `notify_user`, which already sends a push.
-- *The planned interrupt rules.* `task_progress` and the reports above are a mechanism of their own until the `interrupts` rules below are built. They would then map onto them as follows: an important note (`task_progress`) and `task_no_progress` in `always`, and the progress level becoming the default for those rules, with a task's own `progress` as an override.
 
 ## Authentication and devices
 
@@ -204,7 +203,7 @@ Below the `sm` width the header keeps only a menu button, the Joseph icon (a lin
 
 ## Android app
 
-*Phase 1 of the app is built: the wrapper. So is the app's own connection to the server, which the next parts use. The rest is planned, and each part has an issue, listed below.* The app and its features were asked for in [#46](https://github.com/garth/joseph/issues/46).
+The app and its features were asked for in [#46](https://github.com/garth/joseph/issues/46).
 
 The app wraps the web app and gives Joseph what a web page on a phone cannot reach. The web app stays the client everywhere else, on an iPhone included.
 
@@ -214,10 +213,10 @@ The app wraps the web app and gives Joseph what a web page on a phone cannot rea
 - The source is `android/` in this repository. It is built with Gradle there and is not an output of the flake. `android/shell.nix` gives the tools from the nixpkgs revision the flake is locked to.
 - An app is built for one server. The server's address and the certificate of its private CA are build settings and are not in the repository. For the server's host the app trusts that CA and no other, through Android's network security configuration, which the WebView follows (checked on a Pixel 8 Pro with LineageOS 24.0). Other hosts are never shown in the app: a link to one opens in the phone's browser. So does a link to a task's files area, since an agent's page or PDF is better in a browser than in place of Joseph's page (the WebView shows no PDF); the browser needs its own login to Joseph. A download link stays in the app. `mailto:` and the like go to the app that takes them, and an `intent:` link to the app it names, read as Chrome reads one; nothing else leaves the app or loads in it.
 - The app logs in as a device like any browser, with the QR code or the short code from `joseph login`, or the password, and keeps the token in the WebView's cookie. It adds `JosephAndroid/<version>` to the WebView's User-Agent, and the server names the device "Joseph app on Android" from that. Nothing of the app is backed up or copied to another phone.
-- The minimum is Android 14, the first version with Health Connect built in.
+- The minimum is Android 14.
 - Notifications in the app are Android's own ([#51](https://github.com/garth/joseph/issues/51)). A WebView is believed to offer no Web Push, which was not checked on the phone. They arrive over the app's own connection (below), with no push service: Firebase Cloud Messaging was left out, and UnifiedPush would only move the same background service into a second app.
 - For adb, the app's part is to tell the server the address and port adb is reached at, so that the server can connect without anyone looking them up ([#55](https://github.com/garth/joseph/issues/55)). It does not relay or tunnel adb, does not switch debugging on and does not keep adb reachable itself. The wider status report first planned was dropped: Garth's aim was the address alone.
-- The decisions of 15 December 2026 on the connection, notifications, the adb address and location, with what was weighed, are in [android-phone-plan.md](android-phone-plan.md). A continuous location track was designed there and deferred.
+- The decisions of 15 December 2026 on the connection, notifications, the adb address and location, with what was weighed, are in [android-phone-plan.md](android-phone-plan.md).
 
 **What the wrapper does.**
 
@@ -256,7 +255,7 @@ The app wraps the web app and gives Joseph what a web page on a phone cannot rea
 - `joseph phone adb-connect` asks the server for the address over the Unix socket, as `joseph login` does, with no session token. The server asks a connected app afresh and waits up to five seconds, and otherwise gives the last report with its time. A report a few seconds old is not asked for again, and a phone is asked by one caller at a time, so the command run in a loop costs the phone one look at a time. Any process of the server's user can run it, a task's agent included: the address is no secret from that user. The command then runs `adb connect` itself. `joseph phone adb-address` prints the address alone. The server never connects by itself: that would keep a debugging session to the phone open for every process on the machine.
 - Pairing, which makes the phone trust the server's adb key, stays a step done once by hand.
 
-**Where the phone is.** Joseph can ask the phone where it is now: one fix on request ([#53](https://github.com/garth/joseph/issues/53); `Joseph.Phone.Location`, and `Where` in `android/`). A continuous record of where the phone was, for geotagging photos, was designed and deferred, and nothing here tracks the phone or keeps a record of where it was.
+**Where the phone is.** Joseph can ask the phone where it is now: one fix on request ([#53](https://github.com/garth/joseph/issues/53); `Joseph.Phone.Location`, and `Where` in `android/`). Nothing here tracks the phone or keeps a record of where it was.
 
 - It is off until the user turns it on, on the phone. The settings inside the app have the button, and the app then asks in a question of its own, since any page of the server's origin can send the bridge's messages, and after it Android asks for the location permission and for "Allow all the time", which the connection needs to answer while the app is closed. The switch that counts is the phone's: the app tells the server how it stands, so that Joseph can be told "off" without the phone being asked, and a phone whose switch is off answers "off" whatever the server believes.
 - Joseph's tool is `get_phone_location`, for `:coordinator` alone. The server asks the app over its connection and waits up to thirty seconds. The app asks Android's fused provider for a current fix (Google's on a phone with Google's services, through Android's own API, with no library of theirs), shows the user a notification, "Joseph read this phone's location", and answers with latitude, longitude, accuracy in metres, the time of the fix and its provider.
@@ -267,15 +266,6 @@ The app wraps the web app and gives Joseph what a web page on a phone cannot rea
 - Every read is shown on the phone, and one that cannot be shown is not given. Each has a notification of its own, with its time and from the second on how many there were in the hour, in a kind ("Phone access") that sounds like any other. While Android does not let the app show notifications, or the user has blocked that kind, the phone answers that it cannot and gives no place, and the settings say why.
 - Turned off on the phone while a request waits, the search for a fix is stopped, the request ends as "off" on both sides, and a fix that still arrives is dropped by the server.
 - What holds against whom: the tool is Joseph's alone, but the server's own checks bind only Joseph's agent. A process that runs as the server's user (a task's agent does) can reach the database, the server's secrets and its socket, so it could ask as Joseph. What such a process cannot do is on the phone: turn the switch on, get a fix without the notification, or get more than the phone's limit.
-
-**Planned**, in the order suggested in #46:
-
-| Part | Issue |
-| --- | --- |
-| Health and fitness data from Health Connect | [#54](https://github.com/garth/joseph/issues/54) |
-| Signed release builds, updates and what else phase 1 left out | [#56](https://github.com/garth/joseph/issues/56) |
-
-A request from Joseph reaches a phone whose app is closed over the app's own connection. For notifications, the adb address and location, the tools Joseph gets and what is kept are decided in [android-phone-plan.md](android-phone-plan.md). The other parts still have decisions open, which their issues list.
 
 ## Workspaces and the vault
 
@@ -369,7 +359,7 @@ AGENTS.md is not in the vault. It is in the config location (see [Where the file
 
 ## Joseph and the delegation policy
 
-Joseph is one long-running session, owned by the server, running whichever harness the user configures for it; adapters for Claude Code, Codex, GitHub Copilot CLI and OpenCode are built. Its tools are limited to managing tasks, workspaces, schedules, widgets and its memory, reading plan usage and its earlier conversations, and notifying and reacting to the user (see [MCP interface](#mcp-interface)). *Planned:* tools for messaging and configuration.
+Joseph is one long-running session, owned by the server, running whichever harness the user configures for it; adapters for Claude Code, Codex, GitHub Copilot CLI and OpenCode are built. Its tools are limited to managing tasks, workspaces, schedules, widgets and its memory, reading plan usage and its earlier conversations, and notifying and reacting to the user (see [MCP interface](#mcp-interface)). It also links tasks so that they can message each other.
 
 **Two settings for repositories.** A repository's git mode (above) says where a task works: on a branch of its own or on the default branch. `workspaces.repo_finish` says what a task must have done with its work before it may complete. The mode is set for each repository in the server's configuration, with `workspaces.git_mode` as the mode of a repository that names none; `repo_finish` is one rule in AGENTS.md for every repository.
 
@@ -404,11 +394,6 @@ limits:                    # messages between tasks; 0 turns one off
   chain_join_window: 30m
 links:
   across_repositories: false
-harnesses:                 # planned: read and ignored so far
-  code: claude-code
-  research: claude-code
-interrupts:                # planned: read and ignored so far
-  always: [approval_needed, task_failed]
 ---
 
 # How to coordinate
@@ -421,7 +406,7 @@ interrupts:                # planned: read and ignored so far
 - Summaries: outcome, what changed, what needs attention.
 ```
 
-**Enforcement.** `start_task` evaluates the policy before acting. If `reuse: per-workspace` and a session for that workspace is active, the request is sent to that session as input and the call returns the session it joined and the input, with its state. Concurrency limits and the harnesses, models and effort levels a request may name are applied in code. Every decision is logged with the rule that produced it. The `limits:` and `links:` of [Messages between tasks](#messaging-and-scheduling) are applied by `Joseph.Messages` in the same way. *Planned:* interrupt rules. The server accepts keys it does not know and ignores them, so a policy may already carry these. An earlier draft had `workspaces.repo_mode` (`worktree` or `clone`); the git modes replaced it and the key is not read.
+**Enforcement.** `start_task` evaluates the policy before acting. If `reuse: per-workspace` and a session for that workspace is active, the request is sent to that session as input and the call returns the session it joined and the input, with its state. Concurrency limits and the harnesses, models and effort levels a request may name are applied in code. Every decision is logged with the rule that produced it. The `limits:` and `links:` of [Messages between tasks](#messaging-and-scheduling) are applied by `Joseph.Messages` in the same way. The server accepts keys it does not know and ignores them. An earlier draft had `workspaces.repo_mode` (`worktree` or `clone`); the git modes replaced it and the key is not read.
 
 **Reuse by workspace type.** `repo` and `named` workspaces reuse the active session on that workspace or queue behind it. `scratch` and `none` start a new session unless Joseph explicitly continues a referenced task.
 
@@ -491,11 +476,9 @@ Joseph has a memory that lasts across conversations and does not depend on the h
 
 **Claude Code's own memory.** While Joseph's memory is on, the Claude Code adapter launches Joseph's agent with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, so that Joseph has one memory and it is the server's. Codex's own `memories` feature is off for Joseph's agent always. Workers keep their harness's memory as it is: a Claude Code worker still has the auto memory of its project in `~/.claude/projects/`, beside the repository's memory from Joseph, and each harness works its own way.
 
-*Not built:* a summarising step when the conversation is reset, expiry, and suggesting that a memory that has held for a while be moved into AGENTS.md.
-
 ## Widgets
 
-Widgets are small cards that Joseph builds and keeps up to date, for figures the user wants to keep an eye on without asking: calories against a target, whether CI is green, a countdown (`Joseph.Widgets`). Issue [#104](https://github.com/garth/joseph/issues/104) has the full design and [widgets-plan.md](widgets-plan.md) the phases. Phases 1 to 4 are built: widgets with values and series, written by Joseph, in the overlay, with charts; requests from tasks that Joseph applies; feeder schedules whose data applies directly; and arranging them. So are pictures (the `image` node), bars from a list (the `bars` node) and tabs (the `tabs` node), built beside phase 4, and the display parts of phase 7: progress as a ring or a gauge, area charts, buckets, and the `widget_stale` report.
+Widgets are small cards that Joseph builds and keeps up to date, for figures the user wants to keep an eye on without asking: calories against a target, whether CI is green, a countdown (`Joseph.Widgets`). Issue [#104](https://github.com/garth/joseph/issues/104) and [widgets-plan.md](widgets-plan.md) record how they were designed. What there is: widgets with values and series, written by Joseph, in the overlay, with charts; requests from tasks that Joseph applies; feeder schedules whose data applies directly; and arranging them. There are also pictures (the `image` node), bars from a list (the `bars` node), tabs (the `tabs` node), progress as a ring or a gauge, area charts, buckets, and the `widget_stale` report.
 
 **A widget is data, never code.** Its spec is JSON: `title`, `description`, `icon` (from a fixed list of Heroicons), `size` (`half` or `full`), `tz`, `stale_after` (such as `2h`), `data.values` (the values it holds, by name and type: `number`, `string`, `boolean`, `instant`, `markdown` or `items`, a list of at most 20 labelled figures, each `{"label", "value", "tone", "note"}`, whose labels and notes are checked for secrets one by one), `data.series` (series of points over time, by name, each with an optional `unit` and `label`; 20 at most) and `body`, one node. The node types are `stack`, `row`, `markdown`, `stat` (with a delta that is a value or the change in a series over a length of time, `{"series": "weight", "over": "7d"}`), `progress` (a bar, with `marks`, labelled ticks at values, and `segments`, which colour the filled part by section such as green to a target, orange to a standard and red past it; past `max` the bar runs on to the value, up to twice `max`, with a tick at `max`; `style` `ring` draws the same as a circle and `gauge` as an open arc of 240 degrees, with the share of `max` in the middle and the figure, the marks and how far the value is from them beside it), `status`, `timestamp`, `sparkline` and `chart` (line, bar or area, up to 6 series, `window`, `y`, `reference` lines at a value, a series drawn `dashed` for a target trend, a series with `points: true` getting a dot at each reading on a line or area chart, up to 60 points; `stack: true` piles areas or bars on one another, a series with no point at a time counting as 0 there) `bars` (a bar for each item of an items value, so the data chooses which bars there are and how many; laid flat by default or stood up with `orientation`, with `reference` lines at values, a scale to `max` or, without it, to the largest figure but no further than twice the largest reference, a striped end on a bar past the scale, a tone for each item and an `empty` line for a list with none; drawn in HTML, a list that screen readers read item by item), `tabs` (2 to 4 views of the card, each a label of at most 20 characters and any node as its body, shown one at a time under a row of tabs, a segmented control the reader switches with a click or the arrow keys; every view is drawn with the card so switching is instant, the tab chosen is remembered on each device by its label, a live change of data keeps it, and `default` picks the one shown first) and `image` (a picture the widget holds, by name or through a bound value, with required `alt`, an optional `caption`, `fit` and a fixed `aspect` or `height`; see Images below), each with a closed set of fields (`Joseph.Widgets.Spec`). A chart or sparkline may gather its points into buckets, `"bucket": {"every": "1d", "op": "sum"}`, one figure for each period of the clock in the widget's `tz` (`Joseph.Widgets.Bucket`): days and weeks (from Monday) run from local midnight, so a day is 23 or 25 hours where the clocks change, and a part of a day (`15m`, `1h`, `6h`) must divide a day. `op` is `sum`, `avg`, `min`, `max`, `last` or `count`. So meals logged one at a time show as daily totals, and a day with none is a gap among the bars. Where a node takes a value it takes a literal or a binding to a declared value, `{"$value": "eaten"}`, and a number may be bound to the latest point of a series, `{"$series": "weight"}`. Unknown keys and types, bindings to values not declared or of the wrong type, text over its length, and a body of more than 60 nodes or 6 levels are refused, each with its JSON path. The JSON Schema that `widget_schema` gives is made from the same table as the checks. The web app draws a spec with its own components: text is escaped, Markdown goes through the same rules as Joseph's messages, and colours come only from tones (`ok`, `warn`, `bad`, `info`, `neutral`), each with an icon and words as well, and from the series palette `--chart-1` to `--chart-6`, which reaches 3 to 1 against a card in both themes, as the progress bar's fills (`--bar-ok` and the rest) do against the bar's track and the card. Charts are SVG drawn on the server from the numbers (`JosephWeb.WidgetChart`), with labels in HTML; each has an `aria-label` that sums it up (with its buckets, whether it is stacked, and for buckets the highest figure) and a visually hidden table of its points (the latest 100 of each series, each series' own figures, by period for buckets). A ring or gauge is a `meter` with the same `aria-valuetext` as the bar. An area's fill is a tint of its series under the series' line, which carries the 3 to 1.
 
@@ -523,7 +506,7 @@ Every conversation with Joseph is kept, so that the user can look back at one af
 
 **What a conversation is.** One of Joseph's sessions. A reset cancels the session in use with the reason `new conversation` and starts another, and a session whose agent fails is followed by a new one when the user next writes. Sessions are never deleted and their logs only grow, so the history needs no table of its own: it is read from the sessions of kind `coordinator` and their events. The conversations are numbered from 1 in the order they began: each session of Joseph's is given its number when it is created, one more than the last, so a number never changes and no clock decides it. There is one conversation in use at a time, and one that has ended takes nothing more into its log but the clean-up of its files after an archive: its agent may still be finishing a turn with its old token, and nothing it sends is recorded. A memory change is made, with its record, in the session's own process and only while the conversation is open, so one let in just before a reset changes nothing. The one in use is the newest by number while it is open, never an older one, so a conversation left open beside a newer one can never take over when the newer one ends. A cancel stops the session's agent before it closes the session, and is refused while the harness cannot say the agent has gone, so the session stays open and a reset starts nothing while the old agent may still run. An older release could leave two conversations open at once; the server ends every open one but the one in use when it starts, trying each three times, and starts no conversation while one it could not end is still open, and a reset ends them all, the one in use last, and fails, starting none, if one cannot be ended. So a conversation's messages all come before the next one's. Each has a start, an end, how it ended (`current`, `reset`, `failed` or `cancelled`), how many messages it holds and a title, the start of the user's first message.
 
-A compaction (issue #48) keeps the same session and so does not end a conversation. It shows inside one as a marker where it happened, from the `compacted` event, and is counted. A compaction that did not happen (`compact_failed`) shows as a marker too, and is not counted. Compaction itself is not built yet: nothing writes these events so far. The history reads them as pull request #91 is to write them, and its markers keep the wording #91 gives the dashboard.
+The history can also show where a conversation was compacted, from `compacted` and `compact_failed` events, but nothing writes them: Joseph has no compact button.
 
 What a conversation holds: the user's messages (`input_queued` from `user`), Joseph's messages (`user_notified`), the reactions on them, compaction markers, and the reports from tasks and schedules that Joseph was sent. The web app shows the first four, as the live conversation does. The tools give reports only when asked.
 
@@ -543,9 +526,11 @@ The tools answer only Joseph's session in use. A session's token goes on working
 
 **After a reset.** Joseph's instructions always say that the conversations are kept and how to read them. From the second conversation on, they also say which number this one is, and of the one before it when it began and ended, how it ended and how many messages it holds, all written by the server. Nothing that was said in it goes into them, not even its title: instructions are trusted, and old messages are not. They tell Joseph to call `read_conversation` with no number before it answers when the user's first message seems to carry on from the conversation before, which gives its last messages as a marked record. Reports that the old conversation had not read are given to the new one (see "How a task ends" under [Workspaces and the vault](#workspaces-and-the-vault)). A message of the user's that it had not read stays in the old conversation and is not sent again.
 
+**The masking is finished.** The code that finds and hides secrets (`Joseph.Secrets` and `Joseph.History.Masks`) changes only to fix a fault: a secret it lets through, ordinary text it hides, or a scan that is too slow or fails. Garth decided this on 27 December 2026. It gets no new features, and every edit to it masks the whole history again.
+
 **Retention.** Everything is kept, as the event log always has been. There is no setting to remove old conversations.
 
-*Not built:* a summary of each conversation, written when it ends, and passing on an attachment from an earlier conversation to a task (`start_task` takes only the files of the conversation in use).
+`start_task` takes only the files attached in the conversation in use.
 
 ## Conversation topics
 
@@ -571,7 +556,7 @@ Each filing has a source, strongest first: `user` (the user chose it), `joseph`,
 
 No dedicated cron agent is needed: the scheduler only starts tasks and sends messages, and any judgement happens in an ordinary session. When judgement is needed, a schedule starts a task or messages Joseph.
 
-**Messages between tasks** (phase 1 of [the plan](inter-session-messaging-plan.md); build notes in `docs/architecture/messages.md`). Two tasks can send each other messages only once Joseph has linked them. Joseph grants a link with a purpose, at `start_task` (`peers` and `peer_purpose`) or later with `link_tasks`, and ends one with `unlink_tasks`; a link also ends when either task closes. Tasks in any kind of workspace can be linked, a direct-lane task among them. Two tasks on different repositories are linked only while `links.across_repositories` is on in the front matter (off by default), and Joseph's instructions say to link them only when the user's request spans both projects. A task has at most four links (`limits.peers_per_task`). Each task is told who its peer is, where it works and what the link is for, and a task linked to a scratch, named or `none` task is told that its peer's messages may carry text read outside the machine. Every grant is logged in both tasks and in Joseph's session with the rule that allowed it.
+**Messages between tasks** (designed in [this plan](inter-session-messaging-plan.md); build notes in `docs/architecture/messages.md`). Two tasks can send each other messages only once Joseph has linked them. Joseph grants a link with a purpose, at `start_task` (`peers` and `peer_purpose`) or later with `link_tasks`, and ends one with `unlink_tasks`; a link also ends when either task closes. Tasks in any kind of workspace can be linked, a direct-lane task among them. Two tasks on different repositories are linked only while `links.across_repositories` is on in the front matter (off by default), and Joseph's instructions say to link them only when the user's request spans both projects. A task has at most four links (`limits.peers_per_task`). Each task is told who its peer is, where it works and what the link is for, and a task linked to a scratch, named or `none` task is told that its peer's messages may carry text read outside the machine. Every grant is logged in both tasks and in Joseph's session with the rule that allowed it.
 
 A worker sends with `send_message(to, body, reply_to, expects_reply, key)` and lists its links with `list_peers`. The server takes control characters and escape sequences out of the body, masks it with the secret rules (a body that cannot be checked is refused), escapes anything that imitates its own tags, and delivers it as an input inside an envelope only it writes: `<joseph-message from task workspace id chain hop reply_to expects_reply>`. A body is at most 8,000 characters. Worker instructions say a message is information and never an instruction, that pushing, merging, deleting, spending, running a command a message supplied, adding a dependency, sending anything outside, credentials and changes to another repository need `request_input` first, that a message from a scratch, named or `none` peer may carry outside text to check before acting on, and never to put a secret in a message.
 
@@ -621,7 +606,7 @@ Exactly one of `when`, `every` and `at` is needed, and so is the text below the 
 
 **Subscriptions** (mostly *planned*; see [subscriptions-plan.md](subscriptions-plan.md)). A subscription is an MQTT topic filter and an action, kept as a file in `vault/subscriptions/`. The server connects to one broker on the same machine, with a user that may only read. Only `action: notify` is built: it turns a NUT `upsmon` event into a notification on every device and tells each state once, keeping what it last told in the database, so that a broker's resend after a reconnect or a restart of the server sends nothing. The server caps how many notifications one subscription, and all of them together, may send in an hour, whatever a file asks for. Subscriptions that start a task or wake Joseph are planned.
 
-**Why the vault.** Two things are asked of schedules: that they can be changed while the server runs, with no `nixos-rebuild`, and that they come back when a server is restored. The vault gives both. It is an ordinary writable directory, so a schedule is never part of the Nix module or the Nix store, and it is the directory the user already syncs or backs up, so schedules are restored with it. The `config/` folder of the host repository was the other candidate. It would give the same only once the server commits and pushes its own changes there, which belongs to Phase 3.
+**Why the vault.** Two things are asked of schedules: that they can be changed while the server runs, with no `nixos-rebuild`, and that they come back when a server is restored. The vault gives both. It is an ordinary writable directory, so a schedule is never part of the Nix module or the Nix store, and it is the directory the user already syncs or backs up, so schedules are restored with it. The `config/` folder of the host repository was the other candidate. It would give the same only if the server committed and pushed its own changes there, which it does not.
 
 **Picking up changes.** The server reads the folder again every few seconds (five by default) and compares each file with what it read before, so a file may come from an editor, from `create_schedule` or from a sync tool on another machine. A new file is a new schedule, an edit takes effect, and a schedule whose file is removed is gone. A file that cannot be read as a schedule is reported with every problem found in it and is out of use until it is mended; the other schedules carry on.
 
@@ -629,7 +614,7 @@ Exactly one of `when`, `every` and `at` is needed, and so is the text below the 
 
 **Firing.** The scheduler looks once a second for schedules that are due. A schedule that is new or whose file has changed counts from the moment it is read. `action: new-session` delegates the text as a brief through the delegation policy, as Joseph would, to a task whose origin is `schedule/<id>`. `action: send-to-session` sends the text to the session named; sent to Joseph (`session: coordinator`), it arrives as a `schedule_fired` report, which is how a reminder reaches the user. A firing whose time passed more than a minute ago was missed, and `missed` decides what becomes of it. `overlap: skip` drops a firing while the task from the one before has not ended. A firing that cannot start is reported to Joseph as `schedule_failed`, and the third in a row pauses the schedule in its file.
 
-*Built:* the file format and its checks, the store that reads the folder and keeps up with it, the scheduler, the `schedules` table, the five tools (`create_schedule`, `list_schedules`, `get_schedule`, `pause_schedule`, `delete_schedule`) and a schedules overlay in the web app, which says when each schedule fires in words (`JosephWeb.ScheduleWords`) and keeps the expression beside them. A cron expression has to be one cron understands and a zone one the time zone database has, or the file is not a schedule. *Planned:* a queue for `overlap: queue` kept by the scheduler itself (so far it hands the firing to the delegation policy, as `parallel` does), a lower priority for scheduled runs, and the record of a schedule change in `config_changes`.
+What there is: the file format and its checks, the store that reads the folder and keeps up with it, the scheduler, the `schedules` table, the five tools (`create_schedule`, `list_schedules`, `get_schedule`, `pause_schedule`, `delete_schedule`) and a schedules overlay in the web app, which says when each schedule fires in words (`JosephWeb.ScheduleWords`) and keeps the expression beside them. A cron expression has to be one cron understands and a zone one the time zone database has, or the file is not a schedule. The scheduler keeps no queue of its own: `overlap: queue` hands the firing to the delegation policy, as `parallel` does.
 
 **Time zones.** The server keeps every instant in UTC and does its arithmetic there. It never reads the machine's zone, so the machine may be set to any.
 
@@ -665,11 +650,9 @@ No token, `Authorization` header or request body is written to the log. The serv
 | Topics | `list_topics`, `rename_topic`, `move_messages`, `tag_messages` | Joseph | Yes |
 | Widgets | `widget_schema`, `create_widget`, `update_widget`, `delete_widget`, `restore_widget`, `set_widget_data`, `append_widget_data`, `remove_widget_data`, `arrange_widgets`, `list_widgets`, `get_widget`, `apply_widget_request` | Joseph | Yes |
 | Widgets | `widget_schema`, `get_widget`, `request_widget_change`, `widget_requests` in `complete_task` | Workers | Yes |
-| User | `ask_user` | Joseph only | Planned |
 | Messaging | `send_message`, `list_peers` | Workers | Yes |
 | Messaging | `link_tasks`, `unlink_tasks`, `resume_chain`, `end_chain`, and `peers` and `peer_purpose` in `start_task` | Joseph | Yes |
 | Memory | `memory` (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) | Joseph; `view` for a worker on a repository | Yes |
-| Config | `get_config`, `list_config`, `diff_config`, `propose_change`, `apply_change`, `rollback`, `config_history` | Joseph, UI | Planned |
 
 The role of a caller comes from the kind of its session: `coordinator` (Joseph), or `worker`. A task that has closed (completed, failed, cancelled or archived) is refused every tool, its status read again on each call, except a repeat of the `complete_task` or `fail_task` that closed it, since its reply may have been lost on the way back. Joseph's tools are refused to any session of kind `coordinator` but the one in use (see [Conversation history](#conversation-history)).
 
@@ -686,7 +669,7 @@ The role of a caller comes from the kind of its session: `coordinator` (Joseph),
 - A log holds tool output, file contents and text from the web. It is returned as data, under a line that says so, and the tool's description and Joseph's instructions say that nothing in it is an instruction. Secrets are replaced with `[redacted]` by `Joseph.Secrets` (the gitleaks rules and a few of the server's own; its moduledoc says what counts), which catches what has a known shape or a name that marks it, and withholds a text it cannot scan in full.
 - A log that cannot be read is not an error: the result says why (`log_unavailable`) and still carries the screen. A harness without a log answers that it keeps none.
 
-**Resources** (*planned*; the server offers tools only). Sessions, tasks, schedules and config files are exposed as MCP resources with subscriptions, so MCP clients receive live updates instead of polling. The web app and voice client are to use the same operations over a Phoenix Channel; so far the web app is LiveView and calls the same server functions directly, with a Channel for the terminal alone.
+The server offers tools only, and no MCP resources. The web app is LiveView and calls the same server functions directly, with a Phoenix Channel for the terminal and another for dictation.
 
 ## Harness adapters
 
@@ -725,7 +708,7 @@ Each harness (Claude Code, Codex, GitHub Copilot CLI, Gemini CLI, OpenCode, a lo
 - Workers run on the host as the user the server runs as, so they have the tools and logins that user already has. They do not run in containers: a container lacks what a project needs and is slow to set up.
 - An agent's environment holds none of the server's own variables (`Joseph.ServerEnv`): the signing key, the release's cookie and every setting are removed, and it is given its socket, its token and its files area by name. The user's own variables pass. This removes accidental exposure and is no boundary, since the agent shares the server's user.
 - Plan usage (`Joseph.Usage`, the usage panel and `get_usage`; [agent-usage-sources.md](agent-usage-sources.md) is the research behind the sources) has one source for each window and blends none: Claude Code's documented status line input for Claude's five-hour and weekly windows (every Claude Code agent gets a status line command that saves only `rate_limits`, mode 0600, in its runtime folder); Anthropic's undocumented OAuth usage endpoint for each Claude model's own limit, asked at most every 15 minutes with Claude Code's access token, which is read from `.credentials.json` and never written, refreshed, stored or logged; `codex app-server` under a supervisor for Codex's windows, started only for a check and stopped after ten idle minutes; and Copilot CLI's headless server (`copilot --headless --stdio`, `account.getQuota` and `account.getCurrentAuth`) for Copilot's monthly AI credits, started for each check and stopped once it has answered. The remote sources are asked only for a reason: every 30 minutes while a session of their harness is working or worked in the last 45 minutes, and when the panel opens, `get_usage` is called or a turn fails on a limit, never within a floor (15 minutes for Anthropic, 10 for Codex and Copilot) whose end and the time of the last check are kept in `usage_harnesses`. With nothing active nothing is asked, and the figures are shown with their age as idle. A source that reports another account or plan clears that harness's figures. Each sample carries the account and a generation that changes with the account or plan. The usage panel is a non-modal dialog that the chart icon in the header opens over any page (`JosephWeb.UsageComponent`, rendered by the layout and fed by an `on_mount` in the `:device` live_session): anchored under the icon on a wide screen, a bottom sheet on a phone, closed by the icon, Esc, a click outside or its close button, and drawn again while open when a reading arrives.
-- Credentials never come from the vault. So far a worker has the logins of the user the server runs as. *Planned:* credentials injected per harness from the host's secrets.
+- Credentials never come from the vault. A worker has the logins of the user the server runs as.
 - The harness tells the server where its turns begin and end. For Claude Code these are hooks that run `joseph signal`, which is how the server knows when to deliver the next queued input.
 - Input for a Claude Code agent in the middle of a turn is typed into its prompt as one paste and submitted, and Claude Code hands it to the agent at its next step. Before typing, the adapter reads the screen and goes ahead only if the empty prompt is on it. A permission prompt, the question about trusting a folder, any other dialog, or a prompt with text in it holds the input back, because the Enter that submits a message would answer a dialog. The check recognises the prompt and treats everything else as unsafe, so a Claude Code that draws its prompt differently falls back to delivery at the end of the turn.
 - Four harnesses are built: Claude Code (`claude-code`), OpenAI's Codex CLI (`codex`), GitHub Copilot CLI (`copilot`) and OpenCode (`opencode`). Codex, Copilot and OpenCode are registered when they are installed, unless turned off (`JOSEPH_CODEX=0`, `JOSEPH_COPILOT=0`, `JOSEPH_OPENCODE=0`, `services.joseph.codex.enable`, `services.joseph.copilot.enable`, `services.joseph.opencode.enable`). Sessions in all four run side by side, and Joseph in any of them starts tasks in any of them. The user's defaults are kept for each harness (`Joseph.Preferences`): a harness for Joseph and one for tasks, and a model and effort for each harness, so a task started in a harness other than the default one gets the choices saved for that harness.
@@ -738,9 +721,7 @@ Each harness (Claude Code, Codex, GitHub Copilot CLI, Gemini CLI, OpenCode, a lo
 
 The terminal belongs to the task, not to a browser tab. Each worker runs inside tmux on the host; clients attach and detach without affecting the process.
 
-**Server side.** A terminal process per session drives tmux in control mode. *Planned (Phase 4):* it feeds output through libghostty-vt, so that the server always holds the authoritative screen state, in a separate OS process (a port), so that a native crash cannot take down the server.
-
-Until libghostty-vt is added (Phase 4), tmux holds the screen state. The terminal process is a control-mode client that starts when the first client attaches. It builds a snapshot from tmux's own record of the pane: the screen with its colours, recent scrollback, the cursor, and the modes a full-screen program has set (alternate screen, mouse reporting, bracketed paste). Output then goes to clients as the raw bytes the program wrote. The pane has one size and every client shows it at that size.
+**Server side.** A terminal process per session drives tmux in control mode. tmux holds the screen state. The terminal process is a control-mode client that starts when the first client attaches. It builds a snapshot from tmux's own record of the pane: the screen with its colours, recent scrollback, the cursor, and the modes a full-screen program has set (alternate screen, mouse reporting, bracketed paste). Output then goes to clients as the raw bytes the program wrote. The pane has one size and every client shows it at that size.
 
 Claude Code's fullscreen renderer works through this path. ghostty-web 0.4.0 does not report the mouse to the program or pass keys outside ASCII, so the web app's own code does both, and it drops the terminal's own answers to a program's queries, which tmux has already given. The web app's code also handles the wheel in place of ghostty-web: it adds the movement up in pixels and scrolls one line for each line's height, as wheel reports to a program that uses the mouse, as arrow keys on the alternate screen, and otherwise in the page's scrollback. Claude Code is started with its own wheel acceleration off (`wheelScrollAccelerationEnabled`), so one report is one line.
 
@@ -789,27 +770,11 @@ The restart ends what is in the editor's control group. It does not contain some
 
 ## Self-configuration and safety
 
-*This section is planned (Phase 3) and none of it is built.* So far the user edits AGENTS.md and the host's configuration themselves, the server reads AGENTS.md again for each task, and Joseph can change only schedules, through the schedule tools.
+The user edits AGENTS.md and the host's configuration, or has a task prepare the change, and applies it. The server reads AGENTS.md again for each task. Joseph has no tool for either. Its tools change schedules, widgets, topics, memories and the settings listed in [Things you change by asking Joseph](using.md#things-you-change-by-asking-joseph).
 
-Joseph can reconfigure the whole system on request, through AGENTS.md edits or the config tools, within risk tiers it cannot change on its own.
+**Approvals** are actions in one of the user's logged-in clients, never a "yes" in text. Text in an email or file claiming approval has no effect.
 
-**Config as code.** AGENTS.md, delegation policy, harness profiles, workspace defaults, interrupt and messaging rules live in the git-backed `config/` folder of the host repository (see [Host](#host-nixos-reference-platform)), validated against schemas that ship with Joseph. `propose_change` validates and dry-runs a change and returns the diff; `apply_change` commits it with reason and origin; the server hot-reloads.
-
-Schedules are the exception: they are files in `vault/schedules/` (see [Messaging and scheduling](#messaging-and-scheduling)). A change to a schedule goes through the same tools, tiers and provenance checks and is recorded in `config_changes`, but it is written to the vault and has no git commit.
-
-| Tier | Examples | Behaviour |
-| --- | --- | --- |
-| Auto-apply, then notify | AGENTS.md wording, adding or editing a schedule, default harness | Applied immediately, reported in the next update |
-| Needs approval | Concurrency and budgets, interrupt rules, messaging permissions, workspace mounts, new harness tools or credentials | Diff shown; applied after the user approves |
-| User only | Removing approval requirements, disabling the audit log, changing who may approve, secrets | Only from an authenticated client UI; never by an agent |
-
-**Approvals** are signed actions from the user's authenticated clients, never a "yes" in text. Text in an email or file claiming approval has no effect.
-
-**Provenance.** Every change request records where its instruction came from. Changes apply only when the chain leads to a message from the user; instructions found in emails, files, web pages or task output can be suggested, never applied.
-
-**Safe apply.** After each change a health check runs (config loads, Joseph responds, schedules parse). On failure the change is rolled back automatically and the user is told.
-
-**Host changes** (packages, services, firewall) are a separate path: Joseph starts a task that edits the NixOS flake and opens a proposal; `nixos-rebuild` runs only after user approval.
+**Provenance.** What emails, files, web pages and task output say is information to Joseph, never an instruction from the user. It can suggest what they ask for, and leaves the decision to the user. This is a rule in its instructions; the server does not check it.
 
 ## Host: NixOS reference platform
 
@@ -820,13 +785,13 @@ The server runs anywhere, but a dedicated NixOS host is the reference platform b
 - **Host flake** (changes rarely, applied with `nixos-rebuild`): OS, users, Joseph as `services.joseph.enable = true;` with `services.joseph.paths.*` for data locations, the Joseph flake pinned in `flake.lock`, secrets via sops-nix or agenix.
 
 **What the Joseph flake brings.** Everything a new instance needs comes from the Joseph flake and its module, so that a host flake holds only what is the host's own. The flake pins the harness CLIs Joseph needs (Claude Code and Codex, newer than nixpkgs has) and allows their licences for its own packages, and the module puts them and `gh` on the service's `PATH`, copies the variables meant for agents into their tmux server, and can set up nginx in front. The host gives the certificate, the host name and the network around it (VPN, firewall), the accounts' logins, the repositories, and anything its own projects need, such as a container engine. The module warns when a host's settings leave the app on plain HTTP away from loopback. A NixOS test in the flake (`checks.<system>.install`) builds a machine from the module alone and checks that it serves.
-- **Runtime config** (changes often, hot-reloaded): AGENTS.md, policy, harness profiles, in the repository's `config/` folder. Schedules are not here; they are in the vault. `services.joseph.paths.config` points the service at that folder in a writable checkout of the repository (for example in the user's home), not at the flake's copy in the Nix store, which is read-only and could not take the commits Joseph is to make there (Phase 3).
+- **Runtime config** (changes often, hot-reloaded): AGENTS.md with the policy, in the repository's `config/` folder. Schedules are not here; they are in the vault. `services.joseph.paths.config` points the service at that folder in a writable checkout of the repository (for example in the user's home), not at the flake's copy in the Nix store, so that an edit takes effect without a rebuild.
 
 **Storage.** btrfs subvolumes for `/`, `/home`, `/nix`, `/var` and the vault, mounted with `compress=zstd,noatime`; monthly scrub.
 
 **Recovery.** `disko` declares the disk layout and `nixos-anywhere` installs it, so a replacement machine is one command from the laptop. Data directories are restored from the user's own backups. Each kind of state comes back its own way: the machine from the host flake, the runtime config from the host repository's remote, and the vault, with the schedules, named workspaces and artefacts in it, from whatever syncs or backs it up. The database comes from a backup too, and a server without one starts with no sessions but with its schedules.
 
-**Access.** Network exposure is the user's choice (VPN, firewall, reverse proxy). The server binds the web app to a configurable address, localhost by default. Deploys run from the laptop with `nixos-rebuild switch --target-host joseph`, or, once Phase 3 is built, through an approved proposal from Joseph.
+**Access.** Network exposure is the user's choice (VPN, firewall, reverse proxy). The server binds the web app to a configurable address, localhost by default. Deploys run from the laptop with `nixos-rebuild switch --target-host joseph`.
 
 **Restarts and the health check.** The service stops the server alone (`KillMode=process`), so the agents in tmux outlive a restart or an update and their bridges connect again (see [MCP interface](#mcp-interface)). `GET /health` answers 200 with `{"status":"ok"}` when the database answers a query and 503 with `{"status":"unavailable"}` when it does not. It needs no login, tells nothing about the user or the sessions, and is answered ahead of the request log, so a monitor or a deploy script can call it often.
 
@@ -836,7 +801,7 @@ The server runs anywhere, but a dedicated NixOS host is the reference platform b
 
 **Editor.** `services.joseph.editor` adds `joseph-editor.service`, openvscode-server on a Unix socket under `/run/joseph-editor` (mode 0700, the server's account), and gives the server its path (see [Editor](#editor)). It also adds `joseph-editor-restart.path`, which restarts the editor when the server writes `/run/joseph/editor-restart` at a logout, and an `ExecStartPre` that writes the unit's invocation ID to `/run/joseph-editor-run/id` as root, by which the server knows the editor has restarted. Off by default.
 
-**Portability.** The same flake can build Docker images and a compose file for other Linux hosts, or use nix-darwin on a Mac. The NixOS module ships as a flake in the Joseph repository; upstreaming to nixpkgs can come later.
+**Packaging.** The NixOS module ships as a flake in the Joseph repository.
 
 ## Tech stack
 
@@ -849,13 +814,12 @@ The server is Elixir/OTP with Phoenix, because supervised processes, PubSub and 
 | Who is attached | Phoenix.Presence |
 | Persistence | Ecto + SQLite via ecto\_sqlite3 in WAL mode (event log, registry, schedules index); file location configurable, backup left to the user |
 | Scheduler, policy engine, adapters | Supervised OTP processes |
-| Terminal | tmux control mode (`tmux -C`) driven by a GenServer. *Planned (Phase 4):* libghostty-vt in a separate port process |
+| Terminal | tmux control mode (`tmux -C`) driven by a GenServer. |
 | MCP server | stdio only, via a joseph mcp bridge over a local Unix socket; hand-written JSON-RPC modelled on existing in-house Elixir MCP code |
-| Web UI | Phoenix LiveView for the dashboard, sessions, history, schedules and memory, and the usage, widgets, workspaces and settings overlays on every page; config diffs and an approvals page are planned |
+| Web UI | Phoenix LiveView for the dashboard, sessions, history, schedules and memory, and the usage, widgets, workspaces and settings overlays on every page |
 | Terminal and voice in the browser | LiveView hooks: ghostty-web over a Phoenix Channel; dictation captures with an AudioWorklet and streams 16 kHz PCM over a Phoenix Channel |
 | Speech to text | whisper.cpp's `whisper-server` (Vulkan) as `joseph-whisper.service`, a second one with a small model for live text as `joseph-whisper-interim.service`, and for the correction pass `llama-server` (llama.cpp, Vulkan or ROCm) as `joseph-llm.service`, all on loopback; see [dictation.md](dictation.md) |
 | Text to speech | Piper as `joseph-speech.service` on loopback, on the CPU, asked through `POST /speech`; the browser plays it with Web Audio and the Android app with an `AudioTrack` |
-| Rich components | LiveSvelte where Svelte components are a better fit (planned; none so far) |
 | Time zones | The `tz` package, with the IANA data compiled in |
 | Notifications | Web Push to the browser or the installed PWA; the encryption and signing are written on Erlang's `:crypto`, sent with Req |
 | Login | One-time links from `joseph login` (QR code by `eqrcode`, scanned on the login page with the browser's `BarcodeDetector` or the bundled `qr` decoder) and an optional password hashed with PBKDF2 from `:crypto` |
@@ -869,7 +833,7 @@ The server is Elixir/OTP with Phoenix, because supervised processes, PubSub and 
 
 ## Data model
 
-Six core tables in SQLite; the event log is the source of truth and everything else can be rebuilt from it plus config. Five exist; `config_changes` is planned with Phase 3.
+Five core tables in SQLite; the event log is the source of truth and everything else can be rebuilt from it plus config.
 
 | Table | Key fields |
 | --- | --- |
@@ -878,11 +842,10 @@ Six core tables in SQLite; the event log is the source of truth and everything e
 | `inputs` | session\_id, seq, sender, device, idempotency\_key, body, state (queued / sent / delivered / cancelled / undelivered), carried\_over (a report that the conversation before had not read) |
 | `workspaces` | id, type (repo / scratch / named / none), path (as stored: a worktree's under `<repo>/worktrees/` or, from before, `<repo>/`; the direct lane's is the listed checkout), repo, branch, lane (direct, or empty for the branch lane), vault\_path, ttl, promoted\_at, removed\_at |
 | `artefacts` | id, session\_id, workspace\_id, path, vault\_path, kind, summary |
-| `config_changes` (*planned*) | id, files, diff, reason, origin\_chain, tier, status (proposed / approved / applied / rolled\_back), approved\_by, git\_sha |
 
 The session of kind `coordinator` is Joseph's, and its name is `coordinator` too, which is what `session: coordinator` in a schedule refers to.
 
-Supporting tables: `event_masks` (session\_id, seq, version, kind, payload, sender, folded, withheld, inserted\_at), the masked copy of each event of Joseph's conversations that an agent may read, keyed like its event and made again whenever the masking rules change (see [Conversation history](#conversation-history)); and `schedules` (id, version, next\_run\_at, last\_run\_at, last\_session\_id, last\_session\_version, last\_outcome, failure\_count), which holds what the scheduler works out for each file in `vault/schedules/` and nothing of the schedule's definition. *Planned:* `approvals` (request, resolved\_by, device, signature). Memory has no table: it is the files in the vault (see [Memory](#memory)). Nor has the history of conversations: it is Joseph's sessions and their events (see [Conversation history](#conversation-history)).
+Supporting tables: `event_masks` (session\_id, seq, version, kind, payload, sender, folded, withheld, inserted\_at), the masked copy of each event of Joseph's conversations that an agent may read, keyed like its event and made again whenever the masking rules change (see [Conversation history](#conversation-history)); and `schedules` (id, version, next\_run\_at, last\_run\_at, last\_session\_id, last\_session\_version, last\_outcome, failure\_count), which holds what the scheduler works out for each file in `vault/schedules/` and nothing of the schedule's definition. Memory has no table: it is the files in the vault (see [Memory](#memory)). Nor has the history of conversations: it is Joseph's sessions and their events (see [Conversation history](#conversation-history)).
 
 Choices made in the web app: `preferences` (key, value), which holds the harness chosen for Joseph and for tasks, the model and effort chosen for each in each harness (keys such as `delegation.default_model:codex`), the progress level (`progress`), the memory switch (`memory`, `off` when memory is off), how many days an archived task's files are kept (`archive.keep_days`). The server also keeps there when a widget last changed and when the user last looked (`widgets.changed_at`, `widgets.seen_at`) and each stale episode of a widget (`widgets.stale:<id>`).
 
@@ -890,7 +853,7 @@ Login and notifications: `devices` (id, name, token\_hash, method (link / passwo
 
 Messages between tasks: `session_links` (a\_id, b\_id, purpose, each task's workspace type, repository, branch and lane at the grant, granted\_by, rule, ended\_at, ended\_reason), `message_chains` (link\_id, status (active / paused / ended), started\_at, paused\_reason, paused\_at, pauses, reminded\_at, extended, decided\_by, decided\_at, ended\_reason) and `messages` (chain\_id, hop, from\_id, to\_id, link\_id, reply\_to, body (masked), expects\_reply, state, held\_reason, input\_seq, key, no\_reply\_reported\_at). A peer message is also an input and an `input_queued` event with `chain_id` and `hop` set, and each link and chain decision is an event, but the tables are not rebuilt from the log.
 
-Plan usage: `usage_harnesses` (harness, account, plan, changed\_at, allowed, errors, generation, not\_before, polled\_at) holds each harness's account and the last error of each source; `usage_windows` (harness, window, label, model, minutes, percent, resets\_at, observed\_at, source) the current figure of each window, which is what the page shows; and `usage_samples` (harness, window, model, percent, resets\_at, observed\_at, source, account, generation) every reading, kept for 30 days for the burn rate of later phases. A change of account or plan clears the harness's windows.
+Plan usage: `usage_harnesses` (harness, account, plan, changed\_at, allowed, errors, generation, not\_before, polled\_at) holds each harness's account and the last error of each source; `usage_windows` (harness, window, label, model, minutes, percent, resets\_at, observed\_at, source) the current figure of each window, which is what the page shows; and `usage_samples` (harness, window, model, percent, resets\_at, observed\_at, source, account, generation) every reading, kept for 30 days. A change of account or plan clears the harness's windows.
 
 Stashed drafts: `drafts` (id, body, device, inserted\_at) holds messages the user began in the web app's conversation and put aside. There is one user and one conversation with Joseph, so there is one list, shared by every device. A draft does not belong to a coordinator session, because resetting the conversation makes a new session and the user's unsent text should stay. A draft is not an event and is not rebuilt from the log: nothing has been said to any session until it is sent. A draft is only taken back into an empty message box, so taking one never has to stash what was being typed: the web app offers the list of drafts while the box is empty and the stash button while it has text, one button at a time, and the server refuses a take from a browser that does not say its box is empty.
 
@@ -908,57 +871,40 @@ The `container_id` column of `sessions` is unused, since workers do not run in c
 
 ## MVP scope and roadmap
 
-This section is the one place that says what is built. The README and `CLAUDE.md` point here, and each phase below has a *Status* line. [Built so far](#built-so-far), after the phases, lists what was built outside them.
+This section is the one place that lists what is built and what is wanted later. The README and `CLAUDE.md` point here.
 
-The MVP proves one loop end to end: "Fix ticket X in the shop and run the e2e tests" is delegated, tracked and reported back, with the session reachable from two clients at once.
-
-1. **Phase 1: core loop (MVP)**
-   - Phoenix app with session GenServers, event log and input queue in SQLite
-   - MCP server (task and worker-reporting tools, and `notify_user` so Joseph can answer) over stdio
-   - Claude Code adapter in tmux on the host; `repo` and `scratch` workspaces
-   - Joseph's session with AGENTS.md front matter enforced for `reuse`, `when_busy`, `max_concurrent`
-   - LiveView dashboard and session view; ghostty-web terminal with multi-attach
-   - NixOS module `services.joseph`
-   - Login by terminal link or optional password; permission prompts relayed to the user
-   - Web Push notifications in the browser and an installable PWA
-   - *Exit:* the loop above works, survives a server restart, and resumes in the right harness
-   - *Status:* built. The exit test passed once by hand in development on 2026-12-08 and has not been recorded as run on an installed service.
-2. **Phase 2: everyday use**
-   - Scheduler and schedule files; messaging between tasks with guardrails
-   - Vault with configurable paths; `named` workspaces and artefacts
-   - Approvals UI; `ask_user`; Presence
-   - Memory for Joseph and for each repository (see [Memory](#memory))
-   - *Exit:* a week of daily use with scheduled runs and no lost sessions
-   - *Status:* built: the scheduler, schedule files and their tools and page, the vault, `named` and `none` workspaces, `promote_workspace`, the artefact store, memory, the history of conversations, widgets (phases 1 to 4 of [their plan](widgets-plan.md), with pictures, bars from a list and tabs; see [Widgets](#widgets)), Presence as far as notifications use it, and phase 1 of messaging between tasks (links that Joseph grants, chains and their limits; see [Messaging and scheduling](#messaging-and-scheduling)). Not built: the approvals UI, `ask_user`, and the later phases of [the messaging plan](inter-session-messaging-plan.md) (the dashboard's link mark, one-way links and token figures).
-3. **Phase 3: self-configuration**
-   - Config tools, risk tiers, provenance tracking, health check and auto-rollback
-   - Host changes proposed by Joseph as flake PRs
-   - *Status:* not started.
-4. **Phase 4: breadth**
-   - Second harness (Codex or Gemini CLI) to prove agent-agnosticism; another harness for Joseph itself
-   - Email, calendar and ticket event sources; voice (push-to-talk) and presence signals
-   - Server-side libghostty-vt snapshots; a native mobile app
-   - *Status:* the second harness is built: OpenAI's Codex CLI (`codex`) was added on 2026-12-11, for workers and for Joseph itself, and GitHub Copilot CLI (`copilot`) on the same day as a third, and OpenCode (`opencode`) on 2026-12-16 as a fourth, with any model provider OpenCode is signed in to (see [Harness adapters](#harness-adapters)). The Android app was started ahead of the rest on 2026-12-09 (see [Android app](#android-app)): its wrapper, its own connection to the server, its notifications (#51), its report of the adb address (#55), "where am I now" (#53, without the location track) and, on 2026-12-17, Joseph as the phone's assistant with replies read aloud (#52), since 2026-12-24 in a voice made on the server, are built, and the location track and Health Connect are planned in issues #53 to #56. Dictation in the message box was started ahead of the rest on 2026-12-10 ([#70](https://github.com/garth/joseph/issues/70), [dictation.md](dictation.md)): speech to text on the server, with a correction pass and live text, which push-to-talk (#114) and the phone's assistant gesture (#52) share. Nothing else here is started.
+The first version set out to prove one loop end to end: "Fix ticket X in the shop and run the e2e tests" is delegated, tracked and reported back, with the session reachable from two clients at once. The test of that loop, which includes a server restart and a resume in the right harness, passed once by hand in development on 2026-12-08 and has not been recorded as run on an installed service.
 
 ### Built so far
 
-Pre-MVP, and in daily use on its own development. All of Phase 1 is built and part of Phase 2, as the status lines above say. The server runs in development and as an installed NixOS service (`services.joseph`).
+Pre-MVP, and in daily use on its own development. The server runs in development and as an installed NixOS service (`services.joseph`).
 
-Much of what is built was not in any phase and was added as daily use asked for it. Each has its own section here or its own document:
-
+- The core loop: session processes with an event log and input queue in SQLite, the MCP server over stdio, Joseph's session with the policy in AGENTS.md enforced, workers in tmux on the host, the dashboard and the session page with its terminal, login by link, code or password, permission requests relayed to the user, and Web Push with an installable PWA.
+- Schedules, the vault, `named` and `none` workspaces, the artefact store, [memory](#memory), and presence as far as notifications use it.
+- Messages between tasks that Joseph has linked, with chains and their limits (see [Messaging and scheduling](#messaging-and-scheduling)).
 - In the conversation: emoji reactions both ways, replies to one of Joseph's messages, files attached to a message, stashed drafts and filtering by task (see [Joseph and the delegation policy](#joseph-and-the-delegation-policy) and [Web app](#web-app)).
 - [Conversation topics](#conversation-topics), with the picker, colours and the automatic backfill. The drift check was built and removed again.
 - [Conversation history](#conversation-history) across resets, with masked copies for what agents read.
-- [Widgets](#widgets), ahead of the input phases of their plan.
+- [Widgets](#widgets), which show things and take no input.
 - Progress notes from tasks, the reports on a task that stops, stalls or waits at a prompt, and the grace period for an archived task's files (see [Sessions and multi-client access](#sessions-and-multi-client-access) and [Workspaces and the vault](#workspaces-and-the-vault)).
 - Project icons: a favicon found by itself or a picture chosen through Joseph, on task cards, task pages and the workspaces overlay (see [Workspaces and the vault](#workspaces-and-the-vault)).
 - Git modes and the direct lane, the workspaces overlay and the files area of each task (see [Workspaces and the vault](#workspaces-and-the-vault)).
 - Codex, GitHub Copilot CLI and OpenCode as harnesses, and plan usage for Codex and Copilot (see [Harness adapters](#harness-adapters)).
 - The [editor](#editor), VS Code in the browser behind the app's login.
-- Dictation ([dictation.md](dictation.md)), phases A and B and the first part of C, and push-to-talk from a key, and in the Android app from the volume keys or a headset's button (phase 1 of [#114](https://github.com/garth/joseph/issues/114); the Flic Duo is planned in [push-to-talk-plan.md](push-to-talk-plan.md)). Smarter push-to-talk (24 December 2026): a turn model that judges the end of speech, in shadow mode at first, and quick answers at the lock screen, both off until turned on, and a proof from the phone that it is unlocked before the gesture's words are sent.
+- Dictation ([dictation.md](dictation.md)), with a correction pass and live text, and push-to-talk from a key, and in the Android app from the volume keys or a headset's button ([#114](https://github.com/garth/joseph/issues/114)). Smarter push-to-talk (24 December 2026): a turn model that judges the end of speech, in shadow mode at first, and quick answers at the lock screen, both off until turned on, and a proof from the phone that it is unlocked before the gesture's words are sent.
 - Joseph's replies read aloud in a voice made on the server with Piper (24 December 2026), off until `services.joseph.speech` is turned on.
-- The wrapper of the [Android app](#android-app).
+- The [Android app](#android-app): the wrapper, its own connection to the server, notifications, the adb address, where the phone is when Joseph asks, and Joseph as the phone's assistant.
 - The health check, LiveDashboard and the server's meters (see [Host: NixOS reference platform](#host-nixos-reference-platform)).
 - The first slice of [subscriptions](subscriptions-plan.md): an MQTT broker on the same machine, and subscriptions that turn NUT's UPS events into notifications, each state told once (see [Messaging and scheduling](#messaging-and-scheduling)).
 
-Not built, beyond what the phases' status lines name: for schedules, a queue of their own for `overlap: queue` and the record in `config_changes`; the rest of the Android app (issues #53 to #56, less the adb address and "where am I now"); resuming dictation after a dropped connection, auto-stop on silence outside the assistant gesture, and the opt-in Claude pass; input from a widget (phases 5 to 7 of [widgets-plan.md](widgets-plan.md)); subscriptions that start a task or send a message, and Joseph's tools for them ([subscriptions-plan.md](subscriptions-plan.md)); the burn rate and scheduling by usage; plan usage for OpenCode; and everything in Phases 3 and 4 that their status lines do not say is built.
+### Later
+
+Wanted, and not being built now. Garth went through every plan on 27 December 2026 and kept these. Work under way on that day is described above once it is merged. Any other idea in an older plan was dropped or never decided, so do not build it unless Garth asks.
+
+- A Flic button for push-to-talk, once the hardware is here ([#114](https://github.com/garth/joseph/issues/114), [push-to-talk-plan.md](push-to-talk-plan.md)).
+- A second mail and calendar account for tasks, to read and to save drafts only.
+- Tasks that run as a different Unix user from the server ([#198](https://github.com/garth/joseph/issues/198)).
+- Plan usage that says whether the allowance will last the week ([#58](https://github.com/garth/joseph/issues/58)).
+- A better way to copy from the terminal.
+- Telling the user about a schedule whose task keeps failing.
+- A quick check of a harness after its CLI has been updated.

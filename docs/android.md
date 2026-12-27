@@ -17,8 +17,6 @@
 - The page fills the whole screen. The conversation and the task list scroll under the clear status bar and navigation bar, and the header and the message box stay clear of them. This needs Android System WebView 136 or later, which an up-to-date phone has; with an older one the app keeps the page below the status bar and above the navigation bar. An app built before 11 December 2026 keeps the page clear of the bars, so build and install it again to get this.
 - It keeps a connection of its own to the server open while it is closed, once you have turned that on (see [Connecting the phone](#connecting-the-phone) below), and notifications arrive over it.
 
-The rest of what is planned for the app is in [#46](https://github.com/garth/joseph/issues/46).
-
 ## Building it
 
 The app is built with Gradle, inside the repository. It is not an output of the flake. On a machine with Nix, `android/shell.nix` brings a JDK, Gradle and the Android SDK, from the nixpkgs revision the flake is locked to:
