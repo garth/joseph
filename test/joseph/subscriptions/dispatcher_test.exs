@@ -127,6 +127,12 @@ defmodule Joseph.Subscriptions.DispatcherTest do
     refute_received {:notified, _}
     assert Repo.aggregate(Sent, :count) == 0
 
+    # What the handler says of when the message came goes with it.
+    marked = %{topic: "example/scale/kitchen/reading", payload: "80.5", after_subscribe: true}
+    Dispatcher.deliver(d, marked, @t0)
+    :sys.get_state(d)
+    assert_received {:"$gen_cast", {:deliver, _sub, ^marked, @t0}}
+
     # An empty payload clears a retained message, and starts nothing.
     deliver(d, "", @t0, topic: "example/scale/kitchen/reading")
     refute_received {:"$gen_cast", _}

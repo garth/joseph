@@ -9,7 +9,7 @@ defmodule Joseph.Subscriptions.OverviewTest do
   alias Joseph.MCP.Tools
   alias Joseph.Schedules.Store
   alias Joseph.Subscriptions
-  alias Joseph.Subscriptions.{Starter, Subscription}
+  alias Joseph.Subscriptions.{Start, Starter, Subscription}
   alias Joseph.Tasks
   alias Joseph.Vault
 
@@ -129,6 +129,60 @@ defmodule Joseph.Subscriptions.OverviewTest do
     mended = write("scale", @scale)
     reading(starter, mended, "81", 1)
     assert %{state: "ok", last: %{result: "started"}} = state("scale", 1)
+  end
+
+  test "a start that was begun and never finished reads as failed after a minute" do
+    write("scale", @scale)
+    Start.begin("scale", %{}, 1, ~U[2027-03-01 12:00:00.000000Z])
+
+    assert %{state: "ok", last: %{result: "starting"}} = state("scale")
+    assert %{state: "ok"} = state("scale", 1)
+    assert %{state: "failed", last: %{result: "starting", task: nil}} = state("scale", 2)
+  end
+
+  describe "a file that changes while its burst waits" do
+    defp waiting(starter, sub, payload) do
+      message = %{topic: "example/scale/kitchen/reading", payload: payload}
+      :ok = Starter.deliver(starter, sub, message, @t0)
+    end
+
+    test "starts nothing once it is paused", %{starter: starter} do
+      sub = write("scale", @scale)
+      waiting(starter, sub, "80.5")
+      write("scale", @scale <> "paused: true\n")
+
+      log = capture_log(fn -> Starter.flush(starter, @t0) end)
+
+      assert Tasks.list_tasks() == []
+      assert log =~ "Subscription scale is no longer in use; messages dropped: 1"
+      assert %{state: "paused", last: nil} = state("scale")
+    end
+
+    test "starts nothing once it is deleted, or its topics are no longer allowed",
+         %{starter: starter} do
+      sub = write("scale", @scale)
+      other = write("other", "topic: example/power\naction: new-session\n")
+      waiting(starter, sub, "80.5")
+      :ok = Starter.deliver(starter, other, %{topic: "example/power", payload: "on"}, @t0)
+
+      File.rm!(Path.join(Vault.location(:subscriptions), "scale.md"))
+      write("other", "topic: example/elsewhere\naction: new-session\n")
+
+      capture_log(fn -> Starter.flush(starter, @t0) end)
+      assert Tasks.list_tasks() == []
+    end
+
+    test "starts its task with the text and the settings it has when the burst ends",
+         %{starter: starter} do
+      sub = write("scale", @scale)
+      waiting(starter, sub, "80.5")
+      write("scale", @scale <> "model: sonnet\n", "Import them at once.")
+      Starter.flush(starter, @t0)
+
+      assert [%{model: "sonnet"} = task] = Tasks.list_tasks()
+      assert [input] = Joseph.Sessions.list_inputs(task.id)
+      assert String.starts_with?(input.body, "Import them at once.\n")
+    end
   end
 
   describe "list_subscriptions" do

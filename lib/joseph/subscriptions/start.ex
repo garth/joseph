@@ -3,7 +3,8 @@ defmodule Joseph.Subscriptions.Start do
   What each burst of messages did for a subscription that starts tasks
   (`Joseph.Subscriptions.Starter`), for a week. `result` is `starting`
   (written before the task is asked for, and left so only if the server
-  stopped in the middle), the policy's decision (`started`, `queued`, or
+  stopped in the middle or could not write what came of it), the
+  policy's decision (`started`, `queued`, or
   `joined` when the brief went to the task already at work in the
   workspace), `failed`, with the `error`, or
   `limited` (the hour's `rate` was reached and the messages were
@@ -53,16 +54,18 @@ defmodule Joseph.Subscriptions.Start do
   end
 
   @doc """
-  Records, in one transaction, that `subscription_id` acts on the
-  messages with `digests` at `at`, and the start that is about to be
-  asked for. Returns the row; raises when the database cannot answer.
+  Records, in one transaction, that `subscription_id` acts at `at` on
+  `messages` messages, the last of each topic being in `digests` (a map
+  of topic to hash, as `Joseph.Subscriptions.Seen.put/3` takes it), and
+  the start that is about to be asked for. Returns the row; raises when
+  the database cannot answer.
   """
-  def begin(subscription_id, digests, at) do
+  def begin(subscription_id, digests, messages, at) do
     {:ok, start} =
       Repo.transaction(fn ->
         Seen.put(subscription_id, digests, at)
         Repo.delete_all(from s in __MODULE__, where: s.at < ^DateTime.add(at, -@kept_days, :day))
-        put(subscription_id, "starting", Enum.count(digests), at)
+        put(subscription_id, "starting", messages, at)
       end)
 
     start

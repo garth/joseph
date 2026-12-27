@@ -65,11 +65,30 @@ defmodule Joseph.Subscriptions do
   def problems, do: Joseph.Schedules.Store.problems(Joseph.Subscriptions.Store)
 
   @doc """
+  The subscription `id` as its file stands now, if it is in use: not
+  paused, and with every filter within the configuration's `:topics`.
+  Otherwise `nil`.
+  """
+  def in_use(id) do
+    with %{paused: false} = sub <- Joseph.Schedules.Store.get(Joseph.Subscriptions.Store, id),
+         true <- Enum.all?(sub.topics, &Topic.within?(&1, allowed())) do
+      sub
+    else
+      _ -> nil
+    end
+  end
+
+  # A start is written as `starting` before the task is asked for and
+  # finished at once, so one that stays so was stopped in the middle.
+  @starting_for 60
+
+  @doc """
   Every subscription with how it stands, for `list_subscriptions`. A
   subscription's `state` is `paused`, `topic_not_allowed` (a filter is
   outside the configuration's `:topics`), `broker_away`, `limited` (its
   last messages were dropped for the hour's `rate`, which is still
-  used up at `now`), `failed` (its last start failed), `task_failed`
+  used up at `now`), `failed` (its last start failed, or was begun over
+  a minute before `now` and never finished), `task_failed`
   (the task it last started failed) or `ok`, with `broker` as `broker/0`
   gives it. `last` is its newest
   `Joseph.Subscriptions.Start`, with the task, for one that starts
@@ -91,6 +110,7 @@ defmodule Joseph.Subscriptions do
           last == nil -> "ok"
           last.result == "limited" and used(sub, now) >= rate -> "limited"
           last.result == "failed" -> "failed"
+          last.result == "starting" and DateTime.diff(now, last.at) > @starting_for -> "failed"
           task && task.status == "failed" -> "task_failed"
           true -> "ok"
         end

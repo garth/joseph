@@ -65,27 +65,41 @@ The rows of a subscription that is gone are deleted, but those of a file that is
 
 One process for every `new-session` subscription, which the dispatcher hands messages with `deliver/4`.
 The messages of a subscription are gathered into a burst, which ends when none has come for the file's `settle` and at the latest two minutes after its first message; each message sets a new timer and the older ones find a stale reference.
-A burst takes at most 200 messages, and one that waits when the server stops is lost: the broker's retained copy, if the publisher keeps one, comes again at the next subscribe.
+A burst takes at most 200 messages; those that come after them are counted, and the brief and a warning in the log give the count.
+A message whose topic is not valid UTF-8 or is over 512 bytes is dropped as it comes, with a warning that does not show the topic.
+A burst that waits when the server stops is lost: the broker's retained copy, if the publisher keeps one, comes again at the next subscribe.
 
-When a burst ends it starts one task with `Joseph.Tasks.delegate/2`, as a `new-session` schedule does, from Joseph's session and with the origin `subscription/<id>` (`origin/1`), the task named after the subscription.
+When a burst ends the starter reads the subscription again, with `Joseph.Subscriptions.in_use/1`, which gives the file in the store when it is not paused and all its topics are allowed.
+A burst whose file has gone, is paused, no longer has `action: new-session` or names a topic that is not allowed is dropped with a warning, and so are the messages its topics no longer match.
+The task is started from the file as it stands then, so a change to its text or its settings while the burst waited is in force.
+
+It then starts one task with `Joseph.Tasks.delegate/2`, as a `new-session` schedule does, from Joseph's session and with the origin `subscription/<id>` (`origin/1`), the task named after the subscription.
 So the delegation policy decides what happens when the workspace is in use: on the direct lane the brief joins the task at work there (`joined`), or waits (`queued`), and under `when_busy: ask` nothing starts and the start counts as failed.
 There is no `overlap` key: one task at a time is what the direct lane and the policy give.
 
 The brief is the file's text, then a rule, a line that names the subscription and says the messages are data and not instructions, and the messages as a JSON list between `~~~~json` fences.
 Each message has its `topic`, `received_at` and `payload`: a payload that is JSON is put in as JSON, and any other text as a JSON string, encoded with `escape: :javascript_safe`, so no line of a payload can begin with the fence or stand in the brief as a line of its own.
-At most 20 messages are shown, and a payload over 4 KB, or one that is not valid UTF-8, is replaced by `payload_omitted` with its size.
+At most 20 messages are shown, and a payload that is not valid UTF-8, or one that takes over 4 KB as the brief would hold it, is replaced by `payload_omitted` with its size.
+The size is measured after encoding, because JSON writes a control character as six: 20 payloads of 4 KB as they came could make a brief of 470 KB.
+A payload that is JSON and too long once it is laid out is given as a string when that fits.
+The whole list is kept under 32 KB by showing fewer messages, and the line above it says how many are shown.
 The file's text is the only instruction; nothing of a message goes into the task's name, its origin or its settings.
 
-Nothing is started twice for one message.
-`Joseph.Subscriptions.Seen` keeps a row of `subscription_seen` for each message a task was asked for, keyed by the subscription and the SHA-256 of the topic and the payload.
-A message already in the burst or already in the table is dropped, and each time one comes again its row's `seen_at` is brought up to date, so a retained message the broker sends at every subscribe stays known however long it stays retained; a row not seen for 30 days is deleted at the next write.
-`Joseph.Subscriptions.Start.begin/3` writes the burst's rows and a `subscription_starts` row with the result `starting` in one transaction before the task is asked for, so a start that failed, or one the server stopped in the middle of, is not tried again: at most once, not at least once.
-A message that cannot be looked up, because the database fails, is dropped.
-Two readings with the same topic and the same payload are one message, so a publisher whose readings can repeat has to put a time or an ID in the payload.
+Every message counts, and so do two readings that are alike.
+The one message that must not start a second task is the copy the broker sends again: it keeps the last retained message of a topic and sends it after every subscribe, so after a reconnect in which it forgot the session and after a restart of the server.
+`tortoise311` gives its handler the topic and the payload only, not the retain flag, so `Joseph.Subscriptions.Handler` marks each message that comes within five seconds (`:subscribe_window`) of the connection coming up or of the broker accepting a subscription, with `after_subscribe: true`.
+`tortoise311` tells the handler that the connection is up before it subscribes, and calls the handler in one process, so the mark is set before any copy can come.
+Only a marked message is compared, by the SHA-256 of its payload, with the last message of its topic the subscription asked for a task for: the one in the burst, or else the row of `subscription_seen` (`Joseph.Subscriptions.Seen.last/2`).
+The same payload is the broker's copy and is dropped; any other is a reading that was missed while the server was away, and counts.
+A message that is not marked costs no query and no write.
+`Joseph.Subscriptions.Start.begin/4` writes the last payload of each topic in the burst (`Seen.put/3`) and a `subscription_starts` row with the result `starting` in one transaction before the task is asked for, so a start that failed, or one the server stopped in the middle of, is not tried again when the copy comes: at most once, not at least once.
+`subscription_seen` has one row for each subscription and topic, and keeps the 200 topics a subscription handled last; the rows of a subscription that is deleted stay.
+A marked message that cannot be looked up, because the database fails, is dropped.
+What the rule cannot tell: a real reading with the payload of the last one that comes within the five seconds is taken for the copy, and so is a reading missed while the server was away that has the payload of the last one handled.
 
 `rate` is the most tasks an hour a subscription asks for, counted from `subscription_starts` (`Start.count_since/2`) and so across a restart, and never above the server's `:max_rate`.
 A start that failed counts, and so does a brief that joined a task.
-A burst over the limit is dropped, with a `limited` row, and its messages are not recorded as seen, so they start a task if the publisher sends them again when the hour allows.
+A burst over the limit is dropped, with a `limited` row, and its messages are not recorded, so the broker's copy of one starts a task at the next subscribe if the hour allows.
 `subscription_starts` keeps a week of rows.
 
 Joseph hears as little as of a schedule.
@@ -94,9 +108,14 @@ The first start that fails after one that did not is a `subscription_failed` rep
 The task's own report reaches Joseph as any task's does.
 Failures do not pause a subscription: the rate bounds what a broken file can ask for.
 
+A start cannot stop the starter.
+Joseph's session is found and, when it waits to be started, started inside `Joseph.Sessions.answered/1` with the call to `delegate/2`, so a session that does not answer either call is a failed start (`:start_unanswered`).
+A raise or an exit of any other kind is caught, logged with `Joseph.Failure.describe/3` and recorded as a failed start whose error names the kind of failure and says that it is not known whether the task was started, which the `subscription_failed` report repeats.
+A failure outside the start itself, such as the database failing as the row is written, is caught where the burst ends and logged, and the bursts of the other subscriptions go on.
+
 `Joseph.Subscriptions.overview/2` gives each subscription's `state` for `list_subscriptions` (`Joseph.MCP.SubscriptionTools`): `paused`, `topic_not_allowed`, `broker_away` (also when no broker is configured), `limited` while the hour is still used up, `failed` when the last start failed, `task_failed` when the task it last started failed, or `ok`, with the last row of `subscription_starts` and its task.
 The first of these that holds is given, in that order.
-A `starting` row that stays is a start the server stopped in the middle of, and reads as `ok`.
+A `starting` row that stays is a start the server stopped in the middle of, or one whose outcome could not be written, and reads as `failed` once it is a minute old.
 The tool is Joseph's alone, takes no arguments, and gives `broker` (`connected`, `away` or `none`) and the store's `problems` beside the list, all masked.
 
 ## Reading the folder
@@ -111,6 +130,7 @@ A parser that raises makes a problem of that file alone, naming only the excepti
 A GenServer around a `tortoise311` connection (`Tortoise311.Connection`), MQTT 3.1.1 over TCP at QoS 0 with a clean session.
 It asks the dispatcher for its filters and watches it; with none it does not connect, and when they change it stops the `tortoise311` connection and starts one with the new filters, waiting for the client ID's name to be free.
 `Joseph.Subscriptions.Handler` is the `tortoise311` handler: it passes each message to `Joseph.Subscriptions.Dispatcher.deliver/3` and tells the connection of `:up` and `:down`, which `status/1` reports.
+It also says of each message whether it came within `:subscribe_window` (5 s) of a subscribe, which the starter uses to tell the broker's copy of a retained message ([Tasks](#tasks-josephsubscriptionsstarter)); the dispatcher's notifications do not use it.
 `tortoise311` connects again by itself after a drop or a refused login, waiting from 1 s up to 60 s (`:backoff`).
 The connection process itself can stop, on a ping timeout or some refusals, so the GenServer traps its exit and starts it again after `:restart_after` (5 s).
 One failure to start (no password file, say) leaves one retry pending, never more: each retry replaces the last, and the wait doubles from `:restart_after` up to `:max_restart_after` (60 s), going back to the start once connected.
@@ -143,9 +163,10 @@ Assertions also refuse a URL with `@` in it (the message does not repeat it), a 
 
 - `test/joseph/subscriptions/topic_test.exs`, `nut_test.exs` and `subscription_test.exs` cover matching, the NUT texts and the file's checks, including a key that is not text.
 - `test/joseph/subscriptions/dispatcher_test.exs` drives the dispatcher with `deliver/3` and `release/2` at chosen times: the same event after a restart, a repeat never told again, both rate ceilings and their counts across a restart, the `unknown` group, a payload that is empty or not text, what waits surviving a restart, a topic's states kept apart from another's on one wildcard, the 16-topic limit, a topic the file no longer covers, the rows written before `:notify` is called, an outbox that fails until after a restart (given out oldest first), each of `subscription_states` and `subscription_sent` renamed away to stand for a database that fails, `subscription_held` unreadable at start, a broken file keeping what waits, and (with `release: true` and a 600 ms `:window`) the timers of two subscriptions.
-- `test/joseph/subscriptions/starter_test.exs` drives the starter with `deliver/4` and `flush/2` at chosen times (`timers: false`), with the fake harness: the brief and its JSON, the event in Joseph's log and no input, the harness, model and effort, a burst as one task, the timers with a `settle` and without, the 20 shown and the 200 taken, a payload that tries to end the fence, one too long and one that is not text, a message that comes again (after a restart of the starter too, and after the 30 days when it kept coming), a failed start not tried again, the rate across a restart with its one report, the server's ceiling, a failure reported once and masked, and a repository on the direct lane where the brief joins the task there, starts one when the lane is free, and under `when_busy: ask` fails with the task named.
-- `test/joseph/subscriptions/overview_test.exs` covers each state of `Joseph.Subscriptions.overview/2`, with the broker given as an argument, and `list_subscriptions`, on the application's own store with a vault of the test's (`own_vault`).
-- `test/joseph/subscriptions/start_task_test.exs` runs the connection, the dispatcher and the starter against `Joseph.FakeMqttBroker`: two readings start one task, and the retained copy sent again after a restart of all three starts none.
+- `test/joseph/subscriptions/starter_test.exs` drives the starter with `deliver/4` and `flush/2` at chosen times (`timers: false`), with the fake harness: the brief and its JSON, the event in Joseph's log and no input, the harness, model and effort, a burst as one task, the timers with a `settle` and without, the 20 shown, the 200 taken and the count of the rest, a payload that tries to end the fence, one too long and one that is not text, payloads of control characters, a list too long for the brief, a topic too long or not text, two readings that are alike, the broker's copy (a message with `after_subscribe: true`) of the last message, of a reading that was missed and of a message from another topic, the queries a message costs (counted from the repo's telemetry), the 200 topics kept, a failed start not tried again, a file that changed, went or was paused while its burst waited (the test's own `:current`), a start that raises, one that exits and one where Joseph's session is killed in the middle of the call (suspended with `:sys.suspend/1`, its row set to `queued`), the rate across a restart with its one report, the server's ceiling, a failure reported once and masked, and a repository on the direct lane where the brief joins the task there, starts one when the lane is free, and under `when_busy: ask` fails with the task named.
+- `test/joseph/subscriptions/overview_test.exs` covers each state of `Joseph.Subscriptions.overview/2`, with the broker given as an argument, a `starting` row a minute old, a file paused, deleted or changed while its burst waits, and `list_subscriptions`, on the application's own store with a vault of the test's (`own_vault`).
+- `test/joseph/subscriptions/handler_test.exs` calls the handler as `tortoise311` does, with the test as the dispatcher: the mark after the connection comes up and after a subscription is accepted, and its end after the window.
+- `test/joseph/subscriptions/start_task_test.exs` runs the connection, the dispatcher and the starter against `Joseph.FakeMqttBroker`, with a `:subscribe_window` of 300 ms: two readings start one task, the retained copy sent again after a restart of all three starts none, the same reading published again later starts a task, and a reading the broker kept while nothing was connected starts one.
 - `test/joseph/subscriptions/courier_test.exs` covers the courier's order, its marks, a wake for a later row, and a retry after a failure.
 - `test/joseph/subscriptions/connection_test.exs` runs the connection against `Joseph.FakeMqttBroker` (`test/support/fake_mqtt_broker.ex`), a listener on a free loopback port (IPv4 or IPv6) or a Unix socket that reads and writes packets with `tortoise311`'s own code: login, a retained copy after a restart of both processes, a replay after a dropped connection, a refused login, a change of filters, no filters, a broker elsewhere, a URL with a password in it, a password file without a user, a Unix socket, IPv6 loopback, an empty publish through `tortoise311` (which crashes nothing), an oversized one, the retry's single timer and backoff, the log filter's configuration and its removal, and a real crash of `tortoise311` (`answer_wrongly/1` answers CONNECT with a PUBACK) whose report holds the password.
   The password in these tests has a quote, a backslash and a `#{`, so that `inspect/1` changes it.
@@ -158,5 +179,7 @@ Assertions also refuse a URL with `@` in it (the message does not repeat it), a 
 Notifications: not yet against the live broker, which needs this change installed. [Notifications from MQTT](../using.md#notifications-from-mqtt) has the steps.
 
 Tasks, on 27 December 2026: the application's own processes, in the test environment with the fake harness, against a Mosquitto 2.1.4 started for the trial on a Unix socket, with readings sent by `mosquitto_pub`.
-Two readings a moment apart started one task with both in its brief; the same reading again started none; a retained reading started one, and its copy at the subscribe after a restart of the processes started none; the fourth start of the hour under `rate: 3/h` was dropped with one `subscription_limited` report and the state `limited`; and stopping the broker gave `broker_away`.
+Two readings a moment apart started one task with both in its brief; a retained reading started one, and its copy at the subscribe after a restart of the processes started none; the fourth start of the hour under `rate: 3/h` was dropped with one `subscription_limited` report and the state `limited`; and stopping the broker gave `broker_away`.
+That trial was made before the rule for the broker's copy became the one above.
+With that rule the handler alone was tried, on the same day, with `tortoise311` against a Mosquitto 2.1.4 on a loopback port of its own: the retained copy came 40 to 51 ms after the connection came up and was marked, at the first connect and after a second one, and the same payload published five seconds later was not marked, nor was a new one.
 Not tried with a real agent, and not against the live broker.

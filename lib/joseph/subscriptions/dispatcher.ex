@@ -90,8 +90,9 @@ defmodule Joseph.Subscriptions.Dispatcher do
   def max_payload, do: @max_payload
 
   @doc """
-  Hands over a message: `%{topic:, payload:}`. `at` is when it
-  arrived.
+  Hands over a message: `%{topic:, payload:}`, with `after_subscribe:
+  true` when it came right after a subscribe
+  (`Joseph.Subscriptions.Handler`). `at` is when it arrived.
   """
   def deliver(server \\ __MODULE__, message, at \\ DateTime.utc_now()) do
     GenServer.cast(server, {:deliver, message, at})
@@ -441,7 +442,7 @@ defmodule Joseph.Subscriptions.Dispatcher do
 
   defp sub_key(sub), do: {sub.id, sub.version}
 
-  defp handle(state, %{topic: topic, payload: payload}, at) do
+  defp handle(state, %{topic: topic, payload: payload} = message, at) do
     cond do
       not is_binary(payload) ->
         state
@@ -453,15 +454,19 @@ defmodule Joseph.Subscriptions.Dispatcher do
       true ->
         state.subscriptions
         |> Enum.filter(fn sub -> Enum.any?(sub.topics, &Topic.match?(&1, topic)) end)
-        |> Enum.reduce(state, &notify(&2, &1, topic, payload, at))
+        |> Enum.reduce(state, fn
+          %{action: "new-session"} = sub, state -> start(state, sub, message, at)
+          sub, state -> notify(state, sub, topic, payload, at)
+        end)
     end
   end
 
   # An empty payload is how a retained message is cleared, not a reading.
-  defp notify(state, %{action: "new-session"}, _topic, "", _at), do: state
+  defp start(state, _sub, %{payload: ""}, _at), do: state
 
-  defp notify(state, %{action: "new-session"} = sub, topic, payload, at) do
-    Starter.deliver(state.starter, sub, %{topic: topic, payload: payload}, at)
+  defp start(state, sub, message, at) do
+    message = Map.take(message, [:topic, :payload, :after_subscribe])
+    Starter.deliver(state.starter, sub, message, at)
     state
   end
 

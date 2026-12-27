@@ -2,11 +2,12 @@ defmodule Joseph.Repo.Migrations.CreateSubscriptionStarts do
   use Ecto.Migration
 
   def change do
-    # The messages a subscription has started a task for, by hash
-    # (Joseph.Subscriptions.Seen).
+    # The last message of each topic a subscription asked for a task for,
+    # by the hash of its payload (Joseph.Subscriptions.Seen).
     create table(:subscription_seen, primary_key: false) do
       add :subscription_id, :string, primary_key: true
-      add :digest, :string, primary_key: true
+      add :topic, :string, primary_key: true
+      add :digest, :string, null: false
       add :seen_at, :utc_datetime_usec, null: false
     end
 

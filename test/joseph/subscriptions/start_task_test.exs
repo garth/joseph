@@ -50,14 +50,18 @@ defmodule Joseph.Subscriptions.StartTaskTest do
       url: "mqtt://127.0.0.1:#{port}",
       client_id: "joseph-test-#{System.unique_integer([:positive])}",
       backoff: [min_interval: 10, max_interval: 50],
-      restart_after: 50
+      restart_after: 50,
+      # For how long after a subscribe a message may be the broker's copy.
+      subscribe_window: 300
     ]
 
     %{listen: listen, opts: opts, store: store, topic: topic}
   end
 
   defp start_server(%{store: store, topic: topic, opts: opts}) do
-    starter = start_supervised!({Starter, name: nil}, id: :starter)
+    # The file as it stands when a burst ends, from the test's own store.
+    current = fn id -> Store.get(store, id) end
+    starter = start_supervised!({Starter, name: nil, current: current}, id: :starter)
 
     dispatcher =
       start_supervised!(
@@ -136,5 +140,31 @@ defmodule Joseph.Subscriptions.StartTaskTest do
     # Nothing more comes of the copy once the burst has had its time.
     Process.sleep(1_200)
     assert [_first, _second] = Tasks.list_tasks()
+
+    # The same reading again, long after the subscribe, is a reading: the
+    # scale shows the same weight twice.
+    Broker.publish(socket, @topic, ~s({"id": 43, "weight": 80.2}))
+    assert [_first, _second, third] = tasks(3)
+    assert readings(third) == [{@topic, %{"id" => 43, "weight" => 80.2}}]
+  end
+
+  test "a reading the broker kept while the server was away starts its task",
+       %{listen: listen} = context do
+    start_server(context)
+    socket = connected(listen)
+    Broker.publish(socket, @topic, ~s({"id": 41, "weight": 80.5}), true)
+    assert [task] = tasks(1)
+
+    stop_server()
+    :gen_tcp.close(socket)
+
+    # A reading came while nobody listened, and the broker kept it.
+    start_server(context)
+    socket = connected(listen)
+    Broker.publish(socket, @topic, ~s({"id": 42, "weight": 80.4}), true)
+
+    first = task.id
+    assert [%{id: ^first}, second] = tasks(2)
+    assert readings(second) == [{@topic, %{"id" => 42, "weight" => 80.4}}]
   end
 end

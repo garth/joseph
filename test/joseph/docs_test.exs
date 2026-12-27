@@ -95,8 +95,11 @@ defmodule Joseph.DocsTest do
   test "no Markdown file holds a merge conflict marker" do
     files =
       case git_files() do
-        nil -> Path.wildcard(Path.join(@root, "{*.md,docs/**/*.md}"))
-        set -> set |> Enum.filter(&String.ends_with?(&1, ".md")) |> Enum.map(&Path.join(@root, &1))
+        nil ->
+          Path.wildcard(Path.join(@root, "{*.md,docs/**/*.md}"))
+
+        set ->
+          set |> Enum.filter(&String.ends_with?(&1, ".md")) |> Enum.map(&Path.join(@root, &1))
       end
 
     assert Enum.any?(files, &String.ends_with?(&1, "docs/README.md"))
