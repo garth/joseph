@@ -2099,6 +2099,45 @@ defmodule JosephWeb.DashboardLive do
   defp not_sent(_reason),
     do: "Not sent: the phone did not show that it was unlocked. Your words are still in the box."
 
+  # One line for each message the gesture sent: whether it came signed, and
+  # what the app said of the lock. The lock's state is the page's word, for
+  # the record only, so nothing else reads it. None of the message's words
+  # go in the line, or anything else of what the field held.
+  defp log_gesture_send(%{"assist" => mark} = message, device_id)
+       when is_binary(mark) and mark != "" do
+    # A proof has been verified by now, if the device is one that is asked
+    # for it.
+    signed =
+      if match?({:ok, %{}}, Jason.decode(mark)) and
+           Joseph.Phone.Unlock.required?(device_id) == true,
+         do: "yes",
+         else: "no"
+
+    report =
+      with lock when is_binary(lock) <- message["assist_lock"],
+           {:ok, %{} = report} <- Jason.decode(lock) do
+        report
+      else
+        _ -> %{}
+      end
+
+    locked =
+      case report["locked"] do
+        true -> "yes"
+        false -> "no"
+        _ -> "unsaid"
+      end
+
+    was = if report["was"] in ["open", "locked"], do: report["was"], else: "unsaid"
+
+    Logger.info(
+      "Assistant gesture: a send from device #{device_id} was accepted " <>
+        "(signed=#{signed} locked_at_gesture=#{locked} unlock_was=#{was})"
+    )
+  end
+
+  defp log_gesture_send(_message, _device_id), do: :ok
+
   defp deliver_message(message, text, socket) do
     device = socket.assigns.current_device.id
     reply_to = socket.assigns.reply_to && socket.assigns.reply_to.message
@@ -2136,6 +2175,8 @@ defmodule JosephWeb.DashboardLive do
         {:error, reason} ->
           {:failed, put_flash(socket, :error, "Not sent: #{inspect(reason)}")}
       end
+
+    if match?({:sent, _socket}, delivery), do: log_gesture_send(message, device)
 
     case delivery do
       # Nothing was sent, and the box keeps what was typed.

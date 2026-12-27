@@ -98,6 +98,7 @@ const PAGE = `<!doctype html>
 <form id="message-form">
   <textarea id="message-body" name="message[body]"></textarea>
   <input type="hidden" id="message-assist-mark" name="message[assist]" value="" data-assist-mark>
+  <input type="hidden" id="message-assist-lock" name="message[assist_lock]" value="" data-assist-lock>
 </form>
 <div id="message-dictation" data-box="message-body" data-message="message-note" data-assist="message-assist">
   <button type="button" data-dictation-button>Dictate</button>
@@ -115,6 +116,7 @@ const PAGE = `<!doctype html>
   window.channels = []
   window.said = []
   window.sent = []
+  window.locks = []
   // Connected to the server, unless the test says not.
   window.liveSocket = {isConnected: () => !window.offline}
   // The app says that the phone is open when it is asked just before a send,
@@ -132,6 +134,7 @@ const PAGE = `<!doctype html>
     e.preventDefault()
     const data = new FormData(e.target)
     sent.push({body: data.get("message[body]"), assist: data.get("message[assist]")})
+    locks.push(data.get("message[assist_lock]"))
   })
   const {watchAndroid} = await import("/js/android.js")
   watchAndroid()
@@ -333,6 +336,43 @@ test("with no nonce from the server the app says that the phone is open, and the
   await tick(page)
   assert.deepEqual(await sent(page), [{body: "Send the report", assist: "1"}])
   assert.equal(await page.evaluate(() => mark()), "")
+})
+
+const locks = async page => (await page.evaluate(() => locks)).map(lock => JSON.parse(lock))
+const lockField = page => page.evaluate(() => document.getElementById("message-assist-lock").value)
+
+test("the send carries what the app said of the lock, at the gesture and at the unlock", {skip}, async t => {
+  const page = await open(t)
+  await page.evaluate(() => (window.mute = true))
+  await unlockAfter(page, "Send the report", {proof: null})
+  // Asked once more as it goes, the app can only say "open", which is not
+  // what let the words go.
+  await fromApp(page, {type: "unlocked", was: "open"})
+  await tick(page)
+  assert.deepEqual(await locks(page), [{locked: true, was: "locked"}])
+  assert.equal(await lockField(page), "")
+
+  await t.test("and the next gesture's carries its own", async () => {
+    // The composer empties the box once a message has gone.
+    await page.evaluate(() => type(""))
+    await dictate(page, "Send another", {locked: false, proof: null})
+    await fromApp(page, {type: "unlocked", was: "open"})
+    await page.click("[data-assist-send]")
+    await fromApp(page, {type: "unlocked", was: "open"})
+    await tick(page)
+    assert.deepEqual((await locks(page)).at(-1), {locked: false, was: "open"})
+  })
+})
+
+test("an app too old to say leaves the lock unsaid", {skip}, async t => {
+  const page = await open(t)
+  // `locked` left out of the app's "assist".
+  await dictate(page, "Send the report", {locked: null, proof: null})
+  await fromApp(page, {type: "unlocked"})
+  await page.click("[data-assist-send]")
+  await fromApp(page, {type: "unlocked"})
+  await tick(page)
+  assert.deepEqual(await locks(page), [{locked: null}])
 })
 
 test("with no nonce, a phone whose screen is off sends nothing", {skip}, async t => {

@@ -36,6 +36,15 @@ defmodule Joseph.QuickAnswers do
   refused for any other reason, such as a person or a name in it, gets no
   second reading.
 
+  The "What's" before a sum is misheard too: "What's 15% of 240?" comes as
+  "That's 15% of 240." So a request that begins "that's" or "was" and then
+  a number, and that the calculator has no answer to as it was heard, is
+  offered to the calculator once more as "What is ...?". Only a sum or a
+  conversion is taken from it. No model is given that reading, and with no
+  answer the request goes on as it was heard. Two numbers joined by a
+  stroke, a dash or an "x" ("24/7", "50-50", "4x4") are left alone, because
+  they are as often a phrase as a sum.
+
   ## What the lane cannot reach
 
   This is the security boundary, and it is kept by what the code calls,
@@ -95,6 +104,11 @@ defmodule Joseph.QuickAnswers do
   # that such a mishearing explains.
   @half_heard ~r/\A\s*(?:was the|that['’]s the|the)\s+(.*?)[\s.?!]*\z/isu
   @explained [:not_a_question, :unsure]
+
+  # What Whisper writes for the "What's" before a sum, and the ways two
+  # numbers are joined in what is more often a phrase ("24/7", "4x4").
+  @half_heard_sum ~r/\A\s*(?:that['’]s|was)\s+(.*)\z/isu
+  @joined_numbers ~r/\d[-−–\/x×]\d/iu
 
   # Longest request a model is shown, in characters.
   @longest 400
@@ -170,8 +184,28 @@ defmodule Joseph.QuickAnswers do
     {zone, _source} = Zone.of_user()
 
     case Compute.answer(plain, opts[:now], zone) do
-      {:ok, kind, sentence} -> {:quick, kind, sentence}
-      :none -> if Limiter.allow?(), do: read(text, plain, opts), else: {:unlock, :rate}
+      {:ok, kind, sentence} ->
+        {:quick, kind, sentence}
+
+      :none ->
+        case misheard_sum(text, opts[:now], zone) do
+          {:ok, kind, sentence} -> {:quick, kind, sentence}
+          :none -> if Limiter.allow?(), do: read(text, plain, opts), else: {:unlock, :rate}
+        end
+    end
+  end
+
+  # "That's 15% of 240" as "What is 15% of 240", for the calculator alone.
+  defp misheard_sum(text, now, zone) do
+    with [_text, rest] <- Regex.run(@half_heard_sum, text),
+         false <- Regex.match?(@joined_numbers, rest),
+         plain = Phrase.plain("What is " <> rest),
+         true <- Regex.match?(~r/\Awhat is (?:minus |-)?\d/, Compute.numbers(plain)),
+         {:ok, kind, sentence} when kind in [:sum, :conversion] <-
+           Compute.answer(plain, now, zone) do
+      {:ok, kind, sentence}
+    else
+      _ -> :none
     end
   end
 

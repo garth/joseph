@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 26 December 2026: misheard sums at the lock screen, and the gesture's sends in the log
+
+- A quick answer is now given to a sum heard as "That's 15% of 240" or "Was 12 times 12?", which the server reads once more as "What is …?" for its calculator alone.
+- The server's log has one line for each message the assistant gesture sends, saying whether it was signed and what the app reported of the lock, with none of the words. See [the assistant gesture](android.md#joseph-as-the-phones-assistant).
+- No new app and no step is needed: the app already tells the page what the line says.
+
 ## 26 December 2026: replies read aloud in a voice made on the server
 
 - Joseph's replies and the quick answers at the lock screen are now read in a voice made on the server, the same on every device, and the words no longer go to the phone's or the browser's speech service. It is off until you set `services.joseph.speech.enable = true;`, which adds the unit `joseph-speech` (Piper on the CPU, on `127.0.0.1:8785`). It takes about 1 GB of disk and up to 600 MB of memory. See [Reading aloud](setup.md#reading-aloud).
