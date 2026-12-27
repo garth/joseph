@@ -28,6 +28,7 @@ defmodule Joseph.SandboxInsideTest do
       echo "uid=$(id -u)"
       echo "home=$HOME"
       echo "home holds:$(ls -A "$HOME" | tr '\\n' ' ')"
+      echo "the user's own home holds:$(ls -A #{quoted(System.user_home!())} 2>/dev/null | tr '\\n' ' ')"
       echo "tmp holds:$(ls -A /tmp | tr '\\n' ' ')"
       echo "names:$(env | cut -d= -f1 | sort | tr '\\n' ' ')"
       echo "token=$CLAUDE_CODE_OAUTH_TOKEN"
@@ -283,31 +284,37 @@ defmodule Joseph.SandboxInsideTest do
           Path.join(home, ".claude/projects/p/other.jsonl")
         ]
 
-    exists = [
-      System.user_home!(),
-      Path.join(home, ".secrets"),
-      Path.join(home, ".ssh"),
-      Path.join(home, ".claude/.credentials.json"),
-      Path.join(home, ".claude/projects"),
-      Path.join(home, ".config/git/credentials"),
-      "/run/secrets",
-      "/run/user",
-      "/run/dbus",
-      "/run/systemd",
-      "/var/lib",
-      "/var/run",
-      "/nix/var",
-      "/nix/var/nix/daemon-socket/socket",
-      tmux_socket(),
-      "/etc/shadow",
-      "/etc/ssh",
-      database,
-      Joseph.Paths.get(:sandboxes),
-      context.socket,
-      source,
-      other,
-      Path.join(dir, "data")
-    ]
+    # The home of the user who runs the tests. Where the tests keep their
+    # folders under it, the way to the ones mounted for the task is there.
+    own_home = System.user_home!()
+    under_home? = String.starts_with?(dir, own_home <> "/")
+
+    exists =
+      if(under_home?, do: [], else: [own_home]) ++
+        [
+          Path.join(home, ".secrets"),
+          Path.join(home, ".ssh"),
+          Path.join(home, ".claude/.credentials.json"),
+          Path.join(home, ".claude/projects"),
+          Path.join(home, ".config/git/credentials"),
+          "/run/secrets",
+          "/run/user",
+          "/run/dbus",
+          "/run/systemd",
+          "/var/lib",
+          "/var/run",
+          "/nix/var",
+          "/nix/var/nix/daemon-socket/socket",
+          tmux_socket(),
+          "/etc/shadow",
+          "/etc/ssh",
+          database,
+          Joseph.Paths.get(:sandboxes),
+          context.socket,
+          source,
+          other,
+          Path.join(dir, "data")
+        ]
 
     writes = [
       Path.join(common, "config"),
@@ -365,6 +372,12 @@ defmodule Joseph.SandboxInsideTest do
     # Its /tmp is its own. The tests keep their folders under /tmp, so the
     # way to the ones mounted for it is there, and nothing else.
     assert length(lines |> line("tmp holds:") |> String.split()) <= 1
+
+    # The same goes for the home of the user who runs the tests: it holds
+    # the way to the task's folders where the tests keep theirs under it,
+    # and otherwise it is not there at all.
+    held = lines |> line("the user's own home holds:") |> String.split()
+    assert length(held) <= if(under_home?, do: 1, else: 0), shown
 
     # Its processes are its own: the launcher, tmux and the server are not
     # among them.
