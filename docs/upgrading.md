@@ -19,6 +19,63 @@ The notes are kept as they were written, so an older one can name a page that ha
 - The editor is no longer sent an `X-Original-Host` header, as it already was not sent `X-Forwarded-Host`. A request's body is counted to its last piece against the 100 MB limit. A browser that opens the editor from a bookmark, and whose cookie was set before the server had an `https` address, is given the cookie again for HTTPS alone, as a page of the app already did.
 - The update restarts the editor once, as any update of its unit does, which closes the terminals open in it. It needs no step.
 
+## 27 December 2026: pull requests in Needs you
+
+- An open pull request of a task that has ended now has a row in **Needs you**, whether the task finished, failed or was cancelled, and the row goes by itself when the pull request is merged or closed. A pull request is one row however many tasks worked on it. A draft, and one whose checks still run, waits under **Later**. More than two share one row. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- The server asks GitHub about each such pull request every five minutes, with `gh` and the sign-in it has. That is one request for each open pull request, against the 5,000 an hour GitHub allows a signed-in user. Without a sign-in no pull request has a row. Only github.com is asked, whatever `GH_HOST` says.
+- The pull requests of tasks that are not archived have rows from the start. Those that are already merged or closed go at the first look, within a minute.
+- Cancelling a task, and a task's `fail_task`, now wait for `gh` to say whether the task's branch has a pull request, when the task reported none and its branch was pushed. That takes about a second, and ten at most.
+- A question that you put off to Later hides a task's pull request only when the question has the pull request's address in it. Joseph's instructions tell it to put the address in a question about a merge.
+- A message that Joseph sends straight to Later no longer notifies your phone. The notification comes when the row comes back. An optional question therefore sends none.
+- Joseph's instructions tell it not to send a message only to say that a pull request is open. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server.
+- The update needs no step. The `needs` table gains two columns.
+
+## 27 December 2026: Later, and questions that lapse
+
+- Under the rows of **Needs you** there is now one folded line, **Later**, for what comes back at a date, when a task ends or when you press **Now**. It is outside the count. Say "remind me when …" or "later" to Joseph and it puts the thing there. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- A question you need not answer now names what Joseph will do without an answer. It waits under Later and lapses after seven days. The message then shows its buttons greyed out, with the date. A question without such a default never lapses.
+- A task whose answer Joseph did not pass on has a row again after ten minutes.
+- Joseph may have twelve questions of its own in the list. A further one is refused, and Joseph is told which twelve are there. Once a week it is reminded of those older than two weeks.
+- A new conversation is told which questions the earlier ones left open, and Joseph can close or move them with its new tool, `needs_you`. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server.
+- The update needs no step. The `needs` table gains five columns.
+
+## 27 December 2026: a list of what needs you
+
+- The task list now begins with a group, **Needs you**, with one row for each thing that waits for you: Joseph's questions that have buttons, and tasks that wait for an answer or are labelled for your attention. A question can be answered in its row or in the conversation, and it is settled once, on every tab and device. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- Only questions asked from this update on are listed. The messages with buttons that are already in your conversations are not brought into the list, so it does not start full of old questions. They can still be answered in the conversation. Tasks that wait are listed from the start.
+- A question stays in the list after **Reset conversation** and can still be answered. Its answer goes to the new conversation, with the whole question.
+- A question is answered once. In the conversation, the buttons of a question that was answered with a reply, or that Joseph withdrew, are now grey and say what happened. A question whose answer never reached Joseph comes back.
+- A finished task is not archived automatically while a question of Joseph's about it is still open. See [Archive](using.md#archive).
+- The yellow number on the phone's tasks button now counts these rows and the open permission requests. It used to count tasks alone, so it can differ from before.
+- Joseph's instructions tell it to give each question a short title and to withdraw one that no longer applies. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server. Until then a question takes its title from the message.
+- The update needs no step. The database gains a table, `needs`.
+
+## 27 December 2026: a task stopped by a usage limit carries on after the reset
+
+- A task whose turn fails on a usage limit is now kept waiting and told by the server to carry on once the limit has reset. Until now it was labelled **stopped on an error** and Joseph had to make a schedule for the reset time. The card and the task's page show when it will carry on, in your browser's time zone. See [A task stopped by a usage limit](using.md#a-task-stopped-by-a-usage-limit).
+- Joseph hears once that the task waits, again if the time moves by more than an hour, and once more if the task fails on a limit again after it was carried on. Nothing more is tried after that. A message to the task, a cancel or **Leave it stopped** on its page ends the wait.
+- `start_task` takes `after_reset` and `cancel_task` takes `only_wait`, so you can ask Joseph to "start this when Codex is back" or to call a wait off. Schedules have no such setting.
+- Joseph's instructions change with this, and a conversation that is already open keeps the old ones. Press **Reset conversation** once the server is back. Until then Joseph may still send a waiting task a message or make a schedule for it. The message ends the wait, so the task is not started twice.
+- Schedules that Joseph made earlier to restart a task at a reset time still fire. Delete the ones you no longer want.
+- The update needs no other step. Tasks that stopped on a limit before the update are not picked up.
+
+## 27 December 2026: dictation no longer puts in names nobody chose
+
+- The correction pass used to be sure of a match with the name of an open task or with a word taken from a workspace's `README.md`, `CLAUDE.md` or `AGENTS.md`, so ordinary speech could come out as one of them. Now only the local model can put such a name in, after reading the sentence. With `correction.backend = "matcher"`, or when the model gives no answer, your words stay as you said them. Terms in a glossary, repositories' names and Joseph's own names are corrected as before, so add a name you want corrected every time to the glossary. See [Dictation](dictation.md).
+- A line of those three files that holds something that looks like a secret gives no terms, and a file that is a link is not read.
+- A glossary with a letter such as "Å" in it is read whole, where the correction of a dictation could fail on it.
+- A widget whose picture is replaced while the page reads it shows the new picture, where it could say that the image was missing or had changed.
+- A project's icon that changes while the workspaces list is open shows there at once. An SVG icon whose references (`use`, masks, clip paths, markers, patterns and the like) multiply, level upon level, into more than a browser draws quickly is now refused. An icon you set by hand is checked within the same 2 seconds as one the server finds.
+- The update needs no step.
+
+## 27 December 2026: tasks from MQTT
+
+- A subscription can now start a task when a message arrives: `action: new-session`, with the file's text as the brief. [Tasks from MQTT](using.md#tasks-from-mqtt) has the file's keys and what the task is given. Nothing changes until you write such a file and allow its topics in `services.joseph.subscriptions.topics`; the broker must let the server's user read them too.
+- `subscriptions.maxRate` is now also the most tasks one subscription may ask for in an hour.
+- Joseph has a new tool, `list_subscriptions`, which says how each subscription stands. It only reads.
+- The database has two new tables, `subscription_seen` and `subscription_starts`, which the server makes when it starts.
+- A subscription file that named `action: new-session` was refused as not built. If one was left in the vault's `subscriptions/` folder as a draft, it is used from this update on.
+
 ## 27 December 2026: stopping programs where `sh` is dash
 
 - On Debian, Ubuntu and other systems whose `sh` is dash, the server now stops everything a program started when it stops that program: a command that ran out of time, a session's agent, or Codex's app server. Until now dash refused the command, and what they had started could stay behind. NixOS, where `sh` is bash, was not affected.

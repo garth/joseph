@@ -141,7 +141,9 @@ defmodule Joseph.Widgets do
   @lock_wait 4_000
   @deadline {__MODULE__, :read_deadline}
   @before_open {__MODULE__, :before_open}
+  @image_changed "the image is missing or has changed"
   @late "the file could not be read in time"
+  @unopened "the file cannot be opened"
 
   @doc "The limits in force: `config :joseph, :widgets` over the defaults."
   def limits, do: Keyword.merge(@defaults, Application.get_env(:joseph, :widgets) || [])
@@ -305,10 +307,23 @@ defmodule Joseph.Widgets do
   defp load_files(widget, opts \\ [])
 
   defp load_files(%Widget{spec: %{}} = widget, opts) do
-    widget
-    |> read_data()
-    |> then(&if(opts[:series] == false, do: &1, else: read_series(&1)))
-    |> read_images()
+    loaded =
+      widget
+      |> read_data()
+      |> then(&if(opts[:series] == false, do: &1, else: read_series(&1)))
+      |> read_images()
+
+    # A write may have replaced a picture after data.json was read, so a
+    # picture that does not match is looked at once more, data.json with it.
+    # The second look is kept unless it found something wrong that the
+    # first did not: a read that ran out of time, or met a write of its
+    # own, must not take away what the first one had.
+    if opts[:again] != false and Enum.any?(loaded.problems, &(&1.message == @image_changed)) do
+      again = load_files(widget, Keyword.put(opts, :again, false))
+      if again.problems -- loaded.problems == [], do: again, else: loaded
+    else
+      loaded
+    end
   end
 
   defp load_files(other, _opts), do: other
@@ -419,7 +434,7 @@ defmodule Joseph.Widgets do
             | images: Map.delete(widget.images, name),
               problems:
                 widget.problems ++
-                  [%{path: "images/#{name}", message: "the image is missing or has changed"}]
+                  [%{path: "images/#{name}", message: @image_changed}]
           }
       end
     end)
@@ -445,10 +460,15 @@ defmodule Joseph.Widgets do
   meta}`, or `:error`. Only an image that `data.json` describes is given,
   read as `image_bytes/3` reads it.
   """
-  def image(id, name) do
-    with {:ok, meta} <- image_meta(id, name),
-         {:ok, bytes} <- image_bytes(id, name, meta) do
-      {:ok, bytes, meta}
+  def image(id, name, again \\ true) do
+    with {:ok, meta} <- image_meta(id, name) do
+      case image_bytes(id, name, meta) do
+        {:ok, bytes} -> {:ok, bytes, meta}
+        # A write may have replaced the picture after its description was
+        # read, so the two are read once more, together.
+        :error when again -> image(id, name, false)
+        :error -> :error
+      end
     end
   end
 
@@ -464,11 +484,7 @@ defmodule Joseph.Widgets do
     max = min(meta["bytes"], limit(:max_image_bytes))
 
     with true <- Spec.id?(id) and Images.name?(name),
-         {:ok, bytes} <-
-           VerifiedFile.read_whole(dir(), [id, "images", name], max,
-             timeout: @read_timeout,
-             backup: true
-           ),
+         {:ok, bytes} <- read_image([id, "images", name], max),
          true <- byte_size(bytes) == meta["bytes"],
          true <- Images.digest(bytes) == meta["sha256"],
          {:ok, checked} <- Images.check(name, bytes, limits()),
@@ -479,14 +495,35 @@ defmodule Joseph.Widgets do
     end
   end
 
+  # A picture's bytes. Like `read_text/2`, it reads once more when a write
+  # replaced the file as it was opened.
+  defp read_image(segments, max, again \\ true) do
+    case VerifiedFile.read_whole(dir(), segments, max,
+           timeout: @read_timeout,
+           backup: true,
+           before_open: before_open()
+         ) do
+      {:error, :not_found} = refusal ->
+        if again and refused(segments) == {:error, @unopened},
+          do: read_image(segments, max, false),
+          else: refusal
+
+      result ->
+        result
+    end
+  end
+
   # The text of the file at `segments` in the widgets folder, opened by
   # `Joseph.VerifiedFile` and never more than `max` bytes read, within
   # `@read_timeout` and what is left of the reader's budget (`within/2`).
   # A link, or a file with a second name, is refused, as everywhere in the
   # vault; a second name that is the vault's own copy, which
   # `Joseph.Vault.commit/2` keeps for a moment while it replaces a file,
-  # is not a second name.
-  defp read_text(segments, max) do
+  # is not a second name. Reads are made outside the widgets' lock too, so
+  # one can come as a write replaces the file: the file opened is then no
+  # longer the one at that place, and it is refused although the file
+  # there is whole. Such a read is made once more.
+  defp read_text(segments, max, again \\ true) do
     timeout = min(@read_timeout, time_left())
 
     result =
@@ -510,7 +547,10 @@ defmodule Joseph.Widgets do
         {:error, "the file is over the limit of #{max} bytes"}
 
       {:error, :not_found} ->
-        refused(segments)
+        case refused(segments) do
+          {:error, @unopened} when again -> read_text(segments, max, false)
+          refusal -> refusal
+        end
 
       {:error, :timeout} ->
         {:error, @late}
@@ -544,7 +584,7 @@ defmodule Joseph.Widgets do
 
         {:ok, %File.Stat{type: :regular} = stat} ->
           if VerifiedFile.one_name?(path, stat, backup: true),
-            do: {:error, "the file cannot be opened"},
+            do: {:error, @unopened},
             else: {:error, "the file has more than one name"}
 
         {:ok, _other} ->

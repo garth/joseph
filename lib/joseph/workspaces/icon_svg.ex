@@ -32,6 +32,41 @@ defmodule Joseph.Workspaces.IconSvg do
       place in the file or be a picture written into it, as a link must.
     * There is no DOCTYPE (so no entity), no processing instruction (so
       no `xml-stylesheet`), and nothing after the root element.
+    * The references draw no more than `@max_drawn` elements beyond the
+      file's own. A reference is a link or a `url()` to a place in the
+      file, on any element and in any attribute, read as a browser reads
+      it (`#%61` leads to `a`). Each counts one and then the elements of
+      what it leads to, with that part's own references followed in turn,
+      and from the second level down everything counts `@nested` times.
+      So a `use`, a mask, a clip path, a marker, a pattern or a filter
+      inside another is counted at every level. A reference to a gradient
+      counts one and is not followed, because a gradient draws no
+      elements. A reference in a style sheet counts for every element a
+      selector of the sheets could name.
+
+  A side the root gives that is over `@max_side` counts as not given.
+
+  ## What the count is for
+
+  The count is a guard against a file that is slow by accident or by
+  simple design: a drawing program's export that repeats a part far too
+  often, or references nested level upon level. It is not a promise that
+  every file it passes draws quickly. It counts elements and the
+  references between them, and leaves out the rest of what drawing costs:
+
+    * how long a path is, and how large a blur or another filter is;
+    * that a marker is drawn at each point of its path, where the count
+      takes it once;
+    * a reference an element inherits from the group or the root it is
+      in, or is given through a variable, which the count takes once
+      where it is written.
+
+  A file built on purpose to be slow can therefore still pass. That is
+  accepted. An icon comes from a repository the user chose to work in,
+  the cost of a slow one is a slow page, which the user mends by setting
+  another icon, and each further rule has refused honest icons before.
+  The allow-lists above are what keep a file from doing harm, and they
+  do not depend on the count.
 
   A deny-list of patterns, as the first version had, misses what it does
   not foresee: `<s:script>` under another prefix, `&#104;ref`, `u\\72l()`,
@@ -84,6 +119,7 @@ defmodule Joseph.Workspaces.IconSvg do
   ))
 
   @animations ~w(animate animateTransform animateMotion)
+  @gradients ~w(linearGradient radialGradient)
 
   @attributes MapSet.new(~w(
     id class style lang tabindex role focusable version baseProfile zoomAndPan
@@ -141,16 +177,37 @@ defmodule Joseph.Workspaces.IconSvg do
   # at-rule's name (`@media(`) is not a function.
   @css_function ~r/(?<![@\w-])(-?[a-zA-Z_][\w-]*)\(/u
   @css_at_rule ~r/@([\w-]*)/u
-  @css_url ~r/url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"'()]*))\s*\)/iu
+  # The quantifiers are possessive, so that a value which matches nowhere
+  # is given up in one pass over it.
+  @css_url ~r/url\(\s*+(?:"([^"]*+)"|'([^']*+)'|([^\s"'()]*+))\s*+\)/iu
   @css_url_start ~r/url\(/iu
+
+  # A word of a style sheet, as a selector may name an element by, and
+  # the signs of a selector that names none.
+  @css_word ~r/[-\w\x{80}-\x{10FFFF}]+/u
+  @css_any ~r/[*\[&]|(?:^|[^-\w\x{80}-\x{10FFFF})\]]):/u
 
   @script_address ~r/(?:java|vb)script\s*:/i
 
   @inline_raster ~r/\Adata:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+\/=\s]*)\z/i
 
   # The encoding the XML declaration names, when it names one. The prolog
-  # is short, so it is looked at in the first bytes only.
-  @encoding ~r/\A(?:\x{FEFF})?\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([^"']*)["']/u
+  # is short, so it is looked at in the first bytes only. Those bytes can
+  # end part way through a character, so the pattern reads bytes.
+  @encoding ~r/\A(?:\xEF\xBB\xBF)?\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([^"']*)["']/
+
+  # How many elements the references of a file may make a browser draw,
+  # beyond the elements the file holds, and how many times one counts
+  # from the second level of references down. Measured on 27 December
+  # 2026: files just under the limit took Chromium, Firefox and WebKit
+  # from 0.05 to 1.3 seconds to draw, and of 2,386 SVG files on one
+  # machine the largest count was 35,190.
+  @max_drawn 100_000
+  @nested 20
+
+  # The longest side an SVG may say it has. A browser scales an SVG, so
+  # the number is only kept for choosing between icons.
+  @max_side 1_000_000
 
   @doc """
   Checks `text` as an SVG icon: `{:ok, %{width:, height:}}`, with the size
@@ -189,13 +246,15 @@ defmodule Joseph.Workspaces.IconSvg do
   end
 
   defp parse(text) do
-    state = %{stack: [], size: nil, css: []}
+    state = %{stack: [], size: nil, css: [], parts: %{}, sheets: [], elements: 0}
 
     case :xmerl_sax_parser.stream(text, event_fun: &event/3, event_state: state) do
-      {:ok, %{size: size}, rest} when is_binary(rest) ->
-        if String.trim(rest) == "",
-          do: {:ok, size},
-          else: {:error, "something after the root element"}
+      {:ok, %{size: size} = state, rest} when is_binary(rest) ->
+        cond do
+          String.trim(rest) != "" -> {:error, "something after the root element"}
+          too_much?(state) -> {:error, "references that draw too much"}
+          true -> {:ok, size}
+        end
 
       {:ok, _state, _rest} ->
         {:error, "something after the root element"}
@@ -243,21 +302,32 @@ defmodule Joseph.Workspaces.IconSvg do
       end
 
     element(uri, local, attributes)
-    %{state | stack: [{uri, local} | state.stack]}
+    id = id(attributes)
+    part = part(state, id)
+    names = [local, id | classes(attributes)]
+    kind = if uri == @svg_ns and local in @gradients, do: :gradient, else: :drawn
+
+    %{
+      state
+      | stack: [{uri, local, part} | state.stack],
+        elements: state.elements + 1,
+        parts: count(state, part, kind, names, targets(attributes))
+    }
   end
 
   defp event({:endElement, _uri, _local, _qname}, _location, state) do
     case state.stack do
-      [{@svg_ns, "style"} | rest] ->
-        state.css |> Enum.reverse() |> IO.iodata_to_binary() |> css()
-        %{state | stack: rest, css: []}
+      [{@svg_ns, "style", _part} | rest] ->
+        text = state.css |> Enum.reverse() |> IO.iodata_to_binary()
+        css(text)
+        %{state | stack: rest, css: [], sheets: [text | state.sheets]}
 
       [_ | rest] ->
         %{state | stack: rest}
     end
   end
 
-  defp event({:characters, chars}, _location, %{stack: [{@svg_ns, "style"} | _]} = state),
+  defp event({:characters, chars}, _location, %{stack: [{@svg_ns, "style", _part} | _]} = state),
     do: %{state | css: [to_string(chars) | state.css]}
 
   defp event({:startDTD, _name, _public, _system}, _location, _state),
@@ -267,6 +337,177 @@ defmodule Joseph.Workspaces.IconSvg do
     do: refuse("a processing instruction (<?#{target}?>), such as a style sheet")
 
   defp event(_event, _location, state), do: state
+
+  # The id as it is written: a browser takes ` a` and `a` for two names.
+  defp id(attributes) do
+    Enum.find_value(attributes, fn
+      {"", "id", value} -> value
+      _ -> nil
+    end)
+  end
+
+  # What references draw ------------------------------------------------------
+  #
+  # The file is kept as parts: each element with an id is one, with the
+  # elements inside it that belong to no nearer one, and the rest of the
+  # file is the part `:root`. A part knows how many elements it has, the
+  # places their references lead to, the parts inside it and whether the
+  # element that began it is a gradient.
+
+  # The part a new element belongs to: its own when it has an id no part
+  # has yet (a browser takes the first of two), or else its parent's.
+  defp part(state, id) do
+    cond do
+      state.stack == [] -> :root
+      id not in [nil, ""] and not is_map_key(state.parts, id) -> id
+      true -> parent(state)
+    end
+  end
+
+  defp parent(%{stack: [{_uri, _local, part} | _]}), do: part
+
+  defp count(state, part, kind, names, targets) do
+    parts =
+      if is_map_key(state.parts, part) do
+        state.parts
+      else
+        parts =
+          Map.put(state.parts, part, %{kind: kind, elements: [], targets: [], inside: []})
+
+        if part == :root,
+          do: parts,
+          else: Map.update!(parts, parent(state), &%{&1 | inside: [part | &1.inside]})
+      end
+
+    Map.update!(
+      parts,
+      part,
+      &%{&1 | elements: [names | &1.elements], targets: targets ++ &1.targets}
+    )
+  end
+
+  defp classes(attributes) do
+    for {"", "class", value} <- attributes, class <- String.split(value), do: class
+  end
+
+  # Every place in the file that an element's attributes lead to: a link,
+  # or a `url()` in any other attribute. They are read as a browser reads
+  # them: a tab or a line break inside one is dropped, and `%61` is `a`.
+  defp targets(attributes) do
+    Enum.flat_map(attributes, fn
+      {uri, "href", value} when uri in ["", @xlink_ns] -> target(value)
+      {_uri, _name, value} -> css_targets(value)
+    end)
+  end
+
+  defp css_targets(text) do
+    for found <- Regex.scan(@css_url, text, capture: :all_but_first),
+        target <- found |> Enum.find("", &(&1 != "")) |> target(),
+        do: target
+  end
+
+  defp target(value) do
+    case value |> String.replace(["\t", "\n", "\r"], "") |> String.trim() do
+      "#" <> name -> Enum.uniq([name, URI.decode(name)])
+      _other -> []
+    end
+  end
+
+  # Whether the references make a browser draw more than `@max_drawn`
+  # elements beyond the file's own. The count stops as soon as it is over,
+  # and every step of it counts at least one, so it takes no longer than
+  # the limit allows however the file is built.
+  defp too_much?(state) do
+    drawn(:root, MapSet.new(), 0, sized(state), state.elements + @max_drawn)
+    false
+  catch
+    :too_much -> true
+  end
+
+  # Each part with the number of its elements, and of those a style sheet
+  # may give a reference to. Which elements a rule applies to is not worked
+  # out: an element counts when a selector says its name, its id or one of
+  # its classes, and every element counts when a selector needs no name
+  # (`*`, `[...]`, `&`, or `:` at the start of one). Such an element counts
+  # as taking every reference the sheets hold.
+  defp sized(state) do
+    css = Enum.join(state.sheets, "\n")
+    # What a `url()` holds is no selector, and nor is a block of
+    # declarations, which is a pair of brackets with none inside. A quote
+    # or a comment could hide a bracket, so with one every element counts.
+    selectors = Regex.replace(~r/\{[^{}]*\}/, Regex.replace(@css_url, css, " "), " ")
+    any? = String.contains?(css, ["\"", "'", "/*"]) or Regex.match?(@css_any, selectors)
+
+    said =
+      for [word] <- Regex.scan(@css_word, selectors),
+          into: MapSet.new(),
+          do: String.downcase(word)
+
+    parts =
+      Map.new(state.parts, fn {name, part} ->
+        styled =
+          Enum.count(part.elements, fn names ->
+            any? or Enum.any?(names, &(&1 != nil and String.downcase(&1) in said))
+          end)
+
+        {name, %{part | elements: length(part.elements)} |> Map.put(:styled, styled)}
+      end)
+
+    %{parts: parts, sheet: css_targets(css)}
+  end
+
+  # What is left of the allowance once the part `name` is drawn: its
+  # elements, what the style sheets may add to them, the parts inside it,
+  # and what its own references lead to. `open` holds the parts being
+  # drawn, and `depth` says how many references led here.
+  defp drawn(name, open, depth, state, left) do
+    part = Map.fetch!(state.parts, name)
+    open = MapSet.put(open, name)
+    left = spend(left, part.elements * weight(depth))
+
+    left =
+      if part.styled > 0 and state.sheet != [] do
+        each = left - follow(state.sheet, open, depth, state, left)
+        spend(left, part.styled * each)
+      else
+        left
+      end
+
+    left = Enum.reduce(part.inside, left, &drawn(&1, open, depth, state, &2))
+    follow(part.targets, open, depth, state, left)
+  end
+
+  # A reference counts one, and then what it leads to, unless that is
+  # missing or is being drawn already: a browser draws nothing for a
+  # reference that leads back to where it is. A gradient is a paint and
+  # draws no elements, so a reference to one counts one and is followed
+  # no further, however the gradients share their stops.
+  defp follow(targets, open, depth, state, left) do
+    Enum.reduce(targets, left, fn target, left ->
+      left = spend(left, weight(depth + 1))
+
+      case state.parts do
+        %{^target => %{kind: :gradient}} ->
+          left
+
+        %{^target => _part} ->
+          if MapSet.member?(open, target),
+            do: left,
+            else: drawn(target, open, depth + 1, state, left)
+
+        _missing ->
+          left
+      end
+    end)
+  end
+
+  # The file itself and what it refers to count once. What that refers to
+  # in turn, and so on down, counts `@nested` times: it is there that the
+  # numbers multiply, and there that browsers are slowest.
+  defp weight(depth), do: if(depth > 1, do: @nested, else: 1)
+
+  defp spend(left, count) when count > left, do: throw(:too_much)
+  defp spend(left, count), do: left - count
 
   # Elements and attributes ----------------------------------------------------
 
@@ -418,7 +659,9 @@ defmodule Joseph.Workspaces.IconSvg do
       end
 
     case view_box do
-      [_x, _y, w, h] when is_number(w) and is_number(h) and w > 0 and h > 0 ->
+      [_x, _y, w, h]
+      when is_number(w) and is_number(h) and w > 0 and h > 0 and w <= @max_side and
+             h <= @max_side ->
         %{width: round(w), height: round(h)}
 
       _ ->
@@ -430,7 +673,11 @@ defmodule Joseph.Workspaces.IconSvg do
 
   defp side(value) do
     value = value |> String.trim() |> String.replace_suffix("px", "")
-    with n when is_number(n) and n > 0 <- number(value), do: round(n)
+
+    case number(value) do
+      n when is_number(n) and n > 0 and n <= @max_side -> round(n)
+      _ -> nil
+    end
   end
 
   defp number(text) do

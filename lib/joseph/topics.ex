@@ -730,8 +730,10 @@ defmodule Joseph.Topics do
   # it sends, so it shows at once in the topic it was read in and is not
   # settled under General. Topics that only a default gave it are not
   # taken. Joseph's answer files it again, as `joseph`, which replaces them.
+  # A reply to a question of an earlier conversation names a message that
+  # is not in this one.
   def project(%Event{type: "input_queued", sender: "user", session_id: id, seq: seq} = event) do
-    with %{message: original} <- Joseph.Replies.of(event),
+    with %{message: original, conversation: nil} <- Joseph.Replies.of(event),
          tags when is_list(tags) <- Map.get(of_messages(id, [original]), original),
          [_ | _] = names <- for(tag <- tags, tag.source != "default", do: tag.name) do
       file(id, seq, names, "reply")
