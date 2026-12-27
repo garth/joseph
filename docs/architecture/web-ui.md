@@ -233,6 +233,7 @@ The keyboard is open when a field that takes typing has the focus and the visual
 Events arrive late or not at all on an iPhone, so the script looks again for a second or so after each change of focus.
 The decision is the pure function `step/2`, tested in `assets/test/viewport.test.mjs` with the numbers each browser gives; `mix test` runs those through `test/joseph_web/assets_test.exs` when node is installed.
 An overlay's sheet (`.widgets-panel`) is fixed at the end of `<body>`, outside `#app`, so while one is open the script writes the three on it too, with a fourth, `--keyboard-bottom` (`sheetBottom/3`: how far above the bottom of the layout viewport the visible part ends). On a phone the sheet's bottom edge goes there and it is no taller than the visible part; on a wide screen it follows the visible part down. A field in a sheet is brought into view by scrolling the sheet's body (`scrollIntoView` with `block: "nearest"`), never the page behind it.
+The terminal's touch keys (`[data-terminal-keys]`) are given the same four values, and for the terminal's field it is the bottom of the whole box (`[data-terminal]`), the keys included, that is brought above the keyboard ([terminal.md](terminal.md)).
 None of it has a test on a real iPhone, so check there after changing it.
 
 ## The screen wake lock

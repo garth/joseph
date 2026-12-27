@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 27 December 2026: keys for the terminal on a phone
+
+- On a phone or a tablet the terminal on a task's page has a row of keys under it: Esc, Tab, Ctrl, the arrows and Enter. [The terminal](using.md#the-terminal) says how they work. On a computer nothing changes.
+- Letters, digits and spaces typed on an Android phone's keyboard now reach the program in the terminal. They were dropped before, and only Enter and Backspace got through.
+- The Android app shows the same page, so it needs no new version, and the update needs no step.
+
 ## 27 December 2026: what the editor is sent, and nginx's log of it
 
 - The editor is sent only the request headers it reads and one cookie, `vscode.nls.locale`, which is the only one its server reads. The proxy looks a request's device up again as it passes each piece on, and an open connection's before a frame when its last look is more than a second old, and once more when the editor has answered a new connection. Each answer of the editor's asks nginx not to buffer it, so an answer cut off by a logout stops at the browser too. The editor works as it did.

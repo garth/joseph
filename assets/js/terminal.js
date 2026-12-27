@@ -5,6 +5,7 @@
 import {userSocket} from "./user_socket.js"
 import {init, Terminal, FitAddon} from "../vendor/ghostty-web/ghostty-web.js"
 import {openInPlace} from "./open_in_place.js"
+import {inputData, keyData, loud, quiet, touchKeys} from "./terminal_keys.js"
 import {wheelLines} from "./wheel.js"
 
 let ready = null
@@ -106,8 +107,7 @@ export const TerminalHook = {
     openInPlace(this.term, this.screen)
 
     this.term.onData(data => {
-      if (!this.joined || isReply(data) || !this.mayDrive()) return
-      this.channel.push("input", {data})
+      if (!isReply(data)) this.type(data)
     })
 
     // ghostty-web drops a key that produces a character outside ASCII, such
@@ -116,20 +116,41 @@ export const TerminalHook = {
       if (event.type !== "keydown" || event.ctrlKey || event.metaKey || event.isComposing) return false
       const characters = [...event.key]
       if (characters.length !== 1 || characters[0].codePointAt(0) < 0x80) return false
-      if (this.joined && this.mayDrive()) this.channel.push("input", {data: event.key})
+      this.type(event.key)
       event.preventDefault()
       return true
     })
 
-    // The same characters can arrive as text with no key press, from an
-    // input method or an on-screen keyboard.
+    // Text can also arrive with no key press that says what it is, from an
+    // input method, and from an on-screen keyboard for every letter, digit
+    // and space.
     this.screen.addEventListener("beforeinput", event => {
-      if (event.inputType !== "insertText" || event.isComposing || !event.data) return
-      if (![...event.data].some(character => character.codePointAt(0) >= 0x80)) return
-      if (this.joined && this.mayDrive()) this.channel.push("input", {data: event.data})
+      const data = inputData(event)
+      if (!data) return
+      this.type(data)
       event.preventDefault()
       event.stopPropagation()
     }, true)
+
+    this.keys = touchKeys(this.el.querySelector("[data-terminal-keys]"), {
+      send: name => this.push(keyData(name, {application: this.term.getMode(1)})),
+      refused: () => this.say(this.joined ? "Another window has control" : "Not attached"),
+      touched: () => quiet(this.screen),
+    })
+    this.screen.addEventListener("touchstart", () => loud(this.screen), {capture: true, passive: true})
+    // ghostty-web cancels each touch on its canvas. The Android app's page
+    // has no focus when it opens straight on a task, as from a
+    // notification, and gets it from a tap that is not cancelled. Until
+    // then the keyboard would not open. The browser gives such a tap to
+    // the terminal's box, so its click moves the focus on to the field.
+    this.screen.addEventListener("touchend", event => {
+      if (document.hasFocus()) return
+      event.stopPropagation()
+      this.screen.addEventListener("click", () => this.term.textarea.focus({preventScroll: true}), {once: true})
+    }, true)
+    // The box can have the focus too, after Take control for one, and a
+    // phone would begin what is typed there with a capital.
+    this.screen.setAttribute("autocapitalize", "off")
 
     this.button.addEventListener("click", () => {
       const mine = this.controller === this.client
@@ -173,7 +194,10 @@ export const TerminalHook = {
     this.channel.on("resized", ({cols, rows}) => this.setSize(cols, rows))
     this.channel.on("control", ({controller}) => this.setController(controller))
     this.channel.on("clients", ({count}) => this.setClients(count))
-    this.channel.on("closed", () => this.setState("The session has ended"))
+    this.channel.on("closed", () => {
+      this.keys.enable(false)
+      this.setState("The session has ended")
+    })
     this.channel.on("clipboard", ({text}) => this.offer(text))
     this.channel.on("clipboard_refused", () => this.say("That was too much to copy"))
 
@@ -191,6 +215,7 @@ export const TerminalHook = {
       })
       .receive("error", ({reason}) => {
         this.joined = false
+        this.keys.enable(false)
         this.setState(reason === "not_running" ? "The agent is not running" : "Could not attach")
         if (reason !== "not_running") this.channel.leave()
       })
@@ -405,6 +430,17 @@ export const TerminalHook = {
     })
   },
 
+  // What was typed, on a keyboard of any kind.
+  type(data) {
+    if (this.joined && this.mayDrive()) this.push(this.keys.typed(data))
+  },
+
+  // Everything typed goes through here, the touch keys included. The server
+  // checks the control of the terminal again.
+  push(data) {
+    if (this.joined && this.mayDrive()) this.channel.push("input", {data})
+  },
+
   mayDrive() {
     return this.controller === null || this.controller === this.client
   },
@@ -425,6 +461,7 @@ export const TerminalHook = {
 
   setController(controller) {
     this.controller = controller
+    this.keys.enable(this.joined === true && this.mayDrive())
     this.showControl()
     if (this.mayDrive()) this.claimSize()
   },
@@ -478,6 +515,7 @@ export const TerminalHook = {
     clearTimeout(this.resizeTimer)
     clearTimeout(this.saying)
     clearTimeout(this.copiedTimer)
+    if (this.keys) this.keys.destroy()
     if (this.observer) this.observer.disconnect()
     if (this.onMouseUp) window.removeEventListener("mouseup", this.onMouseUp, true)
     if (this.channel) this.channel.leave()

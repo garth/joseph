@@ -754,7 +754,7 @@ Claude Code's fullscreen renderer works through this path. ghostty-web 0.4.0 doe
 
 **Who may attach.** A device that is logged in, checked when it attaches and for as long as it stays attached (see [Authentication and devices](#authentication-and-devices)). Logging it out closes its terminals and leaves what runs in them alone.
 
-**Input.** Terminal input respects the *take control* lock from the attach model. What is typed in the terminal goes to the program as keystrokes, at once, and is not recorded. The session page also has a message box, which sends through the session's input queue like any other input: the message is recorded in the log with its sender and device, delivered when the agent is ready for it, and never dropped in silence. Switching sessions only changes the subscription; nothing is torn down or reloaded.
+**Input.** Terminal input respects the *take control* lock from the attach model. What is typed in the terminal goes to the program as keystrokes, at once, and is not recorded. On a device whose main pointer is a finger, a row under the terminal has the keys an on-screen keyboard lacks (Esc, Tab, Ctrl and the arrows) and Enter. They send what a keyboard would, the arrows in the mode the program has set, and only while the device may type. The session page also has a message box, which sends through the session's input queue like any other input: the message is recorded in the log with its sender and device, delivered when the agent is ready for it, and never dropped in silence. Switching sessions only changes the subscription; nothing is torn down or reloaded.
 
 ## Editor
 
