@@ -26,6 +26,12 @@ The notes are kept as they were written, so an older one can name a page that ha
 - After a dictation, sending a message now clears the strip of corrections and learns from words you retyped just before sending. A slip in the page had stopped both, so the strip stayed after sending, and a word retyped less than two seconds before sending was not learnt.
 - A debug build of the app is now called "Joseph debug" on the phone (or "Joseph dev", after its `joseph.debug.suffix`), and a release is still "Joseph", so the copies can be told apart.
 
+## 26 December 2026: fetching over SSH in the sandbox
+
+- The server's fetches over SSH work again on NixOS. Since the update of 25 December they failed where the SSH configuration includes a file that belongs to root, as NixOS's does by default, and tasks started from old code with nothing said. If you turned off `programs.ssh.systemd-ssh-proxy.enable` or the sandbox (`JOSEPH_GIT_JAIL`) to get round it, you can turn it on again after this update.
+- When a fetch fails, `start_task` (`fetch_failed`), the task's brief and the journal now say so, with one of four fixed reasons. A task on the direct lane is still not started then, and its error gives the same reason in place of git's own output. [How the server uses git](setup.md#how-the-server-uses-git) has the reasons.
+- A host that does not take a connection is given up on after ten seconds, unless SSH reaches it through a `ProxyCommand` or a `ProxyJump`. It could hold up a task's start for two minutes.
+
 ## 26 December 2026: reports survive the end of a conversation
 
 - A report that Joseph had not read when its conversation ended, by a reset or a failure, now goes to the next conversation: each once, in order. This covers finished and failed tasks with their widget requests, open questions, progress reports and what schedules report. The new Joseph sees when each was first sent, and whether the old conversation may have read it. Until it has all of them, newer reports wait; your messages do not. Reports lost before this update are not sent again. Their outcomes are still on the tasks' pages, and Joseph can look them up if you ask it what has finished.

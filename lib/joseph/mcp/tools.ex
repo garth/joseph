@@ -81,8 +81,9 @@ defmodule Joseph.MCP.Tools do
           "who its peers are. A peer that cannot be linked stops the start, and the " <>
           "refusal says why; a link refused after the task was made is listed in " <>
           "peers_refused. When the server would not fetch from a repository's remote " <>
-          "before making a task's worktree, fetch_refused says why: the branch then " <>
-          "starts from what was last fetched, and the user should hear of it.",
+          "before making a task's worktree, fetch_refused says why, and fetch_failed " <>
+          "does when its fetch failed. The branch then starts from what was last " <>
+          "fetched, which may be old, and the user should hear of it.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -1227,12 +1228,8 @@ defmodule Joseph.MCP.Tools do
       end
 
     # A new worktree cut from what was last fetched, because the server
-    # would not fetch.
-    result =
-      case delegated do
-        %{fetch_refused: reason} -> Map.put(result, :fetch_refused, reason)
-        _ -> result
-      end
+    # would not fetch or could not.
+    result = Map.merge(result, Map.take(delegated, [:fetch_refused, :fetch_failed]))
 
     case delegated do
       %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
