@@ -1,0 +1,171 @@
+# Requests as they might be spoken to a phone, one to a line, all made up.
+# A | marks where the speaker stops to think, and what comes before it is an
+# unfinished sentence. A line with no | is a finished one.
+# The word rule of Joseph.Dictation.Turn was written with these in view, so
+# they show what it covers and not how well it does on phrases it has not met.
+Remind me to order | printer paper and staples
+Remind me to email | the plumber about Thursday
+Remind me to water | the tomatoes
+Remind me to collect | the dry cleaning
+Remind me on Monday to | put the bins out
+Remind me that the | car is due a service
+I need to buy | a new kettle
+I need to talk to | the school about the trip
+I need to move | the meeting to Wednesday
+I want to know | how many tasks are waiting
+I want you to check | the backup from last night
+I'd like you to write | a letter to the council
+Can you add | bread and cheese to the shopping list
+Can you send | the minutes to everyone
+Can you look at | the failing test
+Can you find out | when the library opens
+Could you change | the title of the second slide
+Could you ask | the worker to try again
+Please order | two bags of compost
+Please tell | the team that I'm running late
+Tell Joseph to close | the printer ticket
+Tell Joseph to look for | a cheaper hotel
+Tell Joseph to start a task to | tidy the test suite
+Tell Joseph that | the invoice has been paid
+Ask Joseph to send | the report to the accountant
+Ask Joseph if | the build has passed
+Start a new task to | update the documentation
+Start a task called | spring cleaning
+Open the ticket about | the login page
+Open the pull request for | the new menu
+Add a meeting with | the architect on Friday
+Add a note to | the garden project
+Add milk, eggs and | some butter
+Make a list of | things to pack
+Write a message to | the neighbours about the fence
+Send a reply to | the insurance company
+Book a table for | six on Saturday
+Set an alarm for | half past six
+Set a reminder for | the dentist
+Schedule a call with | the electrician
+Move the dentist to | next Tuesday
+Change the colour of | the header
+Find me a train to | Manchester
+Give me a summary of | yesterday's work
+Show me the photos from | last weekend
+Put the kettle on and | tell me the news
+Turn off the lights in | the hallway
+Read me the last message from | the bank
+Search for | a recipe with leeks
+Look up the opening times of | the swimming pool
+How far is it from | Bristol to Cardiff
+What's the best time to | plant garlic
+What time does the | concert start
+What's the name of the | actor in that film
+Where can I buy | a replacement filter
+When should I start | the roast
+How do you spell | rhododendron
+Which of the | tasks failed overnight
+Is there a | bus after eleven
+Why does the | boiler keep switching off
+Draft an email saying that | we accept the quote
+The first thing is | to check the brakes
+Actually | cancel that last one
+Let's say | half past four
+I think the problem is | in the parser
+We should probably | wait until Monday
+It would be good to | hear from the customer first
+If the tests pass | merge it
+When the build finishes | let me know
+After lunch | remind me to call the garage
+Remind me to order printer paper and staples
+Remind me to water the tomatoes
+Remind me to breathe
+Remind me to phone home
+Remind me what I asked for
+I need to go shopping
+I need to think about it
+I want to know how many tasks are waiting
+I want to go home
+Can you add bread and cheese to the shopping list
+Can you help
+Can you hear me
+Can you read that out
+Could you turn the volume up
+Could you change it back
+Could you say that again
+Please carry on
+Please stop
+Please send it
+Tell Joseph to close the printer ticket
+Tell Joseph to wait
+Tell Joseph to carry on
+Tell Joseph to try again
+Tell Joseph to merge the pull request
+Ask Joseph what's going on
+Ask Joseph to send the report
+Ask Joseph who it was from
+Start a new task to update the documentation
+Start the backup
+Open the settings
+Open the ticket about the login page
+Add milk to the list
+Add a meeting with the architect on Friday
+Make a list
+Make a note of that
+Write that down
+Send a reply
+Book a table for six
+Set an alarm for half past six
+Set the timer
+Schedule a call with the electrician
+Move it to Tuesday
+Change it
+Find me a train to Manchester
+Give me a summary
+Show me more
+Turn the lights on
+Turn it up
+Log me in
+Read it to me
+Search for a recipe with leeks
+What's going on
+What's that for
+What are you working on
+What did I ask for
+What did you change
+What should I cook
+What time do they open
+What's on today
+Where should I go
+Where is it from
+Where did you put it
+Who did you ask
+Who should I send it to
+Who are they with
+When does it open
+When can I start
+How far is it from Bristol to Cardiff
+How do I log in
+How much does it cost to send
+How long does it take to set
+How many are there
+Which one did you buy
+Which one do I need
+Is it on
+Is anyone in
+Is that all you need
+Did it work
+Are we nearly there
+Do I need a coat
+I don't need to
+I'd like that
+I'd love to
+I think so
+I asked you to
+That's fine
+That's what I meant
+Not now
+Cancel the last one
+Let me check
+Let me think
+Good morning
+No thanks
+Yes please
+Half past four
+Never mind

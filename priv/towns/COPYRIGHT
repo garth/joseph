@@ -1,0 +1,23 @@
+towns.txt and regions.txt are made from the geographical database of
+GeoNames, https://www.geonames.org/, which is licensed under the Creative
+Commons Attribution 4.0 International Licence,
+https://creativecommons.org/licenses/by/4.0/. GeoNames provides the data
+"as is", without warranty or any representation of accuracy, timeliness or
+completeness.
+
+They are changed from the original: dev/towns/convert.py keeps the towns
+that still exist, with their English names, their country, region and
+county, and their coordinates to two decimal places. It marks the names
+that people also have, from the lists of names of 1990 of the US Census
+Bureau, which are in the public domain, and a short list of its own.
+
+Made from these files (SHA-256):
+
+b0f4e718ef23d9c3716aaa56480a0be903edadcdfd72074c1780f1c0cb4073cc  cities5000.zip
+9bee2d7a2fc8021e0283e167feb71a2f7cfab4da237e5f428d9786a07f93bc90  alternateNamesV2.zip
+f8f097f17c62ce2d751a235be3cae5ca5d099c5794d8eab3afb0385f08f05813  admin1CodesASCII.txt
+5fb2703af6f0055f038922f54f6601c7fbedcb1b2c0631da4c233a6f12bcfea7  admin2Codes.txt
+79f8f59ea01cbb40438bf1856dd6c2ff201f03f8fc72d0530b2646aaf603ef04  countryInfo.txt
+bd2f310fc4e5d5e5ea122c9d4342c9821145823118eb20db1647f305ec77b358  dist.female.first
+0a5078ef6effe3b483d15b0f7f95047662126c9bfb624ecd5e5b978fc0f2470b  dist.male.first
+b0e2b3743ccbad641ca48b344c24cdebcd1d9a1f76dc6dbf05986f2919f0b4e1  dist.all.last

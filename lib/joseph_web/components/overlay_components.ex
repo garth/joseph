@@ -16,7 +16,8 @@ defmodule JosephWeb.OverlayComponents do
   It takes the widgets overlay's classes: under the header on a wide
   screen, a sheet from the bottom over a scrim on a phone, and it rises
   into place only when reduced motion is not asked for. A click outside
-  it closes it.
+  it closes it. Closing hides it on the page at once, before the server
+  has answered.
 
   The `OverlayPanel` hook (`assets/js/overlay.js`) moves the focus to the
   title when the overlay opens and back to the header button when it
@@ -168,7 +169,8 @@ defmodule JosephWeb.OverlayComponents do
           data-anchor={@anchor}
           data-fallback="nav-menu"
           data-close-button={"#{@name}-close"}
-          phx-click-away={JS.push("close", target: @target)}
+          data-portal={"#{@name}-portal"}
+          phx-click-away={close(@target)}
           class={["widgets-panel overlay-panel glass glass-sheet", @panel_class]}
         >
           <header id={"#{@name}-head"} class="widgets-head">
@@ -212,7 +214,7 @@ defmodule JosephWeb.OverlayComponents do
                 id={"#{@name}-close"}
                 aria-label={@close_label}
                 title="Close"
-                phx-click={JS.push("close", target: @target)}
+                phx-click={close(@target)}
                 class="glass-btn glass-btn-quiet glass-btn-icon"
               >
                 <.icon name="hero-x-mark" class="size-5" />
@@ -246,6 +248,11 @@ defmodule JosephWeb.OverlayComponents do
     </.portal>
     """
   end
+
+  # The event reaches the panel's hook, which hides the panel at once, on a
+  # page that has lost its connection too, where the push goes nowhere.
+  defp close(target),
+    do: "joseph:overlay-closing" |> JS.dispatch() |> JS.push("close", target: target)
 
   defp status_text({_kind, text}), do: text
   defp status_text(_none), do: nil

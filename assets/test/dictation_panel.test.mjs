@@ -28,3 +28,12 @@ test("transcribing cannot be stopped from the panel, and idle shows no panel", (
   assert.equal(panelText({state: "idle", mode: "tap"}), null)
   assert.equal(panelText({state: "error", mode: "tap"}), null)
 })
+
+test("a dictation the assistant gesture started says a pause or a tap ends it", () => {
+  assert.deepEqual(panelText({state: "listening", mode: "assist", heldBefore: false}), {
+    hint: "Listening",
+    tip: "Pause when you have finished, or tap to stop",
+    stop: true,
+  })
+  assert.equal(panelText({state: "starting", mode: "assist", heldBefore: false}).stop, true)
+})
