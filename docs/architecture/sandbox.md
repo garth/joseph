@@ -109,3 +109,7 @@ Every refusal is one of the server's own sentences. A push that fails after the 
 ## What was checked by hand
 
 On NixOS with bubblewrap 0.13 and Claude Code 2.1: the release's `joseph mcp` and `claude --version` run inside; a commit, a branch, a stash, a fetch and a rebase work in a worktree with the repository's git folder read-only; a Unix socket in a folder bound read-only can still be connected to, which is why the tasks' socket has a folder of its own. `claude auth status` in a sandbox with no network, an empty home and an invented `.credentials.json` in another folder reports a sign-in when `CLAUDE_SECURESTORAGE_CONFIG_DIR` names that folder and none without it.
+
+A whole start was tried too, on an isolated development server with the sandbox on for every task, the real Claude Code and an invented sign-in in the folder: the task started in the sandbox, its hooks reported to the server, Claude Code listed Joseph's tools as connected through the tasks' socket, and the turn failed at the sign-in, as it should with an invented one. A renewal of a real sign-in inside a sandbox has not been tried.
+
+A development server's own `bin/joseph` runs `mix` in the checkout, which is not in a sandboxed task's view, so such a server needs `JOSEPH_CLI` set to a built release's command (`nix build .#joseph`, then `result/bin/joseph`) before a sandboxed task's hooks and tools work.
