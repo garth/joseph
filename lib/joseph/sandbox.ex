@@ -10,10 +10,10 @@ defmodule Joseph.Sandbox do
     * a home folder of its own (`home/1`), mounted where the server's
       user has theirs. The real one, with its keys, logins and settings,
       is not there;
-    * its workspace, to write to. For a task branch's worktree it also
-      has the repository's objects and branches, to write to, and the
-      rest of the repository's git folder (its configuration and hooks
-      among it) to read and not to change;
+    * its workspace, to write to. On a repository that is a repository
+      of the task's own (`Joseph.Workspaces.Copy`), whole in its folder:
+      the listed checkout, its git folder, its settings and the other
+      tasks' worktrees are not there;
     * its files area, to write to, and the files attached to the messages
       it has been given, to read. They are in a folder of its own
       (`attach/2`) that is mounted where the server keeps every task's
@@ -90,10 +90,9 @@ defmodule Joseph.Sandbox do
   What a launcher needs to start an agent in the sandbox: bubblewrap's
   path, the task's home, the options that mount its view (`:args`), the
   names of the variables to pass on from the tmux server (`:pass`) and
-  the variables the sandbox sets itself (`:env`): `HOME`, and git's
-  settings as the server's environment has them, with git's own
-  housekeeping off, since the repository's shared folder cannot be
-  written to.
+  the variables the sandbox sets itself (`:env`): `HOME`, and those of
+  the settings the server's environment gives git that are on the list
+  of plain ones.
   """
   @type t :: %__MODULE__{
           command: String.t(),
@@ -223,11 +222,10 @@ defmodule Joseph.Sandbox do
   `{:ok, sandbox}`, or `{:error, reason}` for `explain/1`. Makes the
   task's home and temporary folder if they are not there.
 
-  The git folders of a worktree are taken from what the server knows:
-  the worktree must be a linked one of the listed repository, by the
-  files that join them (`Joseph.Workspaces.Git.Dirs`), and the folders
-  mounted must be real folders. The task can write to those files, so
-  one it has pointed elsewhere mounts nothing.
+  A workspace on a repository has to be a repository of the task's own
+  (`Joseph.Workspaces.Copy`). A worktree shares the listed checkout's
+  git folder, which no sandbox is given, so the answer for one is
+  `{:error, :shared_worktree}`.
 
   `needs` is what the harness asks for (`c:Joseph.Harness.sandbox_needs/0`):
   folders and files of the user's to read (`:read`) and to write to
@@ -656,10 +654,12 @@ defmodule Joseph.Sandbox do
 
   defp why(:no_claude_login),
     do:
-      "Claude Code has no sign-in to use there: the sign-in's own folder " <>
-        "(services.joseph.claude.loginDir, or JOSEPH_CLAUDE_LOGIN_DIR) is not set or holds " <>
-        "no sign-in, and neither does the file for a token " <>
-        "(services.joseph.sandbox.claudeTokenFile, or JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)"
+      "Claude Code has no sign-in to use there. With a folder for the sign-in " <>
+        "(services.joseph.claude.loginDir, or JOSEPH_CLAUDE_LOGIN_DIR) that folder has to " <>
+        "be a private one of its own with a sign-in in it, and the server's log says what " <>
+        "is wrong with it. Without one, the file for a token " <>
+        "(services.joseph.sandbox.claudeTokenFile, or JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE) " <>
+        "has to hold one"
 
   defp why({:folder, path}),
     do:
@@ -668,7 +668,12 @@ defmodule Joseph.Sandbox do
         "a folder above them"
 
   defp why(:no_socket),
-    do: "the server's socket for tasks is off, so the task could not report"
+    do:
+      "the server's socket for tasks could not be opened, so the task could not report: " <>
+        "the server's log says why"
+
+  defp why(:not_entered),
+    do: "the agent did not start inside it: the server's log may say why"
 
   defp why({:home, _reason}),
     do: "the server could not make the task's own home folder: its log says why"

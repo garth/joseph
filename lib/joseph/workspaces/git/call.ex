@@ -31,6 +31,14 @@ defmodule Joseph.Workspaces.Git.Call do
     * What git prints on its error stream is kept apart from its output,
       so that no line a filter prints is taken for a file name.
 
+  A sandboxed task's own repository (`Joseph.Workspaces.Copy`) is held
+  to a stricter rule, because the task wrote every file of it: `run/3`
+  is never used on it. `confined/3` runs a few commands on it wholly
+  inside the sandbox, with nothing read from it beforehand, and is
+  refused where there is no sandbox for git. `with_folder/1` gives a
+  folder of the server's own for what carries commits between such a
+  repository and the listed checkout.
+
   For commands that work on local files the user's own configuration
   still counts: their credential helpers, their `core.sshCommand` and the
   files they ignore everywhere. It is the repository's that does not, and
