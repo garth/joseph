@@ -20,7 +20,7 @@ Kept up to date with the code. A change to how Joseph is installed, configured o
 
 | Document | Holds |
 | --- | --- |
-| [design-spec.md](design-spec.md) | The whole design and the reasons for it, with what is not built marked *planned*. Its [roadmap](design-spec.md#mvp-scope-and-roadmap) is the one place that says what is built |
+| [design-spec.md](design-spec.md) | The design as it is now and the reasons for it. Its [roadmap](design-spec.md#mvp-scope-and-roadmap) is the one place that lists what is built and what is wanted later |
 
 ## Architecture
 
@@ -56,14 +56,14 @@ Records of how a feature was planned, kept as they were written. Each begins wit
 
 | Document | Status |
 | --- | --- |
-| [widgets-plan.md](widgets-plan.md) | Phases 1 to 4 built, with pictures, bars and tabs; phases 5 to 7 (hand edits and input) not built |
+| [widgets-plan.md](widgets-plan.md) | Phases 1 to 4 built, with pictures, bars and tabs; the rest (hand edits and input) dropped on 27 December 2026 |
 | [topic-filter-plan.md](topic-filter-plan.md) | Phases 1, 2 and 4 built; phase 3 built and then removed on 13 December 2026 |
 | [history-masking-plan.md](history-masking-plan.md) | Built and merged, with the security review that followed |
 | [push-to-talk-plan.md](push-to-talk-plan.md) | Phase 1 (a key in the page) and the app's bridge built; the Flic Duo planned, waiting for the button |
-| [android-phone-plan.md](android-phone-plan.md) | The connection, notifications, the adb address and "where am I now" are built; the location track is deferred |
+| [android-phone-plan.md](android-phone-plan.md) | The connection, notifications, the adb address and "where am I now" are built; the location track was dropped on 27 December 2026 |
 | [subscriptions-plan.md](subscriptions-plan.md) | Proposal of 16 December 2026 for subscriptions: an MQTT topic filter plus an action, so a message can start a task or wake Joseph. Only notifications are built (19 December 2026) |
 | [agent-usage-sources.md](agent-usage-sources.md) | Research of 11 December 2026 into where each harness's usage figures can be read; phase 1 of plan usage is built on it |
-| [inter-session-messaging-plan.md](inter-session-messaging-plan.md) | Proposal of 23 December 2026 for messages between tasks: links that Joseph grants, chains with limits that pause them, and a first phase for an author and a reviewer on one repository. Accepted by Garth on 23 December 2026. Phase 1 built on 23 December 2026 ([messages.md](architecture/messages.md)) |
+| [inter-session-messaging-plan.md](inter-session-messaging-plan.md) | Proposal of 23 December 2026 for messages between tasks: links that Joseph grants, chains with limits that pause them, and a first phase for an author and a reviewer on one repository. Accepted by Garth on 23 December 2026. Phase 1 built on 23 December 2026 ([messages.md](architecture/messages.md)); the later phases dropped on 27 December 2026 |
 
 ## Elsewhere in the repository
 
@@ -72,6 +72,7 @@ Records of how a feature was planned, kept as they were written. Each begins wit
 | [README.md](../README.md) | A short tour with screenshots |
 | [CLAUDE.md](../CLAUDE.md) | Rules and hazards for agents working on the code, and the index of the architecture files |
 | [AGENTS.md](../AGENTS.md) | Phoenix's generated guidance for coding agents. It is not Joseph's delegation policy, whose starter is `priv/templates/AGENTS.md` |
+| [SECURITY.md](../SECURITY.md) | How to report a security fault privately |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | The licence agreement and what to do before a pull request |
 | [dev/screenshots/README.md](../dev/screenshots/README.md) | Retaking the screenshots, and the checks `run.sh` runs in a browser |
 
@@ -84,6 +85,6 @@ A fact is written in one place and linked from the others.
 - Settings and addresses: [configuration.md](configuration.md).
 - What an update changes: [upgrading.md](upgrading.md).
 - The design and its reasons: [design-spec.md](design-spec.md).
-- What is built: the spec's [roadmap](design-spec.md#mvp-scope-and-roadmap).
+- What is built, and what is wanted later: the spec's [roadmap](design-spec.md#mvp-scope-and-roadmap).
 - How the code works: [architecture/](architecture/) and the moduledocs.
 - Rules for agents: [CLAUDE.md](../CLAUDE.md).
