@@ -15,7 +15,8 @@ defmodule JosephWeb.EditorProxy.Socket do
       (`Joseph.Editor.Guard.subscribe/0`), and closes on either;
     * it subscribes to both before anything else and then looks the
       device up again, so a logout that came between the proxy's check
-      and the subscription is not missed;
+      and the subscription is not missed, and once more when the editor
+      has answered the upgrade, before any frame is passed;
     * it looks the device up again every `@recheck` ms, in case a
       broadcast never arrived, and before it passes a frame either way
       when the last look is more than `@frame_recheck` ms old, so typing
@@ -79,16 +80,21 @@ defmodule JosephWeb.EditorProxy.Socket do
     :ok = JosephWeb.Endpoint.subscribe(Joseph.Auth.live_socket_id(device))
     :ok = Joseph.Editor.Guard.subscribe()
 
+    if close = shut(device) do
+      {:stop, :normal, close, %{mint: nil}}
+    else
+      Process.send_after(self(), :check_device, recheck())
+      connect(socket, target, headers, device)
+    end
+  end
+
+  # The close a websocket of `device` is to be given now, if any: the
+  # device is logged out, or the editor is shut for a restart.
+  defp shut(device) do
     cond do
-      not Joseph.Auth.active_device?(device) ->
-        {:stop, :normal, {1008, "This device has been logged out"}, %{mint: nil}}
-
-      Joseph.Editor.Guard.held?() ->
-        {:stop, :normal, {1012, "The editor is restarting"}, %{mint: nil}}
-
-      true ->
-        Process.send_after(self(), :check_device, recheck())
-        connect(socket, target, headers, device)
+      not Joseph.Auth.active_device?(device) -> {1008, "This device has been logged out"}
+      Joseph.Editor.Guard.held?() -> {1012, "The editor is restarting"}
+      true -> nil
     end
   end
 
@@ -99,7 +105,14 @@ defmodule JosephWeb.EditorProxy.Socket do
          {:ok, mint, websocket} <- Mint.WebSocket.new(mint, ref, status, resp_headers),
          {:ok, mint} <- Mint.HTTP.set_mode(mint, :active) do
       state = %{mint: mint, ref: ref, websocket: websocket, device: device, looked: now()}
-      incoming(state, early)
+
+      # The editor can be slow to answer, and a logout or a restart in
+      # that time is still a message waiting. So both are looked at again
+      # before what came with the editor's answer is passed on, and the
+      # age of the last look is counted from this one.
+      if close = shut(device),
+        do: {:stop, :normal, close, state},
+        else: incoming(%{state | looked: now()}, early)
     else
       error ->
         Logger.warning("Editor: the editor refused a websocket (#{reason(error)})")

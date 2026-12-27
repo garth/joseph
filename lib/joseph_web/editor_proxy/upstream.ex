@@ -28,6 +28,13 @@ defmodule JosephWeb.EditorProxy.Upstream do
   @passed ~w(accept accept-encoding accept-language content-type cookie host if-modified-since
              if-none-match origin range x-client-commit x-client-name x-client-version
              x-machine-id)
+  # The cookies the editor is shown, by their whole names: the one its
+  # server reads. openvscode-server 1.109.5 reads its page's language
+  # from this cookie, and a connection token from `vscode-tkn`, which the
+  # editor is started without. Its page reads its other cookies in the
+  # browser. A name that only begins like one of the editor's can be
+  # another program's, set for the whole host.
+  @cookies ~w(vscode.nls.locale)
   # The types of a file of the editor's package that a browser never shows
   # as a page with scripts of its own. Anything else it serves is
   # sandboxed, whatever the request said it was for.
@@ -106,8 +113,8 @@ defmodule JosephWeb.EditorProxy.Upstream do
   @doc """
   The request headers to pass on: the few the editor has a use for
   (`@passed`), less any its `Connection` header names, and of the
-  cookies only the editor's own, whose names begin `vscode-` or
-  `vscode.`. The session cookie and every other cookie of this origin
+  cookies only those the editor's server reads, by their whole names
+  (`@cookies`). The session cookie and every other cookie of this origin
   stay here.
   """
   def request_headers(conn) do
@@ -161,7 +168,7 @@ defmodule JosephWeb.EditorProxy.Upstream do
     value
     |> String.split(";")
     |> Enum.map(&String.trim/1)
-    |> Enum.filter(&(cookie_name(&1) =~ ~r/\Avscode[-.]/))
+    |> Enum.filter(&(cookie_name(&1) in @cookies))
     |> Enum.join("; ")
   end
 
@@ -334,7 +341,9 @@ defmodule JosephWeb.EditorProxy.Upstream do
   The response headers to pass back: the editor's, without the headers of
   its connection (those its `Connection` header names included), its
   length (the body is sent in chunks) and any cookie that would replace
-  the session's, and with this proxy's own.
+  the session's, and with this proxy's own, which take the place of the
+  editor's of the same name. One of them tells nginx not to buffer the
+  answer, so that an answer cut off here stops at the browser too.
 
   Every answer is `private` to the browser that asked. A file of the
   editor's package keeps the editor's caching otherwise, and anything
@@ -368,6 +377,10 @@ defmodule JosephWeb.EditorProxy.Upstream do
       {"referrer-policy", "no-referrer"},
       # As on the router's pages, which the proxy's answers never reach.
       {"permissions-policy", "camera=()"},
+      # nginx would otherwise read an answer to its end and go on handing
+      # it to the browser after a logout had cut it off here, as with a
+      # file the app sends (`JosephWeb.SendFile`).
+      {"x-accel-buffering", "no"},
       {"cache-control", cache_control(passed, package? and not document?)}
     ]
 

@@ -149,9 +149,19 @@ let
 
   # The same, as the editor's start script hands it to `env`. systemd
   # takes no variable whose name is not a plain one, and neither does this.
-  editorVariables = lib.filterAttrs (
-    name: _value: builtins.match "[A-Za-z_][A-Za-z0-9_]*" name != null
-  ) editorEnvironment;
+  # In a unit systemd reads `%%` as a percent sign, so the script is given
+  # one too, and the server and the editor get the same value.
+  editorVariables = lib.mapAttrs (_name: builtins.replaceStrings [ "%%" ] [ "%" ]) (
+    lib.filterAttrs (name: _value: builtins.match "[A-Za-z_][A-Za-z0-9_]*" name != null) editorEnvironment
+  );
+
+  # The variables with a specifier in them (`%t`, `%h`), which systemd
+  # fills in for the server's unit and the script cannot.
+  editorSpecifiers = lib.attrNames (
+    lib.filterAttrs (
+      name: value: editorVariables ? ${name} && lib.hasInfix "%" (builtins.replaceStrings [ "%%" ] [ "" ] value)
+    ) editorEnvironment
+  );
 
   # The editor's Unix socket: in a runtime folder of joseph-editor.service
   # that only the server's user can enter.
@@ -227,12 +237,15 @@ let
   # each listen address when there are no such lines.
   vhost = config.services.nginx.virtualHosts.${cfg.host};
   appLocation = vhost.locations."/";
-  unloggedLocation = {
-    proxyPass = lib.mkDefault appLocation.proxyPass;
+  unloggedLocation = path: {
+    proxyPass = lib.mkDefault (proxyPassUnder path appLocation.proxyPass);
     proxyWebsockets = lib.mkDefault appLocation.proxyWebsockets;
     recommendedProxySettings = lib.mkDefault appLocation.recommendedProxySettings;
     basicAuth = lib.mkDefault appLocation.basicAuth;
     basicAuthFile = lib.mkDefault appLocation.basicAuthFile;
+    # A host that answers for the app itself, as for maintenance, answers
+    # for these addresses too.
+    return = lib.mkDefault appLocation.return;
     extraConfig = lib.mkMerge [
       (lib.mkDefault (withoutErrorLog appLocation.extraConfig))
       (lib.mkDefault ''
@@ -241,6 +254,39 @@ let
       '')
     ];
   };
+  # The app's `proxy_pass` for a location at `path`. When the address has
+  # a path of its own, even a lone `/` at the end, nginx puts that
+  # path in place of the location's, so `/vscode/x` would reach the
+  # server as `/x`. The location's path is added to it then. An address
+  # with a variable in it is used as it is written in every location.
+  proxyPassUnder =
+    path: target:
+    let
+      unix = builtins.match "[a-z]+://unix:[^:]*(:(.*))?" target;
+      plain = builtins.match "[a-z]+://[^/]*(.*)" target;
+      own =
+        if unix != null then
+          lib.elemAt unix 1
+        else if plain != null then
+          lib.head plain
+        else
+          "";
+    in
+    if target == null || lib.hasInfix "$" target || own == null || own == "" then
+      target
+    else
+      target + lib.removePrefix "/" path;
+  # The locations whose addresses are kept out of nginx's logs, and those
+  # of them where a host's own extraConfig, which takes the place of the
+  # module's, leaves one of the two settings out.
+  unloggedPaths = [ "/login/link/" ] ++ lib.optional cfg.editor.enable "/vscode/";
+  loggedPaths = lib.filter (
+    path:
+    let
+      text = vhost.locations.${path}.extraConfig;
+    in
+    !(lib.hasInfix "access_log off" text && lib.hasInfix "error_log" text)
+  ) unloggedPaths;
   # nginx's settings without the `error_log` ones. The text is read a word
   # at a time, as nginx reads it: the name in a comment or a value is not
   # the setting, and a `;` in quotes does not end one.
@@ -2090,6 +2136,14 @@ in
             quiet websocket after a minute, and a terminal left idle drops. Add
             "proxy_read_timeout 1h;" and "proxy_send_timeout 1h;" to it.
           ''
+          ++ lib.optional (cfg.nginx.enable && loggedPaths != [ ]) ''
+            services.joseph.nginx.enable is on, but this host's own extraConfig for
+            ${lib.concatStringsSep " and " loggedPaths} on
+            services.nginx.virtualHosts."${cfg.host}" takes the place of the
+            module's, and nginx logs the addresses asked for there again. They
+            hold login tokens, or the folders and tokens of the editor. Add
+            "access_log off;" and "error_log /dev/null;" to it.
+          ''
           ++ lib.optional (cfg.nginx.enable && !lib.hasPrefix "https://" (toString cfg.url)) ''
             services.joseph.nginx.enable is on, but services.joseph.url is not an
             https:// address. Set it to the address browsers use, such as
@@ -2153,10 +2207,10 @@ in
             # host's changes to it included, with both logs off. `access_log
             # off` puts out any other access log beside it, but nginx writes
             # to every error log a location names, so a host's is left out.
-            locations."/login/link/" = unloggedLocation;
+            locations."/login/link/" = unloggedLocation "/login/link/";
             # The editor's addresses name folders and hold the tokens its
             # connections come back with, so they are not logged either.
-            locations."/vscode/" = mkIf cfg.editor.enable unloggedLocation;
+            locations."/vscode/" = mkIf cfg.editor.enable (unloggedLocation "/vscode/");
           };
         };
       })
@@ -2232,8 +2286,16 @@ in
             unit = config.systemd.services.joseph-editor;
             given =
               lib.subtractLists [ "PATH" ] (lib.attrNames unit.environment)
+              ++ lib.optional (
+                lib.filter (entry: entry != "") (lib.toList (unit.serviceConfig.Environment or [ ])) != [ ]
+              ) "Environment in its serviceConfig"
               ++ lib.optional (unit.serviceConfig ? EnvironmentFile) "an EnvironmentFile"
               ++ lib.optional (unit.serviceConfig ? PassEnvironment) "PassEnvironment";
+            # What systemd gives every unit, of which a program's loader
+            # reads these before the program starts.
+            loader = lib.filter (name: builtins.match "LD_.*|GLIBC_TUNABLES" name != null) (
+              lib.attrNames config.systemd.globalEnvironment
+            );
           in
           lib.optional (given != [ ]) ''
             systemd.services.joseph-editor is given variables by this host's
@@ -2242,6 +2304,20 @@ in
             this unit runs as root. Put variables for the editor's terminal in
             services.joseph.environment, which the editor's own start script
             sets as the server's user.
+          ''
+          ++ lib.optional (loader != [ ]) ''
+            systemd.globalEnvironment sets ${lib.concatStringsSep ", " loader} for
+            every unit, and the first command of joseph-editor.service runs as
+            root. The loader reads such a variable before that command starts,
+            so the command cannot clear it. Set it on the units that need it
+            instead.
+          ''
+          ++ lib.optional (editorSpecifiers != [ ]) ''
+            services.joseph.environment sets ${lib.concatStringsSep ", " editorSpecifiers}
+            with a systemd specifier (a "%" and a letter). systemd fills it in
+            for the server, but the editor is given its variables by its start
+            script, so its terminal gets the value as it is written. Write the
+            value out, such as /run for %t, so that both get the same.
           '';
 
         systemd.services.joseph.environment = {
@@ -2278,7 +2354,11 @@ in
           # sets them for the editor alone, so the shell that runs this
           # script is not changed by them either.
           script = ''
-            export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
+            # The profiles are those of the home and the user the editor
+            # is given, where `environment` names others than the unit's.
+            home=${lib.escapeShellArg (editorVariables.HOME or "")}
+            user=${lib.escapeShellArg (editorVariables.USER or "")}
+            export PATH="$PATH:''${home:-$HOME}/.nix-profile/bin:/etc/profiles/per-user/''${user:-$USER}/bin:/run/wrappers/bin:/run/current-system/sw/bin"
             # The editor does not start over a socket a killed one left behind.
             rm -f ${lib.escapeShellArg editorSocket}
             exec ${pkgs.coreutils}/bin/env ${

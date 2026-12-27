@@ -162,6 +162,14 @@ let
     "nginx.enable with the location the guide used to give" = nginxConf documentedLocation;
     "nginx.enable with the timeouts on the virtual host" = nginxConf hostTimeouts;
     "nginx.enable with a location of the host's own beside it" = nginxConf apiLocation;
+    "nginx.enable with a path in the server's address" = nginxConf {
+      services.joseph.editor.enable = true;
+      services.nginx.virtualHosts."joseph.example".locations."/".proxyPass = "http://127.0.0.1:4000/";
+    };
+    "nginx.enable with an answer of the host's own" = nginxConf {
+      services.joseph.editor.enable = true;
+      services.nginx.virtualHosts."joseph.example".locations."/".return = "503";
+    };
   };
 
   failures = lib.filter (c: !c.ok) [
@@ -239,6 +247,71 @@ let
         });
     }
     {
+      # A unit's variables can be written in its serviceConfig too, where
+      # they are not among `environment`.
+      name = "variables in the editor unit's serviceConfig are warned of";
+      ok =
+        lib.any (lib.hasInfix "Environment in its serviceConfig") (warnings {
+          services.joseph.editor.enable = true;
+          systemd.services.joseph-editor.serviceConfig.Environment = "FOR_THE_UNIT=made-up";
+        })
+        && lib.any (lib.hasInfix "Environment in its serviceConfig") (warnings {
+          services.joseph.editor.enable = true;
+          systemd.services.joseph-editor.serviceConfig.Environment = [
+            ""
+            "FOR_THE_UNIT=made-up"
+          ];
+        })
+        && warnings {
+          services.joseph.editor.enable = true;
+          systemd.services.joseph-editor.serviceConfig.Environment = "";
+        } == [ ];
+    }
+    {
+      # What systemd gives every unit reaches the editor's first command,
+      # and a variable the loader reads is read before that command can
+      # clear it. Other variables for every unit are cleared, and the
+      # editor being off leaves nothing to warn of.
+      name = "a loader variable for every unit is warned of with the editor on";
+      ok =
+        let
+          loader = {
+            systemd.globalEnvironment.LD_MADE_UP = "made-up";
+          };
+          warned = lib.any (lib.hasInfix "systemd.globalEnvironment sets LD_MADE_UP");
+        in
+        warned (warnings (loader // { services.joseph.editor.enable = true; }))
+        && !warned (warnings loader)
+        && warnings {
+          services.joseph.editor.enable = true;
+          systemd.globalEnvironment.FOR_EVERY_UNIT = "made-up";
+        } == [ ];
+    }
+    {
+      # systemd fills a specifier in for the server's unit. The editor is
+      # given its variables by its script, which cannot.
+      name = "a specifier in a variable the editor is given is warned of, and %% is a percent sign";
+      ok =
+        let
+          warned = lib.any (lib.hasInfix "sets MADE_UP_SOCKET\nwith a systemd specifier");
+          value = MADE_UP_SOCKET: {
+            services.joseph.editor.enable = true;
+            services.joseph.environment = { inherit MADE_UP_SOCKET; };
+          };
+          script = (system (value "100%% of /made/up")).systemd.services.joseph-editor.script;
+        in
+        warned (warnings (value "unix://%t/made-up.sock"))
+        && warned (warnings (value "%%%h/made-up"))
+        && warnings (value "100%% of /made/up") == [ ]
+        && !warned (
+          warnings {
+            services.joseph.environment.MADE_UP_SOCKET = "unix://%t/made-up.sock";
+          }
+        )
+        && lib.hasInfix "MADE_UP_SOCKET=100% of /made/up" script
+        && !lib.hasInfix "100%%" script;
+    }
+    {
       name = "the editor's terminal gets the harnesses";
       ok =
         builtins.elem claude
@@ -304,6 +377,89 @@ let
         && on."/vscode/".proxyWebsockets
         && lib.hasInfix "proxy_read_timeout 1h" on."/vscode/".extraConfig
         && !((vhost tls).locations ? "/vscode/");
+    }
+    {
+      # With a path in the server's address, were it only a `/` at the
+      # end, nginx puts that path in place of the location's.
+      name = "nginx passes the editor and the login links on under their own paths";
+      ok =
+        let
+          at =
+            proxyPass:
+            let
+              locations =
+                (vhost (
+                  lib.recursiveUpdate tls {
+                    services.joseph.editor.enable = true;
+                    services.nginx.virtualHosts."joseph.example".locations."/" = { inherit proxyPass; };
+                  }
+                )).locations;
+            in
+            [
+              locations."/vscode/".proxyPass
+              locations."/login/link/".proxyPass
+            ];
+          same = proxyPass: at proxyPass == [
+            proxyPass
+            proxyPass
+          ];
+        in
+        same "http://127.0.0.1:4001"
+        && same "http://[::1]:4001"
+        && same "http://unix:/run/made-up/server.sock"
+        && same "http://$made_up_upstream/"
+        && at "http://127.0.0.1:4001/" == [
+          "http://127.0.0.1:4001/vscode/"
+          "http://127.0.0.1:4001/login/link/"
+        ]
+        && at "http://made-up-upstream/app/" == [
+          "http://made-up-upstream/app/vscode/"
+          "http://made-up-upstream/app/login/link/"
+        ]
+        && at "http://unix:/run/made-up/server.sock:/" == [
+          "http://unix:/run/made-up/server.sock:/vscode/"
+          "http://unix:/run/made-up/server.sock:/login/link/"
+        ];
+    }
+    {
+      # A host that answers for the app itself, as during maintenance,
+      # answers for the editor and the login links too.
+      name = "nginx's answer of its own for the app is its answer for the editor";
+      ok =
+        let
+          locations =
+            (vhost (
+              lib.recursiveUpdate tls {
+                services.joseph.editor.enable = true;
+                services.nginx.virtualHosts."joseph.example".locations."/".return = "503";
+              }
+            )).locations;
+        in
+        locations."/vscode/".return == "503"
+        && locations."/login/link/".return == "503"
+        && (loginLinks tls).return == null;
+    }
+    {
+      # A host's own extraConfig for one of these locations takes the
+      # place of the module's, the two log settings included.
+      name = "a host's own settings for the editor's location that log its addresses warn";
+      ok =
+        let
+          own =
+            path: extraConfig:
+            warnings (
+              lib.recursiveUpdate tls {
+                services.joseph.editor.enable = true;
+                services.nginx.virtualHosts."joseph.example".locations.${path} = { inherit extraConfig; };
+              }
+            );
+          warned = path: lib.any (lib.hasInfix "extraConfig for\n${path} on");
+        in
+        warned "/vscode/" (own "/vscode/" "proxy_read_timeout 90m;")
+        && warned "/vscode/" (own "/vscode/" "proxy_read_timeout 90m; access_log off;")
+        && warned "/login/link/" (own "/login/link/" "proxy_read_timeout 90m;")
+        && own "/vscode/" "proxy_read_timeout 90m; access_log off; error_log /dev/null;" == [ ]
+        && own "/" "proxy_read_timeout 90m;" == [ ];
     }
     {
       # Only the setting goes, and nothing is taken for it that is not one.

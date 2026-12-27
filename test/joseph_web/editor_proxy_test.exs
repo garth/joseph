@@ -199,16 +199,19 @@ defmodule JosephWeb.EditorProxyTest do
       end
     end
 
-    test "only the editor's own cookies go through", %{conn: conn} do
+    # A cookie whose name only begins like the editor's can be another
+    # program's, set for the whole host.
+    test "only the cookie the editor reads goes through, by its whole name", %{conn: conn} do
       conn =
         conn
         |> put_req_header(
           "cookie",
-          "vscode-tkn=t; _joseph_key=SECRET; other=1; vscode.nls.locale=de; xvscode-a=1; vscode=2"
+          "vscode-tkn=t; _joseph_key=SECRET; other=1; vscode.nls.locale=de; xvscode-a=1; " <>
+            "vscode=2; vscode-session=elsewhere; vscode.nls.locale.more=3; VSCODE.NLS.LOCALE=4"
         )
         |> get("/vscode/static/x.js")
 
-      assert account(conn)["headers"]["cookie"] == "vscode-tkn=t; vscode.nls.locale=de"
+      assert account(conn)["headers"]["cookie"] == "vscode.nls.locale=de"
 
       alone =
         build_conn()
@@ -301,6 +304,28 @@ defmodule JosephWeb.EditorProxyTest do
         assert get_resp_header(conn, "content-security-policy") == ["sandbox"], path
         assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
       end
+    end
+
+    # nginx takes an answer whole unless it is told not to, and would go
+    # on handing it to the browser after a logout had cut it off here.
+    test "every answer asks a proxy in front to pass it on as it comes", %{
+      conn: conn,
+      folder: folder
+    } do
+      package = get(conn, "/vscode/oss-dev/static/out/workbench.js")
+
+      for conn <- [
+            package,
+            get(conn, "/vscode/oss-dev/vscode-remote-resource?path=/x/notes.js"),
+            conn |> as_document() |> get("/vscode/?folder=" <> folder)
+          ] do
+        assert response(conn, 200)
+        assert get_resp_header(conn, "x-accel-buffering") == ["no"]
+      end
+
+      headers = [{"X-Accel-Buffering", "yes"}, {"content-type", "text/javascript"}]
+      answer = JosephWeb.EditorProxy.Upstream.response_headers(headers, package, "_joseph_key")
+      assert for({"x-accel-buffering", value} <- answer, do: value) == ["no"]
     end
 
     test "no page of the editor may use the camera, whatever the editor says of it", %{

@@ -147,6 +147,15 @@ let
     serverOnlyEnvironment = [ "GIT_CONFIG_VALUE_1" ];
   };
 
+  # A host that gives the editor's terminal a home and a user other than
+  # the unit's.
+  homeSystem = evaluate {
+    environment = {
+      HOME = "/made/up/home";
+      USER = "made-up-user";
+    };
+  };
+
   watched = evaluateWith { nixpkgs.overlays = [ (_final: _prev: { tmux = watchedTmux; }) ]; } {
     environment.FOR_THE_SERVER = "made-up";
     serverOnlyEnvironment = [ "FOR_THE_SERVER" ];
@@ -259,6 +268,17 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
         GIT_CONFIG_KEY_0=user.name GIT_CONFIG_KEY_1=user.email \
         GIT_CONFIG_VALUE_0=Server GIT_CONFIG_VALUE_1=server@example.org)" ] ||
         fail "the editor's git settings: $(grep '^GIT_CONFIG_' "$TMPDIR/editor" | sort | tr '\n' ' ')"
+
+      # The terminal's PATH has the profiles of the home and the user the
+      # editor is given: the unit's, or the ones the operator names.
+      onPath() { grep '^PATH=' "$TMPDIR/editor" | tr ':' '\n' | grep -qxF -- "$1"; }
+      onPath "$TMPDIR/.nix-profile/bin" && onPath /etc/profiles/per-user/joseph/bin ||
+        fail "the editor's PATH lacks the profiles of the unit's user: $(grep '^PATH=' "$TMPDIR/editor")"
+      editor ${homeSystem.joseph-editor.serviceConfig.ExecStart}
+      grep -qxF HOME=/made/up/home "$TMPDIR/editor" || fail "the editor was not given the operator's HOME"
+      onPath /made/up/home/.nix-profile/bin && onPath /etc/profiles/per-user/made-up-user/bin ||
+        fail "the editor's PATH lacks the profiles of the home and user it is given: $(grep '^PATH=' "$TMPDIR/editor")"
+      ! onPath "$TMPDIR/.nix-profile/bin" || fail "the editor's PATH has the profile of a home it is not given"
 
       export HOME=$TMPDIR USER=joseph STATE_DIRECTORY=$TMPDIR/state RELEASE_TMP=$TMPDIR/release
       export SEEN=$TMPDIR/seen TMUX_TMPDIR=$TMPDIR

@@ -11,7 +11,9 @@ defmodule Joseph.EditorUpstream do
   during which a device is logged out (the editor is held shut) before
   the answer begins or half way through it. `/vscode/logged-out-first`
   and `/vscode/logged-out-midway` log every device out at those moments
-  and leave the editor open. An answer has the type its path's ending names (`.html`,
+  and leave the editor open, and a websocket at `/vscode/held-handshake`
+  or `/vscode/logged-out-handshake` does the same before the upgrade is
+  answered. An answer has the type its path's ending names (`.html`,
   `.svg`, `.js`), as the editor's have, and a file under `static` says it
   may be cached by anyone, as the editor's package files do.
   """
@@ -111,6 +113,11 @@ defmodule Joseph.EditorUpstream do
 
     cond do
       get_req_header(conn, "upgrade") != [] ->
+        # A logout, or the editor being shut, while the editor is still
+        # answering the upgrade.
+        if conn.request_path in ["/vscode/held-handshake", "/vscode/logged-out-handshake"],
+          do: log_out(conn.request_path)
+
         WebSockAdapter.upgrade(conn, Joseph.EditorUpstream.Echo, {account, test_pid}, [])
 
       conn.request_path == "/vscode/set-cookie" ->

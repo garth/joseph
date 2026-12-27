@@ -21,7 +21,9 @@ defmodule JosephWeb.EditorProxy do
        is answered 401 before any byte reaches the editor. The editor's
        page gives a browser whose cookie was set before the server had
        an HTTPS address the cookie again, for HTTPS alone, as a page of
-       the app does (`JosephWeb.Auth.secure_cookie/2`).
+       the app does (`JosephWeb.Auth.secure_cookie/2`), also when the
+       page it gets says that the editor is restarting or that the
+       folder is refused.
     3. Where the request comes from. A browser says so itself in
        `Sec-Fetch-Site`, which a page cannot set or change, and a request
        without the header is refused. Everything must be `same-origin`:
@@ -135,11 +137,12 @@ defmodule JosephWeb.EditorProxy do
          :ok <- plain_path(conn),
          {:ok, conn, device} <- authenticate(conn, opts),
          {:ok, conn} <- allowed(conn, rest),
+         conn = renew_cookie(conn),
          :ok <- open(conn),
          :ok <- page(conn, rest, device) do
       if upgrade?(conn),
         do: Socket.upgrade(conn, socket, device),
-        else: conn |> renew_cookie() |> Upstream.forward(socket, opts.cookie)
+        else: Upstream.forward(conn, socket, opts.cookie)
     else
       {:refuse, conn} -> conn
     end
@@ -191,7 +194,10 @@ defmodule JosephWeb.EditorProxy do
 
   # A browser can open the editor's page from a bookmark and never ask
   # for a page of the app, so the editor's page gives it its cookie for
-  # HTTPS alone as those do (`JosephWeb.Auth.secure_cookie/2`).
+  # HTTPS alone as those do (`JosephWeb.Auth.secure_cookie/2`). It does
+  # so as soon as the request is known to be a browser opening that page,
+  # so the pages that say the editor is restarting, or that a folder is
+  # not allowed, renew the cookie as well.
   defp renew_cookie(conn) do
     if conn.private[:editor_document] == :page,
       do: JosephWeb.Auth.secure_cookie(conn, []),
