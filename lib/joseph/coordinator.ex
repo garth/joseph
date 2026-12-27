@@ -457,6 +457,17 @@ defmodule Joseph.Coordinator do
     says and ask what they want done. Tell the user in either case when the task had been \
     working for them.
 
+    A turn_failed report with waits_for is different: a usage limit stopped the task, and \
+    the server tells it to carry on by itself once the limit of that harness has reset, at \
+    about resumes_at. Do not send the task a message and do not make a schedule for it: a \
+    message from you or the user ends the wait. Tell the user once, in a line, that the \
+    task waits and until when. To call the wait off and leave the task stopped, use \
+    cancel_task with only_wait true. A turn_failed report with retried true means the task \
+    was carried on after the reset and failed again; nothing more is tried, so tell the \
+    user what the error says and ask what they want done. To have a new task wait for a \
+    harness whose allowance is used up, give start_task after_reset true in place of a \
+    schedule that fires at the reset time.
+
     A task_interrupted report means a task's agent stopped in the middle of a turn because \
     the machine or the terminal server did, as at a reboot. The task has not failed: it is \
     idle, keeps its conversation, and does nothing until it gets a message. Tell the user \

@@ -3,8 +3,9 @@ defmodule Joseph.Tasks.Dispatcher do
   Starts tasks that are waiting in status `queued`, when the policy lets
   them start.
 
-  A task waits while another session holds its workspace, or while
-  `delegation.max_concurrent` tasks are already in a turn. Waiting tasks
+  A task waits while another session holds its workspace, while
+  `delegation.max_concurrent` tasks are already in a turn, or while it
+  waits for a usage limit to reset (`Joseph.Tasks.Resets`). Waiting tasks
   start in order of priority, then age. Only tasks that were delegated
   under a policy and have their brief are considered (their
   `config_version` is set), so a session created some other way starts
@@ -39,11 +40,13 @@ defmodule Joseph.Tasks.Dispatcher do
   def dispatch, do: GenServer.call(__MODULE__, :dispatch, 30_000)
 
   @doc """
-  Why a waiting task has not started: `{:workspace, session}` when
+  Why a waiting task has not started: `{:reset, harness}` when it waits
+  for that harness's usage limit to reset, `{:workspace, session}` when
   `session` holds its workspace, `:max_concurrent`, or `nil`.
   """
   def waiting_for(%Session{} = task, %Policy{} = policy) do
     cond do
+      task.wait_for -> {:reset, task.wait_for}
       holder = holder(task) -> {:workspace, holder}
       not Policy.room?(policy, in_turn()) -> :max_concurrent
       true -> nil

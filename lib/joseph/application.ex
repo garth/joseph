@@ -96,6 +96,7 @@ defmodule Joseph.Application do
         widget_stale() ++
         messages_watch() ++
         endings_watch() ++
+        limit_resets() ++
         topic_settle() ++
         topic_backfill() ++
         mqtt() ++
@@ -304,6 +305,12 @@ defmodule Joseph.Application do
       nil -> []
       every -> [{Joseph.Tasks.Endings.Watch, every}]
     end
+  end
+
+  # Tasks stopped by a usage limit are started again after its reset
+  # (Joseph.Tasks.Resets). Tests make the passes themselves.
+  defp limit_resets do
+    if Joseph.Tasks.Resets.setting(:tick), do: [Joseph.Tasks.Resets], else: []
   end
 
   # Messages nothing has filed under a topic are given the default one
