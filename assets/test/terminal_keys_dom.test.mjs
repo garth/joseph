@@ -1,6 +1,6 @@
 // The terminal's touch keys (terminal_keys.js, with the style sheets) in a
-// real browser: a press and a hold, a finger that only scrolls, where the
-// focus stays, Ctrl, and that a desktop has no row.
+// real browser: a press and a hold, a finger that only scrolls, two fingers,
+// where the focus stays, Ctrl, and that a desktop has no row.
 //
 // It needs playwright-core in dev/screenshots/node_modules and a Chromium,
 // as ptt_dom.test.mjs does, and is skipped without either.
@@ -68,6 +68,7 @@ const PAGE = `<!doctype html>
     send: name => window.sent.push(name),
     refused: () => window.refused++,
     touched: () => quiet(screen),
+    scroll: by => window.scrollBy(0, by),
   })
   screen.addEventListener("touchstart", () => loud(screen))
   window.keys.enable(true)
@@ -129,16 +130,23 @@ test("a tap sends its key once and leaves the focus where it was", {skip}, async
   assert.equal(await focused(page), "field")
 })
 
-test("an arrow that is held repeats until the finger is up, even if it drifts", {skip}, async t => {
+test("an arrow that is held repeats until the finger is up or moves away", {skip}, async t => {
   const page = await open(t)
   const held = await finger(page, "up", {hold: REPEAT_DELAY + REPEAT_EVERY * 3})
-  await held.move(30, 20)
+  await held.move(3, 3)
   await page.waitForTimeout(REPEAT_EVERY * 3)
   await held.up()
   const count = (await sent(page)).length
   assert.ok(count >= 3, `repeated ${count} times`)
   await page.waitForTimeout(REPEAT_EVERY * 3)
   assert.deepEqual(await sent(page), [], "nothing after the finger is up")
+
+  const away = await finger(page, "up", {hold: REPEAT_DELAY + REPEAT_EVERY})
+  await away.move(0, -30)
+  await sent(page)
+  await page.waitForTimeout(REPEAT_EVERY * 3)
+  await away.up()
+  assert.deepEqual(await sent(page), [], "nothing after it moved away")
 
   // Only the arrows repeat: a long press on Enter is one Enter.
   const enter = await finger(page, "enter", {hold: REPEAT_DELAY + REPEAT_EVERY * 3})
@@ -164,6 +172,81 @@ test("a finger that moves off a key sends nothing", {skip}, async t => {
   await swipe.move(0, -80)
   assert.deepEqual(await held(), [])
   await swipe.up()
+  assert.deepEqual(await sent(page), [])
+})
+
+test("a scroll that starts on an arrow scrolls the page and sends nothing, however slow", {skip}, async t => {
+  const page = await open(t)
+  const swipe = await finger(page, "up")
+  // Each step is short of what counts as moving away, for longer than the
+  // wait before a repeat.
+  for (let y = 1; y <= 12; y++) {
+    await swipe.move(0, -y)
+    await page.waitForTimeout(REPEAT_DELAY / 8)
+  }
+  await swipe.move(0, -112)
+  await swipe.up()
+  assert.deepEqual(await sent(page), [])
+  assert.equal(await page.evaluate(() => Math.round(scrollY)), 100)
+})
+
+// More than one finger, each with a number of its own.
+async function fingers(page) {
+  const touch = await page.context().newCDPSession(page)
+  const down = new Map()
+  return {
+    async down(id, on) {
+      const box = await page.locator(`#${on}`).boundingBox()
+      down.set(id, {id, x: box.x + box.width / 2, y: box.y + box.height / 2})
+      await touch.send("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [...down.values()]})
+    },
+    // The end of a touch names the finger that comes up.
+    async up(id) {
+      await touch.send("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: [down.get(id)]})
+      down.delete(id)
+    },
+  }
+}
+
+test("keys pressed with two thumbs are sent in the order they went down", {skip}, async t => {
+  const page = await open(t)
+  const two = await fingers(page)
+  await two.down(1, "up")
+  await two.down(2, "enter")
+  await two.up(2)
+  assert.deepEqual(await sent(page), ["up", "enter"])
+  await two.up(1)
+  assert.deepEqual(await sent(page), [], "the first is not sent again")
+
+  await two.down(1, "up")
+  await two.down(2, "enter")
+  await two.up(1)
+  await two.up(2)
+  assert.deepEqual(await sent(page), ["up", "enter"])
+})
+
+test("a page that is left comes back with Ctrl off and nothing pressed", {skip}, async t => {
+  const page = await open(t)
+  for (const leave of [
+    () => window.dispatchEvent(new Event("blur")),
+    () => document.dispatchEvent(new Event("visibilitychange")),
+  ]) {
+    await page.locator("#ctrl").tap()
+    const held = await finger(page, "enter")
+    await page.evaluate(leave)
+    await held.up()
+    assert.equal(await page.locator("#ctrl").getAttribute("aria-pressed"), "false")
+    assert.equal(await page.evaluate(() => window.keys.typed("c")), "c")
+    assert.deepEqual(await sent(page), [])
+  }
+})
+
+test("a finger that was down when typing was allowed again presses nothing", {skip}, async t => {
+  const page = await open(t)
+  await page.evaluate(() => window.keys.enable(false))
+  const held = await finger(page, "enter")
+  await page.evaluate(() => window.keys.enable(true))
+  await held.up()
   assert.deepEqual(await sent(page), [])
 })
 

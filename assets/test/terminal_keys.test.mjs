@@ -1,8 +1,8 @@
-// What the terminal's touch keys send, and what text from an on-screen
-// keyboard becomes (terminal_keys.js).
+// What the terminal's touch keys send, and what a change of the text in its
+// hidden field becomes (terminal_keys.js).
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {inputData, keyData, withCtrl} from "../js/terminal_keys.js"
+import {difference, keyData, withCtrl} from "../js/terminal_keys.js"
 
 test("the arrows follow the mode the program has set", () => {
   assert.deepEqual(["up", "down", "right", "left"].map(name => keyData(name)), ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"])
@@ -33,19 +33,13 @@ test("Ctrl turns one character into its code and leaves the rest alone", () => {
   for (const text of ["1", "é", "yes", "\x1b[A", "\r"]) assert.equal(withCtrl(text), text)
 })
 
-test("text from an on-screen keyboard is sent, ASCII included", () => {
-  const input = (inputType, data = null, isComposing = false) => inputData({inputType, data, isComposing})
-  assert.equal(input("insertText", "1"), "1")
-  assert.equal(input("insertText", "y"), "y")
-  assert.equal(input("insertText", " "), " ")
-  assert.equal(input("insertText", "é"), "é")
-  assert.equal(input("insertText", "a\nb"), "a\rb")
-  assert.equal(input("insertLineBreak"), "\r")
-  assert.equal(input("deleteContentBackward"), "\x7f")
-  // Text still being composed is sent by ghostty-web when it is finished.
-  assert.equal(input("insertCompositionText", "に", true), "")
-  assert.equal(input("insertText", "n", true), "")
-  // A paste goes to the server by another way.
-  assert.equal(input("insertFromPaste", "rm"), "")
-  assert.equal(input("insertText"), "")
+test("a change of the text is sent as Backspaces and what is new", () => {
+  assert.equal(difference("", "1"), "1")
+  assert.equal(difference("the", "the cat"), " cat")
+  assert.equal(difference("the", "the"), "")
+  assert.equal(difference("teh", "the"), "\x7f\x7fhe")
+  assert.equal(difference("ok the", "ok "), "\x7f\x7f\x7f")
+  // A character is one Backspace, however JavaScript stores it.
+  assert.equal(difference("a😀", "aé"), "\x7fé")
+  assert.equal(difference("", "a\nb"), "a\rb")
 })

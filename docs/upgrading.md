@@ -6,8 +6,9 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 ## 27 December 2026: keys for the terminal on a phone
 
-- On a phone or a tablet the terminal on a task's page has a row of keys under it: Esc, Tab, Ctrl, the arrows and Enter. [The terminal](using.md#the-terminal) says how they work. On a computer nothing changes.
-- Letters, digits and spaces typed on an Android phone's keyboard now reach the program in the terminal. They were dropped before, and only Enter and Backspace got through.
+- On a phone or a tablet the terminal on a task's page has a row of keys under it: Esc, Tab, Ctrl, the arrows and Enter. [The terminal](using.md#the-terminal) says how they work. A computer does not show them.
+- Letters, digits and spaces typed on an Android phone's keyboard now reach the program in the terminal. They were dropped before, and only Enter and Backspace got through. When the keyboard changes a word it has typed, the word is changed in the program too.
+- What is typed in the terminal while the connection is lost is dropped now, on a computer as well. It used to be kept and sent when the connection came back.
 - The Android app shows the same page, so it needs no new version, and the update needs no step.
 
 ## 27 December 2026: connectors that ask before they change anything
