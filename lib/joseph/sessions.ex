@@ -712,11 +712,13 @@ defmodule Joseph.Sessions do
   @doc """
   Changes a task's wait for a usage limit to reset (`Joseph.Tasks.Resets`),
   in the session's own process: `{:until, at, basis}` sets or moves the
-  time it is tried again, `:resume` ends the wait because the limit has
-  reset (an idle task is told to carry on, a queued one is left to start)
-  and `{:cancel, meta}` ends it with nothing sent, which lets a queued
-  task start. Returns `{:ok, session}`, or `{:error, :not_waiting}` for a
-  session that does not wait, which is left as it is.
+  time it is tried again, `{:resume, seen}` ends the wait because the
+  limit has reset (an idle task is told to carry on, a queued one is left
+  to start) and `{:cancel, meta}` ends it with nothing sent, which lets a
+  queued task start. `seen` is the time the caller read: a wait that has
+  another by now is left as it is, with `{:error, :wait_moved}`. Returns
+  `{:ok, session}`, or `{:error, :not_waiting}` for a session that does
+  not wait, which is left as it is.
   """
   def limit_wait(session_id, change), do: call(session_id, {:limit_wait, change})
 

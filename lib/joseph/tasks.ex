@@ -127,7 +127,11 @@ defmodule Joseph.Tasks do
                    attachments: attachments
                  }),
                {:ok, result} <- decided(caller, occupant, policy, "joined", rule) do
-            {:ok, result |> Map.put(:input, input) |> refused_peers(refused)}
+            {:ok,
+             result
+             |> Map.put(:input, input)
+             |> refused_peers(refused)
+             |> after_reset_ignored(attrs)}
           end
 
         {:ask, rule} ->
@@ -264,6 +268,19 @@ defmodule Joseph.Tasks do
     do: Map.put(result, :fetch_failed, reason)
 
   defp not_fetched(result, _workspace), do: result
+
+  # Only a new task can wait for a reset before it starts. A brief that
+  # joined an open task has gone to it, and the caller is told.
+  defp after_reset_ignored(result, %{after_reset: true}) do
+    Map.put(
+      result,
+      :after_reset_ignored,
+      "The brief joined a task that is already open and was sent to it at once: " <>
+        "only a new task can wait for the reset before it starts."
+    )
+  end
+
+  defp after_reset_ignored(result, _attrs), do: result
 
   defp refused_peers(result, []), do: result
   defp refused_peers(result, refused), do: Map.put(result, :peers_refused, refused)

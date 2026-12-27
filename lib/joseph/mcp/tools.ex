@@ -87,7 +87,8 @@ defmodule Joseph.MCP.Tools do
           "With after_reset true, a task whose harness has used up its allowance " <>
           "waits, queued, and starts by itself once the limit has reset; the result's " <>
           "task then has wait_until. Use it when the user asks for work to start when " <>
-          "a harness is back.",
+          "a harness is back. A brief that joins a task already open is sent to it at " <>
+          "once, and the result says so in after_reset_ignored.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -953,9 +954,11 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp run(caller, "start_task", args) do
-    case args["topics"] |> topic_names() |> task_topics() do
-      {:ok, topics} -> caller |> start_task(args) |> with_task_topics(caller, topics)
-      {:error, reason} -> {:error, reason <> ". Nothing was started."}
+    with {:ok, _after_reset} <- switch(args, "after_reset"),
+         {:ok, topics} <- args["topics"] |> topic_names() |> task_topics() do
+      caller |> start_task(args) |> with_task_topics(caller, topics)
+    else
+      {:error, reason} -> {:error, message(reason) <> ". Nothing was started."}
     end
   end
 
@@ -1006,11 +1009,13 @@ defmodule Joseph.MCP.Tools do
     )
   end
 
-  defp run(caller, "cancel_task", %{"only_wait" => true} = args),
-    do: Tasks.cancel_wait(caller, args["task_id"])
-
-  defp run(caller, "cancel_task", args),
-    do: Tasks.cancel_task(caller, args["task_id"], opts(args))
+  defp run(caller, "cancel_task", args) do
+    case switch(args, "only_wait") do
+      {:ok, true} -> Tasks.cancel_wait(caller, args["task_id"])
+      {:ok, false} -> Tasks.cancel_task(caller, args["task_id"], opts(args))
+      {:error, reason} -> {:error, message(reason) <> ". Nothing was cancelled."}
+    end
+  end
 
   defp run(caller, "archive_task", args),
     do: Tasks.archive_task(caller, args["task_id"], opts(args))
@@ -1148,6 +1153,17 @@ defmodule Joseph.MCP.Tools do
   defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
   defp text(_value), do: nil
 
+  # A switch that is given has to be true or false. Anything else, such as
+  # the word "true", is refused: read as false it would do the opposite of
+  # what was asked, and for only_wait that cancels the task.
+  defp switch(args, name) do
+    case args[name] do
+      nil -> {:ok, false}
+      value when is_boolean(value) -> {:ok, value}
+      _other -> {:error, {:not_a_switch, name}}
+    end
+  end
+
   defp start_task(caller, args) do
     Tasks.delegate(caller, %{
       brief: args["brief"],
@@ -1257,6 +1273,9 @@ defmodule Joseph.MCP.Tools do
     # A new worktree cut from what was last fetched, because the server
     # would not fetch or could not.
     result = Map.merge(result, Map.take(delegated, [:fetch_refused, :fetch_failed]))
+
+    # A brief that asked to wait for a reset and joined an open task.
+    result = Map.merge(result, Map.take(delegated, [:after_reset_ignored]))
 
     case delegated do
       %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
@@ -1534,6 +1553,9 @@ defmodule Joseph.MCP.Tools do
 
   defp message(:not_found), do: "no such task"
   defp message(:not_waiting), do: "the task does not wait for a usage limit to reset"
+
+  defp message({:not_a_switch, name}),
+    do: "#{name} must be true or false, as a boolean and not as text"
 
   defp message({:widget_requests, _failures} = reason),
     do: Joseph.MCP.WidgetTools.message(reason)

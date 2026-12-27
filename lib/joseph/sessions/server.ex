@@ -105,6 +105,10 @@ defmodule Joseph.Sessions.Server do
   on with your task from where you stopped, and report through the joseph tools as before.\
   """
 
+  # A wait whose time moves by more than this, in seconds, is reported
+  # upstream again.
+  @retold 3600
+
   def start_link(session_id) do
     GenServer.start_link(__MODULE__, session_id, name: via(session_id))
   end
@@ -357,9 +361,6 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # The reply a worker waited for did not come in time, and Joseph has
-  # been told (`Joseph.Messages.check/1`): the worker is idle with nothing
-  # left to wait for, which needs looking at. The event tells the pages.
   # A change to a task's wait for a usage limit to reset
   # (`Joseph.Tasks.Resets`): its time, its end because the limit has
   # reset, or its end because somebody said so. One that no longer waits
@@ -372,38 +373,46 @@ defmodule Joseph.Sessions.Server do
     reply({:ok, state.session}, state)
   end
 
-  def handle_call({:limit_wait, :resume}, _from, state) do
-    state = end_wait(state, "limit_resumed", %{})
+  # The pass names the time it saw. A wait that has been moved since, or
+  # ended and begun again, is not the one it meant to end.
+  def handle_call({:limit_wait, {:resume, seen}}, _from, state) do
+    known = state.session.wait_until
+
+    if known && seen && DateTime.compare(known, seen) == :eq do
+      state = resume_after_reset(state)
+      reply({:ok, state.session}, state)
+    else
+      reply({:error, :wait_moved}, state)
+    end
+  end
+
+  # A task whose wait is called off starts now if it had not started. One
+  # that stopped on the limit stays stopped, and says so, unless a message
+  # of its own still waits for somebody's choice.
+  def handle_call({:limit_wait, {:cancel, meta}}, _from, state) do
+    %Session{status: status, attention: was, wait_until: known} = state.session
+    attention = if status == "idle" and was != "message_unconfirmed", do: "turn_failed"
+    payload = %{action: "cancelled", sender: meta[:sender]}
+    state = end_wait(state, "limit_wait", payload, attention)
+    if status == "queued", do: Joseph.Tasks.Dispatcher.kick()
+
+    # The session upstream hears of a wait when its time is first known.
+    # One called off before that has told it nothing of the failed turn.
+    failed = status == "idle" && known == nil && last_turn_failed(state)
 
     state =
-      if state.session.status == "queued" do
-        Joseph.Tasks.Dispatcher.kick()
-        state
+      if failed do
+        report_turn_failed(state, atom_keys(failed.payload), failed.seq, %{wait_cancelled: true})
       else
-        changeset =
-          Input.changeset(state.session.id, state.next_input_seq, %{
-            sender: "server",
-            body: @carry_on,
-            idempotency_key: "limit_resume:#{state.status_seq}"
-          })
-
-        {_input, state} = queue_input(state, changeset, %{})
-        maybe_deliver(state)
+        state
       end
 
     reply({:ok, state.session}, state)
   end
 
-  # A task whose wait is called off starts now if it had not started. One
-  # that stopped on the limit stays stopped, and says so.
-  def handle_call({:limit_wait, {:cancel, meta}}, _from, state) do
-    attention = if state.session.status == "idle", do: "turn_failed"
-    payload = %{action: "cancelled", sender: meta[:sender]}
-    state = end_wait(state, "limit_wait", payload, attention)
-    if state.session.status == "queued", do: Joseph.Tasks.Dispatcher.kick()
-    reply({:ok, state.session}, state)
-  end
-
+  # The reply a worker waited for did not come in time, and Joseph has
+  # been told (`Joseph.Messages.check/1`): the worker is idle with nothing
+  # left to wait for, which needs looking at. The event tells the pages.
   def handle_call(:peer_wait_over, _from, state) do
     case state.session do
       %Session{kind: "worker", status: "idle", attention: "awaiting_peer"} = session ->
@@ -625,6 +634,13 @@ defmodule Joseph.Sessions.Server do
         state =
           if session.wait_for && session.status != "queued" && sender != "server",
             do: end_wait(state, "limit_wait", %{action: "cancelled", sender: sender}),
+            else: state
+
+        # Nor does the server's own word to carry on, if the agent has not
+        # been given it yet, go in ahead of what somebody else now says.
+        state =
+          if session.wait_released_at && sender != "server",
+            do: drop_carry_on(state, sender),
             else: state
 
         {input, state} = queue_input(state, changeset, attrs)
@@ -2042,11 +2058,21 @@ defmodule Joseph.Sessions.Server do
     # A task stopped by a usage limit waits for the reset and is then told
     # to carry on, once for each message from someone other than the
     # server: one that fails again after that is reported as any other.
-    wait? =
-      state.session.kind != "coordinator" and Joseph.Tasks.Resets.limit_error?(failure.error) and
-        not Enum.any?(earlier, &(&1["action"] == "waiting"))
+    limit? =
+      state.session.kind != "coordinator" and Joseph.Tasks.Resets.limit_error?(failure.error)
 
+    wait? = limit? and not Enum.any?(earlier, &(&1["action"] == "waiting"))
     report? = not wait? and not Enum.any?(earlier, &(&1["action"] == "reported"))
+    reset = if limit?, do: Joseph.Tasks.Resets.from_text(failure.message)
+
+    # A task that was let go after a reset and is stopped by the limit
+    # again shows that the reset the harness's other tasks wait for has
+    # not come. They are moved while this one still counts as busy, so
+    # that none of them is let go in between.
+    if limit? and (not wait? or state.session.wait_released_at != nil) do
+      %Session{harness: harness, model_in_use: in_use, model: model} = state.session
+      Joseph.Tasks.Resets.put_off(harness, in_use || model, reset)
+    end
 
     payload = %{
       action:
@@ -2080,7 +2106,7 @@ defmodule Joseph.Sessions.Server do
         wait? ->
           # A time the error's text does not give is worked out from the
           # usage figures, away from this process.
-          case Joseph.Tasks.Resets.from_text(failure.message) do
+          case reset do
             nil ->
               Joseph.Tasks.Resets.kick()
               state
@@ -2118,7 +2144,9 @@ defmodule Joseph.Sessions.Server do
   end
 
   # Sets, or moves, the time a waiting task is tried again. The session
-  # upstream hears of the wait once, when its time is first known.
+  # upstream hears of the wait when its time is first known, and again
+  # when the time moves by more than `@retold`, so that what it told the
+  # user does not stay wrong by days.
   defp wait_until(state, at, basis) do
     at = %{at | microsecond: {elem(at.microsecond, 0), 6}}
     known = state.session.wait_until
@@ -2129,10 +2157,11 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp move_wait(state, at, basis) do
-    first? = state.session.wait_until == nil
+    known = state.session.wait_until
+    first? = known == nil
     harness = state.session.wait_for
 
-    {_event, state} =
+    {event, state} =
       transact(state, fn state ->
         state
         |> put_wait!(harness, at)
@@ -2147,17 +2176,79 @@ defmodule Joseph.Sessions.Server do
         })
       end)
 
-    failed = first? && state.session.status == "idle" && last_turn_failed(state)
+    tell? = first? or abs(DateTime.diff(at, known)) > @retold
+    failed = tell? && state.session.status == "idle" && last_turn_failed(state)
 
     if failed do
-      report_turn_failed(state, atom_keys(failed.payload), failed.seq, %{
+      # A report has a key of its own, from the event it is about.
+      seq = if first?, do: failed.seq, else: event.seq
+
+      report_turn_failed(state, atom_keys(failed.payload), seq, %{
         waits_for: harness,
         resumes_at: DateTime.to_iso8601(at),
-        basis: basis
+        basis: basis,
+        moved: not first? || nil
       })
     else
       state
     end
+  end
+
+  # Ends the wait because the limit has reset. An idle task is told to
+  # carry on, in the transaction that ends its wait, so that a failure in
+  # between cannot leave it with neither. From now until its turn is over
+  # the task counts as busy with the new allowance.
+  defp resume_after_reset(state) do
+    {_result, state} =
+      transact(state, fn state ->
+        session =
+          state.session
+          |> Ecto.Changeset.change(
+            wait_for: nil,
+            wait_until: nil,
+            wait_released_at: DateTime.utc_now()
+          )
+          |> Repo.update!()
+
+        {_event, state} =
+          insert_event!(%{state | session: session}, %{type: "limit_resumed", payload: %{}})
+
+        if session.status == "queued" do
+          {nil, state}
+        else
+          changeset =
+            Input.changeset(session.id, state.next_input_seq, %{
+              sender: "server",
+              body: @carry_on,
+              idempotency_key: "limit_resume:#{state.status_seq}"
+            })
+
+          queue_input!(state, changeset, %{})
+        end
+      end)
+
+    if state.session.status == "queued" do
+      Joseph.Tasks.Dispatcher.kick()
+      state
+    else
+      maybe_deliver(state)
+    end
+  end
+
+  # Takes back the word to carry on that the agent has not been given.
+  defp drop_carry_on(state, sender) do
+    held =
+      Repo.all(
+        from i in queued_inputs(state.session.id),
+          where: i.sender == "server" and like(i.idempotency_key, "limit_resume:%")
+      )
+
+    Enum.reduce(held, state, fn input, state ->
+      {_input, state} =
+        transact(state, &cancel_input!(&1, input, %{sender: sender, reason: "superseded"}))
+
+      state
+    end)
   end
 
   defp last_turn_failed(state) do
@@ -3396,12 +3487,18 @@ defmodule Joseph.Sessions.Server do
     changeset =
       Ecto.Changeset.change(
         state.session,
-        # A task that changes status no longer waits for a limit to reset.
+        # A task that changes status no longer waits for a limit to reset,
+        # and one that was let go after a reset is at rest again when its
+        # turn is over.
         Map.merge(changes, %{
           status: to,
           attention: kept_attention(state, to),
           wait_for: nil,
-          wait_until: nil
+          wait_until: nil,
+          wait_released_at:
+            if(to != "idle" and to not in Session.closed_statuses(),
+              do: state.session.wait_released_at
+            )
         })
       )
 

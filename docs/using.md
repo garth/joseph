@@ -323,15 +323,15 @@ The panel shows how much of each plan's allowance is used: the Claude subscripti
 
 ### A task stopped by a usage limit
 
-When a plan's allowance runs out in the middle of a task, the task is kept and waits. Its card and its page then say "Carries on once the usage limit of codex has reset, about 21:18", with the time in your browser's time zone and the day when it is not today. The label is **waiting for a reset**, and the task does not count in the number on the tasks button, since it needs nothing from you. Joseph tells you once that it waits and until when.
+When a plan's allowance runs out in the middle of a task, the task is kept and waits. Its card and its page then say "Carries on once the usage limit of codex has reset, about 21:18", with the time in your browser's time zone and the day when it is not today. The label is **waiting for a reset**, and the task does not count in the number on the tasks button, since it needs nothing from you. Joseph tells you once that it waits and until when, and again if the time moves by more than an hour.
 
 The time is the reset the error names, or the one in the usage figures, and a few minutes more. When it comes the server reads the figures again. If the allowance is back, it tells the task to carry on from where it stopped. If the figures still show the limit, the task waits for the new time. When neither the error nor the figures give a time, the task is tried once after 15 minutes.
 
-Several tasks that wait for the same harness do not start together. The one with the highest priority goes first, then the oldest, and the next one only once the one before has finished its turn.
+Several tasks that wait for the same harness do not start together. The one with the highest priority goes first, then the oldest, and the next one only once the one before has finished its turn. A task that hangs holds the others for an hour at most.
 
-A task is carried on once. If it stops on a limit again, it is labelled **stopped on an error**, and Joseph tells you and asks what you want done. A billing error, a problem with signing in or a model the plan does not include is never treated as a limit.
+A task is carried on once. If it stops on a limit again, it is labelled **stopped on an error**, and Joseph tells you and asks what you want done. The other tasks that wait for that limit are not tried then: they wait for the new time. A billing error, a problem with signing in or a model the plan does not include is never treated as a limit.
 
-Nothing starts by itself once you have chosen something else. A message to the task, from you or from Joseph, ends the wait, and so does cancelling the task. **Leave it stopped** on the task's page ends the wait and keeps the task, idle, until it gets a message. You can also ask Joseph to call the wait off.
+Nothing starts by itself once you have chosen something else. A message to the task, from you, from Joseph or from a task linked to it, ends the wait, and so does cancelling the task. **Leave it stopped** on the task's page ends the wait and keeps the task, idle, until it gets a message. You can also ask Joseph to call the wait off.
 
 To have new work wait for a harness, say so: "Start the review when Codex is back." Joseph starts the task with `after_reset`. It stays queued while the allowance is used up and starts by itself after the reset, in the same order as the others. **Start now** on its page starts it at once. If the allowance is not used up, the task starts straight away.
 

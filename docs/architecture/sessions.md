@@ -115,12 +115,23 @@ Tests turn both off in `config/test.exs` (`:unreported_stop_grace` and `:stall_a
 A worker's `turn_failed` whose error is a limit (`Joseph.Usage.limit_error?/1`: `rate_limit`, `rate_limited`, `usage_limit_exceeded`) makes the task wait: the event's `action` is `waiting`, the row gets `wait_for` (the harness) and no `attention`, and no report goes upstream yet.
 `wait_until` is set by a `limit_wait` event, from the error's text when it names its time zone (`Joseph.Tasks.Resets.from_text/2`, basis `error`), else from the usage figures (`Joseph.Usage.full_until/3`, basis `usage`), else `:unknown_pause` from now (basis `assumed`); `:margin` is added to a reset time.
 The `turn_failed` report goes upstream when the time is first set, with `waits_for`, `resumes_at` and `basis`, under the key of the `turn_failed` event, so it is sent once.
-`Joseph.Tasks.Resets.run/1` makes one pass from the database: it sets the times that are not known, moves a due task whose window is still used up (`action: moved`), and otherwise lets one task of each harness go, by priority and then age, while no task it let go before is still in the turn that began with its `limit_resumed` event.
+It goes again, with `moved: true` and under the key of the `limit_wait` event, when the time moves by more than an hour.
+`Joseph.Tasks.Resets.run/1` makes one pass from the database: it sets the times that are not known, moves a due task whose window is still used up (`action: moved`), and otherwise lets one task of each harness go, by priority and then age, unless the harness is busy (`Joseph.Tasks.Resets.busy?/2`).
+A harness is busy while a task of it that a pass let go has not come to rest: the row gets `wait_released_at` when the task is let go and loses it when the task is next `idle` or closed.
+So a queued task that has not started, a message to carry on that could not be typed yet and a pause for a question all count, which is the one rule for "one at a time".
+A task marked `stalled` or `blocked`, or let go longer ago than `:hold` (an hour), no longer counts, so one that hangs does not hold the others for good.
+A task that was let go and fails on the limit again calls `Joseph.Tasks.Resets.put_off/4` before it goes idle, while it still counts as busy.
+That moves the harness's other waiting tasks whose model shares the limit to the reset its error names, or by `:unknown_pause`, so a wrong time costs one task its try and not all of them.
 Every change to a session is made in its own process through `Joseph.Sessions.limit_wait/2`, which answers `{:error, :not_waiting}` for a session that no longer waits, so a task is never let go twice.
-An idle task that is let go gets one input from the server (`limit_resume:<status seq>` as its idempotency key); a queued one, made by `start_task` with `after_reset` (`Joseph.Tasks.Resets.start_after/3`), is left to `Joseph.Tasks.Dispatcher`, which starts no task that has `wait_for`.
+A pass ends a wait with `{:resume, seen}`, where `seen` is the `wait_until` it read, and gets `{:error, :wait_moved}` when the row has another by then, so it never ends a wait that began or moved after it looked.
+A session that does not answer is logged and passed over, and what goes wrong for one harness leaves the others their pass.
+An idle task that is let go gets one input from the server (`limit_resume:<status seq>` as its idempotency key), written in the transaction that ends the wait, so a failure cannot leave it with neither.
+A message from anyone else that arrives before the agent was given that input cancels it (`reason: superseded`) and goes in its place.
+A queued task, made by `start_task` with `after_reset` (`Joseph.Tasks.Resets.start_after/3`, which counts only waiting tasks whose model shares the limit), is left to `Joseph.Tasks.Dispatcher`, which starts no task that has `wait_for` and does not let one hold its workspace against a later task.
 A second limit failure after the task was carried on is reported with `retried: true` and waits no more, and later ones are `noted`.
-Any change of status clears the wait, an input from anyone but the server ends an idle task's, and `{:cancel, meta}` (`cancel_task` with `only_wait`, the page's `#cancel-reset-wait`) ends it with `attention: turn_failed` for an idle task and a start for a queued one.
-The settings are `config :joseph, :limit_resume` (`margin`, `unknown_pause`, `tick`, in milliseconds); tests set `tick: nil`, which leaves the process out, and call `run/1` with a time of their choosing (`test/joseph/tasks/resets_test.exs`).
+Any change of status clears the wait, an input from anyone but the server ends an idle task's, and `{:cancel, meta}` (`cancel_task` with `only_wait`, the page's `#cancel-reset-wait`) ends it with `attention: turn_failed` for an idle task, unless it has `message_unconfirmed`, and a start for a queued one.
+A wait called off before its time was known has told nobody of the failed turn, so its `turn_failed` report goes then, with `wait_cancelled: true`.
+The settings are `config :joseph, :limit_resume` (`margin`, `unknown_pause`, `hold`, `tick`, in milliseconds); tests set `tick: nil`, which leaves the process out of `Joseph.Application.timed/0`, and call `run/1` with a time of their choosing (`test/joseph/tasks/resets_test.exs`).
 The new fields of these events are not in `Joseph.History.Masks.project/1`, so agents reading the history see only the events' types.
 
 ### Closed sessions, cancels and stops

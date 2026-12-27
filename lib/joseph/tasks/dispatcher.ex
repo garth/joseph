@@ -118,6 +118,7 @@ defmodule Joseph.Tasks.Dispatcher do
 
   # The session that holds the task's workspace: one that has started and
   # not finished, or failing that an older task waiting for the same one.
+  # A task that waits for a usage limit to reset holds nothing meanwhile.
   defp holder(%Session{workspace_id: nil}), do: nil
 
   defp holder(%Session{} = task) do
@@ -126,7 +127,7 @@ defmodule Joseph.Tasks.Dispatcher do
         where: s.workspace_id == ^task.workspace_id and s.id != ^task.id,
         where:
           s.status in @active or
-            (s.status == "queued" and
+            (s.status == "queued" and is_nil(s.wait_for) and
                (s.priority > ^task.priority or
                   (s.priority == ^task.priority and s.created_at < ^task.created_at))),
         order_by: [asc: s.created_at, asc: s.id],

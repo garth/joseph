@@ -77,6 +77,11 @@ defmodule Joseph.Sessions.Session do
     # start after the reset. Any change of status clears both.
     field :wait_for, :string
     field :wait_until, :utc_datetime_usec
+    # When the server let the task go after the reset. It stays until the
+    # turn that follows is over, which is when the task is next `idle` or
+    # closed, and while it is there the task counts as busy with the new
+    # allowance (`Joseph.Tasks.Resets.busy?/2`).
+    field :wait_released_at, :utc_datetime_usec
     # When the session left `queued` for `starting`, and when it became
     # `completed`, `failed` or `cancelled`. A session that closed in the
     # queue has an end and no start. Archiving changes neither.

@@ -86,21 +86,7 @@ defmodule Joseph.Application do
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
 
-    children =
-      children ++
-        sweeper() ++
-        icon_backfill() ++
-        notifier() ++
-        scheduler() ++
-        usage() ++
-        widget_stale() ++
-        messages_watch() ++
-        endings_watch() ++
-        limit_resets() ++
-        topic_settle() ++
-        topic_backfill() ++
-        mqtt() ++
-        [JosephWeb.Endpoint]
+    children = children ++ timed() ++ [JosephWeb.Endpoint]
 
     # The children are independent of one another, so one that stops is
     # started again alone. Supervisor's default intensity, 3 restarts in
@@ -305,6 +291,26 @@ defmodule Joseph.Application do
       nil -> []
       every -> [{Joseph.Tasks.Endings.Watch, every}]
     end
+  end
+
+  @doc """
+  The children that a setting switches on, most of them to do something
+  every so often. The tests switch most of them off, and one of them
+  checks here that a child is started when its setting is there.
+  """
+  def timed do
+    sweeper() ++
+      icon_backfill() ++
+      notifier() ++
+      scheduler() ++
+      usage() ++
+      widget_stale() ++
+      messages_watch() ++
+      endings_watch() ++
+      limit_resets() ++
+      topic_settle() ++
+      topic_backfill() ++
+      mqtt()
   end
 
   # Tasks stopped by a usage limit are started again after its reset

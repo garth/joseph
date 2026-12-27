@@ -16,14 +16,20 @@ defmodule Joseph.Tasks.Resets do
   priority and then age. One whose allowance is still used up is moved to
   the new reset. Otherwise one is let go: an idle task is told to carry
   on, a queued one is left to `Joseph.Tasks.Dispatcher`. The next one of
-  that harness is let go only once the turn of the last is over, so that
-  they do not use up the new window together.
+  that harness is let go only once the harness is no longer busy
+  (`busy?/2`), so that they do not use up the new window together.
+
+  A task that was let go and is stopped by the limit again shows that the
+  reset had not come. Its session calls `put_off/4` before it goes idle,
+  which moves the harness's other waiting tasks, so that a wrong time
+  costs one task its try and not all of them.
 
   Everything is read from the database, so a restart loses nothing. The
   process runs a pass every `config :joseph, :limit_resume, tick:`
   milliseconds (a minute; `nil`, as in tests, means only when asked) and
   when `kick/0` is called. The changes to a session are made in its own
-  process (`Joseph.Sessions.limit_wait/2`).
+  process (`Joseph.Sessions.limit_wait/2`), and a session that does not
+  answer is passed over until the next pass.
   """
 
   use GenServer
@@ -36,17 +42,21 @@ defmodule Joseph.Tasks.Resets do
   alias Joseph.Repo
   alias Joseph.Schedules.Zone
   alias Joseph.Sessions
-  alias Joseph.Sessions.{Event, Session}
+  alias Joseph.Sessions.Session
   alias Joseph.Usage
 
   @defaults [
     margin: :timer.minutes(3),
     unknown_pause: :timer.minutes(15),
+    hold: :timer.hours(1),
     tick: :timer.minutes(1)
   ]
   @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
   # No limit takes longer than this to reset, in seconds.
   @furthest 8 * 86_400
+  # A reset time no further back than this, in seconds, is the reset that
+  # has just happened.
+  @just_past 5 * 60
 
   # "resets 9pm (America/Chicago)" and "resets Dec 13, 9:30pm (Europe/Lisbon)".
   @text ~r/[Rr]esets?(?: at)? (?:([A-Z][a-z]{2})[a-z]* (\d{1,2}),? (?:at )?)?(\d{1,2})(?::(\d{2}))? ?([ap]m) \(([A-Za-z0-9_\/+-]+)\)/
@@ -67,7 +77,8 @@ defmodule Joseph.Tasks.Resets do
   The reset time an error's text gives, in UTC, or nil. Only a time that
   names its zone is taken, as Claude Code's does. A time without one, as
   in Codex's text, is in the zone of the agent's process, which the
-  server does not go by.
+  server does not go by. A time of day that passed in the last five
+  minutes is today's, so the result can be a little before `now`.
   """
   def from_text(text, now \\ DateTime.utc_now())
 
@@ -84,10 +95,11 @@ defmodule Joseph.Tasks.Resets do
            ),
          today = now |> Zone.local(zone) |> DateTime.to_date(),
          {:ok, days} <- days(month, day, today) do
-      # A day that has just passed would otherwise be taken for next year's.
+      # A day that has just passed would otherwise be taken for next
+      # year's, and a time read a moment after it for tomorrow's.
       days
       |> Enum.flat_map(&Zone.instants(NaiveDateTime.new!(&1, time), zone))
-      |> Enum.find(&(DateTime.compare(&1, now) == :gt and DateTime.diff(&1, now) <= @furthest))
+      |> Enum.find(&(DateTime.diff(&1, now) in -@just_past..@furthest))
     else
       _ -> nil
     end
@@ -110,26 +122,67 @@ defmodule Joseph.Tasks.Resets do
   @doc """
   When a task of `harness` that asks to start after the reset may start:
   `{:ok, at}` when the allowance is known to be used up, from the usage
-  figures or because another task of the harness waits, or `:now`.
+  figures or because another task of the harness waits whose model
+  shares the limit, or `:now`.
   """
   def start_after(harness, model, now \\ DateTime.utc_now()) do
-    others =
-      Repo.one(
-        from s in Session,
-          where: s.wait_for == ^harness,
-          select: {count(s.id), max(s.wait_until)}
-      )
+    others = for task <- waiting(harness), same_limit?(model(task), model), do: task.wait_until
 
     case {Usage.full_until(harness, model, now), others} do
       {%DateTime{} = full, _others} ->
         {:ok, with_margin(full)}
 
-      {nil, {0, _until}} ->
+      {nil, []} ->
         :now
 
-      {nil, {_count, until}} ->
-        {:ok, until || DateTime.add(now, setting(:unknown_pause), :millisecond)}
+      {nil, others} ->
+        {:ok,
+         others
+         |> Enum.reject(&is_nil/1)
+         |> Enum.max(DateTime, fn -> later(now, :unknown_pause) end)}
     end
+  end
+
+  @doc """
+  Whether `harness` is busy with a new allowance: a task of it that a
+  pass let go has not come to rest. The task counts from the moment it is
+  let go, whether or not it has started or been given its message, until
+  its turn is over, which is when it is next `idle` or closed (its row
+  loses `wait_released_at` then). A pause to ask a question is part of
+  the turn. One that is marked `stalled` or `blocked`, or was let go
+  longer than `:hold` ago, no longer counts, so that a task that hangs
+  does not keep the others waiting for good.
+  """
+  def busy?(harness, now \\ DateTime.utc_now()) do
+    since = DateTime.add(now, -setting(:hold), :millisecond)
+
+    Repo.exists?(
+      from s in Session,
+        where: s.harness == ^harness and s.wait_released_at > ^since,
+        where: is_nil(s.attention) or s.attention not in ["stalled", "blocked"]
+    )
+  end
+
+  @doc """
+  Moves the tasks that wait for the limit of `harness`, because a task
+  that was let go has just been stopped by the limit again: to `at`, the
+  reset its error names, with the margin, or by `:unknown_pause` from
+  `now` when it names none that is still to come. A task that already
+  waits for a later time keeps it, and so does one whose model has
+  another limit than `model`.
+  """
+  def put_off(harness, model, at, now \\ DateTime.utc_now()) do
+    {at, basis} =
+      if at && DateTime.compare(at, now) == :gt,
+        do: {with_margin(at), "error"},
+        else: {later(now, :unknown_pause), "assumed"}
+
+    for task <- waiting(harness),
+        same_limit?(model(task), model),
+        task.wait_until == nil or DateTime.compare(task.wait_until, at) == :lt,
+        do: change(task, {:until, at, basis})
+
+    :ok
   end
 
   @doc "Makes one pass over the tasks that wait, as at `now`."
@@ -140,7 +193,7 @@ defmodule Joseph.Tasks.Resets do
     )
     |> Repo.all()
     |> Enum.group_by(& &1.wait_for)
-    |> Enum.each(fn {harness, tasks} -> pass(harness, tasks, now) end)
+    |> Enum.each(fn {harness, tasks} -> safely(fn -> pass(harness, tasks, now) end) end)
   end
 
   defp pass(harness, tasks, now) do
@@ -154,57 +207,58 @@ defmodule Joseph.Tasks.Resets do
     for task <- unknown do
       {at, basis} =
         case Usage.full_until(harness, model(task), now) do
-          nil -> {DateTime.add(now, setting(:unknown_pause), :millisecond), "assumed"}
+          nil -> {later(now, :unknown_pause), "assumed"}
           full -> {with_margin(full), "usage"}
         end
 
-      Sessions.limit_wait(task.id, {:until, at, basis})
+      change(task, {:until, at, basis})
     end
 
-    Enum.reduce(due, resumed_in_turn?(harness), fn task, busy? ->
+    # One at a time. A task that could not be let go leaves the turn to
+    # the next one.
+    Enum.reduce(due, due != [] and busy?(harness, now), fn task, busy? ->
       case Usage.full_until(harness, model(task), now) do
-        nil when busy? ->
-          true
-
         nil ->
-          Sessions.limit_wait(task.id, :resume)
-          true
+          busy? or match?({:ok, _session}, change(task, {:resume, task.wait_until}))
 
         full ->
-          Sessions.limit_wait(task.id, {:until, with_margin(full), "usage"})
+          change(task, {:until, with_margin(full), "usage"})
           busy?
       end
     end)
   end
 
+  # A session that does not answer is passed over, so that one cannot
+  # hold up the others. The next pass tries it again.
+  defp change(task, change) do
+    Sessions.limit_wait(task.id, change)
+  catch
+    :exit, reason ->
+      Logger.warning(
+        "Limit resets: task #{task.id} did not answer. " <>
+          Failure.describe(:exit, reason, __STACKTRACE__)
+      )
+
+      {:error, :unanswered}
+  end
+
+  defp waiting(harness), do: Repo.all(from s in Session, where: s.wait_for == ^harness)
+
   defp model(task), do: task.model_in_use || task.model
+
+  # Whether two tasks' models share a limit: the same model, by its short
+  # name or its full one, or either left to the harness.
+  defp same_limit?(nil, _model), do: true
+  defp same_limit?(_model, nil), do: true
+
+  defp same_limit?(one, other) do
+    {one, other} = {String.downcase(one), String.downcase(other)}
+    String.contains?(one, other) or String.contains?(other, one)
+  end
 
   defp with_margin(at), do: DateTime.add(at, setting(:margin), :millisecond)
 
-  # Whether a task of the harness that was let go is still in the turn
-  # that began with it.
-  defp resumed_in_turn?(harness) do
-    from(s in Session,
-      where: s.harness == ^harness and s.status in ["starting", "running"],
-      select: s.id
-    )
-    |> Repo.all()
-    |> Enum.any?(fn id ->
-      resumed =
-        Repo.one(
-          from e in Event,
-            where: e.session_id == ^id and e.type == "limit_resumed",
-            select: max(e.seq)
-        )
-
-      resumed != nil and
-        not Repo.exists?(
-          from e in Event,
-            where: e.session_id == ^id and e.seq > ^resumed and e.type == "status_changed",
-            where: fragment("json_extract(?, '$.to')", e.payload) in ["idle", "waiting_input"]
-        )
-    end)
-  end
+  defp later(now, setting), do: DateTime.add(now, setting(setting), :millisecond)
 
   @impl true
   def init(nil) do
@@ -214,13 +268,13 @@ defmodule Joseph.Tasks.Resets do
 
   @impl true
   def handle_cast(:run, state) do
-    safely()
+    safely(&run/0)
     {:noreply, state}
   end
 
   @impl true
   def handle_info(:tick, state) do
-    safely()
+    safely(&run/0)
     tick()
     {:noreply, state}
   end
@@ -229,11 +283,12 @@ defmodule Joseph.Tasks.Resets do
     if every = setting(:tick), do: Process.send_after(self(), :tick, every)
   end
 
-  # The next pass picks up whatever this one missed. The test sandbox's
+  # The next pass picks up whatever this one missed, and what goes wrong
+  # for one harness leaves the others their pass. The test sandbox's
   # ownership error, which only the tests raise between one test and the
   # next, stays out of their output.
-  defp safely do
-    run()
+  defp safely(fun) do
+    fun.()
   rescue
     error in DBConnection.OwnershipError ->
       Logger.debug("Limit resets: " <> Failure.describe(:error, error, __STACKTRACE__))
