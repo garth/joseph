@@ -16,7 +16,7 @@ How a Codex worker differs from a Claude Code one:
 - Codex chooses its own ID for a session. Until its first turn starts the session has a provisional one, so a Codex agent that dies before then cannot be resumed and its next message starts a new one.
 - Codex calls tools from small scripts it runs with its `exec` tool, so its log shows those scripts.
 
-In the server's own sandbox for tasks ([Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox)) a Codex worker signs in from a folder of its own, not from your `~/.codex` ([Codex's sign-in](setup.md#codexs-sign-in)). It keeps its conversations in the task's own home, and reads your `AGENTS.md`, `config.toml`, prompts and skills. Codex's sandbox still runs inside the server's, with the same settings.
+In the server's own sandbox for tasks ([Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox)) a Codex worker signs in from a folder of its own, not from your `~/.codex` ([Codex's sign-in](setup.md#codexs-sign-in)). It keeps its conversations in the task's own home, and reads your `AGENTS.md`, prompts and skills, and not your `config.toml`. Codex's sandbox still runs inside the server's, with the same settings.
 
 Joseph on Codex runs in the `read-only` sandbox with approvals off, and with Codex's shell, web search, image, browser, app and subagent tools switched off, so its only tools are the server's. Codex still adds any MCP servers in your own `~/.codex/config.toml`, which a Joseph on Claude Code would not have, so keep that file free of servers you do not want Joseph to reach.
 
@@ -60,7 +60,7 @@ How an OpenCode worker differs from a Claude Code one:
 - A "Permission required" dialog that stays on the screen shows as **waiting at a prompt**.
 - OpenCode names the joseph tools `joseph_complete_task` and so on, and its instructions say so.
 
-In the server's sandbox for tasks an OpenCode worker has a database of its own, with none of your conversations or sign-ins, and each start imports the sign-in you exported for it ([OpenCode's sign-in](setup.md#opencodes-sign-in)). It reads your `AGENTS.md`, `opencode.json`, agents, commands and skills, and not your plugins. The server's git hooks against a force push are left out there, as for Copilot, and the plugin's refusal stays.
+In the server's sandbox for tasks an OpenCode worker has a database of its own, with none of your conversations or sign-ins, and each start imports the sign-in you exported for it ([OpenCode's sign-in](setup.md#opencodes-sign-in)). Only API keys and GitHub Copilot's sign-in can be exported for it, so its models are those providers'. It reads your `AGENTS.md`, agents, commands and skills, and not your `opencode.json` or your plugins. The server's git hooks against a force push are left out there, as for Copilot, and the plugin's refusal stays.
 
 Joseph on OpenCode has rules that refuse every tool but the server's, which takes the others out of its list. OpenCode 2.3.0 still lists its `skill` tool, but refuses every call to it. Joseph's agent is started with `OPENCODE_DISABLE_CLAUDE_CODE=1`, so it reads no `CLAUDE.md` and no Claude Code skills.
 

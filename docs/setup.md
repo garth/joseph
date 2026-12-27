@@ -416,20 +416,25 @@ What a sandboxed task has:
 - The system's programs: `/nix/store`, `/run/current-system` and the usual paths. A Nix shell works where the Nix daemon does not trust the server's user (see below).
 - The network, as outside. The sandbox does not limit what a task connects to.
 - A few of your git settings, to read: the name and address for its commits, and plain choices such as `pull.rebase` and `init.defaultBranch`. The server copies those into a file of its own for the task. Your settings files themselves are not there, so an address with a token in it, a credential helper, an alias or an included file stays outside. Your `ignore` and `attributes` in `.config/git` are there to read.
-- Your own instructions and settings for its harness, to read. A hook the settings name runs inside the sandbox.
+- Your own instructions for its harness, to read. A hook among them runs inside the sandbox.
   - Claude Code: `CLAUDE.md`, `rules`, `skills`, `commands`, `agents` and `settings.json` in `~/.claude`.
-  - Codex: `AGENTS.md`, `config.toml`, `prompts` and your skills in `~/.codex`.
-  - Copilot: `settings.json`, `copilot-instructions.md`, `instructions`, `agents`, `skills` and `hooks` in `~/.copilot`.
-  - OpenCode: `AGENTS.md`, `opencode.json` or `opencode.jsonc`, `agents`, `commands` and `skills` in `~/.config/opencode`.
+  - Codex: `AGENTS.md`, `prompts` and your skills in `~/.codex`.
+  - Copilot: `copilot-instructions.md`, `instructions`, `agents`, `skills` and `hooks` in `~/.copilot`.
+  - OpenCode: `AGENTS.md`, `agents`, `commands` and `skills` in `~/.config/opencode`.
+- Not the settings files of Codex, Copilot and OpenCode (`config.toml`, `settings.json`, `opencode.json`): they can hold keys and name MCP servers. The task's model and effort are the ones Joseph chose for it, which the server passes at the start. A provider or an MCP server that only those files define is not there for a sandboxed task.
 - The sign-in of its own harness, and no other harness's.
 - The folders the policy gives it (`sandbox.folders`).
 - Its tools for Joseph, through a socket of the server's that serves sandboxed tasks only.
 
 What it does not have: the rest of your home (keys, logins, shell history, other programs' settings), other tasks' folders, other repositories, the vault, the server's database, key and sockets, `/run/secrets` and the like, your session's runtime folder (tmux, D-Bus, systemd), and any process outside it.
 
-So nothing you would not hand to a task belongs in the files it can read. Keep tokens and keys out of Claude Code's `settings.json`, Codex's `config.toml`, Copilot's `settings.json` and OpenCode's `opencode.json`: use a file elsewhere, or a variable of the server's. An MCP server that Codex's or OpenCode's settings name is started inside the sandbox, where what it needs of your home is missing, so it may fail there.
+So nothing you would not hand to a task belongs in the files it can read. Keep tokens and keys out of Claude Code's `settings.json` and out of your instructions, agents and skills: use a file elsewhere, or a variable of the server's.
 
-**Memory.** Each sandboxed task may hold half the machine's memory, counted over everything it runs at once, and no swap (`services.joseph.sandbox.memoryMax`, `"50%"` by default; `"8G"` and the like set a size, `null` no limit). When a task goes past it, the system stops the program that holds the most, usually a compiler or a test run, and the rest of the task carries on. The program ends as "Killed", and the agent is told beforehand what that means, so it can run less at once and say so in its report. If the agent itself is stopped, the task fails and its failure names the limit and how to raise it. The limit is each task's own: several large tasks at once can still fill the machine, so set it with the number of tasks you run in mind. It is held by systemd for the server's user, whose own systemd manager has to be running with nobody logged in. The module sees to that (lingering); elsewhere, run `loginctl enable-linger <user>` once. Where no such limit can be set, a task that must be sandboxed does not start and says why.
+**Memory.** Each sandboxed task may hold a quarter of the machine's memory, counted over everything it runs at once, and no swap (`services.joseph.sandbox.memoryMax`, `"25%"` by default; `"8G"` and the like set a size, `null` no limit). When a task goes past it, the system stops the program that holds the most, usually a compiler or a test run, and the rest of the task carries on. The program ends as "Killed", and the agent is told beforehand what that means, so it can run less at once and say so in its report. If the agent itself is stopped, the task fails and its failure names the limit and how to raise it.
+
+All the sandboxed tasks together may hold `services.joseph.sandbox.memoryTotal`, `"60%"` of the machine's memory by default, so that the server and the rest of the machine keep the remainder however many tasks run. When the tasks reach it, the system stops the program that holds the most among all of them, which may be another task's than the one that asked for more; every task carries on with what is left of it, and one whose agent was stopped fails and says that it was the total. Run fewer large tasks at once, or raise the total, if that happens. A task may also have 8192 processes and threads at once, which is far more than a build or a test run takes: a program that starts new ones without end is refused more and harms nothing else.
+
+The limits are held by systemd for the server's user, whose own systemd manager has to be running with nobody logged in. The module sees to that (lingering); elsewhere, run `loginctl enable-linger <user>` once. Where no such limit can be set, a task that must be sandboxed does not start and says why.
 
 **Pushing.** A sandboxed task has no key or login for a remote. It commits, and asks the server to push its branch and open the pull request (`push_branch`). The server pushes that branch only, never with force and never the default branch, the way it fetches ([How the server uses git](#how-the-server-uses-git)): to an allowed host, with none of the repository's own settings or hooks. Where it pushes is read in the server's own checkout of the repository, the one `repos` lists, and nothing in the task's folder changes it. The pull request is opened with `gh` as the server's user. List a repository under `sandbox.no_push` in the policy and nothing of its sandboxed tasks is pushed.
 
@@ -506,7 +511,7 @@ A sandboxed Copilot has no view of your GitHub login: not `gh`'s, and not the ac
 3. **Resource owner**: your own account, not an organisation. The permission below is offered only for a token your own account owns.
 4. **Repository access**: **Public repositories**. The token needs no repository of yours.
 5. **Permissions**: choose the **Account** tab, click **Add permissions** and tick **Copilot Requests**. Add nothing else, and nothing under **Repositories**.
-6. **Generate token**, and copy it. It begins `github_pat_`. A classic token (`ghp_`) is not what this is for: it cannot be limited to Copilot.
+6. **Generate token**, and copy it. It begins `github_pat_`, and the server takes no other kind: a classic token (`ghp_`), or the one `gh auth token` prints (`gho_`), cannot be limited to Copilot, and a Copilot task that must be sandboxed does not start with one.
 7. Put it alone in a file that only the server's user can read, without it passing through your shell's history:
 
    ```sh
@@ -518,31 +523,46 @@ A sandboxed Copilot has no view of your GitHub login: not `gh`'s, and not the ac
 
 The server reads the file at each start, so a new token needs no restart. A sandboxed Copilot task can read its token, and the sandbox does not limit the network, so a task that was led astray could send it elsewhere. Whoever has it can spend your Copilot allowance and nothing more, until you delete the token on the same GitHub page.
 
-The server cannot see what a token is allowed to do. A token with more permissions works too, and gives every sandboxed Copilot task those permissions, so keep to the one.
+The server checks the token's kind and cannot see which permissions it has. A fine-grained token with more permissions works too, and gives every sandboxed Copilot task those permissions, so keep to the one.
 
-Without the file, a Copilot task that must be sandboxed does not start.
+Without the file, or with a token of another kind in it, a Copilot task that must be sandboxed does not start and says which.
 
 ### OpenCode's sign-in
 
 OpenCode keeps its sign-ins in the database that also holds its conversations, so a sandboxed OpenCode task has a database of its own, and each start imports a sign-in that you exported once.
 
+Two kinds of sign-in can go inside, because a copy of them stays good:
+
+- an API key, for any provider;
+- GitHub Copilot's sign-in, which OpenCode keeps as one token that is never renewed. It can use Copilot and read your GitHub profile, and nothing else on GitHub.
+
+The other account sign-ins (ChatGPT, OpenCode's own console, GitLab, xAI, DigitalOcean, Poe, Snowflake) are renewed by replacing a token. A task that renewed its copy would sign your own OpenCode out, and every other task with it, so the server refuses a file that holds one. So do sign-ins that only point at another program's login (Claude Code's, an AWS profile, the Azure CLI), which is not in the sandbox. For those providers, give the sandbox an API key.
+
 1. See what OpenCode is signed in to, as the user the server runs as: `opencode auth list`.
-2. Export the one sign-in the sandboxed tasks are to use, into a file only that user can read:
+2. Export the sign-in the sandboxed tasks are to use, into a file only that user can read:
 
    ```sh
    install -m 0600 /dev/null /var/lib/joseph/opencode-auth.json
    opencode auth export <name> > /var/lib/joseph/opencode-auth.json
    ```
 
-   `<name>` is the provider's name or ID as the list shows it. Without a name every sign-in is exported, and every sandboxed OpenCode task then has them all.
+   `<name>` is the provider's name or ID as the list shows it, such as `github-copilot`. Without a name every sign-in is exported. To export all of them and keep only the two kinds that can go inside:
+
+   ```sh
+   opencode auth export \
+     | jq '[.[] | select(.value.type == "key" or (.integrationID == "github-copilot" and .value.expires == 0))]' \
+     > /var/lib/joseph/opencode-auth.json
+   ```
+
+   Every sandboxed OpenCode task has every sign-in in the file, so leave out what tasks do not need.
 
 3. Set `services.joseph.sandbox.opencodeAuthFile = "/var/lib/joseph/opencode-auth.json";` and rebuild.
 
 The file holds the keys themselves, so treat it as one. A sandboxed OpenCode task can read what was imported, and could send it elsewhere, as above.
 
-This suits an API key, or a token that stays as it is. A sign-in that the provider renews by replacing it, as some account logins are, goes stale in the file once your own OpenCode renews it: export it again when sandboxed tasks stop at the sign-in, or give the sandbox a key of its own. Where OpenCode needs no sign-in at all, as with models you host yourself, the file is still needed and says so: an export with nothing in it, `[]`.
+The models a sandboxed OpenCode task can use are those of the providers in the file. Your `opencode.json` is not in the sandbox, so a provider that only it defines, such as a model you host yourself, is not there. Where OpenCode needs no sign-in at all the file is still needed and says so: an export with nothing in it, `[]`.
 
-Without the file, an OpenCode task that must be sandboxed does not start.
+Without the file, or with a sign-in of another kind in it, an OpenCode task that must be sandboxed does not start and names the providers at fault.
 
 ## Where things are kept
 
