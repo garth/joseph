@@ -1054,9 +1054,10 @@ in
           agent that folder and no other part of Claude Code's own, so
           that it has the account's sign-in without the conversations
           and settings beside it. The folder must exist, belong to the
-          user the server runs as and be closed to others, and every
-          other Claude Code that user runs must be given the same
-          variable, or the copies of the sign-in fall out of step.
+          user the server runs as and be closed to others (mode 0700),
+          or a sandboxed Claude Code task does not start. Every other
+          Claude Code that user runs must be given the same variable, or
+          the copies of the sign-in fall out of step.
           docs/setup.md has the steps. `null` leaves the sign-in where
           Claude Code keeps it, and a sandboxed agent then needs
           `sandbox.claudeTokenFile`.

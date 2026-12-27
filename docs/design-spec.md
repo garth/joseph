@@ -648,7 +648,7 @@ No token, `Authorization` header or request body is written to the log. The serv
 | Tasks | `start_task`, `list_tasks`, `get_task`, `read_task_log`, `send_to_task`, `cancel_task`, `archive_task`, `list_repos` | Joseph | Yes |
 | User | `notify_user`, `react_to_user` | Joseph only | Yes |
 | Worker reporting | `report_progress`, `request_input`, `complete_task`, `fail_task` | Workers | Yes |
-| Push for a sandboxed task | `push_branch` | Workers in the sandbox | Yes |
+| Push and fetch for a sandboxed task | `push_branch`, `fetch_remote` | Workers in the sandbox | Yes |
 | Workspaces | `promote_workspace`, `list_artefacts`, `set_workspace_icon`, `clear_workspace_icon` | Joseph | Yes |
 | Usage | `get_usage` | Joseph | Yes |
 | The phone | `get_phone_location` | Joseph | Yes |
@@ -783,12 +783,13 @@ A task's agent runs as the server's user, so without more it can read whatever t
 The measure of it is two things, of equal weight. It protects private data and stops unauthorised use. And work the user asked for runs from start to end without a question: reading, building, testing, pushing its own branch and opening its pull request, with the tools that kind of work uses. What a task is given is set once, by repository or by kind of workspace, in the policy. A task is not asked about again for what the policy gives, and what the policy does not give is refused with a plain reason, so that the task carries on with the rest.
 
 - **What a task sees.** Its workspace, its files area, its attachments, a home and a `/tmp` of its own, the system's programs, and what the policy names. The view is built as a list of what is in, never as the whole machine with parts hidden. It is made with bubblewrap, as the same user, with no privilege.
-- **Who decides.** The policy's `sandbox` section, by repository, then by kind of workspace, then a default. The server enforces it. The answer is taken when a task starts and kept for the task's life.
-- **Failing closed.** A task that must be sandboxed and cannot be does not start, and says why. It is never run outside in that case.
+- **Who decides.** The policy's `sandbox` section, by repository, then by kind of workspace, then a default. The server enforces it. The answer is taken when a task is made and kept for the task's life. On a server with a sandbox the policy has to be the file itself and whole, and nothing starts while it is not.
+- **A repository of its own.** A sandboxed task on a repository does not share the server's checkout. It works in a full repository made for it, with git storage and settings of its own, and sees nothing of the checkout, its settings or other tasks' work. Git never has the task's repository and the server's checkout in one view: the server works on the task's repository only inside the sandbox it runs git in, and with its own reach only in its own checkout.
+- **Failing closed.** A task that must be sandboxed and cannot be is refused before anything is made or changed for it, and the refusal says why. It is never run outside in that case.
 - **Sign-ins.** A sandboxed agent gets the sign-in of its own harness and no other: for Claude Code a folder that holds the sign-in alone, shared by every Claude Code session so that one renewal serves all. Every sandboxed Claude Code task can read and change that sign-in, which is accepted for the sake of the account's connectors and allowance; [the setup guide](setup.md#claude-codes-sign-in) says what follows from it, and the token file is the choice that keeps the user's sign-in out.
-- **Pushing.** No key or login for a remote goes inside. The server pushes the task's own branch, never with force and never the default branch, and opens the pull request, with the protections of its own git. Where it pushes comes from the server's own checkout of the repository, and nothing a task can write changes it.
+- **Pushing.** No key or login for a remote goes inside. When a task asks, the server takes the branch the task was given into its own checkout as it stands, and pushes that commit: never with force, never the default branch, with no tags, and with the protections of its own git. It then opens the pull request. Where it pushes comes from the server's own checkout of the repository, and nothing a task can write changes it or what is sent after the server has taken it. The server fetches for the task in the same way.
 - **The server's socket.** Sandboxed tasks reach the server through a socket that serves them alone, so that the main socket, which trusts a caller with no token as the server's user, stays out of their view.
-- **Seen by the user.** A task's card and page say whether it runs inside or outside, and which setting decided.
+- **Seen by the user.** A task's card and page say whether it runs inside or outside, or has yet to start inside, and which setting decided.
 
 Three phases, and then it stops: A, files, the sign-in and the push for Claude Code; B, the other harnesses and a limit on memory; C, a network of its own for a task, so that the policy can say what it connects to. [MVP scope and roadmap](#mvp-scope-and-roadmap) says which are built. Until C a sandboxed task has the machine's network, so the sandbox keeps a task from reading what it was not given and does not keep it from sending what it has.
 

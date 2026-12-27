@@ -33,7 +33,7 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `pushContact` | `null` | A `mailto:` or `https:` address sent with notifications, so a push service can reach whoever runs the server. Some services refuse a made-up one. |
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
 | `claude.autoCompactWindow` | `233000` | The auto-compact window in tokens for Claude Code sessions, passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Claude Code compacts 33000 tokens below the window (20000 kept for the reply, a 13000 margin), so 233000 compacts at about 200000. Claude Code 2.1.331 sends no window for Opus 5.5 and Haiku 5.5, so without this they use the whole 1M window and compact at 967000. The least Claude Code accepts is 100000. The variable overrides `autoCompactWindow` in any settings file, `/autocompact` and `--autocompact`. `null` sets nothing. See [Compaction of Claude Code sessions](#compaction-of-claude-code-sessions). |
-| `claude.loginDir` | `null` | A folder that holds Claude Code's sign-in and nothing else. The server tells every Claude Code session it starts to keep the sign-in there, and a sandboxed one is given that folder and no other part of Claude Code's own. Sets `JOSEPH_CLAUDE_LOGIN_DIR`. The folder has to be made and filled by hand: see [Claude Code's sign-in](setup.md#claude-codes-sign-in). |
+| `claude.loginDir` | `null` | A folder that holds Claude Code's sign-in and nothing else. The server tells every Claude Code session it starts to keep the sign-in there, and a sandboxed one is given that folder and no other part of Claude Code's own. Sets `JOSEPH_CLAUDE_LOGIN_DIR`. The folder has to be made and filled by hand, and a sandboxed Claude Code task does not start while it fails the server's check: see [Claude Code's sign-in](setup.md#claude-codes-sign-in). |
 | `codex.enable` | `true` | Offer OpenAI's Codex CLI as the harness `codex` when it is found. `false` never offers it. See [Codex](harnesses.md#codex). |
 | `codex.package` | the flake's `codex` | The Codex package, added to the `PATH` and run as the harness's command. The flake pins a newer release than nixpkgs has. `null` looks for `codex` on the `PATH`, and is the default when `nix/module.nix` is imported without the flake. |
 | `codex.models`, `codex.efforts` | `[ ]` | The models and effort levels a Codex session may ask for. Empty, they come from Codex's own catalogue for the account it is logged in with. |
@@ -296,7 +296,7 @@ If a task's scratch area turns out to be worth keeping, ask Joseph to keep it. O
 
 ### The sandbox for tasks
 
-Where the server has a sandbox ([Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox)), the `sandbox` section of the front matter says which tasks run in it. Without the section none does.
+Where the server has a sandbox ([Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox)), the `sandbox` section of the front matter says which tasks run in it. Without the section none does. On such a server the file itself has to be there, with its front matter whole: while it is missing or cut short the server starts no task and pushes for none, where a server without a sandbox would carry on with the starter.
 
 ```yaml
 sandbox:
@@ -322,10 +322,10 @@ sandbox:
 | `sandbox.default` | Whether a task runs in the sandbox when nothing below says: `off` (the default) or `on`. |
 | `sandbox.workspaces.<kind>` | The same for one kind of workspace: `repo`, `scratch`, `named` or `none`. |
 | `sandbox.repos.<name>` | The same for one listed repository. It comes before the kind's setting. |
-| `sandbox.folders.<name>`, `sandbox.folders.all` | Folders a sandboxed task on that repository, or every sandboxed task, sees besides its own. Each is an absolute path, read-only, or a mapping with `path` and `write: true`. Each is judged by where it really is, with links followed. A folder that is missing, that is or holds the home of the server's user or one of the server's own folders (`paths.*`, the database's folder, Claude Code's sign-in), or that is inside the server's runtime folder, files, attachments, configuration, vault, `paths.sandboxes` or the sign-in's folder stops the task from starting. |
+| `sandbox.folders.<name>`, `sandbox.folders.all` | Folders a sandboxed task on that repository, or every sandboxed task, sees besides its own. Each is an absolute path, read-only, or a mapping with `path` and `write: true`. Each is judged by where it really is, with links followed, and that folder is what the task sees at the path you wrote. A folder reached through one that tasks can write to, such as another folder given with `write: true` or a task's workspace, stops the task too. A folder that is missing, that is or holds the home of the server's user or one of the server's own folders (`paths.*`, the database's folder, Claude Code's sign-in), or that is inside the server's runtime folder, files, attachments, configuration, vault, `paths.sandboxes` or the sign-in's folder stops the task from starting. |
 | `sandbox.no_push` | Repositories whose sandboxed tasks may not have their branch pushed by the server. Such a task commits and leaves its work on the machine. |
 
-The setting is read when a task first starts, and the task keeps the answer: a change applies to tasks started after it. A task that must be sandboxed and cannot be does not start, and its failure says why. It never runs outside the sandbox in that case. Joseph's own agent is not sandboxed, as it has no tools but Joseph's.
+The setting is read when a task is made, and the task keeps the answer: a change applies to tasks started after it. A task that must be sandboxed and cannot be is refused before anything is made for it, and the refusal says why. It never runs outside the sandbox in that case. Joseph's own agent is not sandboxed, as it has no tools but Joseph's.
 
 Everything under `sandbox.folders` is given to the tasks, to read or to change as it says, so name nothing there that holds a key or a login.
 

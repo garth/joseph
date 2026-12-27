@@ -36,6 +36,7 @@ One that fails or is cancelled with such input sends an `input_undelivered` repo
 ### A message nobody knows the fate of
 
 An input is written down as `unconfirmed` just before it is typed (`type_in/4`, from the adapter's `:typing`), so a server that stops at that moment finds it so and does not type it again. An answer from the adapter makes it `delivered` or `sent`, or `queued` again when nothing was typed. `:unsure` leaves it `unconfirmed`.
+For a sandboxed task the files attached to a message are put in its sandbox after the input is marked `sent` or `delivered` ([sandbox.md](sandbox.md#attachments)).
 While a session has one, `next_queued/1` gives nothing, so later inputs wait in order. The state is a column, and a restart changes nothing about it.
 Only two things settle it. A `turn_started` hook that carries the text of the prompt marks it `delivered` with the reason `seen_by_agent` (`confirm_by_prompt/2`); a text the session has had twice is never settled that way, because the hook may be about the other one. Otherwise the user chooses, on the page, through `Joseph.Sessions.resolve_input/4`: `send_again` queues it once more, and `drop` makes it `dropped`.
 An input that is sent again, and any that goes in while it is still queued, is typed only at an empty prompt (`check: true`, [harnesses.md](harnesses.md#a-message-that-gets-no-answer)). After a drop, messages go in as usual, so text left in the box goes in with the next one, and the card says so.

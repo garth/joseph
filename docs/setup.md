@@ -409,11 +409,11 @@ The server runs git itself, to make and remove worktrees, to see what a task has
 A task can run in a sandbox made with [bubblewrap](https://github.com/containers/bubblewrap): a view of the machine that holds the task's own folders and the system's programs, as the same user and with no extra privilege. It is off until you turn it on, in two places.
 
 1. On the server: `services.joseph.sandbox.enable = true;`, and one of the two sign-ins under [Claude Code's sign-in](#claude-codes-sign-in). This alone changes no task.
-2. In the policy: the [`sandbox` section](configuration.md#the-sandbox-for-tasks) of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. To try it on one repository, write `sandbox: {repos: {<name>: on}}`. To turn it off again, take the entry out or write `off`. Tasks started after the change follow it, and a task that is running stays as it started.
+2. In the policy: the [`sandbox` section](configuration.md#the-sandbox-for-tasks) of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. Once the server has a sandbox, `AGENTS.md` has to be there and whole: with the file missing or its front matter cut short, no task starts until it is put right, because the starter the server would otherwise fall back on sandboxes nothing. To try it on one repository, write `sandbox: {repos: {<name>: on}}`. To turn it off again, take the entry out or write `off`. Tasks started after the change follow it, and a task that is running stays as it started.
 
 What a sandboxed task has:
 
-- Its workspace, its files area and the files attached to its messages. In a worktree it can commit, branch, fetch from the repository's own objects and rebase, and it cannot change the repository's configuration or hooks.
+- Its workspace, its files area and the files attached to its messages. On a repository the workspace is a repository of the task's own, made for it from the server's checkout, with the remote's branches as the server last fetched them. The task commits, branches and rebases there as usual. Nothing of the server's checkout is in its view: not its settings or hooks, and not the branches and worktrees of other tasks.
 - A home folder and a `/tmp` of its own, kept until the task's files are removed.
 - The system's programs: `/nix/store`, `/run/current-system` and the usual paths. A Nix shell works where the Nix daemon does not trust the server's user (see below).
 - The network, as outside. The sandbox does not limit what a task connects to.
@@ -426,11 +426,15 @@ What it does not have: the rest of your home (keys, logins, shell history, other
 
 So nothing you would not hand to a task belongs in the files it can read. Keep tokens out of Claude Code's `settings.json`: use a file elsewhere.
 
-**Pushing.** A sandboxed task has no key or login for a remote. It commits, and asks the server to push its branch and open the pull request (`push_branch`). The server pushes that branch only, never with force and never the default branch, the way it fetches ([How the server uses git](#how-the-server-uses-git)): to an allowed host, with none of the repository's own settings or hooks. Where it pushes is read in the server's own checkout of the repository, the one `repos` lists, and nothing in the task's folder changes it. The pull request is opened with `gh` as the server's user. List a repository under `sandbox.no_push` in the policy and nothing of its sandboxed tasks is pushed.
+**Pushing and fetching.** A sandboxed task has no key or login for a remote, so `git push` and `git fetch` do not work inside. It commits, and asks the server to push its branch and open the pull request (`push_branch`), or to bring what is new on the remote (`fetch_remote`). For a push the server first takes the branch as it stands into its own checkout, and pushes that commit: what the task does to its repository afterwards changes nothing that is sent. It pushes the branch the task was given and no other, never with force, never the default branch and with no tags, the way it fetches ([How the server uses git](#how-the-server-uses-git)): to an allowed host, with none of the repository's own settings or hooks. Where it pushes is read in the server's own checkout of the repository, the one `repos` lists, and nothing in the task's folder changes it. A remote that has a separate address for pushes (`pushurl`) is refused. The pull request is opened with `gh` as the server's user. List a repository under `sandbox.no_push` in the policy and nothing of its sandboxed tasks is pushed.
 
-**Nix.** The daemon's socket is in the sandbox only when Nix does not trust the user the server runs as (`nix store info --json` says `"trusted": false`). A trusted user can have the daemon run anything, so for one the socket is left out and Nix does not work inside. Keep the server's user out of `nix.settings.trusted-users`.
+**Git's own sandbox.** The server works on a sandboxed task's repository only inside the sandbox it runs its own git in (`JOSEPH_GIT_JAIL`, which the NixOS module sets). A server without it starts no sandboxed task on a repository.
 
-**What is not there yet.** Only Claude Code can be sandboxed. A task in another harness, or on the direct lane of a repository, does not start when the policy says it must be sandboxed, and says why. The status line's usage figures and Claude Code's plugins are not inside, and browser tests have not been tried there.
+**What it costs.** A task's own repository takes longer to make than a worktree and has git storage of its own: for Joseph's repository about a second and a half and 20 MB a task, against a tenth of a second and next to nothing. The storage goes when the task's files are removed. The task's commits reach the server's checkout when the server pushes and when the task's folder is removed, and not before, so a branch that was never pushed is in the checkout only after the task has been archived and cleaned up. A task's folder with files that are not committed is kept, as a worktree is.
+
+**Nix.** The daemon's socket is in the sandbox only when the daemon itself says it does not trust the user the server runs as (`nix store info --json --store unix:///nix/var/nix/daemon-socket/socket` says `"trusted": false`). If the question fails or is not answered in time, the socket is left out. A trusted user can have the daemon run anything, so for one the socket is left out and Nix does not work inside. Keep the server's user out of `nix.settings.trusted-users`.
+
+**What is not there yet.** Only Claude Code can be sandboxed. A task in another harness, or on the direct lane of a repository, is refused when the policy says it must be sandboxed, and the refusal says why. A branch that is checked out in the server's checkout, or that still has a worktree with unsaved work from a task outside the sandbox, is refused in the same way. The status line's usage figures and Claude Code's plugins are not inside, and browser tests have not been tried there.
 
 A task's card and page say **In the sandbox** or **Outside the sandbox**, with the setting that decided.
 
@@ -449,6 +453,8 @@ Every Claude Code that runs as the server's user must use the same folder, your 
    install -d -m 0700 /var/lib/joseph/claude-login
    mv ~/.claude/.credentials.json /var/lib/joseph/claude-login/
    ```
+
+   The server checks the folder whenever a sandboxed task starts. It has to be a folder of its own and not a link, belong to the server's user, be closed to everyone else (mode 0700) and hold a sign-in in a plain file. It may not be your home, Claude Code's own folder or one of the server's folders, nor be inside one of them, the database's folder excepted. If it fails the check, sandboxed Claude Code tasks do not start, and the server's log says what is wrong.
 
 3. Set `services.joseph.claude.loginDir = "/var/lib/joseph/claude-login";` and, for your own shells, the same value as `CLAUDE_SECURESTORAGE_CONFIG_DIR` (in NixOS, `environment.sessionVariables` or your shell's profile).
 4. Rebuild, start the server, and check with `claude auth status` in a new shell.
