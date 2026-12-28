@@ -35,6 +35,8 @@ Once logged in, open **Settings** (the cog in the header, or Settings in the men
 
 **Settings** (the cog in the page header, or Settings in the menu on a phone) lists every logged-in browser, with how each logged in (a login link, a login code or the password), and can log any of them out, the one you are using included. A device that is logged out loses everything it has open at once: its pages, the terminals of tasks, a dictation, the editor and a download of a task's file. What runs in a task's terminal goes on running.
 
+A device that is not used for 30 days is logged out by itself and has to log in again. Opening a page counts as use, and so does a tab left open or the Android app staying connected, so a device you use is never logged out for its age. The app receives its notifications over that connection, so a phone that is switched on with the app [connected](android.md#connecting-the-phone) stays logged in, even if nobody opens the app. A lost phone has to be logged out by hand: in **Settings** on another device, press **Log out** beside it under **Logged-in browsers**. A browser that only receives notifications keeps no connection, so if it is not opened for 30 days it is logged out, and gets no more. An unused device that is logged out restarts the editor, as any logout does, which closes the terminals open in it.
+
 ### When a new device logs in
 
 Each time a browser or the app logs in, by a link, a code or the password, your other devices are told:

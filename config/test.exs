@@ -119,6 +119,9 @@ config :joseph, :endings_watch, nil
 # Tests look at the Needs you list themselves (Joseph.Needs.check/2).
 config :joseph, :needs_watch, nil
 
+# Tests revoke unused devices themselves (Joseph.Auth.revoke_unused/1).
+config :joseph, :device_expiry, nil
+
 # Tests make the passes over tasks that wait for a usage limit to reset
 # themselves (Joseph.Tasks.Resets.run/1).
 config :joseph, :limit_resume, tick: nil

@@ -16,6 +16,9 @@ defmodule Joseph.Auth.Device do
     # The device it was logged out from, which is its own id when it
     # logged itself out. `nil` when that is not known.
     field :revoked_by, :binary_id
+    # Whether the editor has still to be restarted for this logout
+    # (`Joseph.Editor.Guard`). Set by the write that sets `revoked_at`.
+    field :editor_restart_owed, :boolean, default: false
     # The logins in the order they were recorded, from 1. Two logins can
     # have the same time, and one can be recorded after another with a
     # later time, but never with a higher number.

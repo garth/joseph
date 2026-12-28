@@ -201,13 +201,14 @@ defmodule JosephWeb.EditorProxy do
 
   # A browser can open the editor's page from a bookmark and never ask
   # for a page of the app, so the editor's page gives it its cookie for
-  # HTTPS alone as those do (`JosephWeb.Auth.secure_cookie/2`). It does
+  # HTTPS alone as those do (`JosephWeb.Auth.secure_cookie/2`), and
+  # renews one that is getting old (`JosephWeb.Auth.renew_cookie/2`). It does
   # so as soon as the request is known to be a browser opening that page,
   # so the pages that say the editor is restarting, or that a folder is
   # not allowed, renew the cookie as well.
   defp renew_cookie(conn) do
     if conn.private[:editor_document] == :page,
-      do: JosephWeb.Auth.secure_cookie(conn, []),
+      do: conn |> JosephWeb.Auth.secure_cookie([]) |> JosephWeb.Auth.renew_cookie([]),
       else: conn
   end
 

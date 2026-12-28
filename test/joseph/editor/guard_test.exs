@@ -404,6 +404,64 @@ defmodule Joseph.Editor.GuardTest do
     refute Guard.held?()
   end
 
+  # One look of the process that revokes unused devices, done.
+  defp look(expiry) do
+    send(expiry, :check)
+    :sys.get_state(expiry)
+  end
+
+  # None of them is revoked then (`Joseph.Auth.revoke_unused/1`), and what
+  # they left in the editor once went on running.
+  test "when every device is unused the editor is restarted, once", %{socket: socket} do
+    device = device()
+    expiry = start_supervised!({Joseph.Auth.Expiry, 60_000})
+    look(expiry)
+    refute Guard.held?()
+
+    capture_log(fn ->
+      for _ <- 1..2 do
+        Joseph.DeviceHelpers.unused(device)
+        look(expiry)
+        assert Guard.held?()
+        EditorUpstream.restart(socket)
+        wait_until(fn -> not Guard.held?() end)
+
+        look(expiry)
+        refute Guard.held?()
+        assert Joseph.Repo.reload!(device).revoked_at == nil
+
+        # In use again, as when a clock that was weeks ahead is put right.
+        Joseph.DeviceHelpers.last_used(device, 0)
+        look(expiry)
+        refute Guard.held?()
+      end
+    end)
+  end
+
+  # What revoked the device was stopped before it could ask for the
+  # restart, and the server went on.
+  test "an open editor that is owed a restart gets it", %{socket: socket} do
+    device()
+
+    Joseph.Repo.update_all(Joseph.Auth.Device,
+      set: [revoked_at: DateTime.utc_now(), editor_restart_owed: true]
+    )
+
+    expiry = start_supervised!({Joseph.Auth.Expiry, 60_000})
+    refute Guard.held?()
+
+    capture_log(fn ->
+      look(expiry)
+      assert Guard.held?()
+      EditorUpstream.restart(socket)
+      wait_until(fn -> not Guard.held?() end)
+    end)
+
+    refute Joseph.Auth.editor_restart_owed?()
+    look(expiry)
+    refute Guard.held?()
+  end
+
   # The device was once revoked first and the editor restarted after, so
   # a server that stopped between the two left the device's terminals
   # running, and a second try found the device revoked and did nothing.
@@ -435,6 +493,51 @@ defmodule Joseph.Editor.GuardTest do
   # A revoke that was at the database while the editor restarted: the
   # device was still logged in when the new editor opened, so that one is
   # ended too.
+  # A full disk, or a folder the server may not write to.
+  test "a logout whose hold file cannot be written is not forgotten by a restart of the server",
+       %{socket: socket, restart_file: file} do
+    folder = Path.join(System.tmp_dir!(), "ed-shut-#{System.unique_integer([:positive])}")
+    File.mkdir!(folder)
+    File.chmod!(folder, 0o500)
+
+    on_exit(fn ->
+      File.chmod!(folder, 0o700)
+      File.rm_rf!(folder)
+    end)
+
+    hold = Path.join(folder, "hold")
+    EditorUpstream.configure(socket, restart_file: file, hold_file: hold, restart_poll: 10)
+    device = device()
+
+    log = capture_log(fn -> Joseph.Auth.revoke_device(device.id) end)
+    assert log =~ "could not write the hold file"
+    refute File.exists?(hold)
+
+    capture_log(fn ->
+      File.rm!(file)
+      Guard.forget()
+      assert Guard.held?()
+      # It asks for the restart again, and the one that is there is not it.
+      wait_until(fn -> File.exists?(file) end)
+      Process.sleep(40)
+      assert Guard.held?()
+
+      EditorUpstream.restart(socket)
+      wait_until(fn -> not Guard.held?() end)
+    end)
+
+    # Once restarted, it is not restarted again for that logout.
+    refute Joseph.Auth.editor_restart_owed?()
+    Guard.forget()
+    refute Guard.held?()
+  end
+
+  test "with no editor, a logout owes it no restart" do
+    EditorUpstream.configure(nil)
+    Joseph.Auth.revoke_device(device().id)
+    refute Joseph.Auth.editor_restart_owed?()
+  end
+
   test "an editor that restarted while the device was being revoked is restarted again", %{
     socket: socket
   } do

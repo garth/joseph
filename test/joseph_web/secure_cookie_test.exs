@@ -101,6 +101,53 @@ defmodule JosephWeb.SecureCookieTest do
     assert html_response(login, 200)
   end
 
+  # A browser counts the cookie's lifetime from when it was last set, and
+  # the server decides how long a device stays logged in, so the cookie
+  # must never be what logs out a browser in use.
+  @tag :logged_out
+  test "the cookie outlasts the server's 30 days, and a page renews it when it is a week old" do
+    conn = log_in_by_link()
+    assert conn.resp_cookies[@cookie].max_age > 2 * Joseph.Auth.unused_days() * 24 * 60 * 60
+
+    settled = conn |> recycle() |> get(~p"/") |> recycle() |> get(~p"/")
+    assert set_cookie(settled) == nil
+
+    # `renewed` is when that was; a browser that logged in before has none.
+    now = System.os_time(:second)
+    session = get_session(settled)
+
+    for {renewed, then} <- [
+          {now - 6 * 86_400, now - 6 * 86_400},
+          {now - 8 * 86_400, now},
+          {nil, now}
+        ] do
+      page = build_conn() |> init_test_session(%{session | "renewed" => renewed}) |> get(~p"/")
+      assert html_response(page, 200)
+      assert_in_delta get_session(page, "renewed"), then, 5
+    end
+
+    # A browser that only ever opens the editor has its cookie renewed
+    # too, here with a page that says the folder is not a workspace's.
+    Joseph.EditorUpstream.start()
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      editor =
+        build_conn()
+        |> init_test_session(%{session | "renewed" => now - 8 * 86_400})
+        |> put_req_header("sec-fetch-site", "none")
+        |> put_req_header("sec-fetch-dest", "document")
+        |> put_req_header("sec-fetch-mode", "navigate")
+        |> get("/vscode/?folder=/made/up/and/gone")
+
+      assert html_response(editor, 403)
+      assert_in_delta get_session(editor, "renewed"), now, 5
+    end)
+
+    # Only a login is renewed.
+    login = get(build_conn(), ~p"/login")
+    assert get_session(login, "renewed") == nil
+  end
+
   # A browser can open the editor from a bookmark and never ask for a
   # page of the app.
   @tag :logged_out
@@ -144,6 +191,46 @@ defmodule JosephWeb.SecureCookieTest do
     again = bookmark.(page)
     assert response(again, 200)
     assert set_cookie(again) == nil
+  end
+
+  # Asked for by a page that stays open, which asks for nothing else.
+  @tag :logged_out
+  test "an open page can have the cookie renewed, and a browser that is logged out cannot" do
+    conn = log_in_by_link()
+    renew = fn conn -> conn |> recycle() |> post("/login/renew") end
+    assert conn |> renew.() |> set_cookie() == nil
+
+    week_old = fn conn ->
+      conn
+      |> recycle()
+      |> Plug.Test.init_test_session(%{renewed: System.os_time(:second) - 8 * 86_400})
+    end
+
+    renewed = conn |> week_old.() |> post("/login/renew")
+    assert response(renewed, 204) == ""
+    assert set_cookie(renewed) =~ "max-age=#{400 * 86_400}"
+
+    refused = post(build_conn(), "/login/renew")
+    assert redirected_to(refused) == "/login"
+  end
+
+  # The answer shows nothing, so another site could otherwise have a
+  # browser keep its device logged in with nobody seeing it.
+  test "another site cannot have it renewed, and that is no use of the device", %{
+    conn: conn,
+    device: device
+  } do
+    then = Joseph.DeviceHelpers.almost_unused(device)
+    # Plug.Test's connections skip the check unless told not to.
+    conn = Plug.Conn.put_private(conn, :plug_skip_csrf_protection, false)
+
+    assert conn |> get("/login/renew") |> response(404)
+
+    assert_raise Plug.CSRFProtection.InvalidCSRFTokenError, fn ->
+      post(conn, "/login/renew")
+    end
+
+    assert Joseph.DeviceHelpers.last_used(device) == then
   end
 
   # A bookmark can name a folder that is no longer a workspace's, and the

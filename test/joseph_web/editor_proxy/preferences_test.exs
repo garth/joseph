@@ -65,6 +65,20 @@ defmodule JosephWeb.EditorProxy.PreferencesTest do
     refute_received {:editor_request, _}
   end
 
+  test "a device that was not used for 30 days gets and saves nothing", %{
+    conn: conn,
+    device: device
+  } do
+    then = Joseph.DeviceHelpers.unused(device)
+    refused = exchange(conn, %{"settings.json" => %{text: "{}"}})
+    assert response(refused, 401)
+    assert Joseph.DeviceHelpers.last_used(device) == then
+
+    Joseph.DeviceHelpers.almost_unused(device)
+    assert %{"files" => files} = conn |> exchange(%{}) |> json_response(200)
+    assert files == %{}
+  end
+
   test "it is refused what the rest of the editor is", %{conn: conn, device: device} do
     body = Jason.encode!(%{files: %{"settings.json" => %{text: "{}"}}})
 

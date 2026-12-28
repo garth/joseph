@@ -89,6 +89,26 @@ defmodule JosephWeb.DictationChannelTest do
     assert_receive {:DOWN, ^ref, :process, _pid, :normal}
   end
 
+  test "a device that was not used for 30 days is refused, and loses what it had open",
+       %{socket: socket, device: device} do
+    channel = JosephWeb.DictationChannel
+    Application.put_env(:joseph, channel, recheck: 30)
+    on_exit(fn -> Application.delete_env(:joseph, channel) end)
+    Joseph.DeviceHelpers.almost_unused(device)
+    {:ok, _reply, dictation} = start(socket, device)
+    assert Joseph.DeviceHelpers.just_used?(device)
+    Process.unlink(dictation.channel_pid)
+    ref = Process.monitor(dictation.channel_pid)
+
+    Joseph.DeviceHelpers.almost_unused(device)
+    refute_receive {:DOWN, ^ref, :process, _pid, _reason}, 150
+    assert Joseph.DeviceHelpers.just_used?(device)
+
+    Joseph.DeviceHelpers.unused(device)
+    assert_receive {:DOWN, ^ref, :process, _pid, :normal}, 1_000
+    assert {:error, %{reason: "unauthorised"}} = start(socket, device)
+  end
+
   describe "a dictation" do
     test "is sent to Whisper with the vocabulary prompt when it stops", %{
       socket: socket,

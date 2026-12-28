@@ -17,6 +17,12 @@ defmodule JosephWeb.Auth do
   @session_key "device_token"
   # Set in a session whose cookie has been sent as `secure`.
   @secure_key "secure"
+  # When the session's cookie was last renewed, in seconds since 1970, and
+  # how old that may be before a page renews it.
+  @renewed_key "renewed"
+  @renew_after 7 * 24 * 60 * 60
+  # How often an open page's device is looked up again.
+  @recheck 60_000
 
   @doc "Plug: assigns `:current_device`, or `nil` when the browser is not logged in."
   def fetch_device(conn, _opts) do
@@ -45,6 +51,26 @@ defmodule JosephWeb.Auth do
     end
   end
 
+  @doc """
+  Plug: gives a logged-in browser its session cookie again when it was
+  last set more than a week ago. A browser counts the cookie's lifetime
+  (`JosephWeb.Endpoint`) from when it was set, and it is otherwise set
+  only when the session changes, so a browser in daily use would forget
+  its login that long after it logged in. A page that stays open asks for
+  this once a day (`/login/renew`, `assets/js/keep_login.js`). How long a
+  device stays logged in is not decided here but in `Joseph.Auth`. For
+  pages only, as `secure_cookie/2` is.
+  """
+  def renew_cookie(conn, _opts) do
+    now = System.os_time(:second)
+
+    if conn.assigns[:current_device] && not renewed?(get_session(conn, @renewed_key), now),
+      do: put_session(conn, @renewed_key, now),
+      else: conn
+  end
+
+  defp renewed?(at, now), do: is_integer(at) and abs(now - at) < @renew_after
+
   @doc "Plug: sends a browser that is not logged in to the login page."
   def require_device(conn, _opts) do
     if conn.assigns[:current_device] do
@@ -70,6 +96,7 @@ defmodule JosephWeb.Auth do
     |> clear_session()
     |> put_session(@session_key, token)
     |> put_session(@secure_key, JosephWeb.Endpoint.secure_cookie?())
+    |> put_session(@renewed_key, System.os_time(:second))
     |> put_session(:live_socket_id, Auth.live_socket_id(device.id))
     |> redirect(to: ~p"/")
   end
@@ -93,11 +120,17 @@ defmodule JosephWeb.Auth do
   device and does neither, for pages such as LiveDashboard that are not
   part of the conversation: LiveDashboard draws no flash to show a login
   in, and the next page of the app's own that the device opens shows it.
+
+  With both, a page that connects notes that its device is in use, since
+  a page that lost its connection comes back without a request. One that
+  stays open looks its device up again every minute, which notes the same
+  and sends the page to log in once the device is logged out, should it
+  not have heard.
   """
   def on_mount(:device_only, _params, session, socket) do
     case Auth.get_device_by_token(session[@session_key]) do
       nil -> {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
-      device -> {:cont, Phoenix.Component.assign(socket, :current_device, device)}
+      device -> socket |> Phoenix.Component.assign(:current_device, device) |> check_in()
     end
   end
 
@@ -109,12 +142,43 @@ defmodule JosephWeb.Auth do
       device ->
         device = time_zone(device, socket)
 
-        {:cont,
-         socket
-         |> Phoenix.Component.assign(:current_device, device)
-         |> track(params)
-         |> watch_logins()}
+        with {:cont, socket} <-
+               socket |> Phoenix.Component.assign(:current_device, device) |> check_in(),
+             do: {:cont, socket |> track(params) |> watch_logins()}
     end
+  end
+
+  defp check_in(socket) do
+    id = socket.assigns.current_device.id
+
+    cond do
+      not Phoenix.LiveView.connected?(socket) -> {:cont, socket}
+      Auth.check_in(id) -> {:cont, keep_checking(socket, id)}
+      # Logged out since it was looked up.
+      true -> {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
+    end
+  end
+
+  defp keep_checking(socket, id) do
+    check_later()
+
+    Phoenix.LiveView.attach_hook(socket, :check_device, :handle_info, fn
+      {__MODULE__, :check_device}, socket ->
+        if Auth.check_in(id) do
+          check_later()
+          {:halt, socket}
+        else
+          {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
+        end
+
+      _message, socket ->
+        {:cont, socket}
+    end)
+  end
+
+  defp check_later do
+    recheck = Application.get_env(:joseph, __MODULE__, [])[:recheck] || @recheck
+    Process.send_after(self(), {__MODULE__, :check_device}, recheck)
   end
 
   # A page that is open says so when another device logs in, since its

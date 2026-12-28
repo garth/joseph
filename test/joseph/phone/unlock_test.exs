@@ -6,6 +6,7 @@ defmodule Joseph.Phone.UnlockTest do
 
   use Joseph.DataCase, async: false
 
+  import Joseph.DeviceHelpers
   import Joseph.PhoneHelpers
 
   alias Joseph.Phone
@@ -131,6 +132,14 @@ defmodule Joseph.Phone.UnlockTest do
     test "a revoked device has no unlock key", %{device: device, unlock: key} do
       :ok = Phone.set_lock(device.id, key, true)
       Joseph.Auth.revoke_device(device.id)
+      assert {:ok, nil} = Phone.unlock_key(device.id)
+    end
+
+    test "nor has one that was not used for 30 days", %{device: device, unlock: key} do
+      :ok = Phone.set_lock(device.id, key, true)
+      almost_unused(device)
+      assert {:ok, ^key} = Phone.unlock_key(device.id)
+      unused(device)
       assert {:ok, nil} = Phone.unlock_key(device.id)
     end
   end

@@ -247,6 +247,15 @@ defmodule Joseph.Application do
     end
   end
 
+  # Devices that have gone unused for too long are revoked this often.
+  # Tests do it themselves.
+  defp device_expiry do
+    case Application.get_env(:joseph, :device_expiry, :timer.hours(1)) do
+      nil -> []
+      every -> [{Joseph.Auth.Expiry, every}]
+    end
+  end
+
   # The scheduler looks for schedules that are due this often. Tests fire
   # them themselves.
   defp scheduler do
@@ -304,6 +313,7 @@ defmodule Joseph.Application do
     sweeper() ++
       icon_backfill() ++
       notifier() ++
+      device_expiry() ++
       scheduler() ++
       usage() ++
       widget_stale() ++

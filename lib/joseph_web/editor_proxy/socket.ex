@@ -20,9 +20,10 @@ defmodule JosephWeb.EditorProxy.Socket do
     * it looks the device up again every `@recheck` ms, in case a
       broadcast never arrived, and before it passes a frame either way
       when the last look is more than `@frame_recheck` ms old, so typing
-      and a terminal's output cost one look a second at most. The server
-      keeps no expiry for a session besides the device being revoked, so
-      this is all there is to check.
+      and a terminal's output cost one look a second at most. The same
+      look finds a device that has gone unused for too long, and the one
+      every `@recheck` ms notes that this one is in use
+      (`Joseph.Auth.check_in/1`).
 
   Closing the websocket ends this connection and nothing else. The
   editor keeps a terminal running for a browser that comes back, which is
@@ -79,6 +80,7 @@ defmodule JosephWeb.EditorProxy.Socket do
     # between the proxy's own checks and here is seen one way or the other.
     :ok = JosephWeb.Endpoint.subscribe(Joseph.Auth.live_socket_id(device))
     :ok = Joseph.Editor.Guard.subscribe()
+    Joseph.Auth.check_in(device)
 
     if close = shut(device) do
       {:stop, :normal, close, %{mint: nil}}
@@ -197,7 +199,7 @@ defmodule JosephWeb.EditorProxy.Socket do
     do: {:stop, :normal, {1012, "The editor is restarting"}, state}
 
   def handle_info(:check_device, state) do
-    if Joseph.Auth.active_device?(state.device) do
+    if Joseph.Auth.check_in(state.device) do
       Process.send_after(self(), :check_device, recheck())
       {:ok, state}
     else

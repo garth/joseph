@@ -126,7 +126,7 @@ defmodule Joseph.Phone.Outbox do
 
   # The keys of devices that can still log in.
   defp active do
-    from k in Key, join: d in Device, on: d.id == k.device_id, where: is_nil(d.revoked_at)
+    from k in Key, join: d in ^Joseph.Auth.active_devices(), on: d.id == k.device_id
   end
 
   # Rows that have not been put on any connection.

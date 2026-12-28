@@ -605,6 +605,16 @@ defmodule Joseph.PushTest do
       refute_received {:pushed, "/first"}
     end
 
+    test "sends nothing to a device that was not used for 30 days" do
+      almost = subscribed("almost")
+      gone = subscribed("gone")
+      Joseph.DeviceHelpers.almost_unused(almost)
+      Joseph.DeviceHelpers.unused(gone)
+      push_service(self(), fn _path -> 201 end)
+
+      assert Push.notify(%{title: "x"}) == 1
+    end
+
     test "tells devices by their ids, one logged out since among them, and says who is left" do
       [gone, fine, busy, refuses, other] =
         for name <- ~w(gone fine busy refuses other), do: subscribed(name)
@@ -1200,6 +1210,25 @@ defmodule Joseph.PushTest do
       assert eventually(fn -> alerted?(phone) end)
       refute_receive {:asked, _, _}, 100
       assert phone.id not in Enum.map(Auth.unalerted_logins(), & &1.id)
+    end
+
+    # The hourly look may not have come to it yet, so nothing says it is
+    # logged out but the time it was last used.
+    test "a browser that was not used for 30 days is not told of a login" do
+      expired = subscribed("expired")
+      laptop = subscribed("laptop")
+      Joseph.DeviceHelpers.unused(expired)
+      Joseph.DeviceHelpers.almost_unused(laptop)
+      expired = Joseph.Repo.reload!(expired)
+      laptop = Joseph.Repo.reload!(laptop)
+      phone = device("Phone")
+
+      refute Auth.there_for?(expired, phone)
+      assert Auth.there_for?(laptop, phone)
+      assert [%{id: id}] = Auth.there_for([phone], [expired.id, laptop.id])
+      assert id == laptop.id
+      refute phone.id in Enum.map(Auth.unalerted_logins([expired.id]), & &1.id)
+      assert phone.id in Enum.map(Auth.unalerted_logins([laptop.id]), & &1.id)
     end
 
     # Marked, it would never be told of again. The next session shows it

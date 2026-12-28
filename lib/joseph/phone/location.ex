@@ -71,7 +71,6 @@ defmodule Joseph.Phone.Location do
 
   import Ecto.Query
 
-  alias Joseph.Auth.Device
   alias Joseph.Phone
   alias Joseph.Phone.Key
   alias Joseph.Repo
@@ -121,9 +120,8 @@ defmodule Joseph.Phone.Location do
   def phone do
     Repo.one(
       from k in Key,
-        join: d in Device,
+        join: d in ^Joseph.Auth.active_devices(),
         on: d.id == k.device_id,
-        where: is_nil(d.revoked_at),
         order_by: [asc: k.inserted_at, asc: k.id],
         limit: 1,
         select: {k, d}
@@ -184,9 +182,9 @@ defmodule Joseph.Phone.Location do
     key =
       Repo.one(
         from k in Key,
-          join: d in Device,
+          join: d in ^Joseph.Auth.active_devices(),
           on: d.id == k.device_id,
-          where: k.device_id == ^device_id and is_nil(d.revoked_at)
+          where: k.device_id == ^device_id
       )
 
     cond do
