@@ -2,6 +2,7 @@ defmodule Joseph.Phone.OutboxTest do
   use Joseph.DataCase
 
   import Ecto.Query
+  import Joseph.DeviceHelpers
   import Joseph.PhoneHelpers
 
   alias Joseph.Auth
@@ -85,6 +86,17 @@ defmodule Joseph.Phone.OutboxTest do
       # Only the device asked for, as a test from the settings is.
       assert Outbox.notify(message("test"), device: on) == 1
       assert Outbox.notify(message("test"), device: off) == 0
+    end
+
+    test "passes over a device that was not used for 30 days" do
+      almost = phone("Almost")
+      gone = phone("Gone")
+      almost_unused(almost)
+      unused(gone)
+
+      assert Outbox.notify(message()) == 1
+      assert [_] = Outbox.pending(almost.id)
+      assert rows(gone) == []
     end
 
     test "leaves out the apps of the devices it is told to" do

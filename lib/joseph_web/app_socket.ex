@@ -307,7 +307,9 @@ defmodule JosephWeb.AppSocket do
          # two is seen one way or the other.
          :ok <- JosephWeb.Endpoint.subscribe(Joseph.Auth.live_socket_id(key.device_id)),
          :ok <- Phoenix.PubSub.subscribe(Joseph.PubSub, Phone.device_topic(key.device_id)),
-         true <- current?(key) do
+         true <- current?(key),
+         # The phone is in use, however short the connection.
+         true <- Joseph.Auth.check_in(key.device_id) do
       Process.cancel_timer(state.timer)
       Phone.answered()
       number = Phone.connected(key, app_version)
@@ -390,7 +392,10 @@ defmodule JosephWeb.AppSocket do
 
     case current?(state.key) do
       true ->
-        {:ok, %{state | unknown: 0}}
+        # Being connected is use of the device: the app makes no requests.
+        if Joseph.Auth.check_in(state.key.device_id),
+          do: {:ok, %{state | unknown: 0}},
+          else: {:stop, :normal, {@refused, logged_out(state)}, state}
 
       false ->
         {:stop, :normal, {@refused, logged_out(state)}, state}

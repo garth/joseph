@@ -1,6 +1,7 @@
 defmodule Joseph.Phone.AdbTest do
   use Joseph.DataCase
 
+  import Joseph.DeviceHelpers
   import Joseph.PhoneHelpers
 
   alias Joseph.Auth
@@ -387,6 +388,19 @@ defmodule Joseph.Phone.AdbTest do
   end
 
   describe "current/1" do
+    test "a phone that was not used for 30 days is no phone, and frees its address" do
+      {real, _key} = phone("The phone")
+      {other, _key} = phone("Another")
+      :ok = Adb.report(real.id, wireless(38_605))
+
+      almost_unused(real)
+      assert {:ok, %{device: "The phone"}} = Adb.current()
+
+      unused(real)
+      assert Adb.report(other.id, wireless(40_000)) == :ok
+      assert {:ok, %{port: 40_000, device: "Another"}} = Adb.current()
+    end
+
     test "with no app enrolled there is no phone" do
       device("A browser")
       assert Adb.current() == {:error, :no_phone}

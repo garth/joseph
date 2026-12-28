@@ -2,6 +2,7 @@ defmodule Joseph.Phone.LocationTest do
   use Joseph.DataCase
 
   import Ecto.Query
+  import Joseph.DeviceHelpers
   import Joseph.PhoneHelpers
 
   alias Joseph.Auth
@@ -212,6 +213,16 @@ defmodule Joseph.Phone.LocationTest do
       # longer the phone, and the next one enrolled is.
       Auth.revoke_device(first.id)
       assert {:ok, %{latitude: 48.0, device: "Second"}} = Location.fix()
+    end
+
+    test "a phone that was not used for 30 days is no longer the phone" do
+      {first, _key} = phone("First")
+      {_second, _key} = phone("Second")
+
+      almost_unused(first)
+      assert {_key, %{name: "First"}} = Location.phone()
+      unused(first)
+      assert {_key, %{name: "Second"}} = Location.phone()
     end
 
     test "a switch that says the same again tells nobody" do

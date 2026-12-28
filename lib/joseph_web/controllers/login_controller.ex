@@ -23,6 +23,9 @@ defmodule JosephWeb.LoginController do
     render(conn, :new, password?: Auth.password_set?(), error: nil, code_error: nil)
   end
 
+  # The plugs have renewed the cookie if it was due.
+  def renew(conn, _params), do: send_resp(conn, 204, "")
+
   def create(conn, %{"login" => %{"password" => password}}) when is_binary(password) do
     case Auth.log_in_with_password(password, WebAuth.device_name(conn)) do
       {:ok, device, token} ->

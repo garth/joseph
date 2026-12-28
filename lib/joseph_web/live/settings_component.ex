@@ -758,6 +758,9 @@ defmodule JosephWeb.SettingsComponent do
 
         <section id="devices" class="glass-solid settings-card p-5">
           <h2 class="text-sm font-bold">Logged-in browsers</h2>
+          <p id="devices-hint" class="mt-1 text-xs text-ink-muted">
+            A browser or app that is not used for {Auth.unused_days()} days is logged out.
+          </p>
           <ul class="mt-3 divide-y divide-rim">
             <li
               :for={device <- @devices}

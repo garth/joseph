@@ -4,7 +4,7 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 27 December 2026: a sandbox for tasks
+## 28 December 2026: a sandbox for tasks
 
 - Nothing changes until you turn it on. `services.joseph.sandbox.enable` gives the server a sandbox, and the new `sandbox` section of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) says what a sandboxed task sees and what it does not.
 - A sandboxed task needs a sign-in for Claude Code: a folder for the sign-in (`services.joseph.claude.loginDir`), which every Claude Code of the server's user must then share, or a token file (`services.joseph.sandbox.claudeTokenFile`). Follow the steps under [Claude Code's sign-in](setup.md#claude-codes-sign-in) in order: a sign-in copied to the folder in place of moved, or a shell left without the variable, signs sessions out.
@@ -16,6 +16,16 @@ The notes are kept as they were written, so an older one can name a page that ha
 - The sign-in's folder has to pass the server's check: a folder of its own, owned by the server's user, mode 0700, with the sign-in in a plain file, in folders that only root and that user can write to. Otherwise sandboxed Claude Code tasks do not start, and the log says what is wrong.
 - With a sandbox set up, a task's card and page say whether it runs inside or outside, and which setting decided.
 - A new location, `paths.sandboxes` (`/var/lib/joseph/sandboxes`), holds each sandboxed task's home. It is removed with the task's files.
+
+## 28 December 2026: a device not used for 30 days is logged out
+
+- A browser or app that is not used for 30 days is now logged out by the server and has to log in again. Until now only the browser forgot its login, after 60 days. Opening a page is use, and so is a tab left open or the Android app staying connected, so a device you use stays logged in however long ago it logged in. That includes a phone that is switched on with the app connected, even if the app is never opened, so log a lost phone out by hand in **Settings**, under **Logged-in browsers**. A browser that only receives notifications keeps no connection, so one that is never opened is logged out, and gets no more. See [Logging out](using.md#logging-out).
+- The update logs nobody out. Every device that is logged in gets 30 days from the update, because the server did not record an open tab or a connected app as use before and cannot tell which devices were in use. For the same reason Settings shows the time of the update as each device's last use, until the device is used again.
+- Logging out an unused device restarts the editor, as any logout does, which closes the terminals open in it. The server looks for such devices every hour, so from 30 days after the update the editor can restart when a device you no longer use reaches its limit. To choose the time yourself, log out the devices you no longer use in Settings.
+- The session cookie now lasts 400 days in the browser and is renewed as you use the app, by a tab that stays open too. It no longer decides how long you stay logged in.
+- The fact that a logout still has to restart the editor is now kept in the database as well as in the hold file. Deleting that file by hand no longer opens the editor: see the [install guide](setup.md#running-the-editor).
+- The update needs no step. The Android app needs no new version.
+- If you go back to the release before this one, restart the editor by hand once that release is running (`systemctl restart joseph-editor`), because it does not read the database's record of a restart that is still to come. It logs out no unused device and does not count an open tab as use. If you stay on it for weeks, open Joseph on every device you want to keep logged in just before you update again, since the 30 days from the update are given only the first time.
 
 ## 27 December 2026: keys for the terminal on a phone
 
