@@ -98,8 +98,8 @@ android {
 }
 
 dependencies {
-    implementation("androidx.activity:activity:1.13.0")
-    implementation("androidx.core:core:1.19.1")
+    implementation("androidx.activity:activity:1.13.1")
+    implementation("androidx.core:core:1.20.0")
     implementation("androidx.webkit:webkit:1.18.0")
     // The websocket of the app's own connection to the server
     // (ConnectionService). It follows Android's trust settings, so the
@@ -108,7 +108,7 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     // Android's own org.json is not there in a unit test.
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20261213")
 }
 
 // Resources made from this installation's settings and from the web app's
