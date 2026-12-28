@@ -529,7 +529,7 @@ defmodule JosephWeb.WorkspacesComponent do
           </div>
         </:head>
 
-        <p id="workspaces-status" role="status" class="text-sm text-ink-muted empty:hidden">
+        <p id="workspaces-status" role="status" class="mb-2 text-sm text-ink-muted empty:hidden">
           {@said}
         </p>
         <p
@@ -770,7 +770,11 @@ defmodule JosephWeb.WorkspacesComponent do
       class="workspaces-removal glass-solid"
     >
       <p :if={@removal.loss == nil}>Looking at what would be lost…</p>
-      <div :if={@removal.loss != nil} id={"workspace-#{@entry.id}-loss"} class="grid gap-1.5">
+      <div
+        :if={@removal.loss != nil}
+        id={"workspace-#{@entry.id}-loss"}
+        class="grid gap-1.5 wrap-anywhere"
+      >
         <p :if={@removal.changed} class="font-medium">
           The repository has changed since you looked. Nothing was removed.
         </p>
@@ -779,15 +783,15 @@ defmodule JosephWeb.WorkspacesComponent do
           .gitignore names.
         </p>
         <p :if={@removal.loss.lost != []} class="font-medium">This would be lost for good:</p>
-        <ul :if={@removal.loss.lost != []} class="list-disc pl-5 break-words">
+        <ul :if={@removal.loss.lost != []} class="list-disc pl-5">
           <li :for={what <- @removal.loss.lost}>{what}</li>
           <li>files that a .gitignore names</li>
         </ul>
-        <p :if={@removal.loss.ref} class="break-words text-ink-muted">
+        <p :if={@removal.loss.ref} class="text-ink-muted">
           The commits on its branch stay in the listed checkout, under {@removal.loss.ref}.
         </p>
         <p :if={!@removal.loss.ref} class="text-ink-muted">
-          The commits on its branch are not in the listed checkout either.
+          The server cannot say that the commits on its branch are anywhere else.
         </p>
       </div>
       <div class="mt-2 flex flex-wrap justify-end gap-2">

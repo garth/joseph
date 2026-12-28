@@ -14,7 +14,7 @@ Worktrees made before that layout are at `<workspaces>/<repo>/<branch>-<id>`, an
 A task that runs in the sandbox gets a repository of its own in place of a worktree, under `<workspaces>/.sandboxed` (`Copy.root/0`), and its row has `copy` set (`Joseph.Workspaces.Copy`, [sandbox.md](sandbox.md#a-tasks-own-repository)).
 `Workspaces.create/2` makes one when it is given `sandbox: true`, and `Joseph.Tasks` gives that when the task has to be sandboxed.
 A workspace of the other form on the same branch is released when nothing in it is unsaved, and the request is otherwise refused with `{:error, {:workspace_form, repo, branch, copy?}}`.
-`release/1` keeps a task's repository with files that are not committed, with commits outside the task's branch, or whose branch the listed checkout's cannot move forward to. Otherwise `Copy.snapshot/3` and `Copy.record/3` bring the branch's commits into the listed checkout, and it deletes the folder.
+`release/1` deletes a task's repository only when it is known to hold nothing that would be lost, and keeps it in every other case ([sandbox.md](sandbox.md#removal)). `would_lose/1` and `discard/2` are for the user's own removal of a kept one.
 `worktree_branch/2`, `unsaved/1` and the other checks ask a task's repository through `Copy`, never through the git that reads a worktree.
 
 ### Archive clean-up
@@ -146,7 +146,12 @@ Without a GNU `timeout` it only stops waiting.
 
 ## The workspaces overlay, and the shared overlay shell
 
-Workspaces overlay: `JosephWeb.WorkspacesComponent`, the header button `#workspaces-toggle` (right after `#widgets-toggle`, from the `sm` width up; the phone's menu has `#menu-workspaces`, which pushes `open` to `#workspaces-menu`) and a read-only overlay in a portal (`#workspaces-portal`, `#workspaces-panel`).
+Workspaces overlay: `JosephWeb.WorkspacesComponent`, the header button `#workspaces-toggle` (right after `#widgets-toggle`, from the `sm` width up; the phone's menu has `#menu-workspaces`, which pushes `open` to `#workspaces-menu`) and an overlay in a portal (`#workspaces-portal`, `#workspaces-panel`).
+It changes one thing only: it removes a sandboxed task's own repository that the server kept ([sandbox.md](sandbox.md#removal)).
+Such a row (`kept` in `Joseph.Workspaces.Overview`: a `copy` that is not removed and that no session uses) has the button `#workspace-<id>-remove`, which opens the box `#workspace-<id>-removal` under the row.
+The box lists what would be lost (`#workspace-<id>-loss`, from `Workspaces.would_lose/1`, asked away from the page), with the buttons `#workspace-<id>-keep` and `#workspace-<id>-discard`.
+The second passes the list that was shown to `Workspaces.discard/2`, so a repository that has changed since is not removed and the box shows the new list.
+The outcome is said in `#workspaces-status`.
 Its button and shell are `JosephWeb.OverlayComponents.overlay/1`, shared with the history, memory, schedules and settings overlays (rows are `.overlay-row`, header toggles `.overlay-chip`; `JosephWeb.OverlayHelpers` in `test/support` looks inside a portal): the root `div` a LiveComponent needs takes `root_attrs/2` (Esc while open), and the shell draws the button (`open` or `close` for the state it was drawn in, never a toggle), the scrim, the panel with its fixed header and the scrolling body, every id `<name>-<part>`, with the widgets overlay's classes (`widgets-panel`, `widgets-head`, `widgets-body`, `widgets-scrim`) and its open and close rules; the `OverlayPanel` hook in `assets/js/overlay.js` moves the focus to `data-title` and back to what had it when the overlay opened, or else the button, or else `#nav-menu` when the button is hidden.
 LiveViewTest cannot look inside a portal, so the tests render `#<name>-portal`, unwrap its `<template>` and send events with `with_target(view, "#<name>-menu")`.
 
