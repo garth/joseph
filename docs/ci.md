@@ -69,4 +69,4 @@ The repository is public, so the jobs run code that anyone may have sent. A pull
 - Print nothing that a pull request chose, such as a file name, a branch name or a title: the runner takes commands from what a job prints. Give such a value to a step in `env`, never as `${{ }}` inside `run`.
 - Every `run` step uses the workflow's default shell, which is bash with `pipefail`. Write a step's result straight to `$GITHUB_OUTPUT`, not through a pipe.
 - A cache's key takes the runner's image from the output `image` of the setup action. `env.ImageOS` is empty in a key.
-- The versions of Erlang and Elixir in [.github/actions/setup/action.yml](../.github/actions/setup/action.yml) are those of the flake's nixpkgs. Change them together with `flake.lock`.
+- The versions of Erlang and Elixir in [.github/actions/setup/action.yml](../.github/actions/setup/action.yml) are those of the flake's nixpkgs. Change them together with `flake.lock`. The coding agents do not move with it: see [Raising an agent's version](setup.md#raising-an-agents-version).
