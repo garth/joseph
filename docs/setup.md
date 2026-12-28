@@ -120,13 +120,42 @@ The licences of Joseph, Claude Code and Copilot are not free ones. The flake all
 
 ### Harness versions
 
-nixpkgs is often behind the harnesses, and Joseph needs recent ones: Claude Code 2.1.354 is the first that knows Opus 5.6. So the flake pins Claude Code and Codex to releases it names in `nix/harnesses/default.nix`, 2.1.357 and 0.177.0 at the time of writing, and the flake's module sets `claude.package` and `codex.package` to them. Where nixpkgs has caught up with a pin, its own package is used.
+Joseph depends on details of each harness that can change from one version to the next, so the flake pins all four, each on its own. An update of the flake's nixpkgs moves none of them, whether nixpkgs' version is older or newer than the pin.
+
+| Harness | Version | Where the pin is |
+| --- | --- | --- |
+| Claude Code | 2.1.357 (Opus 5.6 needs 2.1.354 or later) | `nix/harnesses/claude-code-manifest.json` |
+| Codex | 0.177.0 | `codexVersion` and its hashes in `nix/harnesses/default.nix` |
+| GitHub Copilot CLI | 1.0.114 | `copilotVersion` and its hashes in `nix/harnesses/default.nix` |
+| OpenCode | 2.4.1 | the commit in the address of the input `nixpkgs-opencode` in `flake.nix` |
+
+The flake's module sets `claude.package` and `codex.package` to its builds. It leaves `copilot.package` and `opencode.package` unset, so set those two as well if you want the pinned versions. A Copilot or OpenCode that comes from the host's own nixpkgs moves when the host's nixpkgs does.
 
 - `nix flake update joseph` brings the pins of the newer Joseph along with it.
-- `packages.<system>.claude-code`, `.codex`, `.github-copilot-cli` and `.opencode` are the builds the module runs, for use elsewhere on the host, and `overlays.harnesses` puts the two pinned ones into a nixpkgs of your own.
-- To run another build, set `claude.package` or `codex.package` yourself. `null` makes the server look for the command on the `PATH`.
+- `packages.<system>.claude-code`, `.codex`, `.github-copilot-cli` and `.opencode` are the pinned builds, for those options or for use elsewhere on the host, and `overlays.harnesses` puts all four into a nixpkgs of your own.
+- To run another build, set `claude.package`, `codex.package`, `copilot.package` or `opencode.package` yourself. `null` makes the server look for the command on the `PATH`.
 
-`nix build .#checks.x86_64-linux.harnesses` builds the pinned CLIs and checks their versions, and `nix build .#checks.x86_64-linux.install` starts a NixOS machine with nothing but the flake's module and checks that the server answers and the CLIs are installed (it needs KVM).
+`nix build .#checks.x86_64-linux.harnesses` builds the pinned CLIs, checks their versions and checks that a newer nixpkgs would not move them, and `nix build .#checks.x86_64-linux.install` starts a NixOS machine with nothing but the flake's module and checks that the server answers and the CLIs are installed (it needs KVM).
+
+#### Raising an agent's version
+
+Raise one agent at a time, in a checkout of this repository:
+
+1. Read the agent's release notes from the pinned version to the new one. The transcripts, hooks, plugins and screens that Joseph reads are not stable interfaces, so look for changes to those and to the command line. [harnesses.md](architecture/harnesses.md) says what each adapter relies on.
+2. Change the pin named in the table above. The comments at the top of `nix/harnesses/default.nix` say how, with the commands that print the new hashes. For OpenCode, put a newer nixpkgs commit in the input's address and run `nix flake lock`. Raise the version in `expected` in `nix/tests/harnesses.nix` as well, or the check in step 4 fails.
+3. Check the version, which should have changed for that agent only: `nix eval --raw .#<package>.version`, with `claude-code`, `codex`, `github-copilot-cli` or `opencode` as `<package>`.
+4. Run `nix build .#checks.x86_64-linux.harnesses`, then `mix test test/joseph/harness`. For Claude Code, run `nix shell .#claude-code -c mix test test/joseph/harness/claude_code/connector_gate_test.exs` too, which puts the new version first on the `PATH`. Without `nix shell` the test runs the Claude Code the host has installed, or is skipped if there is none.
+5. Start a trial server and give the agent a task: one that asks for a permission, asks a question and completes. A trial server runs the agent it finds on the `PATH`, which can be the host's old one, so name the new build in the same shell, after `. dev/isolated-env.sh` (which drops every `JOSEPH_*` variable) and before `mix phx.server`:
+
+   ```sh
+   export JOSEPH_CLAUDE_COMMAND=$(nix build --no-link --print-out-paths .#claude-code)/bin/claude
+   "$JOSEPH_CLAUDE_COMMAND" --version
+   ```
+
+   For the others it is `JOSEPH_CODEX_COMMAND` with `.#codex` and `bin/codex`, `JOSEPH_COPILOT_COMMAND` with `.#github-copilot-cli` and `bin/copilot`, and `JOSEPH_OPENCODE_COMMAND` with `.#opencode` and `bin/opencode`. Leave `JOSEPH_CODEX`, `JOSEPH_COPILOT` or `JOSEPH_OPENCODE` unset for the agent you try, because `0` turns it off.
+6. Update the version in the table above, and add a note to [upgrading.md](upgrading.md) if anything changes for the user.
+
+To update everything else, run `nix flake update nixpkgs`, then set the Erlang and Elixir versions in `.github/actions/setup/action.yml` to the ones the new nixpkgs has, and the esbuild and Tailwind versions in `config/config.exs` likewise.
 
 ### Behind a reverse proxy
 
