@@ -140,10 +140,17 @@ The flake's module sets `claude.package` and `codex.package` to its builds. It l
 Raise one agent at a time, in a checkout of this repository:
 
 1. Read the agent's release notes from the pinned version to the new one. The transcripts, hooks, plugins and screens that Joseph reads are not stable interfaces, so look for changes to those and to the command line. [harnesses.md](architecture/harnesses.md) says what each adapter relies on.
-2. Change the pin named in the table above. The comments at the top of `nix/harnesses/default.nix` say how, with the commands that print the new hashes. For OpenCode, put a newer nixpkgs commit in the input's address and run `nix flake lock`.
+2. Change the pin named in the table above. The comments at the top of `nix/harnesses/default.nix` say how, with the commands that print the new hashes. For OpenCode, put a newer nixpkgs commit in the input's address and run `nix flake lock`. Raise the version in `expected` in `nix/tests/harnesses.nix` as well, or the check in step 4 fails.
 3. Check the version, which should have changed for that agent only: `nix eval --raw .#<package>.version`, with `claude-code`, `codex`, `github-copilot-cli` or `opencode` as `<package>`.
-4. Run `nix build .#checks.x86_64-linux.harnesses`, then `mix test test/joseph/harness`. For Claude Code, run `mix test test/joseph/harness/claude_code/connector_gate_test.exs` on a machine that has the new version on its `PATH`; it is skipped where Claude Code is not installed.
-5. Start a trial server and give the agent a task: one that asks for a permission, asks a question and completes.
+4. Run `nix build .#checks.x86_64-linux.harnesses`, then `mix test test/joseph/harness`. For Claude Code, run `nix shell .#claude-code -c mix test test/joseph/harness/claude_code/connector_gate_test.exs` too, which puts the new version first on the `PATH`. Without `nix shell` the test runs the Claude Code the host has installed, or is skipped if there is none.
+5. Start a trial server and give the agent a task: one that asks for a permission, asks a question and completes. A trial server runs the agent it finds on the `PATH`, which can be the host's old one, so name the new build in the same shell, after `. dev/isolated-env.sh` (which drops every `JOSEPH_*` variable) and before `mix phx.server`:
+
+   ```sh
+   export JOSEPH_CLAUDE_COMMAND=$(nix build --no-link --print-out-paths .#claude-code)/bin/claude
+   "$JOSEPH_CLAUDE_COMMAND" --version
+   ```
+
+   For the others it is `JOSEPH_CODEX_COMMAND` with `.#codex` and `bin/codex`, `JOSEPH_COPILOT_COMMAND` with `.#github-copilot-cli` and `bin/copilot`, and `JOSEPH_OPENCODE_COMMAND` with `.#opencode` and `bin/opencode`. Leave `JOSEPH_CODEX`, `JOSEPH_COPILOT` or `JOSEPH_OPENCODE` unset for the agent you try, because `0` turns it off.
 6. Update the version in the table above, and add a note to [upgrading.md](upgrading.md) if anything changes for the user.
 
 To update everything else, run `nix flake update nixpkgs`, then set the Erlang and Elixir versions in `.github/actions/setup/action.yml` to the ones the new nixpkgs has, and the esbuild and Tailwind versions in `config/config.exs` likewise.

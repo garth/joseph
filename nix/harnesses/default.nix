@@ -2,8 +2,9 @@
 # as an overlay. Each has a pin of its own, so an update of the flake's
 # nixpkgs changes none of them, whether nixpkgs' version is older or newer,
 # and each is raised alone. docs/setup.md ("Raising an agent's version") says
-# how to check a new version. After a change here, or to the flake's nixpkgs,
-# run `nix build .#checks.x86_64-linux.harnesses`.
+# how to check a new version. nix/tests/harnesses.nix has the version each
+# should be, so raise it there too. After a change here, or to the flake's
+# nixpkgs, run `nix build .#checks.x86_64-linux.harnesses`.
 #
 # - claude-code: nixpkgs' package with the release manifest swapped, which
 #   holds the version and the checksum of each platform's binary. Opus 5.6

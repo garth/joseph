@@ -6,9 +6,16 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 ## 28 December 2026: Erlang 29.2.1, and all four coding agents pinned
 
-- The server now runs on Erlang 29.2.1 (29.1.3 before), which fixes eight vulnerabilities. One of them can reach Joseph when it sends notifications to browsers: a push service, or someone who can intercept the connection to one, could send a certificate chain that keeps a processor core busy for minutes ([CVE-2026-123639](https://github.com/erlang/otp/security/advisories/GHSA-2h93-86rm-vw2c)).
+- The flake now builds the server with Erlang 29.2.1 (29.1.3 before), which fixes eight vulnerabilities. One of them can reach Joseph when it sends notifications to browsers: a push service, or someone who can intercept the connection to one, could send a certificate chain that keeps a processor core busy for minutes ([CVE-2026-123639](https://github.com/erlang/otp/security/advisories/GHSA-2h93-86rm-vw2c)).
 - The flake now pins GitHub Copilot CLI and OpenCode as well as Claude Code and Codex, and keeps each pin when nixpkgs has a newer version. The versions are the ones the flake gave before: Claude Code 2.1.357, Codex 0.177.0, Copilot 1.0.114 and OpenCode 2.4.1. See [Harness versions](setup.md#harness-versions).
-- The update needs no step if you use the flake's module.
+- The update needs no step if you use the flake's module and let Joseph keep its own nixpkgs.
+- With `joseph.inputs.nixpkgs.follows = "nixpkgs"`, or with a package from `overlays.default`, the server is built with your host's nixpkgs and gets the Erlang that one has. Updating Joseph alone then leaves you on the old Erlang, so update your nixpkgs to one with 29.2.1 or newer, or take out the `follows` line or the overlay's package.
+- To see which Erlang your configuration builds the server with, run this in your host's flake, before or after the switch. The list it prints should have `erlang-29.2.1` or newer in it:
+
+  ```sh
+  nix eval .#nixosConfigurations.<host>.config.services.joseph.package.nativeBuildInputs --apply 'map (p: p.name)'
+  ```
+
 - If Copilot or OpenCode comes from your host's own nixpkgs, it still moves when you update that. To use the pinned one, set `services.joseph.copilot.package = joseph.packages.${system}.github-copilot-cli;` or `services.joseph.opencode.package = joseph.packages.${system}.opencode;`.
 - If you use `overlays.harnesses`, it now sets Copilot and OpenCode too, and it sets all four to the pinned versions even where your nixpkgs has newer ones. An agent can go back a version because of that.
 
