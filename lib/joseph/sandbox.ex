@@ -84,7 +84,7 @@ defmodule Joseph.Sandbox do
   alias Joseph.Workspaces.Workspace
 
   @enforce_keys [:command, :home, :args]
-  defstruct [:command, :home, :args, pass: [], env: %{}]
+  defstruct [:command, :home, :args, :stat, pass: [], env: %{}, pins: []]
 
   @typedoc """
   What a launcher needs to start an agent in the sandbox: bubblewrap's
@@ -92,14 +92,18 @@ defmodule Joseph.Sandbox do
   names of the variables to pass on from the tmux server (`:pass`) and
   the variables the sandbox sets itself (`:env`): `HOME`, and those of
   the settings the server's environment gives git that are on the list
-  of plain ones.
+  of plain ones. `:pins` are the folders the sandbox checks before it
+  becomes the agent, each with the device and inode it had when it was
+  judged, and `:stat` the program that reads them.
   """
   @type t :: %__MODULE__{
           command: String.t(),
           home: String.t(),
           args: [String.t()],
           pass: [String.t()],
-          env: %{String.t() => String.t()}
+          env: %{String.t() => String.t()},
+          stat: String.t() | nil,
+          pins: [{String.t(), String.t()}]
         }
 
   # What a program needs to find its way: where programs are, the
@@ -235,15 +239,16 @@ defmodule Joseph.Sandbox do
     workspace = Workspaces.get(session.workspace_id)
 
     with command when is_binary(command) <- command() || {:error, :not_set_up},
+         {:ok, stat} <- stat(),
          socket when is_binary(socket) <- Joseph.MCP.tasks_socket_path() || {:error, :no_socket},
          {:ok, home, tmp} <- folders(session.id),
          {:ok, attachments} <- attach(session.id, Map.get(context, :attachments, [])),
          :ok <- own_repository(workspace),
-         {:ok, granted} <- granted(session.id, workspace, needs),
          write =
            [context.cwd] ++
              List.wrap(context.env["JOSEPH_FILES_DIR"]) ++ Map.get(needs, :write, []),
-         :ok <- apart(write) do
+         :ok <- apart(write),
+         {:ok, granted, pins} <- granted(session.id, workspace, needs, write, stat) do
       nix = nix_socket()
 
       spec = %{
@@ -270,7 +275,15 @@ defmodule Joseph.Sandbox do
         |> Map.merge(if nix == [], do: %{}, else: %{"NIX_REMOTE" => "daemon"})
 
       {:ok,
-       %__MODULE__{command: command, home: home, args: Mounts.args(spec), pass: pass(), env: env}}
+       %__MODULE__{
+         command: command,
+         home: home,
+         args: Mounts.args(spec),
+         pass: pass(),
+         env: env,
+         stat: stat,
+         pins: pins
+       }}
     end
   end
 
@@ -284,18 +297,70 @@ defmodule Joseph.Sandbox do
   #
   # The folders to write to are recorded, for the launches after this one
   # to judge theirs by (`Joseph.Sandbox.Grants`).
-  defp granted(session_id, workspace, needs) do
+  #
+  # Bubblewrap mounts the folders later, by their paths. So each folder's
+  # device and inode are taken here, as `pins`, and the sandbox compares
+  # them with what it was given before it becomes the agent
+  # (`Joseph.Harness.Tmux`): another folder put in the place of one that
+  # was judged is a start that fails.
+  defp granted(session_id, workspace, needs, write, stat) do
     Grants.locked(fn ->
       with {:ok, policy} <- own_policy(),
            {:ok, held} <- recorded(session_id, Grants.held()),
            written = written(policy, held, needs),
            {:ok, granted} <- grants(policy, workspace, kept(needs), written),
-           :ok <- steady(Map.get(needs, :write, []), written),
+           :ok <- steady(Map.get(needs, :write, []) ++ Map.get(needs, :read, []), written),
+           {:ok, pins} <- pins(stat, granted, write),
            given = for({real, _path} <- granted.write, do: real) ++ real_writes(needs),
            {:ok, _} <- recorded(session_id, Grants.record(session_id, given)) do
-        {:ok, granted}
+        {:ok, granted, pins}
       end
     end)
+  end
+
+  # `{path, identity}` for each folder of the task's, by the path it has
+  # inside. A folder of the policy's is looked at by its real path, and
+  # has to be there still, with no link on the way.
+  defp pins(stat, granted, write) do
+    granted = granted.write ++ granted.read
+    folders = granted ++ for(path <- write, do: {path, path})
+
+    with {:ok, identities} <- identities(stat, for({from, _to} <- folders, do: from)),
+         true <- Enum.all?(granted, fn {real, _path} -> Dirs.real(real) == real end) do
+      {:ok, Enum.zip_with(folders, identities, fn {_from, to}, identity -> {to, identity} end)}
+    else
+      _ -> {:error, :folders_changed}
+    end
+  end
+
+  defp identities(stat, folders) do
+    case Command.run(stat, ["-L", "-c", "%d:%i", "--" | folders], timeout: @probe_timeout) do
+      {output, 0} ->
+        identities = String.split(output, "\n", trim: true)
+
+        if length(identities) == length(folders) and
+             Enum.all?(identities, &(&1 =~ ~r/\A\d+:\d+\z/)),
+           do: {:ok, identities},
+           else: :error
+
+      _ ->
+        :error
+    end
+  rescue
+    ErlangError -> :error
+  end
+
+  # The program that reads a folder's identity, outside and inside. It is
+  # one of the system's, named by its whole path, so that a folder of the
+  # task's on PATH cannot offer another.
+  defp stat do
+    with path when is_binary(path) <- System.find_executable("stat"),
+         folder = path |> Path.dirname() |> Dirs.real(),
+         true <- Enum.any?(~w(/nix/store /usr /bin), &within?(folder, &1)) do
+      {:ok, Path.join(folder, "stat")}
+    else
+      _ -> {:error, :no_stat}
+    end
   end
 
   defp own_policy do
@@ -304,6 +369,8 @@ defmodule Joseph.Sandbox do
 
   defp recorded(_session_id, :ok), do: {:ok, []}
   defp recorded(_session_id, {:ok, held}), do: {:ok, held}
+
+  defp recorded(_session_id, {:error, {:unrecorded, _name}} = error), do: error
 
   defp recorded(session_id, {:error, reason}) do
     log("the folders tasks may write to could not be read or kept for #{session_id}", reason)
@@ -321,8 +388,9 @@ defmodule Joseph.Sandbox do
     end)
   end
 
-  # A folder the harness asks to write to is mounted by its path, so no
-  # task may be able to change where that leads.
+  # What the harness asks for is mounted by its path, so no task may be
+  # able to change where that leads: to write to another folder, or to
+  # read a file of the user's that the task was never given.
   defp steady(paths, written) do
     case Enum.find(paths, &through?(&1, written)) do
       nil -> :ok
@@ -729,9 +797,22 @@ defmodule Joseph.Sandbox do
 
   defp why({:needs_through, path}),
     do:
-      "the folder #{path}, where the harness keeps its sign-in, is reached through a folder " <>
-        "that tasks can write to, so a task could put another folder in its place. Keep it " <>
-        "somewhere else"
+      "#{path}, which the harness needs (its sign-in, or the user's instructions and " <>
+        "settings), is reached through a folder that tasks can write to, so a task could put " <>
+        "something else in its place. Keep it somewhere else, or do not give that folder away"
+
+  defp why({:unrecorded, name}),
+    do:
+      "the task #{name} is still running in a sandbox that an earlier version of the server " <>
+        "made, with no record of the folders it may write to. End that task first"
+
+  defp why(:folders_changed),
+    do: "a folder it is to have could not be looked at, or changed while it was being checked"
+
+  defp why(:no_stat),
+    do:
+      "the program stat, which checks the folders a task is given, is not among the " <>
+        "system's programs (/nix/store, /usr or /bin)"
 
   defp why(:sandboxes_shared),
     do:

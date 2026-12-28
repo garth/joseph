@@ -102,7 +102,8 @@ defmodule Joseph.Harness.ClaudeCode.Login do
 
   @doc """
   Whether `dir` may be the sign-in's folder of sandboxed tasks (see the
-  moduledoc): `{:ok, path}` with the path to use, or `{:error, reason}`
+  moduledoc): `{:ok, path}` with the folder's real path, which is the one
+  that was checked and the one to use from here on, or `{:error, reason}`
   for `explain/1`.
   """
   def folder(dir) when is_binary(dir) do
@@ -110,8 +111,9 @@ defmodule Joseph.Harness.ClaudeCode.Login do
          path = Path.expand(dir),
          :ok <- private(path),
          :ok <- steady(path),
-         :ok <- apart(Dirs.real(path)) do
-      {:ok, path}
+         real = Dirs.real(path),
+         :ok <- apart(real) do
+      {:ok, real}
     end
   end
 

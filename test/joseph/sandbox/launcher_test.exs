@@ -38,9 +38,9 @@ defmodule Joseph.Sandbox.LauncherTest do
     refute script =~ "it's two"
     # Bubblewrap runs a shell that says the sandbox is there, and that
     # shell runs the agent.
-    assert script =~ ~s(exec '/somewhere/bwrap' --clearenv "$@" --args 9 -- /bin/sh -c ')
-    assert script =~ ~s(' sh 'claude' '--flag'\n)
-    assert script =~ "exec 8> '#{dir}/sandbox.inside'"
+    assert script =~ ~s(exec '/somewhere/bwrap' --clearenv "$@" --json-status-fd 7 --args 9 -- /bin/sh -c ')
+    assert script =~ ~s(' sh '' -- 'claude' '--flag'\n)
+    assert script =~ "exec 8> '#{dir}/sandbox.inside' 7> '#{dir}/sandbox.status'"
     # What the agent keeps of the server's environment is named, one by one.
     assert script =~ ~s(if [ "${PATH+x}" ]; then set -- "$@" --setenv PATH "$PATH"; fi)
     assert script =~ ~s(--setenv TERM "$TERM")
@@ -186,6 +186,42 @@ defmodule Joseph.Sandbox.LauncherTest do
     assert {_, status} = run(sh, path)
     assert status in [126, 127]
     assert File.read!(inside) == ""
+  end
+
+  # The server judges a folder and bubblewrap mounts it a moment later.
+  @tag skip: !usable?() && "bubblewrap cannot make a sandbox here"
+  test "run for real, a folder swapped since it was checked stops the start", %{dir: dir} do
+    out = Path.join(dir, "out")
+    File.mkdir_p!(out)
+    given = Path.join(dir, "given")
+    File.mkdir_p!(given)
+    {identity, 0} = System.cmd("stat", ["-c", "%d:%i", given])
+    agent = ["sh", "-c", ~s(echo ran > "#{out}/ran")]
+
+    sandbox = %{
+      real_sandbox(dir, out, ["--ro-bind", given, given])
+      | stat: System.find_executable("stat"),
+        pins: [{given, String.trim(identity)}]
+    }
+
+    [sh, path] = Tmux.launcher(dir, agent, %{}, %{sandbox: sandbox})
+    assert {_, 0} = run(sh, path)
+    assert File.exists?(Path.join(out, "ran"))
+    File.rm!(Path.join(out, "ran"))
+
+    # The folder is moved away and another put where it was, first by a
+    # link and then by a folder.
+    File.rename!(given, given <> ".old")
+
+    for put <- [fn -> File.ln_s!(out, given) end, fn -> File.mkdir!(given) end] do
+      File.rm_rf!(given)
+      put.()
+      [sh, path] = Tmux.launcher(dir, agent, %{}, %{sandbox: sandbox})
+      assert {output, 70} = run(sh, path)
+      assert output =~ "#{given} is not the folder that was checked"
+      refute File.exists?(Path.join(out, "ran"))
+      assert File.read!(Path.join(dir, "sandbox.inside")) == ""
+    end
   end
 
   # Some shells read a process's command line a byte at a time and get

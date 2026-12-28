@@ -426,12 +426,14 @@ defmodule Joseph.SandboxTest do
                  {:error, {:folder_through, link}}
       end
 
-      # The same for a folder the harness writes to.
-      needs = %{write: [link]}
+      # The same for a folder the harness writes to, and for a file of the
+      # user's it reads.
       write_policy("sandbox:\n  default: off")
 
-      assert Sandbox.plan(second, Harness.context(second), needs) ==
-               {:error, {:needs_through, link}}
+      for needs <- [%{write: [link]}, %{read: [link]}] do
+        assert Sandbox.plan(second, Harness.context(second), needs) ==
+                 {:error, {:needs_through, link}}
+      end
 
       # A record that cannot be read is not taken for an empty one.
       record = Path.join(Path.dirname(Sandbox.home(first.id)), "written")

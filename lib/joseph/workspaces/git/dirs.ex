@@ -58,24 +58,14 @@ defmodule Joseph.Workspaces.Git.Dirs do
 
   @doc """
   `path` with every symbolic link on it followed, as `realpath -m` gives
-  it: what does not exist is kept as it is.
+  it: what does not exist is kept as it is. A `..` is taken where the
+  kernel takes it, from the folder the names before it really led to, so
+  a link followed by `..` ends up where opening the path would.
   """
   @spec real(String.t()) :: String.t()
-  def real(path), do: path |> Path.expand() |> Path.split() |> follow("/", 0)
-
-  defp follow([], done, _links), do: done
-  defp follow(["/" | rest], _done, links), do: follow(rest, "/", links)
-
-  defp follow([name | rest], done, links) do
-    here = Path.join(done, name)
-
-    case File.read_link(here) do
-      {:ok, target} when links < 40 ->
-        target |> Path.expand(done) |> Path.split() |> Kernel.++(rest) |> follow("/", links + 1)
-
-      _ ->
-        follow(rest, here, links)
-    end
+  def real(path) do
+    {real, _places} = walk(path)
+    real
   end
 
   @doc """
@@ -85,21 +75,32 @@ defmodule Joseph.Workspaces.Git.Dirs do
   somewhere else. It follows links as `real/1` does.
   """
   @spec passed(String.t()) :: [String.t()]
-  def passed(path), do: path |> Path.expand() |> Path.split() |> passed("/", 0, [])
+  def passed(path) do
+    {_real, places} = walk(path)
+    places
+  end
 
-  defp passed([], _done, _links, places), do: places
-  defp passed(["/" | rest], _done, links, places), do: passed(rest, "/", links, places)
+  # One walk for both, so that they cannot differ.
+  defp walk(path), do: path |> whole_path() |> Path.split() |> step("/", 0, [])
 
-  defp passed([name | rest], done, links, places) do
+  defp whole_path("~" <> _ = path), do: Path.expand(path)
+  defp whole_path(path), do: Path.absname(path)
+
+  defp step([], done, _links, places), do: {done, places}
+  defp step(["/" | rest], _done, links, places), do: step(rest, "/", links, places)
+  defp step(["." | rest], done, links, places), do: step(rest, done, links, places)
+  defp step([".." | rest], done, links, places), do: step(rest, Path.dirname(done), links, places)
+
+  defp step([name | rest], done, links, places) do
     here = Path.join(done, name)
 
     case File.read_link(here) do
+      # An absolute target begins with "/", which starts again from there.
       {:ok, target} when links < 40 ->
-        (Path.split(Path.expand(target, done)) ++ rest)
-        |> passed("/", links + 1, [here | places])
+        step(Path.split(target) ++ rest, done, links + 1, [here | places])
 
       _ ->
-        passed(rest, here, links, [here | places])
+        step(rest, here, links, [here | places])
     end
   end
 
@@ -144,7 +145,7 @@ defmodule Joseph.Workspaces.Git.Dirs do
   # repository.
   defp named(dir, dot_git) do
     with {:ok, "gitdir: " <> target} <- line(dot_git),
-         git_dir = target |> Path.expand(dir) |> real(),
+         git_dir = target |> Path.absname(dir) |> real(),
          {:ok, %File.Stat{type: :directory}} <- File.lstat(git_dir) do
       if Path.basename(Path.dirname(git_dir)) == "worktrees",
         do: linked(dir, dot_git, git_dir),
@@ -164,14 +165,14 @@ defmodule Joseph.Workspaces.Git.Dirs do
     common_dir = git_dir |> Path.dirname() |> Path.dirname()
 
     with {:common, {:ok, common}} <- {:common, line(Path.join(git_dir, "commondir"))},
-         {:common, true} <- {:common, same?(Path.expand(common, git_dir), common_dir)},
+         {:common, true} <- {:common, same?(Path.absname(common, git_dir), common_dir)},
          {:back, {:ok, back}} <- {:back, line(Path.join(git_dir, "gitdir"))},
-         back = Path.expand(back, git_dir),
+         back = Path.absname(back, git_dir),
          {:back, true} <- {:back, same?(back, dot_git)},
          # Git writes the path with no links in it. One that has a link in
          # it now has had its folder, or one above, swapped for a link to
          # somewhere else.
-         {:link, true} <- {:link, real(back) == back},
+         {:link, true} <- {:link, real(back) == Path.expand(back)},
          {:whole, true} <- {:whole, repository?(common_dir)} do
       {:ok, %__MODULE__{work_tree: dir, git_dir: git_dir, common_dir: common_dir}}
     else

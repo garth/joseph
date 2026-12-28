@@ -583,6 +583,19 @@ defmodule Joseph.SandboxInsideTest do
     assert Tmux.last_launch(session) == :none
   end
 
+  test "an agent that is over at once has started", context do
+    %{session: session, command: command} = context
+    File.write!(command, "#!/bin/sh\nexit 0\n")
+    File.chmod!(command, 0o755)
+
+    for _ <- 1..5 do
+      {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+      assert {:ok, _native_id} = ClaudeCode.start(session, "the brief", launch)
+      Tmux.kill(session)
+      assert wait_for(fn -> Tmux.presence(session) == :gone end)
+    end
+  end
+
   test "after a restart a launcher that ran is a start only if the sandbox said so", context do
     %{session: session, command: command} = context
     File.write!(command, "#!/bin/sh\nexec cat\n")
@@ -595,6 +608,26 @@ defmodule Joseph.SandboxInsideTest do
     # nothing has been said from inside.
     File.write!(Path.join(launch.runtime_dir, "sandbox.inside"), "")
     assert Tmux.last_launch(session) == {:error, :sandbox_not_entered}
+
+    # An agent that was over before anybody looked inside did start, and
+    # one that bubblewrap says ended otherwise did not.
+    status = Path.join(launch.runtime_dir, "sandbox.status")
+    before = File.read!(status)
+    File.write!(status, before <> ~s({ "exit-code": 127 }\n))
+    assert Tmux.last_launch(session) == {:error, :sandbox_not_entered}
+    File.write!(status, before <> ~s({ "exit-code": 0 }\n))
+    assert {:ran, %{native_session_id: ^native_id}} = Tmux.last_launch(session)
+    File.write!(status, before)
+
+    # While it runs, no other task starts if nobody knows what this one
+    # may write to: an earlier version of the server left no record.
+    record = Path.join(Path.dirname(Sandbox.home(session.id)), "written")
+    assert File.exists?(record)
+    File.rm!(record)
+    {:ok, other} = Joseph.Sessions.create_session(%{kind: "worker", harness: "claude_code"})
+
+    assert Sandbox.plan(other, %{cwd: launch.cwd, env: %{}, runtime_dir: launch.runtime_dir}) ==
+             {:error, {:unrecorded, session.name || session.id}}
 
     # A terminal that ends like that started no agent.
     Tmux.kill(session)

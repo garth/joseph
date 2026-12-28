@@ -41,8 +41,16 @@ defmodule Joseph.Harness.Tmux do
   # Where a sandboxed launch says, from inside, that the sandbox is there.
   # It is empty until then.
   @sandbox_inside "sandbox.inside"
+  # Where bubblewrap says how the command it ran ended, as JSON.
+  @sandbox_status "sandbox.status"
 
-  # What bubblewrap runs in the sandbox: a shell that makes sure the
+  # What bubblewrap runs in the sandbox: a shell that first compares each
+  # folder of the task's with the one the server checked, by device and
+  # inode. The mounts can no longer change, so what passes here is what
+  # the agent has. The arguments before `--` are the program that reads
+  # them and then each folder with what it has to be.
+  #
+  # After that the shell makes sure the
   # agent's command is there and becomes the agent. A shell cannot say that
   # it has become something else, and an `exec` can still fail, for one
   # when the interpreter a script names is missing. So a process beside it
@@ -57,6 +65,16 @@ defmodule Joseph.Harness.Tmux do
   # with it.
   @inside_shell "/bin/sh"
   @inside """
+  stat=$1
+  shift
+  while [ "$1" != "--" ]; do
+    [ "$("$stat" -c %d:%i -- "$1" 2>/dev/null)" = "$2" ] || {
+      echo "joseph: $1 is not the folder that was checked" >&2
+      exit 70
+    }
+    shift 2
+  done
+  shift
   command -v "$1" >/dev/null 2>&1 || { echo "joseph: $1 is not in the sandbox" >&2; exit 127; }
   IFS= read -r was </proc/$$/cmdline
   [ -n "$was" ] || { echo "joseph: the agent's start could not be watched" >&2; exit 70; }
@@ -211,7 +229,9 @@ defmodule Joseph.Harness.Tmux do
   # the sandbox or to find the agent's command in it. So a sandboxed start
   # counts only once the shell that bubblewrap runs inside has become the
   # agent, which is when the file the launcher opened is written to
-  # (`sandboxed/4`). A terminal that
+  # (`sandboxed/4`), or once bubblewrap has said that what it ran ended
+  # with status 0: an agent can be over before anybody looks, and a shell
+  # that did not become the agent never ends that way. A terminal that
   # ends without that started no agent, and neither did one that has not
   # written it by the end of the wait, which is ended.
   defp entered(%Session{sandbox: true} = session, path, wait) do
@@ -235,7 +255,14 @@ defmodule Joseph.Harness.Tmux do
 
   defp entered?(runtime_dir) do
     case File.lstat(Path.join(runtime_dir, @sandbox_inside)) do
-      {:ok, %File.Stat{type: :regular, size: size}} -> size > 0
+      {:ok, %File.Stat{type: :regular, size: size}} when size > 0 -> true
+      _ -> ended_well?(Path.join(runtime_dir, @sandbox_status))
+    end
+  end
+
+  defp ended_well?(path) do
+    case File.read(path) do
+      {:ok, text} -> text =~ ~r/"exit-code"\s*:\s*0\s*[,}]/
       _ -> false
     end
   end
@@ -470,7 +497,11 @@ defmodule Joseph.Harness.Tmux do
   once the shell has become the agent. Nothing outside the sandbox writes
   there and a failed `exec` leaves it empty, so `start/3` and
   `last_launch/1` take a sandboxed agent to have started only once the
-  file holds something.
+  file holds something, or once bubblewrap has written to
+  `sandbox.status` that the agent ended with status 0.
+
+  First of all the shell looks at each of the sandbox's `:pins`, and ends
+  when a folder mounted there is not the one the server checked.
   """
   def launcher(runtime_dir, argv, env, note \\ %{}) do
     path = Path.join(runtime_dir, @launcher)
@@ -527,7 +558,8 @@ defmodule Joseph.Harness.Tmux do
     # Written anew and empty for each launch, so that what an earlier one
     # said counts for nothing.
     marker = Path.join(runtime_dir, @sandbox_inside)
-    Joseph.PrivateFile.write!(marker, "")
+    status = Path.join(runtime_dir, @sandbox_status)
+    for path <- [marker, status], do: Joseph.PrivateFile.write!(path, "")
 
     pass =
       for name <- sandbox.pass, name =~ @name, not Map.has_key?(env, name) do
@@ -539,12 +571,15 @@ defmodule Joseph.Harness.Tmux do
       ~s( || { echo "joseph: the sandbox's options could not be read" >&2; exit 70; }\n),
       ["rm -f -- ", shell_quote(file), " && ! [ -e ", shell_quote(file), " ] || "],
       ~s({ echo "joseph: the sandbox's options could not be removed" >&2; exit 70; }\n),
-      ["exec 8> ", shell_quote(marker)],
+      ["exec 8> ", shell_quote(marker), " 7> ", shell_quote(status)],
       ~s( || { echo "joseph: the sandbox's start could not be recorded" >&2; exit 70; }\n),
       "set --\n",
       pass,
-      ["exec ", shell_quote(sandbox.command), ~s( --clearenv "$@" --args 9 -- )],
+      ["exec ", shell_quote(sandbox.command), ~s( --clearenv "$@" --json-status-fd 7 --args 9 -- )],
       [@inside_shell, " -c ", shell_quote(@inside), " sh "],
+      [shell_quote(sandbox.stat || ""), " "],
+      for({folder, identity} <- sandbox.pins, do: [shell_quote(folder), " ", identity, " "]),
+      "-- ",
       Enum.map_join(argv, " ", &shell_quote/1),
       "\n"
     ]

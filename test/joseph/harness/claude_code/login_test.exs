@@ -150,6 +150,10 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
         {_, 0} = System.cmd("chmod", [mode, above])
         assert Login.folder(login) == {:ok, login}
       end
+
+      # What is used from here on is the folder that was checked, by the
+      # path it really has.
+      assert Login.folder(Path.join(dir, "way/login")) == {:ok, Joseph.Workspaces.Git.Dirs.real(login)}
     end
 
     test "that is one of the server's own, or inside one or around one, is refused" do

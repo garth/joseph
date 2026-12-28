@@ -1394,7 +1394,7 @@ defmodule Joseph.Workspaces.Git.Call do
           {:ok, text} <- [small_file(folder, ["info", "alternates"])],
           line <- String.split(text, "\n", trim: true),
           not String.starts_with?(line, "#"),
-          path = line |> Path.expand(folder) |> Dirs.real(),
+          path = line |> Path.absname(folder) |> Dirs.real(),
           path not in found,
           Path.basename(path) == "objects",
           File.dir?(path) and File.exists?(Path.join(Path.dirname(path), "HEAD")),
