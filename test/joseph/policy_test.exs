@@ -325,6 +325,19 @@ defmodule Joseph.PolicyTest do
       end)
     end
 
+    # A section somebody began, or whose lines lost their indent.
+    @emptied [
+      {"sandbox:", "sandbox must be a mapping"},
+      {"sandbox: ~", "sandbox must be a mapping"},
+      {"sandbox:\n  default:", "sandbox.default must be on or off"},
+      {"sandbox:\n  workspaces:", "sandbox.workspaces must be a mapping"},
+      {"sandbox:\n  workspaces:\n    repo:", "sandbox.workspaces.repo must be on or off"},
+      {"sandbox:\n  repos:", "sandbox.repos must be a mapping"},
+      {"sandbox:\n  repos:\n    app:", "sandbox.repos.app must be on or off"},
+      {"sandbox:\n  folders:", "sandbox.folders must be a mapping"},
+      {"sandbox:\n  no_push:", "sandbox.no_push must be a list"}
+    ]
+
     defp own(yaml) do
       Joseph.SandboxHelpers.write_policy(yaml)
       Policy.load_own()
@@ -355,6 +368,22 @@ defmodule Joseph.PolicyTest do
           ] do
         assert {:error, {:invalid_policy, [message]}} = own(yaml), yaml
         assert message =~ problem
+      end
+    end
+
+    test "refuses a sandbox section, or a key in it, with nothing under it" do
+      for {yaml, problem} <- @emptied do
+        assert {:error, {:invalid_policy, [message]}} = own(yaml), yaml
+        assert message =~ problem
+      end
+    end
+
+    test "which a server with no sandbox reads as not there" do
+      for {yaml, _problem} <- @emptied do
+        Joseph.SandboxHelpers.write_policy(yaml)
+        assert {:ok, %Policy{sandbox: sandbox}} = Policy.load(), yaml
+        assert sandbox == %Policy{}.sandbox
+        assert Joseph.Sandbox.wanted("repo", "app") == {:ok, :off, "sandbox.default=off"}
       end
     end
   end
@@ -404,16 +433,6 @@ defmodule Joseph.PolicyTest do
     test "refuses a slip, which must not read as off" do
       for {yaml, problem} <- [
             {"sandbox: on", "sandbox must be a mapping"},
-            # A section somebody began, or whose lines lost their indent.
-            {"sandbox:", "sandbox must be a mapping"},
-            {"sandbox: ~", "sandbox must be a mapping"},
-            {"sandbox:\n  default:", "sandbox.default must be on or off"},
-            {"sandbox:\n  workspaces:", "sandbox.workspaces must be a mapping"},
-            {"sandbox:\n  workspaces:\n    repo:", "sandbox.workspaces.repo must be on or off"},
-            {"sandbox:\n  repos:", "sandbox.repos must be a mapping"},
-            {"sandbox:\n  repos:\n    app:", "sandbox.repos.app must be on or off"},
-            {"sandbox:\n  folders:", "sandbox.folders must be a mapping"},
-            {"sandbox:\n  no_push:", "sandbox.no_push must be a list"},
             {"sandbox:\n  default: yes please", "sandbox.default must be on or off"},
             {"sandbox:\n  default: record", "sandbox.default must be on or off"},
             {"sandbox:\n  defualt: on", "sandbox does not take \"defualt\""},

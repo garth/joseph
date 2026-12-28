@@ -345,6 +345,12 @@ defmodule Joseph.Workspaces.Push do
                "The branch is pushed, but the pull request could not be opened. Say so in " <>
                  "needs_attention when you complete the task."}
 
+            :unknown_address ->
+              {nil,
+               "The branch is pushed and gh opened a pull request, but the address it gave " <>
+                 "is not on the remote's host, so the server did not record it. Say so in " <>
+                 "needs_attention when you complete the task."}
+
             _none ->
               {nil, none()}
           end

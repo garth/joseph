@@ -617,7 +617,8 @@ defmodule Joseph.Workspaces.PushTest do
       gh = Path.join(base, "gh")
       File.write!(gh, String.replace(File.read!(gh), @pr, "https://git.example.org/a/b/pull/3"))
       assert {:ok, %{pr_url: nil, note: note}} = Push.run(task, "A title", nil)
-      assert note =~ "could not be opened"
+      assert note =~ "gh opened a pull request"
+      assert note =~ "not on the remote's host"
     end
 
     test "is left out where the policy has tasks end with a push", %{task: task, base: base} do

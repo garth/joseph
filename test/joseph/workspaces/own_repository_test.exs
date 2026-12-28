@@ -380,6 +380,32 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert Workspaces.discard(mine, loss_now) == {:kept, :already_removed}
     end
 
+    test "deletes nothing when what the list stands for has changed, though it reads the same" do
+      assert {:ok, mine} = own("task-one")
+      names = ~w(a1 a2 a3 a4 a5)
+      write = fn name, text -> File.write!(Path.join(mine.path, name), text) end
+      for name <- names, do: write.(name, "one\n")
+      File.write!(Path.join(mine.path, ".gitignore"), "/ignored\n")
+      assert {:ok, loss} = Workspaces.would_lose(mine)
+
+      changes = [
+        fn -> write.("a1", "two\n") end,
+        fn -> File.rename!(Path.join(mine.path, "a5"), Path.join(mine.path, "a6")) end,
+        fn -> write.("ignored", "x\n") end
+      ]
+
+      Enum.reduce(changes, loss, fn change, shown ->
+        change.()
+        assert {:changed, now} = Workspaces.discard(mine, shown)
+        assert now.lost == shown.lost
+        assert File.dir?(mine.path)
+        now
+      end)
+
+      assert {:ok, shown} = Workspaces.would_lose(mine)
+      assert {:removed, _} = Workspaces.discard(mine, shown)
+    end
+
     test "leaves a repository that a task uses, and any other workspace", context do
       stop_sessions_on_exit()
       assert {:ok, mine} = own("task-one")

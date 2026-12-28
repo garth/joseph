@@ -155,8 +155,9 @@ defmodule Joseph.Policy do
 
   So is anything this reader could understand in another way than it was
   meant: a key written twice, of which YAML keeps one, a second document,
-  which would be read in place of the first, and a name in the `sandbox`
-  section that is no listed repository.
+  which would be read in place of the first, a name in the `sandbox`
+  section that is no listed repository, and that section, or a key in it,
+  with nothing under it, which `parse/1` reads as one that is not there.
   """
   def load_own do
     with {:ok, text} <- File.read(path()),
@@ -164,7 +165,7 @@ defmodule Joseph.Policy do
          {:ok, data} when data != %{} <- read_yaml(yaml),
          :ok <- one_reading(yaml),
          :ok <- known(data),
-         {:ok, policy} <- parse(text),
+         {:ok, policy} <- read(text, & &1),
          :ok <- listed(policy) do
       {:ok, policy}
     else
@@ -243,12 +244,30 @@ defmodule Joseph.Policy do
   @doc "The starter AGENTS.md that ships with Joseph."
   def template, do: Application.app_dir(:joseph, "priv/templates/AGENTS.md")
 
-  @doc "Reads a policy from the text of an AGENTS.md."
-  def parse(text) when is_binary(text) do
+  @doc """
+  Reads a policy from the text of an AGENTS.md. A `sandbox` section with
+  nothing under it, or a key in it with nothing, sets nothing, as in any
+  other section.
+  """
+  def parse(text) when is_binary(text), do: read(text, &unset_empty/1)
+
+  defp unset_empty(%{"sandbox" => section} = data),
+    do: %{data | "sandbox" => filled(section || %{})}
+
+  defp unset_empty(data), do: data
+
+  defp filled(%{} = map),
+    do: for({key, value} <- map, value != nil, into: %{}, do: {key, filled(value)})
+
+  defp filled(value), do: value
+
+  # `prepare` is given what the front matter says before it is checked.
+  defp read(text, prepare) do
     # A text with no front matter is all guidance.
     {yaml, body} = with :none <- split(text), do: {"", text}
 
     with {:ok, data} <- read_yaml(yaml) do
+      data = prepare.(data)
       delegation = section(data, "delegation")
       workspaces = section(data, "workspaces")
       coordinator = section(data, "coordinator")
@@ -400,8 +419,9 @@ defmodule Joseph.Policy do
   def push?(%__MODULE__{sandbox: %{no_push: no_push}}, repo), do: repo not in no_push
 
   # The `sandbox` section. A section that is there and is not a mapping is
-  # a mistake, one with nothing in it included, and so is a name or a
-  # value it does not know: a slip there must not read as off.
+  # a mistake, and so is a name or a value it does not know: a slip there
+  # must not read as off. One with nothing in it gets here only from
+  # `load_own/0`, for a server that has a sandbox.
   defp sandbox(data, section) do
     with :ok <- mapping(data, "sandbox"),
          :ok <- known(section, "sandbox", ~w(default workspaces repos folders no_push)),

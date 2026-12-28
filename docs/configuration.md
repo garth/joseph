@@ -342,7 +342,7 @@ If a task's scratch area turns out to be worth keeping, ask Joseph to keep it. O
 
 Where the server has a sandbox ([Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox)), the `sandbox` section of the front matter says which tasks run in it. Without the section none does. On such a server the file itself has to be there, with its front matter whole: while it is missing, empty or cut short, or its front matter sets nothing, the server starts no task and pushes for none, where a server without a sandbox would carry on with the starter.
 
-Such a server also stops at anything in the front matter that it does not fully understand, so that a slip never turns the sandbox off without a word: a `sandbox:` with nothing under it, a top-level section it does not know, a key written twice, a second YAML document, or a name in the `sandbox` section that is not a listed repository. The refusal names what is wrong. Tasks start again once the file is put right.
+Such a server also stops at anything in the front matter that it does not fully understand, so that a slip never turns the sandbox off without a word: a `sandbox:`, or a key in it, with nothing under it, a top-level section it does not know, a key written twice, a second YAML document, or a name in the `sandbox` section that is not a listed repository. The refusal names what is wrong. Tasks start again once the file is put right. A server without a sandbox reads an empty `sandbox:` or key as one that is not there.
 
 ```yaml
 sandbox:
@@ -464,7 +464,7 @@ With `none`, say in the text of AGENTS.md, or in the conversation, what you want
 
 The values of `repo_finish` are named for the branch lane. On the direct lane, `pull-request` and `push` both mean commit and push to the default branch, and `none` switches the rule and the check off there as well.
 
-Agents open pull requests with `gh`, so it has to be installed and logged in (`gh auth login`, or a `GH_TOKEN` in the service's environment) for the user the service runs as, and that user has to be able to push to `origin`.
+Agents open pull requests with `gh`, so it has to be installed and logged in (`gh auth login`, or a `GH_TOKEN` in the service's environment) for the user the service runs as, and that user has to be able to push to `origin`. For a sandboxed task the server opens the pull request, and records it only when its address is on the host in the remote's address. On a GitHub Enterprise server whose web pages have another host name, the pull request is opened, the task is told that it was not recorded, and you have to look it up yourself.
 
 ## Pages
 

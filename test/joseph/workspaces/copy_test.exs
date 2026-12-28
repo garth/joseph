@@ -685,6 +685,95 @@ defmodule Joseph.Workspaces.CopyTest do
     end
   end
 
+  describe "look/3" do
+    setup %{source: source, path: path} do
+      :ok = Copy.create(source, path, "task", "refs/remotes/origin/main")
+      commit!(path, "work.txt", "done\n", "the task's work")
+      git!(path, ["checkout", "--quiet", "-b", "other"])
+      commit!(path, "other.txt", "one\n", "on another branch")
+      git!(path, ["tag", "mine"])
+      File.write!(Path.join(path, "other.txt"), "two\n")
+      git!(path, ["stash", "--quiet"])
+      commit!(path, "other.txt", "three\n", "before the amend")
+      git!(path, ["commit", "--quiet", "--amend", "-m", "after it"])
+      git!(path, ["checkout", "--quiet", "task"])
+      :ok
+    end
+
+    defp lists?(%{lost: lost}, texts), do: Enum.all?(texts, &(Enum.join(lost, "\n") =~ &1))
+
+    test "names every ref and loose commit when the task's branch is gone", context do
+      %{source: source, path: path} = context
+      git!(path, ["branch", "-m", "task", "renamed"])
+      look = Copy.look(source, path, "task")
+      assert %{id: nil, unread: false} = look
+
+      assert lists?(look, [
+               "the task's branch is not in it any more",
+               "refs/heads/other, refs/heads/renamed, refs/stash and 1 more",
+               "1 commits or tags that are on no branch"
+             ])
+
+      commit!(path, "late.txt", "x\n", "on the renamed branch alone")
+      git!(path, ["checkout", "--quiet", "other"])
+      git!(path, ["branch", "-D", "renamed"])
+      look = Copy.look(source, path, "task")
+      assert %{id: nil, unread: false} = look
+
+      assert lists?(look, [
+               "refs/heads/other, refs/stash, refs/tags/mine",
+               "2 commits or tags that are on no branch"
+             ])
+    end
+
+    test "says when something could not be read, and still names the rest", context do
+      %{source: source, path: path} = context
+      rest = ["refs/heads/other", "refs/stash", "refs/tags/mine"]
+
+      # The server's own record of what it gave.
+      File.rename!(path <> ".given", path <> ".aside")
+      File.mkdir!(path <> ".given")
+      look = Copy.look(source, path, "task")
+      assert look.unread
+      assert lists?(look, ["its record could not be read", "refs/heads/other"])
+      assert lists?(look, ["1 commits or tags that are on no branch"])
+      File.rmdir!(path <> ".given")
+      File.rename!(path <> ".aside", path <> ".given")
+
+      # A folder that lists its names and opens none of them, and one that
+      # does not open at all.
+      for mode <- [0o000, 0o400] do
+        hidden = Path.join(path, "hidden")
+        File.mkdir_p!(hidden)
+        File.write!(Path.join(hidden, "a.txt"), "x\n")
+        File.chmod!(hidden, mode)
+        look = Copy.look(source, path, "task")
+        File.chmod!(hidden, 0o755)
+        assert look.unread
+        assert lists?(look, ["the server cannot open: hidden" | rest])
+      end
+
+      File.rm_rf!(Path.join(path, "hidden"))
+      refute Copy.look(source, path, "task").unread
+
+      # Refs that git does not read.
+      File.write!(Path.join(path, ".git/packed-refs"), "not a list of refs\n")
+      look = Copy.look(source, path, "task")
+      assert %{id: nil, unread: true} = look
+      assert lists?(look, ["could not list the branches, tags and stashes"])
+    end
+
+    test "keeps the files one of git's answers gave when another fails", context do
+      %{source: source, path: path} = context
+      File.write!(Path.join(path, "draft.txt"), "x\n")
+      # `git status` needs the commit that HEAD names, and `ls-files` does not.
+      File.write!(Path.join(path, ".git/refs/heads/task"), String.duplicate("1", 40) <> "\n")
+      look = Copy.look(source, path, "task")
+      assert look.unread
+      assert lists?(look, ["changes that are not committed: draft.txt"])
+    end
+  end
+
   describe "unsaved/3" do
     setup context do
       :ok = Copy.create(context.source, context.path, "task", "refs/remotes/origin/main")

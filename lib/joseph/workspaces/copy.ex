@@ -294,26 +294,36 @@ defmodule Joseph.Workspaces.Copy do
   (`git update-index --assume-unchanged` and `--skip-worktree`).
   """
   def uncommitted(path) do
-    with {:ok, status} <-
-           Git.confined(path, [
-             "status",
-             "--porcelain",
-             "--untracked-files=all",
-             "--ignore-submodules=none"
-           ]),
-         {:ok, others} <-
-           Git.confined(path, ["ls-files", "--others", "--exclude-per-directory=.gitignore"]),
-         {:ok, tracked} <- Git.confined(path, ["ls-files", "-v"]) do
-      changed = for line <- lines(status), do: String.slice(line, 3..-1//1)
-      # An upper-case letter is a file git looks at, but for `S`.
-      unseen =
-        for <<mark, " ", file::binary>> <- lines(tracked), mark in ?a..?z or mark == ?S, do: file
-
-      {:ok, Enum.uniq(changed ++ lines(others) ++ unseen)}
-    else
-      {:error, {:git, output}} -> failed("read", path, output)
+    case changes(path) do
+      {files, []} -> {:ok, files}
+      {_files, [error | _]} -> error
     end
   end
+
+  # Git is asked three times, and what one answer gave is kept when
+  # another fails: the files, and the errors.
+  defp changes(path) do
+    asked = [
+      {~w(status --porcelain --untracked-files=all --ignore-submodules=none),
+       &String.slice(&1, 3..-1//1)},
+      {~w(ls-files --others --exclude-per-directory=.gitignore), & &1},
+      {~w(ls-files -v), &unseen/1}
+    ]
+
+    {files, errors} =
+      Enum.reduce(asked, {[], []}, fn {args, file}, {files, errors} ->
+        case Git.confined(path, args) do
+          {:ok, output} -> {files ++ (output |> lines() |> Enum.map(file)), errors}
+          {:error, {:git, output}} -> {files, errors ++ [failed("read", path, output)]}
+        end
+      end)
+
+    {files |> Enum.reject(&is_nil/1) |> Enum.uniq(), errors}
+  end
+
+  # An upper-case letter is a file git looks at, but for `S`.
+  defp unseen(<<mark, " ", file::binary>>) when mark in ?a..?z or mark == ?S, do: file
+  defp unseen(_line), do: nil
 
   defp lines(output), do: String.split(output, "\n", trim: true)
 
@@ -331,8 +341,15 @@ defmodule Joseph.Workspaces.Copy do
 
   @doc """
   What would be lost if the task's repository at `path` was deleted:
-  `:lost`, a list of short texts, and `:id`, the commit that `branch` is
-  at once the listed checkout holds it, or `nil` when it does not.
+
+    * `:lost`, a list of short texts;
+    * `:unread`, whether something could not be read, so that more could
+      be lost than `:lost` names. It then says what that was;
+    * `:id`, the commit that `branch` is at once the listed checkout holds
+      it, or `nil` when it does not.
+
+  Each part is looked at whatever became of the others, so one that fails
+  takes nothing else off the list.
 
   Nothing is lost when the repository matches this list and holds nothing
   else. Whatever is not on it, and whatever cannot be read, is in `:lost`:
@@ -346,42 +363,148 @@ defmodule Joseph.Workspaces.Copy do
     * no file is changed or untracked, and no submodule is filled;
     * its git folder has only the files that git makes in any repository.
       So there is no merge or rebase half done, no other worktree, no hook,
-      and no setting that could hide a change.
+      and no setting that could hide a change;
+    * there is no folder in it that the server cannot open.
 
   Files that a `.gitignore` names go with the repository, as with a
   worktree, and are not looked for.
   """
   def look(source, path, branch) do
-    {id, refs} =
-      with {:ok, id} <- snapshot(source, path, branch),
-           {:ok, given} <- given(path),
-           {:ok, held} <- Git.refs(path, [], :confined) do
-        {id, [other_refs(held, branch, id, given), nothing_loose(path, held, given)]}
-      else
-        error -> {nil, [error]}
-      end
+    {_hash, _newest, closed} = walk(path)
+    snapshot = snapshot(source, path, branch)
+    id = with {:ok, id} <- snapshot, do: id, else: (_error -> nil)
+    {files, unread} = changes(path)
 
     files =
-      case uncommitted(path) do
-        {:ok, []} -> :ok
-        {:ok, files} -> {:lost, "changes that are not committed: #{some(files)}"}
-        error -> error
-      end
+      if files == [],
+        do: :ok,
+        else: {:lost, "changes that are not committed: #{some(files)}"}
 
     checked_out =
       if current_branch(path) == branch,
         do: :ok,
         else: {:lost, "the task's branch is not the one checked out"}
 
+    found =
+      [unopened(closed), files, no_submodule(path), checked_out | unread] ++
+        refs(path, branch, snapshot, id) ++ usual(path)
+
     lost =
-      Enum.flat_map([files, no_submodule(path), checked_out] ++ refs ++ [usual(path)], fn
+      Enum.flat_map(found, fn
         :ok -> []
         {:lost, what} -> [what]
         {:error, {:git, output}} -> [to_string(output)]
       end)
 
-    %{id: id, lost: lost}
+    %{id: id, lost: Enum.uniq(lost), unread: Enum.any?(found, &match?({:error, _}, &1))}
   end
+
+  # Every ref the server did not give, whether or not the branch could be
+  # taken: with no `id` the task's branch is one of them. Without the
+  # server's record, that is every ref there is.
+  defp refs(path, branch, snapshot, id) do
+    {given, record} =
+      case given(path) do
+        {:ok, given} -> {given, :ok}
+        error -> {MapSet.new(), error}
+      end
+
+    case Git.refs(path, [], :confined) do
+      {:ok, held} ->
+        taken =
+          cond do
+            id != nil -> :ok
+            Map.has_key?(held, "refs/heads/" <> branch) -> snapshot
+            true -> {:lost, "the task's branch is not in it any more"}
+          end
+
+        [taken, record, other_refs(held, branch, id, given), nothing_loose(path, held, given)]
+
+      {:error, {:git, output}} ->
+        [failed("list the branches, tags and stashes of", path, output)]
+    end
+  end
+
+  defp unopened([]), do: :ok
+
+  defp unopened(closed),
+    do: {:error, {:git, "files or folders that the server cannot open: #{some(closed)}"}}
+
+  # The system's clock for files can be this far behind, in milliseconds.
+  @clock_lag 20
+
+  @doc """
+  A digest of the folder at `path` as it stands: of every file, link and
+  folder in it, git's and ignored ones included, with its size and the
+  times the system keeps. It does not read the files, since the system
+  sets a file's change time whatever is done to it.
+
+  They are read in whole seconds, so a change in the second just gone
+  could be followed by another that leaves the same time. The digest is
+  then taken again once that second is over. For a folder that still
+  changes after that it is one that no other digest equals.
+  """
+  def state(path), do: state(path, 2)
+
+  defp state(path, tries) do
+    {hash, newest, _closed} = walk(path)
+    wait = (newest + 1) * 1000 + @clock_lag - System.os_time(:millisecond)
+
+    cond do
+      # A time further ahead is from a clock that was wrong.
+      wait not in 1..(1000 + @clock_lag)//1 ->
+        :crypto.hash_final(hash)
+
+      tries == 0 ->
+        :crypto.strong_rand_bytes(32)
+
+      true ->
+        Process.sleep(wait)
+        state(path, tries - 1)
+    end
+  end
+
+  # The folder's hash so far, the newest change time in it, and what in it
+  # could not be opened, by its path in the folder.
+  defp walk(path), do: walk(path, ".", {:crypto.hash_init(:sha256), 0, []})
+
+  defp walk(root, name, {hash, newest, closed}) do
+    path = Path.join(root, name)
+
+    case File.lstat(path, time: :posix) do
+      {:ok, stat} ->
+        seen = {name, stat.type, stat.size, stat.mode, stat.inode, stat.mtime, stat.ctime}
+        found = {add(hash, seen), max(newest, stat.ctime), closed}
+        if stat.type == :directory, do: inside(root, name, found), else: found
+
+      {:error, reason} ->
+        {add(hash, {name, reason}), newest, closed(reason, name, closed)}
+    end
+  end
+
+  # `list_dir_all` also gives the names that are not text.
+  defp inside(root, name, {hash, newest, closed} = found) do
+    case :file.list_dir_all(Path.join(root, name)) do
+      {:ok, names} ->
+        names
+        |> Enum.map(&raw/1)
+        |> Enum.sort()
+        |> Enum.reduce(found, &walk(root, if(name == ".", do: &1, else: name <> "/" <> &1), &2))
+
+      {:error, reason} ->
+        {hash, newest, closed(reason, name, closed)}
+    end
+  end
+
+  defp add(hash, term), do: :crypto.hash_update(hash, :erlang.term_to_binary(term))
+
+  defp closed(:enoent, _name, closed), do: closed
+  defp closed(_reason, name, closed), do: [name | closed]
+
+  defp raw(name) when is_binary(name), do: name
+
+  defp raw(name),
+    do: :unicode.characters_to_binary(name, :unicode, :file.native_name_encoding())
 
   @git_files ~w(HEAD config index objects refs packed-refs logs info description branches
                 ORIG_HEAD FETCH_HEAD COMMIT_EDITMSG opencode)
@@ -397,18 +520,30 @@ defmodule Joseph.Workspaces.Copy do
 
     with {:ok, %File.Stat{type: :directory}} <- File.lstat(folder),
          {:ok, names} <- File.ls(folder),
-         [] <- names -- @git_files,
-         {:ok, inside} <- usual_info(folder),
-         [] <- inside -- @info_files,
-         {:ok, bare} <- Git.confined(path, ["rev-parse", "--is-bare-repository"]),
+         {:ok, inside} <- usual_info(folder) do
+      more = (names -- @git_files) ++ Enum.map(inside -- @info_files, &("info/" <> &1))
+
+      files =
+        if more == [],
+          do: :ok,
+          else: {:lost, "its git folder has more than a new one: #{some(more)}"}
+
+      [files, usual_settings(path)]
+    else
+      _other -> [{:error, {:git, "its git folder is not one the server made"}}]
+    end
+  end
+
+  defp usual_settings(path) do
+    with {:ok, bare} <- Git.confined(path, ["rev-parse", "--is-bare-repository"]),
          "false\n" <- bare,
          {:ok, settings} <- Git.confined(path, ["config", "--local", "--list", "-z"]),
          [] <- settings |> String.split(<<0>>, trim: true) |> Enum.flat_map(&unusual/1) do
       :ok
     else
-      [_ | _] = names -> {:lost, "its git folder has more than a new one: #{some(names)}"}
-      {:error, {:git, output}} -> failed("read", path, output)
-      _other -> {:lost, "its git folder is not one the server made"}
+      [_ | _] = names -> {:lost, "settings of its own: #{some(names)}"}
+      {:error, {:git, output}} -> failed("read the settings of", path, output)
+      _bare -> {:error, {:git, "its git folder is not one the server made"}}
     end
   end
 
@@ -441,6 +576,8 @@ defmodule Joseph.Workspaces.Copy do
             do: name
 
       if filled == [], do: :ok, else: {:lost, "submodules: #{some(filled)}"}
+    else
+      {:error, {:git, output}} -> failed("list the submodules of", path, output)
     end
   end
 
@@ -459,8 +596,13 @@ defmodule Joseph.Workspaces.Copy do
   defp nothing_loose(path, held, given) do
     ids = given |> Enum.map(&(&1 |> String.split(" ") |> hd())) |> Enum.uniq()
 
-    with {:ok, known} <-
-           Git.confined(path, ["rev-list", "--ignore-missing", "--no-walk=unsorted" | ids]),
+    # Git takes no ids at all for a mistake.
+    known =
+      if ids == [],
+        do: {:ok, ""},
+        else: Git.confined(path, ["rev-list", "--ignore-missing", "--no-walk=unsorted" | ids])
+
+    with {:ok, known} <- known,
          {:ok, found} <-
            Git.confined(
              path,
@@ -484,10 +626,16 @@ defmodule Joseph.Workspaces.Copy do
   # Names a task chose, so only a few, on one line.
   defp some(names) do
     shown =
-      names |> Enum.sort() |> Enum.take(3) |> Enum.map_join(", ", &String.slice(&1, 0, 100))
+      names
+      |> Enum.sort()
+      |> Enum.take(3)
+      |> Enum.map_join(", ", &(&1 |> printable() |> String.slice(0, 100)))
 
     if length(names) > 3, do: shown <> " and #{length(names) - 3} more", else: shown
   end
+
+  defp printable(name),
+    do: name |> String.replace_invalid("?") |> String.replace(~r/[[:cntrl:]]/u, "?")
 
   @doc "Deletes the task's repository at `path`, with the server's record of it."
   def delete(path) do
@@ -740,6 +888,9 @@ defmodule Joseph.Workspaces.Copy do
 
         output =~ "non-fast-forward" ->
           "the listed checkout's branch of that name has commits that the task's lacks"
+
+        output =~ "more refs than the server reads" ->
+          "it has more of them than the server reads"
 
         true ->
           "git did not accept it"

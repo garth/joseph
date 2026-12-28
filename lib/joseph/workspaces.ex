@@ -381,7 +381,9 @@ defmodule Joseph.Workspaces do
   `gh` as `pull_request/1` runs it, and gives `{:ok, url}`. `:none` when
   there is nothing to open one with or on: `gh` turned off or missing, or
   a remote that is not a repository `gh` knows. `:failed` when `gh` did
-  not open it or gave no answer.
+  not open it or gave no answer. `:unknown_address` when it opened one and
+  gave no address on the remote's host, as a GitHub Enterprise server
+  does whose web pages have another host name than its git address.
 
   The title and the text are the task's. They go to `gh` as values of
   their options, so neither is read as an option. `target` is the
@@ -412,7 +414,7 @@ defmodule Joseph.Workspaces do
         {output, 0} ->
           output
           |> String.split("\n", trim: true)
-          |> Enum.find_value(:failed, fn line ->
+          |> Enum.find_value(:unknown_address, fn line ->
             if url = pull_address(String.trim(line), repo), do: {:ok, url}
           end)
 
@@ -758,9 +760,13 @@ defmodule Joseph.Workspaces do
   @doc """
   What the user would lose if the server deleted the repository of the
   task's own that it kept (`remove/1` says why): `{:ok, %{lost: texts,
-  ref: ref}}`. The ref is where the listed checkout holds the last commit
-  of its branch, or `nil` when it could not take it. `{:kept, reason}` for
-  a workspace that is not such a repository, or that a session still uses.
+  unread: unread, ref: ref, state: state}}`. With `unread` the texts are
+  not all of it, as something could not be read. The ref is where the
+  listed checkout holds the last commit of its branch, or `nil` when it
+  could not take it. The state is a digest of the whole folder
+  (`Joseph.Workspaces.Copy.state/1`), so that a change the texts do not
+  show makes another answer. `{:kept, reason}` for a workspace that is
+  not such a repository, or that a session still uses.
   """
   def would_lose(%Workspace{} = workspace) do
     locked(workspace, fn ->
@@ -814,14 +820,18 @@ defmodule Joseph.Workspaces do
   defp loss(%Workspace{path: path, branch: branch} = workspace) do
     case there?(workspace) && source(workspace.repo) do
       false ->
-        %{lost: ["nothing that the server can see, as its folder is not there"], ref: nil}
+        lost = ["nothing that the server can see, as its folder is not there"]
+        %{lost: lost, unread: false, ref: nil, state: nil}
 
       {:ok, source} ->
-        %{id: id, lost: lost} = Copy.look(source, path, branch)
-        %{lost: lost, ref: id && Copy.taken(path, id)}
+        # First, so that what changes while the server looks is noticed.
+        state = Copy.state(path)
+        %{id: id, lost: lost, unread: unread} = Copy.look(source, path, branch)
+        %{lost: lost, unread: unread, ref: id && Copy.taken(path, id), state: state}
 
       {:error, reason} ->
-        %{lost: ["everything in it, as the server cannot look: #{explain(reason)}"], ref: nil}
+        lost = ["everything in it, as the server cannot look: #{explain(reason)}"]
+        %{lost: lost, unread: true, ref: nil, state: Copy.state(path)}
     end
   end
 

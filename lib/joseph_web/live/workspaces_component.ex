@@ -787,6 +787,10 @@ defmodule JosephWeb.WorkspacesComponent do
           <li :for={what <- @removal.loss.lost}>{what}</li>
           <li>files that a .gitignore names</li>
         </ul>
+        <p :if={@removal.loss.unread} id={"workspace-#{@entry.id}-unread"} class="font-medium">
+          This list is not complete. The server could not read all of the repository, so more
+          than this could be lost.
+        </p>
         <p :if={@removal.loss.ref} class="text-ink-muted">
           The commits on its branch stay in the listed checkout, under {@removal.loss.ref}.
         </p>

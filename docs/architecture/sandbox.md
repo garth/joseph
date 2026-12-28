@@ -25,9 +25,10 @@ On a server with a sandbox set up, the policy has to be the file itself and whol
 `Joseph.Policy.load_own/0` reads it for every decision that protects something: whether a task is sandboxed, which folders it is given and whether the server pushes for it.
 Where `Joseph.Policy.load/0` reads the starter in place of a missing file, `load_own/0` gives an error, and so it does for a file that is empty, has no front matter that opens and closes, or has front matter that sets nothing.
 The starter and an empty policy sandbox nothing, so a file that was lost, emptied or cut short would otherwise turn the sandbox off.
-It gives an error too for whatever the reader could take in another way than it was meant: a section with nothing in it (`sandbox:` alone), a top-level key the server does not know, a key written twice (YAML keeps one of them), a second document in the front matter, and a name under `sandbox.repos`, `sandbox.folders` or `sandbox.no_push` that is no listed repository.
+It gives an error too for whatever the reader could take in another way than it was meant: a `sandbox` section, or a key in it, with nothing under it, a top-level key the server does not know, a key written twice (YAML keeps one of them), a second document in the front matter, and a name under `sandbox.repos`, `sandbox.folders` or `sandbox.no_push` that is no listed repository.
 Nothing starts while that lasts (`{:policy_unreadable, problems}`, whose text names each problem), and `push_branch` is refused.
-A server with no sandbox set up reads the policy as it always has.
+A server with no sandbox set up reads the policy as it always has, and `parse/1` takes such an empty section or key for one that is not there.
+A name or a value that the `sandbox` section does not know is refused on every server.
 
 ## Failing closed
 
@@ -241,7 +242,11 @@ The server deletes a task's repository only when it knows that nothing in it wou
 - every other ref is in `<path>.given`, with the same name at the same commit;
 - `git fsck` finds no commit and no tag that those refs do not lead to, such as one from before an amend or a rebase, or a stash that was dropped;
 - no file is changed or untracked (`Copy.uncommitted/1`), whatever `.git/info/exclude`, `assume-unchanged` or `skip-worktree` say, and no submodule is filled;
-- the git folder holds only what git makes in any repository, and the settings are those the server and git write, by name and value. A merge half done, a second worktree, a hook, or a setting such as `core.fileMode=false` that could hide a change is therefore a reason to keep it.
+- the git folder holds only what git makes in any repository, and the settings are those the server and git write, by name and value. A merge half done, a second worktree, a hook, or a setting such as `core.fileMode=false` that could hide a change is therefore a reason to keep it;
+- there is no folder in it that the server cannot open.
+
+Each of these is looked at whatever became of the others, so a branch that could not be taken, as when the task renamed or deleted it, does not leave the other refs and the loose commits off the list.
+When something could not be read, `look/3` says what it was and sets `unread`, and the box then says that the list is not complete.
 
 Files that a `.gitignore` names go with the folder, as they do with a worktree, and so does a repository inside a folder that a `.gitignore` names.
 They are not looked for.
@@ -251,7 +256,9 @@ A kept one is tried again at every sweep, like a worktree with unsaved work.
 A task that amends or rebases its commits leaves the old ones behind, so its repository stays until the user removes it.
 
 The user removes a kept repository with the button **Remove…** on its row in the workspaces overlay ([workspaces.md](workspaces.md#the-workspaces-overlay-and-the-shared-overlay-shell)).
-`Workspaces.would_lose/1` gives what `look/3` found and the `taken` ref that holds the branch's last commit.
+`Workspaces.would_lose/1` gives what `look/3` found, the `taken` ref that holds the branch's last commit, and a digest of the whole folder (`Copy.state/1`), taken before the server looks.
+The list names at most three of anything, so the digest is what tells a changed file or another name apart: it covers every path in the folder, git's and ignored ones too, with its size and the times the system keeps, and reads no file.
+The server reads those times in whole seconds, so a folder that changed in the last second is waited for.
 `Workspaces.discard/2` is given that answer back, looks once more under the workspace's lock, and deletes only when the answer is still the same: `{:changed, loss}` otherwise.
 One whose folder is gone already is only marked removed.
 
@@ -292,7 +299,7 @@ A sandboxed task has no key or login for a remote, so the server pushes for it.
 - The remote at that address is then asked for its default branch (`Git.default_branch/3` with `record: false`), which has to be known and to be another branch. It is asked after the snapshot so that the answer is as new as it can be. A default branch that is changed on the remote between that answer and the push is not noticed; only a rule on the remote that protects the branch covers that moment.
 - `Joseph.Workspaces.Git.push_or_refused/5` pushes that commit, by its id, to the branch of the same name, through `Joseph.Workspaces.Git.Call`. It takes no option from the caller and is never forced. Tags do not go with it (`--no-follow-tags`), whatever the user's settings say. It runs like a fetch: in the server's own git folder, with none of the repository's settings, hooks or helpers, to an allowed host only. A remote with a separate address for pushes (`pushurl`) is refused, so a push goes where a fetch comes from. A branch's name has to be one git takes, with no character that means something in a refspec. A remote that is a path on this machine is refused, because the repository that takes such a push runs its own hooks as the server's user.
 - `Copy.record/4` then moves the checkout's branch on, `Copy.seen/4` notes that the remote has the commit, and `Copy.refresh/2` tells the task's repository. The branch is on the remote by then, so when one of these fails the push still counts, and a note to the task says which.
-- With `repo_finish` at `pull-request`, `Joseph.Workspaces.open_pull_request_of/4` looks for an open pull request from exactly this branch of the repository pushed to, against the base, and `open_pull_request/6` opens one with `gh pr create` otherwise, away from any repository a task can write, with the task's title and text as the values of `--title=` and `--body=`. The base is the default branch of the repository `gh` opens it in, which for a fork is the parent's. `gh` is always told the host with the repository's name, since a bare name is one on whichever host its own settings say, and an address that comes back counts only when it is a pull request on that host. The address is recorded on the session as `complete_task` records one.
+- With `repo_finish` at `pull-request`, `Joseph.Workspaces.open_pull_request_of/4` looks for an open pull request from exactly this branch of the repository pushed to, against the base, and `open_pull_request/6` opens one with `gh pr create` otherwise, away from any repository a task can write, with the task's title and text as the values of `--title=` and `--body=`. The base is the default branch of the repository `gh` opens it in, which for a fork is the parent's. `gh` is always told the host with the repository's name, since a bare name is one on whichever host its own settings say, and an address that comes back counts only when it is a pull request on that host, whatever its port. A GitHub Enterprise server whose web pages have another host name than its git address therefore gets its pull request opened and not recorded (`:unknown_address`), and the task is told so. The address is recorded on the session as `complete_task` records one.
 
 Every refusal is one of the server's own sentences.
 A push that fails after the branch went up is not undone, and a pull request that could not be opened comes back as a note beside `pushed: true`.

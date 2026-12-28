@@ -96,6 +96,22 @@ defmodule JosephWeb.WorkspacesRemovalTest do
     assert File.dir?(tree.path)
   end
 
+  test "the box says when the server could not read all of it", %{conn: conn, kept: kept} do
+    view = open(conn)
+    id = "ws-" <> kept.id
+    row = "#workspace-" <> id
+    git!(kept.path, ["branch", "-m", "task", "renamed"])
+
+    act(view, "removal", %{"id" => id})
+    assert text(view, "workspaces", row <> "-loss") =~ "refs/heads/renamed"
+    refute found?(view, "workspaces", row <> "-unread")
+
+    File.write!(Path.join(kept.path, ".git/packed-refs"), "not a list of refs\n")
+    act(view, "removal", %{"id" => id})
+    assert text(view, "workspaces", row <> "-loss") =~ "draft.txt"
+    assert text(view, "workspaces", row <> "-unread") =~ "not complete"
+  end
+
   test "a repository that a task uses has no button, and none that is made up works", context do
     %{conn: conn, kept: kept, tree: tree} = context
     running_session(%{workspace_id: kept.id})
