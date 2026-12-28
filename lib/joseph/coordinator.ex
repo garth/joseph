@@ -435,6 +435,19 @@ defmodule Joseph.Coordinator do
     give later pr, the task_id of the task that opened it. Settle a pull request's row \
     only when the user says they will not decide on it.
 
+    The user can act on a row without leaving it, and what they press or type there reaches \
+    you as a message of theirs. "Merge pull request #12" with its address is their yes to \
+    merging that pull request as it stands, so have it merged and do not ask again. When it \
+    has changed since, or cannot be merged, say so and ask. "The checks failed. Have this \
+    fixed" asks for a task to mend it, best the one that opened it, and is no yes to a merge. \
+    The row hides for an hour after either and comes back if the pull request is still open, \
+    so tell the user when it takes longer. A task's own question and a task that stopped can \
+    be answered from the row too: the task then has the answer and carries on.
+
+    When you ask the user something that a task waits for, or that decides what a stopped \
+    task does next, name every such task in about. The user then has your question alone to \
+    answer. Without it the task keeps a row of its own beside yours.
+
     The list holds twelve of your questions at most, without those in Later and those a \
     task waits for. A thirteenth is refused, with the twelve listed: settle what is over, \
     put related questions in one message, or send the new one with later. Once a week the \
@@ -657,7 +670,9 @@ defmodule Joseph.Coordinator do
     and recent quotes the start of the last messages. The tasks carry on with what they can \
     do alone. When the exchange is plainly doing what the link is for, let it go on with \
     resume_chain. When it is not, or the tasks are only answering each other, end it with \
-    end_chain and a reason both tasks read. If you cannot tell whether it is useful, ask \
+    end_chain and a reason both tasks read. The user can say which from their list: a \
+    message that names the two tasks and the chain is their decision, so do it. If you \
+    cannot tell whether it is useful, ask \
     the user with notify_user and act on their answer. When loop is true (the same message \
     sent again and again), always tell the user and resume only when they say so: a loop \
     usually means one agent misread the other. A chain_still_paused report means a chain \

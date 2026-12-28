@@ -512,6 +512,7 @@ defmodule JosephWeb.JosephComponents do
         id={"permission-#{@key}"}
         phx-hook="PermissionCard"
         aria-labelledby={"permission-#{@key}-title"}
+        tabindex="-1"
         data-colour={@colour}
         title={topic_title(@topics)}
         style={topic_bar_style(@colour)}
@@ -1239,24 +1240,32 @@ defmodule JosephWeb.JosephComponents do
   attr :hold, :integer, required: true
   attr :who, :string, default: "the task"
   attr :terminal?, :boolean, default: false
+  attr :bare, :boolean, default: false, doc: "without a card of its own, for a row that is one"
+  attr :focus, :string, default: "#message-status", doc: "where the focus goes with the buttons"
 
   def unconfirmed_message(assigns) do
     ~H"""
     <section
       id={"unconfirmed-#{@input.session_id}"}
       aria-labelledby={"unconfirmed-#{@input.session_id}-heading"}
-      class="glass glass-card glass-warm space-y-2.5 p-3.5 text-sm"
+      tabindex="-1"
+      class={[
+        "space-y-2.5 text-sm focus-visible:outline-2 focus-visible:outline-primary",
+        !@bare && "glass glass-card glass-warm p-3.5"
+      ]}
     >
-      <h2
+      <.dynamic_tag
+        tag_name={if(@bare, do: "h4", else: "h2")}
         id={"unconfirmed-#{@input.session_id}-heading"}
         class="flex items-center gap-2 font-semibold text-warning"
       >
         <.icon name="hero-question-mark-circle-mini" class="size-4 shrink-0" />
         This message may not have arrived
-      </h2>
+      </.dynamic_tag>
       <pre
         id={"unconfirmed-#{@input.session_id}-body"}
         tabindex="0"
+        role="group"
         aria-label="The message"
         class="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
       >{@input.body}</pre>
@@ -1269,21 +1278,21 @@ defmodule JosephWeb.JosephComponents do
       <.link
         :if={@terminal?}
         id={"unconfirmed-#{@input.session_id}-terminal"}
-        navigate={"/sessions/#{@input.session_id}"}
-        class="inline-block underline decoration-ink-faint underline-offset-2"
+        navigate={"/sessions/#{@input.session_id}#terminal-#{@input.session_id}"}
+        class="inline-block underline decoration-ink-faint underline-offset-2 pointer-coarse:py-3"
       >Look at the terminal</.link>
       <div class="flex flex-wrap gap-2">
         <.action
           id={"send-again-#{@input.session_id}"}
           variant="primary"
-          phx-click={settle(@input.session_id, @hold, "send_again")}
+          phx-click={settle(@input.session_id, @hold, "send_again", @focus)}
         >
           <.icon name="hero-arrow-path" class="size-4" /> Send again
         </.action>
         <.action
           id={"drop-#{@input.session_id}"}
           variant="danger"
-          phx-click={settle(@input.session_id, @hold, "drop")}
+          phx-click={settle(@input.session_id, @hold, "drop", @focus)}
         >
           <.icon name="hero-x-mark" class="size-4" /> Drop
         </.action>
@@ -1293,11 +1302,12 @@ defmodule JosephWeb.JosephComponents do
   end
 
   # The buttons go with the card, so the focus moves to `message_status/1`,
-  # and not to a box, which would open a phone's keyboard.
-  defp settle(session_id, hold, action) do
+  # or to the heading of the row they are in, and not to a box, which would
+  # open a phone's keyboard.
+  defp settle(session_id, hold, action, focus) do
     "resolve_message"
     |> JS.push(value: %{session: session_id, hold: hold, action: action})
-    |> JS.focus(to: "#message-status")
+    |> JS.focus(to: focus)
   end
 
   @doc """
@@ -1335,15 +1345,22 @@ defmodule JosephWeb.JosephComponents do
   attr :waiting, :map, required: true
   attr :who, :string, default: "the task"
   attr :terminal?, :boolean, default: false
+  attr :bare, :boolean, default: false, doc: "without a card of its own, for a row that is one"
+  attr :focus, :string, default: "#message-status", doc: "where the focus goes with the buttons"
 
   def waiting_message(assigns) do
     ~H"""
     <section
       id={"waiting-#{@session.id}"}
       aria-labelledby={"waiting-#{@session.id}-heading"}
-      class="glass glass-card glass-warm space-y-2.5 p-3.5 text-sm"
+      tabindex="-1"
+      class={[
+        "space-y-2.5 text-sm focus-visible:outline-2 focus-visible:outline-primary",
+        !@bare && "glass glass-card glass-warm p-3.5"
+      ]}
     >
-      <h2
+      <.dynamic_tag
+        tag_name={if(@bare, do: "h4", else: "h2")}
         id={"waiting-#{@session.id}-heading"}
         class="flex items-center gap-2 font-semibold text-warning"
       >
@@ -1351,11 +1368,12 @@ defmodule JosephWeb.JosephComponents do
         {upcase_first(@who)} has not been able to {if @session.status == "starting",
           do: "start",
           else: "take a message"}
-      </h2>
+      </.dynamic_tag>
       <pre
         :if={@waiting.input}
         id={"waiting-#{@session.id}-body"}
         tabindex="0"
+        role="group"
         aria-label="The message"
         class="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
       >{@waiting.input.body}</pre>
@@ -1368,8 +1386,8 @@ defmodule JosephWeb.JosephComponents do
       <.link
         :if={@terminal?}
         id={"waiting-#{@session.id}-terminal"}
-        navigate={"/sessions/#{@session.id}"}
-        class="inline-block underline decoration-ink-faint underline-offset-2"
+        navigate={"/sessions/#{@session.id}#terminal-#{@session.id}"}
+        class="inline-block underline decoration-ink-faint underline-offset-2 pointer-coarse:py-3"
       >Look at the terminal</.link>
       <div :if={@waiting.input} class="flex flex-wrap gap-2">
         <.action
@@ -1378,7 +1396,7 @@ defmodule JosephWeb.JosephComponents do
           phx-click={
             "drop_waiting"
             |> JS.push(value: %{session: @session.id, input: @waiting.input.seq})
-            |> JS.focus(to: "#message-status")
+            |> JS.focus(to: @focus)
           }
         >
           <.icon name="hero-x-mark" class="size-4" /> Drop

@@ -1897,6 +1897,43 @@ defmodule Joseph.Messages do
   end
 
   @doc """
+  The paused chain over an open link of the task `session_id`, for its row
+  in the "Needs you" list, or `nil`: the chain's reference, the limit that
+  paused it and when, what the link is for, both tasks as sessions, and
+  how many messages wait for the chain to go on. The oldest comes first
+  when there are several.
+  """
+  def paused(session_id) do
+    query =
+      from c in Chain,
+        join: l in Link,
+        on: l.id == c.link_id,
+        where: c.status == "paused" and is_nil(l.ended_at),
+        where: l.a_id == ^session_id or l.b_id == ^session_id,
+        order_by: [asc: c.paused_at, asc: c.id],
+        limit: 1,
+        select: {c, l}
+
+    with {chain, link} <- Repo.one(query) do
+      %{
+        chain: Chain.ref(chain),
+        reason: chain.paused_reason,
+        at: chain.paused_at || chain.updated_at,
+        purpose: link.purpose,
+        tasks: Enum.map([link.a_id, link.b_id], &Sessions.get_session/1),
+        held:
+          Repo.one(
+            from m in Message,
+              join: c in Chain,
+              on: c.id == m.chain_id,
+              where: c.link_id == ^link.id and m.state == "held",
+              select: count()
+          )
+      }
+    end
+  end
+
+  @doc """
   The links of a task for its page: each peer, the purpose, the link's
   state and its chains with their hop counts. Ended links are given too,
   last.

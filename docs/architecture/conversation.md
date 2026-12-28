@@ -37,8 +37,10 @@ The tasks are not stored: `list/0` reads them with `Joseph.Tasks.list_tasks/1` a
 A question is tied to a task only when Joseph named the task in `about`: the `user_notified` event has `tasks_source`, which is `about` then and `turn` when the server worked the tasks out, and `named_task/1` takes no task from the second.
 Such a question waits for the task's answer (`waits`) when the task had a question of its own open as the message was sent (`Joseph.Sessions.open_question/1`), which a task that waits only for a permission request has not.
 `waits` lasts as long as the task's question: when the task leaves `waiting_input`, and when it asks again (`input_requested`), `carried_on/3` settles the open questions that have it as `task` and clears it on the answered ones.
-`covered/0` names the tasks that get no row for their own question: those a question with `waits` stands for, whether it is open or the user has answered it and the answer is on its way to the task.
-A task that is marked with `attention` has its row whatever `covered/0` says (`waiting/0`, which reads `list_tasks/1` with `attention: :look`).
+A question that names several tasks then waits for the next of them whose question is still open, and is settled when none is left.
+`covered/0` gives, for each task, the questions with `waits` that stand for its own, whether they are open or the user has answered them and the answer is on its way to the task. Every task the question names gets no row for its own question.
+A task that is marked with `attention` has its row (`waiting/3`, which reads `list_tasks/1` with `attention: :look`), unless Joseph asked about it after it stopped: `asked_since?/3` compares the time of the question with that of the last event in `@stops`. A prompt in a terminal, a message that is held and a task gone quiet are not in `@stops`, so those keep their row.
+Two tasks whose chain of messages is paused are one row, of the kind `task` with `chain` set and the id `c-<chain>`, when nothing else is wrong with either (`paused_chain/2`, from `Joseph.Messages.paused/1`). A question that names one of the two and was asked after the pause covers it.
 A task that waits with no question of its own has no row, because it waits for a permission request, which is a card above the conversation and is counted there.
 If Joseph does not pass the answer on, `check/2` clears `waits` ten minutes after the answer, and the task has a row again.
 `settled_how` records why a question went: `answered` (a button), `replied`, `withdrawn` and `replaced` (`replaces`, or a later question that waits for the same task's answer), and `task` (the question of the task it waited for is over, or the task was archived).
@@ -103,6 +105,15 @@ A `draft` or `pending` row with no `until` is listed with `:later` and no date (
 The migration that adds `state` and `until_pr` also inserts a row for each task that is not archived and has such an address, one that is still going included, since no `pr_recorded` event will come for those: a task that ends with the address it has records none.
 A task that was archived before the update and is brought back afterwards has no row.
 A test gives `pull_requests/3` a function in place of GitHub, and `config :joseph, :gh` names a stand-in script for `pull_request_review/1`.
+
+The buttons of a pull request and of a paused chain send Joseph a message in the user's name, and the server does nothing else.
+`request/2` gives the words and the idempotency key for `merge`, `fix`, `resume` and `end`, or `:error` when the row does not have that action; `mergeable?/1` is true of a pull request in the list whose checks passed or that has none.
+The words name each pull request by number, address and task, or the two tasks and the chain, because Joseph is to act on them without looking anything up.
+The key is `needs:<action>:<ids>:<when the rows were last asked about>`, so a second press is the same request and a press after the row came back is a new one. A key the browser chooses always begins `composed:`, so no page can make one that looks like it.
+`requests/1` reads those keys back from `inputs`, a week of them, so nothing new is stored: a row that was asked about has `requested` (the action, when, and whether the message was lost before Joseph had it).
+Such a row is left out while the request is on its way (`requested?/3`): an hour for a pull request, because a merge may wait for the checks of the one before it, and ten minutes for a chain. It is back at once when the message was cancelled, dropped or left undelivered, when the checks of a pull request to be merged failed, and when those of one to be mended passed.
+`check/2` broadcasts `{:needs_changed, []}` when a request's time has run out (`overdue?/1`), since no event marks it.
+`remark/2` puts a line before what the user typed in such a row that says what it is about.
 
 A question outlasts its conversation.
 `Joseph.Reactions.choose/4` on a conversation that has ended (`choose_earlier/4`) and a reply from the row both go through `Joseph.Coordinator.send_message/2` with `reply_to` as a map (`session`, `message` and, for a button, `chosen`); `Joseph.Replies.resolve/2` accepts it only while `Joseph.Needs.open?/2` holds, and `send_message/2` answers `{:error, :question_settled}` otherwise.

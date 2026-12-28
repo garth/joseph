@@ -16,6 +16,7 @@ defmodule JosephWeb.SessionLive do
   alias Joseph.Workspaces.Icons
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
+  alias JosephWeb.Attention
   alias JosephWeb.TerminalChannel
   alias JosephWeb.TerminalComponents
 
@@ -239,9 +240,9 @@ defmodule JosephWeb.SessionLive do
         >
           <p class="flex items-center gap-2 font-semibold text-warning">
             <.icon name="hero-exclamation-triangle-mini" class="size-4 shrink-0" />
-            {attention_heading(@session.attention)}
+            {Attention.heading(@session.attention)}
           </p>
-          <p class="mt-1 text-ink">{attention_advice(@session.attention)}</p>
+          <p class="mt-1 text-ink">{Attention.advice(@session.attention)}</p>
           <pre
             :if={@attention_message}
             id="attention-message"
@@ -759,7 +760,7 @@ defmodule JosephWeb.SessionLive do
     |> assign(:session, session)
     |> assign(:terminal?, session.status in @live and session.harness != nil)
     |> assign(:accepts_input?, session.status not in ~w(completed failed cancelled archived))
-    |> assign(:attention_message, attention_message(session))
+    |> assign(:attention_message, Attention.message(session))
     |> assign(:wait, Sessions.waits([session])[session.id])
     |> assign(:note, latest_note(session))
     |> assign(:quiet_since, session_quiet_since(session))
@@ -813,78 +814,6 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp session_quiet_since(_session), do: nil
-
-  # What a worker that stopped without a report wrote last, which is what
-  # the person looking at it most wants to read.
-  defp attention_message(%Session{attention: "stopped_without_report", id: id}) do
-    id
-    |> Sessions.recent_events(20)
-    |> Enum.reverse()
-    |> Enum.find_value(fn
-      %{type: "stopped_without_report"} = event -> get(event, "last_message")
-      _ -> nil
-    end)
-  end
-
-  # The error a turn ended in.
-  defp attention_message(%Session{attention: "turn_failed", id: id}) do
-    last_event(id, "turn_failed", fn event ->
-      [get(event, "error"), get(event, "message")] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
-    end)
-  end
-
-  # The end of the agent's screen, where the prompt it waits at is.
-  defp attention_message(%Session{attention: "blocked", id: id}) do
-    last_event(id, "blocked", fn event -> get(event, "screen") || get(event, "message") end)
-  end
-
-  defp attention_message(_session), do: nil
-
-  defp last_event(id, type, fun) do
-    id
-    |> Sessions.recent_events(20)
-    |> Enum.reverse()
-    |> Enum.find_value(fn
-      %{type: ^type} = event -> fun.(event)
-      _ -> nil
-    end)
-  end
-
-  defp attention_heading("stopped_without_report"), do: "Stopped without a report"
-  defp attention_heading("stalled"), do: "Running, but gone quiet"
-  defp attention_heading("turn_failed"), do: "Stopped on an error"
-  defp attention_heading("blocked"), do: "Waiting at a prompt in its terminal"
-  defp attention_heading("peer_no_reply"), do: "No reply from its peer"
-  defp attention_heading(_attention), do: "Needs a look"
-
-  defp attention_advice("stopped_without_report"),
-    do:
-      "The task's turn ended and it neither asked for input nor finished. " <>
-        "Joseph has been told. The task does nothing until it gets a message."
-
-  defp attention_advice("stalled"),
-    do:
-      "The task is in a turn, but its log and its terminal have shown nothing new " <>
-        "for a long time. It may be stuck at a prompt. Look at the terminal."
-
-  defp attention_advice("turn_failed"),
-    do:
-      "The task's turn ended in an error, so it reported nothing. Joseph has been told. " <>
-        "The task does nothing until it gets a message, and a message makes it try again."
-
-  defp attention_advice("blocked"),
-    do:
-      "The task's agent put up a prompt that only someone at its terminal can answer. " <>
-        "Joseph has been told. Answer it in the terminal. This note stays until the turn " <>
-        "ends, even after the prompt has been answered."
-
-  defp attention_advice("peer_no_reply"),
-    do:
-      "The task sent another task a question and stopped to wait for the reply, which " <>
-        "did not come in time. Joseph has been told. The task does nothing until it gets " <>
-        "a message."
-
-  defp attention_advice(_attention), do: nil
 
   # The kind of session, shown before its harness, model and effort. The
   # kind of Joseph's own session is left out, because the heading already

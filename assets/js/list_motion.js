@@ -108,7 +108,8 @@ export class ListMotion {
     // A focus that went to another element, or that the reader took away
     // from an item still in the list, is not to be given back. One that
     // went because LiveView took its item out comes back in `update`,
-    // before this check runs.
+    // before this check runs. Nor is it the reader who takes it from a form
+    // that is being sent: LiveView does, until the server answers.
     this.onFocusOut = (event) => {
       const left = event.target
       if (event.relatedTarget) {
@@ -116,6 +117,7 @@ export class ListMotion {
         return
       }
       setTimeout(() => {
+        if (left.closest(".phx-submit-loading")) return
         if (this.focused === left && left.isConnected && document.activeElement !== left) {
           this.focused = null
         }

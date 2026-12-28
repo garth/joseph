@@ -895,6 +895,18 @@ defmodule Joseph.Sessions do
   end
 
   @doc """
+  What each of the tasks `session_ids` said it achieved when it completed, by its
+  ID: the `outcome` of its latest `task_completed` event. A task that has
+  none is left out.
+  """
+  def outcomes(session_ids) when is_list(session_ids) do
+    for {id, %Event{payload: %{"outcome" => outcome}}} when is_binary(outcome) <-
+          latest_events("task_completed", session_ids),
+        into: %{},
+        do: {id, outcome}
+  end
+
+  @doc """
   The latest `progress` event of each of the sessions `session_ids` that
   has one, as a map from session ID to event, read in one query.
   """

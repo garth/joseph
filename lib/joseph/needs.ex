@@ -9,7 +9,8 @@ defmodule Joseph.Needs do
       (`notify_user` with `reactions`);
     * a task that waits for an answer to a question of its own, or is
       marked as needing a look, read from the sessions as they stand
-      (`Joseph.Tasks.list_tasks/1`);
+      (`Joseph.Tasks.list_tasks/1`), or two tasks whose messages to each
+      other a limit paused;
     * the pull request of a task that has ended.
 
   Questions and pull requests are kept in the `needs` table. A row there
@@ -50,9 +51,9 @@ defmodule Joseph.Needs do
 
   ## What a question waits for
 
-  A question is about a task when Joseph named the task in `about`. A task
-  the server only worked out from the turn ties nothing to it. Such a
-  question *waits for the task's answer* (`waits`) when the task had a
+  A question is about the tasks that Joseph named in `about`. A task the
+  server only worked out from the turn ties nothing to it. Such a
+  question *waits for a task's answer* (`waits`) when the task had a
   question of its own open as the message was sent
   (`Joseph.Sessions.open_question/1`), which a task that waits only for a
   permission request has not. It then lasts as long as the task's
@@ -60,12 +61,15 @@ defmodule Joseph.Needs do
 
     * the task has no row of its own, so the task's question and Joseph's
       message about it are one row, also while the user's answer is on its
-      way to the task. A task that is marked as needing a look has its row
-      all the same;
+      way to the task. That holds for each task it names. A task that is
+      marked as needing a look has its row all the same, unless it stopped
+      or lost its peer and Joseph asked about it after that: then the
+      question is the row (`asked_since?/3`);
     * a later question of Joseph's that waits for the same task takes its
       place (`replaced`);
     * when the task's question is over, because the task went on, asked
-      something else or ended, the question is over too (`task`).
+      something else or ended, the question is over too (`task`), or waits
+      for the next of the tasks it names whose question is still open.
 
   Any other question stays until the user answers it or Joseph says it is
   over, whatever its task does short of being archived: the archive takes
@@ -133,6 +137,19 @@ defmodule Joseph.Needs do
   its row. A question that was sent straight to Later covers none, as it
   stands for no task. A draft, and one whose checks still run, is under
   Later with no date, and so not counted.
+
+  ## What the user asks for from a row
+
+  The server merges no pull request and resumes no messages because a
+  button in the list was pressed. The button sends Joseph the request in
+  words (`request/2`), as if the user had typed it, and Joseph acts on it.
+  Nothing is stored for that but the message itself: its idempotency key
+  names the action and the rows, and `list/1` finds it there
+  (`requests/1`). The row is hidden while Joseph acts, for an hour with a
+  pull request and ten minutes with paused messages, and is back after
+  that if nothing has come of it. It is back at once when the message
+  never reached Joseph, or when the checks of a pull request to be merged
+  have failed.
   """
 
   import Ecto.Query
@@ -144,6 +161,7 @@ defmodule Joseph.Needs do
   alias Joseph.Schedules.Zone
   alias Joseph.Sessions
   alias Joseph.Sessions.Event
+  alias Joseph.Sessions.Input
   alias Joseph.Sessions.Session
   alias Joseph.Tasks
 
@@ -160,6 +178,8 @@ defmodule Joseph.Needs do
   @remind_days 7
   # How long an answer may take to reach the task that waits for it.
   @passing_on 600
+  # How long Joseph has to act on what the user asked of a pull request.
+  @acting_on 3600
   @ended ~w(completed failed cancelled archived)
   # What a row has that is in the list and not in Later.
   @in_list [until: nil, until_task: nil, until_pr: nil, until_words: nil]
@@ -235,10 +255,12 @@ defmodule Joseph.Needs do
 
     if asks? do
       later = sent_later(payload)
-      task = named_task(payload)
+      named = named_tasks(payload)
       # A question that is sent straight to Later waits for no task.
-      waits = later == %{} and waits?(task)
-      if waits, do: settle(where(open(), [n], n.task_id == ^task.id and n.waits), "replaced", at)
+      waiting = if later == %{}, do: Enum.filter(named, &waits?/1), else: []
+      ids = Enum.map(waiting, & &1.id)
+      task = List.first(waiting) || List.first(named)
+      settle(where(open(), [n], n.task_id in ^ids and n.waits), "replaced", at)
 
       Repo.insert!(
         struct!(
@@ -249,7 +271,7 @@ defmodule Joseph.Needs do
               if(is_binary(payload["title"]), do: payload["title"]) ||
                 default_title(payload["message"]),
             task_id: task && task.id,
-            waits: waits,
+            waits: waiting != [],
             default: later["default"],
             inserted_at: at
           },
@@ -372,24 +394,43 @@ defmodule Joseph.Needs do
 
   # The question of the task `id` is over: so are the questions that
   # waited for its answer, and one the user answered no longer stands in
-  # for the task (`covered/0`).
+  # for the task (`covered/0`). A question that names another task whose
+  # own question is still open waits for that one from now on.
   defp carried_on(id, at) do
-    settle(where(open(), [n], n.task_id == ^id and n.waits), "task", at)
-    Repo.update_all(from(n in Need, where: n.task_id == ^id and n.waits), set: [waits: false])
-  end
+    for need <- Repo.all(from n in Need, where: n.task_id == ^id and n.waits) do
+      asked = Sessions.get_event(need.session_id, need.seq)
+      named = if asked, do: named_tasks(asked.payload), else: []
 
-  # The task a question is about: the first that Joseph named. Tasks the
-  # server worked out from the turn (`tasks_source`) tie nothing to it,
-  # because a question asked in a turn that answers a task's report need
-  # not be about that task.
-  defp named_task(%{"tasks_source" => "turn"}), do: nil
+      case Enum.find(named, &(&1.id != id and stands_for?(need, Sessions.open_question(&1)))) do
+        nil ->
+          settle(open(need), "task", at)
+          Repo.update_all(from(n in Need, where: n.id == ^need.id), set: [waits: false])
 
-  defp named_task(payload) do
-    case payload["tasks"] |> List.wrap() |> Enum.find(&is_binary/1) do
-      nil -> nil
-      id -> Repo.get(Session, id)
+        other ->
+          Repo.update_all(from(n in Need, where: n.id == ^need.id), set: [task_id: other.id])
+      end
     end
   end
+
+  # Whether a question of Joseph's was asked after the task's own, and so
+  # can be about it.
+  defp stands_for?(_need, nil), do: false
+  defp stands_for?(need, asked), do: DateTime.compare(asked.inserted_at, need.inserted_at) != :gt
+
+  # The tasks a question is about, in the order Joseph named them. Tasks
+  # the server worked out from the turn (`tasks_source`) tie nothing to it,
+  # because a question asked in a turn that answers a task's report need
+  # not be about that task.
+  defp named_tasks(payload) do
+    ids = named_ids(payload)
+    found = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
+    for id <- ids, task = found[id], do: task
+  end
+
+  defp named_ids(%{"tasks_source" => "turn"}), do: []
+
+  defp named_ids(payload),
+    do: payload["tasks"] |> List.wrap() |> Enum.filter(&is_binary/1) |> Enum.uniq()
 
   # What a question was sent straight to Later with: `later` and `default`
   # as Joseph gave them, or an empty map for one that went into the list.
@@ -398,7 +439,7 @@ defmodule Joseph.Needs do
 
   # A question about `task` waits for the task's answer if the task has a
   # question of its own open.
-  defp waits?(task), do: task != nil and Sessions.open_question(task) != nil
+  defp waits?(task), do: Sessions.open_question(task) != nil
 
   # The conversation a reply's question was asked in: an earlier one when
   # the reply names it, or the one the reply is sent to.
@@ -647,7 +688,7 @@ defmodule Joseph.Needs do
       |> Repo.all()
       |> Enum.reject(&(&1.session_id == id and &1.seq == replaces))
 
-    if length(own) < @limit or waits?(named_task(%{"tasks" => named})) do
+    if length(own) < @limit or Enum.any?(named_tasks(%{"tasks" => named}), &waits?/1) do
       :ok
     else
       {:error,
@@ -852,6 +893,9 @@ defmodule Joseph.Needs do
     * an answer the user gave more than ten minutes ago, to a question a
       task waited for, no longer stands in for that task while it still
       waits: Joseph did not pass it on, so the task has a row again;
+    * a row that is hidden because the user asked Joseph for something
+      from it is back once Joseph has had long enough, so the pages are
+      told to read the list again;
     * once in #{@remind_days} days Joseph is told of the questions that
       have been in the list for more than #{@look_again_days} days.
   """
@@ -872,7 +916,7 @@ defmodule Joseph.Needs do
 
     remind(now)
 
-    if lapsed != [] or back != [] or unpassed > 0,
+    if lapsed != [] or back != [] or unpassed > 0 or overdue?(now),
       do: changed(Enum.map(lapsed, &{&1.session_id, &1.seq}))
 
     # Last, because a push waits for a service outside. A row that another
@@ -1009,6 +1053,137 @@ defmodule Joseph.Needs do
     :ok
   end
 
+  ## What the user asks for from a row
+
+  @doc """
+  What the user's button `action` in a row says to Joseph, and the
+  idempotency key it is sent with: `{:ok, text, key}`, or `:error` for an
+  action that the row has not. The server merges nothing and resumes nothing itself.
+  The button sends Joseph the user's request, in words that name exactly
+  what it is about, and Joseph acts on it as on any other message.
+
+    * `"merge"`, for pull requests that can be merged as far as GitHub
+      has said;
+    * `"fix"`, for pull requests whose checks failed;
+    * `"resume"` and `"end"`, for the paused messages between two tasks.
+
+  `rows` are rows of `list/1`: one, or several pull requests at once. The
+  key names them, which is how `list/1` knows what was asked for.
+  """
+  def request("merge", [%{kind: :pull_request} | _] = rows) do
+    if Enum.all?(rows, &mergeable?/1),
+      do: {:ok, "Merge " <> these(rows), key("merge", rows)},
+      else: :error
+  end
+
+  def request("fix", [%{kind: :pull_request} | _] = rows) do
+    if Enum.all?(rows, &(&1.state == "failed" and &1.later == nil)),
+      do: {:ok, "The checks failed. Have this fixed: " <> these(rows), key("fix", rows)},
+      else: :error
+  end
+
+  def request(action, [%{chain: %{ref: ref} = chain}]) when action in ["resume", "end"] do
+    wish = if action == "resume", do: "Let them carry on.", else: "End the exchange."
+
+    {:ok, "#{upcase_first(regarding(chain))}: #{wish}",
+     "needs:#{action}:#{ref}:#{asked_at([chain.requested])}"}
+  end
+
+  def request(_action, _rows), do: :error
+
+  @doc "Whether the row of a pull request can ask for it to be merged."
+  def mergeable?(row),
+    do: row.kind == :pull_request and row.later == nil and row.state in ["passed", "open"]
+
+  @doc """
+  What the user typed in a row that is no question, as the message Joseph
+  gets: the text after a line that says what it is about.
+  """
+  def remark(%{chain: %{} = chain}, text), do: "#{upcase_first(regarding(chain))}:\n\n#{text}"
+  def remark(%{kind: :pull_request} = row, text), do: remark(%{rows: [row]}, text)
+  def remark(%{rows: rows}, text), do: "About #{these(rows)}:\n\n#{text}"
+
+  defp these([row]), do: "#{pull(row)}"
+
+  defp these(rows),
+    do: "these #{length(rows)} pull requests:\n" <> Enum.map_join(rows, "\n", &("- " <> pull(&1)))
+
+  defp pull(row) do
+    number = row.url |> String.split("/") |> List.last()
+    "pull request ##{number}, #{row.url}, of the task “#{row.title || "Untitled task"}”"
+  end
+
+  defp regarding(chain) do
+    names = Enum.map_join(chain.tasks, " and ", &"“#{&1.name || "Untitled task"}”")
+    "the paused messages between the tasks #{names} (chain #{chain.ref})"
+  end
+
+  defp upcase_first(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
+
+  # The key ends in when the rows were last asked about, so that a second
+  # press of the same button is one request, and a press after the row came
+  # back is another.
+  defp key(action, rows) do
+    ids = Enum.map_join(rows, ",", &String.trim_leading(&1.id, "p-"))
+    "needs:#{action}:#{ids}:#{rows |> Enum.map(& &1.requested) |> asked_at()}"
+  end
+
+  defp asked_at(requests) do
+    requests
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&DateTime.to_unix(&1.at, :microsecond))
+    |> Enum.max(fn -> 0 end)
+  end
+
+  # What the user asked for from rows in the last week, by the ID of the
+  # pull request's row or the chain: the newest action, when, and whether
+  # it was `lost`, which is when Joseph never had it. It is read from the
+  # keys the requests were queued with.
+  defp requests(now) do
+    from(i in Input,
+      join: s in Session,
+      on: s.id == i.session_id and s.kind == "coordinator",
+      where:
+        like(i.idempotency_key, "needs:%") and i.sender == "user" and
+          i.inserted_at > ^DateTime.add(now, -7, :day),
+      order_by: i.inserted_at,
+      select: {i.idempotency_key, i.inserted_at, i.state}
+    )
+    |> Repo.all()
+    |> Enum.flat_map(fn {key, at, state} ->
+      ["needs", action, ids | _] = String.split(key, ":")
+      lost = state in ["cancelled", "dropped", "undelivered"]
+      for id <- String.split(ids, ","), do: {id, %{action: action, at: at, lost: lost}}
+    end)
+    |> Map.new()
+  end
+
+  # Whether what the user asked for is still on its way, so that the row
+  # has nothing to ask. A merge can wait for the checks of the one before
+  # it, so a pull request gets an hour, unless GitHub says meanwhile that
+  # the checks of one to be merged failed, or those of one to be mended
+  # passed. A chain gets the ten minutes that an answer gets.
+  defp requested?(nil, _state, _now), do: false
+  defp requested?(%{lost: true}, _state, _now), do: false
+  defp requested?(%{action: "merge"}, "failed", _now), do: false
+  defp requested?(%{action: "fix"}, "passed", _now), do: false
+
+  defp requested?(%{action: action, at: at}, _state, now) do
+    within = if action in ["merge", "fix"], do: @acting_on, else: @passing_on
+    DateTime.diff(now, at) < within
+  end
+
+  # Whether the time Joseph had for a request has just run out. The look
+  # comes once a minute, and one of five minutes' standing still counts, as
+  # reading the list again harms nothing.
+  defp overdue?(now) do
+    earlier = DateTime.add(now, -300, :second)
+
+    Enum.any?(requests(now), fn {_id, request} ->
+      requested?(request, nil, earlier) and not requested?(request, nil, now)
+    end)
+  end
+
   ## Reading the list
 
   @doc """
@@ -1061,19 +1236,24 @@ defmodule Joseph.Needs do
     * `:kind`, `:question`, `:task` or `:pull_request`;
     * `:title`, `:project` (a name or `nil`) and `:at`, when it was asked
       or came back from Later, or when the task last changed;
-    * `:task`, the task it is about, as a session, or `nil`;
+    * `:task`, the task it is about, as a session, or `nil`, and for a
+      question `:tasks`, all the tasks it names;
     * `:waits`, whether a task waits for it;
     * for a question, `:sent_later`, whether it is in Later because
       Joseph sent it there, and not because the user put it off;
     * `:text`, the whole message, or what the task asked (`nil` for a
       task that asked nothing);
+    * for a task, `:asked`, the number of its question's event or `nil`,
+      and `:chain`, `nil` or the paused messages between it and another
+      task, which are one row for both;
     * for a question, `:session_id` and `:seq` of the message,
       `:options` (its buttons, as `Joseph.Reactions.offered/1` gives
       them), `:conversation` (the number of the conversation it is in when
       that has ended, `nil` for the one in use) and `:settled`, `nil`
       while it is open;
     * for a pull request, `:url` and `:state`, GitHub's last word, with
-      the task's name as the title;
+      the task's name as the title, and `:requested`, what the user last
+      asked Joseph to do with it from its row (`requests/1`) or `nil`;
     * `:later`, `nil` for a row that is not in Later and otherwise a
       map with `:until`, `:words`, `:task` and `:pr` (the name of the
       task it waits for, or whose pull request it waits for), `:default`
@@ -1081,23 +1261,36 @@ defmodule Joseph.Needs do
       acted on (it then has no date).
   """
   def list(now \\ DateTime.utc_now()) do
+    questions = rows(Repo.all(questions()))
+    # The questions the user has just answered, while Joseph acts on the
+    # answer.
+    answered = rows(Repo.all(just_answered(now)))
+    requests = requests(now)
+
     tasks =
-      for {task, asked} <- waiting() do
+      for {task, asked, chain} <- waiting(questions ++ answered, requests, now) do
         %{
-          id: "t-" <> task.id,
+          id: if(chain, do: "c-" <> chain.ref, else: "t-" <> task.id),
           kind: :task,
-          title: task.name,
+          title: if(chain, do: chain.title, else: task.name),
           project: Projects.of(task),
-          at: (asked && asked.inserted_at) || task.updated_at,
+          at: (asked && asked.inserted_at) || (chain && chain.at) || task.updated_at,
           task: task,
           waits: asked != nil,
+          asked: asked && asked.seq,
           text: asked && asked.payload["question"],
+          chain: chain,
           later: nil
         }
       end
 
-    rows = rows(Repo.all(questions())) ++ tasks
-    Enum.sort_by(rows ++ uncovered(rows, now), & &1.at, {:desc, DateTime})
+    rows = questions ++ tasks
+
+    Enum.sort_by(
+      rows ++ uncovered(rows ++ answered, requests, now),
+      & &1.at,
+      {:desc, DateTime}
+    )
   end
 
   @doc """
@@ -1114,44 +1307,125 @@ defmodule Joseph.Needs do
   def get(_session_id, _seq), do: nil
 
   # The tasks with a row of their own, each with the question it has open
-  # or `nil`. A task that is marked as needing a look always has one. A
-  # task that waits has one for its own question, unless a question of
+  # or `nil`, and the paused chain of messages it is listed for or `nil`.
+  #
+  # A task that waits has a row for its own question, unless a question of
   # Joseph's stands for it (`covered/0`). A task that waits with no
   # question of its own waits for a permission request, which is a card
   # of its own and is counted there: the session's process lets the task
   # carry on as soon as neither is open.
-  defp waiting do
+  #
+  # A task that is marked as needing a look has a row, unless Joseph asked
+  # about it after it stopped (`asked_since?/3`). Two tasks whose messages
+  # to each other a limit paused are one row.
+  defp waiting(questions, requests, now) do
     look = [attention: :look] |> Tasks.list_tasks() |> MapSet.new(& &1.id)
     covered = covered()
 
     [attention: true]
     |> Tasks.list_tasks()
-    |> Enum.map(&{&1, Sessions.open_question(&1)})
-    |> Enum.filter(fn {task, asked} ->
-      task.id in look or (asked != nil and task.id not in covered)
+    |> Enum.map(fn task ->
+      asked = Sessions.open_question(task)
+      covered? = asked != nil and Enum.any?(covered[task.id] || [], &stands_for?(&1, asked))
+
+      # Nothing is wrong with the task itself, and it asks nothing more
+      # than Joseph has asked: it is listed for its messages, if at all.
+      chain =
+        if task.id in look and task.attention in [nil, "awaiting_peer", "waiting"] and
+             (asked == nil or covered?),
+           do: paused_chain(task, requests)
+
+      {task, if(chain, do: nil, else: asked), chain, covered?}
     end)
+    |> Enum.filter(fn
+      {task, nil, nil, _covered?} ->
+        task.id in look and not asked_since?(task, nil, questions)
+
+      {task, nil, chain, _covered?} ->
+        not asked_since?(task, chain, questions) and not requested?(chain.requested, nil, now)
+
+      {task, _asked, nil, covered?} ->
+        not covered? or (task.id in look and task.attention != nil)
+    end)
+    |> Enum.map(fn {task, asked, chain, _covered?} -> {task, asked, chain} end)
+    |> Enum.uniq_by(fn {task, _asked, chain} -> if chain, do: chain.ref, else: task.id end)
   end
 
-  # The tasks whose question a question of Joseph's stands for: one that
-  # is open, in the list or put off to Later, or one the user answered
-  # whose answer is on its way to the task. `waits` is taken off when the
-  # task's question is over.
+  # The questions of Joseph's that stand for a task's own, by the task's
+  # ID: one that is open, in the list or put off to Later, or one the user
+  # answered whose answer is on its way to the task. `waits` is taken off
+  # when the questions of all the tasks it names are over.
   defp covered do
-    Repo.all(
-      from n in Need,
-        where:
-          not is_nil(n.task_id) and n.waits and
-            (is_nil(n.settled_at) or n.settled_how in ["answered", "replied"]),
-        select: n.task_id
+    from(n in Need,
+      join: e in Event,
+      on: e.session_id == n.session_id and e.seq == n.seq,
+      where: n.waits and (is_nil(n.settled_at) or n.settled_how in ["answered", "replied"]),
+      select: {n, e.payload}
     )
+    |> Repo.all()
+    |> Enum.flat_map(fn {need, payload} -> for id <- named_ids(payload), do: {id, need} end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
+  # The ways a task stops that a question of Joseph's can be about, with
+  # the event that marks each. A prompt in a terminal and a message that
+  # is held need the user's own hands, and a task that has gone quiet may
+  # still be at work, so each of those keeps its row.
+  @stops %{
+    "stopped_without_report" => "stopped_without_report",
+    "turn_failed" => "turn_failed",
+    "peer_no_reply" => "peer_wait_over"
+  }
+
+  # Whether Joseph asked the user about `task` after it stopped, or after
+  # its chain was paused, in a question that is open or that the user has
+  # just answered: the question and the stop are then one thing to decide.
+  defp asked_since?(task, chain, questions) do
+    # A question that names either of the two tasks is about their chain.
+    ids = if chain, do: Enum.map(chain.tasks, & &1.id), else: [task.id]
+    about = Enum.filter(questions, &about?(&1, ids))
+
+    since =
+      cond do
+        about == [] -> nil
+        chain -> chain.at
+        type = @stops[task.attention] -> stopped_at(task.id, type)
+        true -> nil
+      end
+
+    since != nil and
+      Enum.any?(about, &(not &1.sent_later and DateTime.compare(&1.asked_at, since) == :gt))
+  end
+
+  defp stopped_at(id, type) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^id and e.type == ^type,
+        order_by: [desc: e.seq],
+        limit: 1,
+        select: e.inserted_at
+    )
+  end
+
+  # The paused chain a task with nothing else wrong is listed for.
+  defp paused_chain(task, requests) do
+    with %{chain: chain, tasks: tasks} = paused <- Joseph.Messages.paused(task.id) do
+      %{
+        ref: chain,
+        at: paused.at,
+        reason: paused.reason,
+        purpose: paused.purpose,
+        held: paused.held,
+        requested: requests[chain],
+        tasks: tasks,
+        title: Enum.map_join(tasks, " and ", &(&1.name || "an unnamed task"))
+      }
+    end
   end
 
   defp rows([]), do: []
 
   defp rows(needs) do
-    ids = Enum.flat_map(needs, &[&1.session_id, &1.task_id, &1.until_task, &1.until_pr])
-    sessions = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
-
     events =
       Repo.all(
         from e in Event,
@@ -1160,6 +1434,13 @@ defmodule Joseph.Needs do
               e.seq in ^Enum.map(needs, & &1.seq) and e.type == "user_notified"
       )
       |> Map.new(&{{&1.session_id, &1.seq}, &1})
+
+    ids =
+      Enum.flat_map(needs, &[&1.session_id, &1.task_id, &1.until_task, &1.until_pr]) ++
+        Enum.flat_map(events, fn {_message, event} -> named_ids(event.payload) end)
+
+    sessions =
+      Map.new(Repo.all(from s in Session, where: s.id in ^Enum.uniq(ids)), &{&1.id, &1})
 
     for need <- needs, event = events[{need.session_id, need.seq}] do
       task = sessions[need.task_id]
@@ -1173,7 +1454,9 @@ defmodule Joseph.Needs do
           Enum.find(List.wrap(event.payload["projects"]), &is_binary/1) || Projects.of(task),
         at: need.back_at || need.inserted_at,
         task: task,
+        tasks: for(id <- named_ids(event.payload), named = sessions[id], do: named),
         waits: need.waits,
+        asked_at: need.inserted_at,
         sent_later: need.until != nil and sent_later(event.payload) != %{},
         text: event.payload["message"],
         session_id: need.session_id,
@@ -1189,7 +1472,7 @@ defmodule Joseph.Needs do
   # The pull requests that no row of `rows` covers, each once: see the
   # moduledoc. The row is that of the task that reported it last, among
   # those that have ended.
-  defp uncovered(rows, now) do
+  defp uncovered(rows, requests, now) do
     needs =
       Repo.all(from n in pulls(), where: not is_nil(n.state), order_by: [desc: n.inserted_at])
 
@@ -1197,22 +1480,13 @@ defmodule Joseph.Needs do
     sessions = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
     ended? = &match?(%Session{status: status} when status in @ended, sessions[&1.session_id])
 
-    # The questions the user has just answered, while Joseph acts on the
-    # answer.
-    answered =
-      rows(
-        Repo.all(
-          from n in Need,
-            where:
-              n.kind == "question" and n.settled_how in ["answered", "replied"] and
-                n.settled_at > ^DateTime.add(now, -@passing_on, :second)
-        )
-      )
-
     for {url, same} <- Enum.group_by(needs, & &1.title),
         need = Enum.find(same, ended?),
+        # Asked about from the row of any task that reported it.
+        requested <- [Enum.find_value(same, &requests[&1.id])],
         tasks = Enum.map(same, & &1.session_id),
-        not Enum.any?(rows ++ answered, &covers?(&1, tasks, url)) do
+        not requested?(requested, need.state, now),
+        not Enum.any?(rows, &covers?(&1, tasks, url)) do
       task = sessions[need.session_id]
 
       %{
@@ -1226,9 +1500,17 @@ defmodule Joseph.Needs do
         text: nil,
         url: url,
         state: need.state,
+        requested: requested,
         later: later_of(need, sessions)
       }
     end
+  end
+
+  defp just_answered(now) do
+    from n in Need,
+      where:
+        n.kind == "question" and n.settled_how in ["answered", "replied"] and
+          n.settled_at > ^DateTime.add(now, -@passing_on, :second)
   end
 
   # Whether `row` is the one row for the pull request at `url`, which
@@ -1245,7 +1527,9 @@ defmodule Joseph.Needs do
     end
   end
 
-  defp about?(row, tasks), do: row.task != nil and row.task.id in tasks
+  # A question is about each task it names.
+  defp about?(row, tasks),
+    do: Enum.any?(row[:tasks] || List.wrap(row.task), &(&1.id in tasks))
 
   # Whether a message has the address of a pull request, and not that of
   # one whose number only starts the same.

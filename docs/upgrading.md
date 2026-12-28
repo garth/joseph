@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 28 December 2026: deal with every row of Needs you where it is
+
+- An unfolded row in **Needs you** now has all it takes to deal with it: what to read, the buttons and a box to type in. A reply to Joseph's question is a reply to that message, and an answer typed in a task's row goes to the task. [Using Joseph](using.md) has a table of what each kind of row offers.
+- A pull request has **Merge it**, or **Have it fixed** when its checks failed. The server still merges nothing: the button sends Joseph a message in your name, and Joseph acts on it. The row goes for up to an hour and comes back if the pull request is still open.
+- A prompt in a terminal still has to be answered there. The row shows the end of the screen, and its button opens the task's page with the terminal in view, ready to type.
+- One decision is one row. A task that waits or has stopped no longer has a row beside Joseph's question about it, and two tasks whose messages are paused share one.
+- On a phone the list begins with a line for each permission request, which takes you to its card.
+- The update needs no step, and the Android app needs no new version. Joseph's instructions say what the new buttons mean, and its agent has them the next time it is started, by **Reset conversation** or by the server. The buttons work before that too, since what they send is an ordinary message.
+
 ## 28 December 2026: a device not used for 30 days is logged out
 
 - A browser or app that is not used for 30 days is now logged out by the server and has to log in again. Until now only the browser forgot its login, after 60 days. Opening a page is use, and so is a tab left open or the Android app staying connected, so a device you use stays logged in however long ago it logged in. That includes a phone that is switched on with the app connected, even if the app is never opened, so log a lost phone out by hand in **Settings**, under **Logged-in browsers**. A browser that only receives notifications keeps no connection, so one that is never opened is logged out, and gets no more. See [Logging out](using.md#logging-out).

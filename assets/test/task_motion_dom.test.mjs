@@ -86,7 +86,7 @@ const PAGE = `<!doctype html>
   // The answers that reach LiveView, which listens on the window.
   window.sent = []
   window.addEventListener("click", ({target}) => {
-    if (target.getAttribute("phx-click") === "react") window.sent.push(target.id)
+    if (target.matches("[phx-click='react'], [data-need-send]")) window.sent.push(target.id)
   })
   // LiveView copies a hook's functions onto the object it calls them on.
   window.hook = Object.assign(Object.create(TaskMotion), {el: list})
@@ -278,6 +278,22 @@ test("the task list's motion in a browser", {skip}, async t => {
     assert.equal(await focused(), "a-button")
   })
 
+  // LiveView takes the focus from a form it sends, before the row goes.
+  await t.test("a row whose form was sent gives the focus on too", async () => {
+    await keeping(["heading", "a", "b"])
+    await page.evaluate(async () => {
+      const form = document.createElement("form")
+      form.innerHTML = "<textarea></textarea>"
+      window.kept.get("a").append(form)
+      form.firstChild.focus()
+      form.classList.add("phx-submit-loading")
+      form.firstChild.blur()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    await patch(["heading", "b"])
+    assert.equal(await focused(), "b-button")
+  })
+
   await t.test("the last row of all gives the focus to what is shown outside", async () => {
     await keeping(["heading", "a"])
     await page.focus("#a-button")
@@ -351,7 +367,7 @@ test("the task list's motion in a browser", {skip}, async t => {
     await patch(["b", "c"])
     await tap("b-button")
     assert.deepEqual(await sent(), [])
-    assert.match(await said(), /no answer was sent/)
+    assert.match(await said(), /nothing was sent/)
 
     // A patch that moves nothing does not begin the second again.
     await page.waitForTimeout(700)
@@ -359,6 +375,19 @@ test("the task list's motion in a browser", {skip}, async t => {
     await page.waitForTimeout(350)
     await tap("b-button")
     assert.deepEqual(await sent(), ["b-button"])
+  })
+
+  await t.test("a tap on any other button that sends is held back too", async () => {
+    await guarding(["a", "b"])
+    await page.evaluate(() => {
+      const button = document.getElementById("b-button")
+      button.setAttribute("phx-click", "need_action")
+      button.dataset.needSend = ""
+    })
+    await patch(["b"])
+    await tap("b-button")
+    assert.deepEqual(await sent(), [])
+    assert.match(await said(), /nothing was sent/)
   })
 
   await t.test("the second begins when the row goes, however long after the answer", async () => {

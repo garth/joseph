@@ -59,6 +59,7 @@ defmodule JosephWeb.DashboardLive do
   alias Joseph.Workspaces.Icons
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
+  alias JosephWeb.NeedsActions
   alias JosephWeb.NeedsComponents
 
   require Logger
@@ -894,6 +895,9 @@ defmodule JosephWeb.DashboardLive do
                 motion={@needs_motion}
                 later={@needs_later}
                 later_open={@needs_later_open}
+                details={@needs_details}
+                notes={@needs_notes}
+                cards={waiting_cards(@permissions, @unconfirmed, @waiting)}
               />
               <%!-- While searching, app.css hides the line for an empty list:
               the one above says what there is. --%>
@@ -2056,6 +2060,17 @@ defmodule JosephWeb.DashboardLive do
   def handle_event("toggle_later", _params, socket),
     do: {:noreply, update(socket, :needs_later_open, &(not &1))}
 
+  # What the user typed in a row, and the buttons that ask for something
+  # (`JosephWeb.NeedsActions`).
+  def handle_event("need_reply", params, socket),
+    do:
+      {:noreply,
+       socket |> NeedsActions.reply(params) |> NeedsComponents.load() |> count_waiting()}
+
+  def handle_event("need_action", params, socket),
+    do:
+      {:noreply, socket |> NeedsActions.act(params) |> NeedsComponents.load() |> count_waiting()}
+
   # The condition of a row in Later has come about, the user says.
   def handle_event("need_now", %{"id" => id}, socket) do
     case NeedsComponents.now(socket, id) do
@@ -2346,6 +2361,29 @@ defmodule JosephWeb.DashboardLive do
   end
 
   defp needs_event(socket, _event), do: socket
+
+  # The cards above the lists, as the lines that lead to them on a phone.
+  defp waiting_cards(permissions, unconfirmed, waiting) do
+    held =
+      cond do
+        unconfirmed ->
+          {input, _hold} = unconfirmed
+          [%{to: "unconfirmed-#{input.session_id}", title: "Did your message to Joseph arrive?"}]
+
+        waiting && waiting.input ->
+          [%{to: "waiting-#{waiting.input.session_id}", title: "Joseph cannot take your message"}]
+
+        true ->
+          []
+      end
+
+    asked =
+      for {event, name, _topics} <- permissions,
+          do: %{to: "permission-#{event.session_id}-#{event.seq}", title: name || "Untitled task"}
+
+    Enum.map(held, &Map.put(&1, :why, "Go to the message")) ++
+      Enum.map(asked, &Map.put(&1, :why, "Asks for permission. Go to the request"))
+  end
 
   # The questions of the conversation in use that are open in the list.
   defp open_questions(socket) do

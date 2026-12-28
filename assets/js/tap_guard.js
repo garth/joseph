@@ -3,10 +3,10 @@
 // When a row leaves the list, the rows under it move up, and when one
 // comes they move down. A finger already on its way to a button then lands
 // on another question's. So for a second after the rows have changed on
-// this page, a tap on an answer is not sent, and the toast says so, for a
-// reader who meant it to tap again. It makes no difference why the rows
-// changed, or how long the news of it took to arrive: the second begins
-// when this page moves.
+// this page, a tap on a button that sends something is held back, and the
+// toast says so, for a reader who meant it to tap again. It makes no
+// difference why the rows changed, or how long the news of it took to
+// arrive: the second begins when this page moves.
 //
 // An answer by keyboard goes to the button that has the focus, wherever
 // that is on the screen, so it is always sent. So is one just after the
@@ -16,9 +16,10 @@
 import {showToast} from "./toast.js"
 
 export const HOLD_MS = 1000
-export const IGNORED = "The list moved just before that tap, so no answer was sent. Tap again to answer."
+export const IGNORED = "The list moved just before that tap, so nothing was sent. Tap again to send."
 
-const ANSWER = "[phx-click='react']"
+// The buttons of a question, and what sends anything else from a row.
+const ANSWER = "[phx-click='react'], [data-need-send]"
 
 // What stands where: the ids of the rows, and of the lines in the one that
 // several pull requests share, in order.

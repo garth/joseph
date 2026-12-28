@@ -1613,4 +1613,236 @@ defmodule Joseph.NeedsTest do
       assert File.read!(Path.join(dir, "args")) =~ "pr view 12"
     end
   end
+
+  # An event of a task put in its log, with the mark it sets.
+  defp stop(task, type, attention) do
+    seq = Repo.one(from e in Sessions.Event, where: e.session_id == ^task.id, select: max(e.seq))
+
+    Repo.insert!(%Sessions.Event{
+      session_id: task.id,
+      seq: seq + 1,
+      type: type,
+      payload: %{},
+      inserted_at: DateTime.utc_now()
+    })
+
+    task.id
+    |> Sessions.get_session()
+    |> Ecto.Changeset.change(attention: attention)
+    |> Repo.update!()
+  end
+
+  # Two tasks of Joseph's whose messages to each other a limit paused.
+  defp paused_pair(joseph) do
+    a = working_task(joseph, "menu-names")
+    b = working_task(joseph, "menu-layout")
+    [x, y] = Enum.sort([a.id, b.id])
+
+    link =
+      Repo.insert!(%Joseph.Messages.Link{
+        a_id: x,
+        b_id: y,
+        purpose: "agree on the names",
+        granted_by: joseph.id
+      })
+
+    now = DateTime.utc_now()
+
+    chain =
+      Repo.insert!(%Joseph.Messages.Chain{
+        link_id: link.id,
+        status: "paused",
+        started_at: now,
+        paused_at: now,
+        paused_reason: "chain_hops",
+        pauses: 1
+      })
+
+    {a, b, chain}
+  end
+
+  # Sends Joseph what the button `action` of `rows` asks for, as the page does.
+  defp press(action, rows) do
+    {:ok, text, key} = Needs.request(action, rows)
+    {:ok, input} = Coordinator.send_message(text, %{idempotency_key: key})
+    {text, key, input}
+  end
+
+  # Moves every request made from a row back in time.
+  defp age_requests(minutes) do
+    Repo.update_all(
+      from(i in Joseph.Sessions.Input, where: like(i.idempotency_key, "needs:%")),
+      set: [inserted_at: DateTime.add(DateTime.utc_now(), -minutes, :minute)]
+    )
+  end
+
+  describe "one decision, one row" do
+    test "a question that names several waiting tasks stands for all of them", %{joseph: joseph} do
+      a = waiting_task(joseph, "photo-limits")
+      b = waiting_task(joseph, "video-limits")
+      assert Enum.sort(titles()) == ["photo-limits", "video-limits"]
+
+      seq = ask(joseph, "Which limit for both?", %{title: "One limit?"}, [a.id, b.id])
+      assert [%{title: "One limit?", tasks: tasks}] = Needs.list()
+      assert Enum.sort(Enum.map(tasks, & &1.id)) == Enum.sort([a.id, b.id])
+      assert Needs.count() == 1
+
+      # The first has its answer. The question still waits for the other.
+      {:ok, _} = Sessions.send_input(a.id, %{body: "32 MB", sender: "session/#{joseph.id}"})
+      assert eventually(fn -> Sessions.open_question(Sessions.get_session(a.id)) == nil end)
+      assert [%{title: "One limit?"}] = Needs.list()
+      assert %{settled: nil} = Needs.get(joseph.id, seq)
+
+      {:ok, _} = Sessions.send_input(b.id, %{body: "32 MB", sender: "session/#{joseph.id}"})
+      assert eventually(fn -> Needs.list() == [] end)
+      assert %{settled: %{settled_how: "task"}} = Needs.get(joseph.id, seq)
+    end
+
+    test "a task that stopped and Joseph's later question about it are one row", %{joseph: joseph} do
+      for {type, attention} <- [
+            {"stopped_without_report", "stopped_without_report"},
+            {"turn_failed", "turn_failed"},
+            {"peer_wait_over", "peer_no_reply"}
+          ] do
+        task = working_task(joseph, "stops-#{attention}")
+        # Asked before the stop, so about something else.
+        before = ask(joseph, "Which colour?", %{title: "Colour?"}, [task.id])
+        stop(task, type, attention)
+        assert Enum.sort(titles()) == Enum.sort(["Colour?", task.name])
+
+        after_it = ask(joseph, "It stopped. Try again?", %{title: "Try again?"}, [task.id])
+        assert Enum.sort(titles()) == ["Colour?", "Try again?"]
+
+        {:ok, _} =
+          Needs.needs_you(joseph, %{"id" => Needs.get(joseph.id, before).id, "settle" => "done"})
+
+        {:ok, _} =
+          Needs.needs_you(joseph, %{"id" => Needs.get(joseph.id, after_it).id, "settle" => "done"})
+
+        assert titles() == [task.name]
+        Sessions.get_session(task.id) |> Ecto.Changeset.change(attention: nil) |> Repo.update!()
+      end
+    end
+
+    test "what needs the user's own hands keeps its row beside a question", %{joseph: joseph} do
+      task = working_task(joseph, "asks-in-terminal")
+      stop(task, "blocked", "blocked")
+      ask(joseph, "It waits in its terminal.", %{title: "Look?"}, [task.id])
+      assert Enum.sort(titles()) == ["Look?", "asks-in-terminal"]
+    end
+
+    test "two tasks whose messages are paused are one row, until Joseph asks about them", %{
+      joseph: joseph
+    } do
+      {a, _b, chain} = paused_pair(joseph)
+      ref = "c_#{chain.id}"
+      assert [%{id: "c-" <> ^ref, kind: :task, asked: nil, chain: row}] = Needs.list()
+      assert %{ref: ^ref, purpose: "agree on the names", reason: "chain_hops", held: 0} = row
+      assert Enum.sort(Enum.map(row.tasks, & &1.name)) == ["menu-layout", "menu-names"]
+      assert Needs.count() == 1
+
+      ask(joseph, "They go round in circles.", %{title: "Stop them?"}, [a.id])
+      assert titles() == ["Stop them?"]
+    end
+  end
+
+  describe "a request from a row" do
+    test "to merge is a message of the user's, sent once, and hides the row for an hour", %{
+      joseph: joseph
+    } do
+      task_with_pr(joseph, "song-import")
+      github(%{@pr => {:open, "passed"}})
+      assert [%{requested: nil} = row] = Needs.list()
+
+      {text, key, input} = press("merge", [row])
+      assert text == "Merge pull request #12, #{@pr}, of the task “song-import”"
+      assert Needs.list() == []
+      assert Needs.count() == 0
+
+      # The same press again is the same message.
+      assert {^text, ^key, ^input} = press("merge", [row])
+      assert [%{payload: %{"body" => ^text}}] = queued(joseph)
+
+      # Nothing came of it: the row is back, says so and can ask again.
+      Needs.subscribe()
+      age_requests(61)
+      :ok = check(DateTime.utc_now())
+      assert_received {:needs_changed, []}
+      assert [%{requested: %{action: "merge", lost: false}} = back] = Needs.list()
+      assert {:ok, ^text, other} = Needs.request("merge", [back])
+      assert other != key
+    end
+
+    test "is over at once when the checks fail or Joseph never had it", %{joseph: joseph} do
+      task_with_pr(joseph, "song-import")
+      github(%{@pr => {:open, "passed"}})
+      {_text, _key, input} = press("merge", Needs.list())
+      assert Needs.list() == []
+
+      github(%{@pr => {:open, "failed"}})
+      assert [%{state: "failed", requested: %{action: "merge"}}] = Needs.list()
+
+      github(%{@pr => {:open, "passed"}})
+      assert Needs.list() == []
+      input |> Ecto.Changeset.change(state: "undelivered") |> Repo.update!()
+      assert [%{requested: %{lost: true}}] = Needs.list()
+    end
+
+    test "to mend failed checks hides the row until they pass", %{joseph: joseph} do
+      task_with_pr(joseph, "song-import")
+      github(%{@pr => {:open, "failed"}})
+      [row] = Needs.list()
+      assert :error = Needs.request("merge", [row])
+
+      {text, _key, _input} = press("fix", [row])
+      assert text =~ "The checks failed. Have this fixed: pull request #12, #{@pr}"
+      assert Needs.list() == []
+
+      github(%{@pr => {:open, "passed"}})
+      assert [%{state: "passed"} = row] = Needs.list()
+      assert :error = Needs.request("fix", [row])
+    end
+
+    test "can name several pull requests at once, and only ones that can be merged", %{
+      joseph: joseph
+    } do
+      other = "https://github.com/example/songs/pull/13"
+      task_with_pr(joseph, "song-import")
+      task_with_pr(joseph, "song-export", other)
+      github(%{@pr => {:open, "passed"}, other => {:open, "failed"}})
+      assert :error = Needs.request("merge", Needs.list())
+      assert :error = Needs.request("merge", [])
+
+      github(%{@pr => {:open, "passed"}, other => {:open, "passed"}})
+      {text, _key, _input} = press("merge", Needs.list())
+      assert text =~ "Merge these 2 pull requests:\n- pull request #1"
+      assert text =~ @pr and text =~ other
+      assert Needs.list() == []
+    end
+
+    test "decides about paused messages, and is back after ten minutes", %{joseph: joseph} do
+      {_a, _b, chain} = paused_pair(joseph)
+      [row] = Needs.list()
+      assert {:ok, ended, _key} = Needs.request("end", [row])
+      assert ended =~ "End the exchange."
+      assert :error = Needs.request("merge", [row])
+
+      {text, _key, _input} = press("resume", [row])
+      assert text =~ "The paused messages between the tasks “"
+      assert text =~ "(chain c_#{chain.id}): Let them carry on."
+      assert Needs.list() == []
+
+      age_requests(11)
+      assert [%{chain: %{requested: %{action: "resume"}}}] = Needs.list()
+    end
+
+    test "in the user's own words says what it is about", %{joseph: joseph} do
+      task_with_pr(joseph, "song-import")
+      github(%{@pr => {:open, "passed"}})
+      [row] = Needs.list()
+
+      assert Needs.remark(row, "Wait for Monday.") ==
+               "About pull request #12, #{@pr}, of the task “song-import”:\n\nWait for Monday."
+    end
+  end
 end
