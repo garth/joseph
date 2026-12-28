@@ -23,7 +23,7 @@ defmodule Joseph.Workspaces.Copy do
     * `snapshot/3` takes the task's branch as it stands to a ref of the
       server's own in the listed checkout and gives the commit's id,
       which is what the server pushes.
-    * `record/3` then moves the listed checkout's own branch on to that
+    * `record/4` then moves the listed checkout's own branch on to that
       commit, forward only.
 
   A task's repository holds nothing of the listed checkout but what the
@@ -120,8 +120,10 @@ defmodule Joseph.Workspaces.Copy do
   Takes the commit `branch` points at in the task's repository at `path`
   into the listed checkout at `source`, and gives `{:ok, id}`. The id is
   fixed from then on, whatever the task does to its repository. A ref of
-  the server's own for this repository holds it there, and none of the
-  checkout's branches move: `record/3` does that.
+  the server's own, named after the repository and the id, holds it there
+  for good (`refs/joseph/taken/<repository>/<id>`), so nothing taken once
+  is lost by what is taken later. None of the checkout's branches move:
+  `record/4` does that.
 
   The whole branch first goes into an empty repository of the server's
   own, which takes it only when nothing is missing. So every commit and
@@ -137,7 +139,7 @@ defmodule Joseph.Workspaces.Copy do
 
     with {:ok, id} <- tip(path, ref, :confined) do
       if tip(source, ref, :listed) == {:ok, id} or published?(source, id) do
-        case Git.confined(source, ["update-ref", taken(path), id], write: :git) do
+        case Git.confined(source, ["update-ref", taken(path, id), id], write: :git) do
           {:ok, _} -> {:ok, id}
           {:error, {:git, output}} -> failed("keep the branch of", path, output)
         end
@@ -150,8 +152,8 @@ defmodule Joseph.Workspaces.Copy do
   end
 
   @doc """
-  Moves `branch` in the listed checkout at `source` to the commit that
-  `snapshot/3` last took from the repository at `path`, and makes it when
+  Moves `branch` in the listed checkout at `source` to the commit `id`
+  that `snapshot/3` took from the repository at `path`, and makes it when
   the checkout has none. It only moves forward, in one step that git
   makes if nobody else moved the branch meanwhile. `:ok` as well when the
   branch has that commit already.
@@ -160,9 +162,9 @@ defmodule Joseph.Workspaces.Copy do
   lacks, or is checked out: it then stays as it is, and the task's
   commits stay where `snapshot/3` put them.
   """
-  def record(source, path, branch) do
+  def record(source, path, branch, id) do
     ref = "refs/heads/" <> branch
-    taken = taken(path)
+    taken = taken(path, id)
 
     if lacks(source, ref, taken) == 0 do
       :ok
@@ -195,12 +197,6 @@ defmodule Joseph.Workspaces.Copy do
     end
   end
 
-  @doc "Drops the server's own ref for the repository at `path`, once `record/3` was `:ok`."
-  def forget(source, path) do
-    with {:ok, _} <- Git.confined(source, ["update-ref", "-d", taken(path)], write: :git),
-         do: :ok
-  end
-
   @doc """
   Notes in the listed checkout that `remote` has `branch` at the commit
   `id`, after a push that put it there, so that the task's repository can
@@ -212,8 +208,9 @@ defmodule Joseph.Workspaces.Copy do
   end
 
   # The folder's name is the repository's alone, and is a branch's name
-  # with no slash and an id, so it is a name git takes.
-  defp taken(path), do: "refs/joseph/taken/" <> Path.basename(path)
+  # with no slash and an id, so it is a name git takes. The commit's id in
+  # the name means that the ref never moves.
+  defp taken(path, id), do: "refs/joseph/taken/#{Path.basename(path)}/#{id}"
 
   @doc """
   The files in the task's repository at `path` with changes that are not
@@ -296,35 +293,13 @@ defmodule Joseph.Workspaces.Copy do
     end
   end
 
-  @doc """
-  A remote's address with nothing in it that signs in: a web address
-  loses its user, password and query, and an SSH address keeps the user's
-  name alone. `nil` for an address of a kind the server does not know,
-  which a task's repository then goes without.
-  """
-  def public_url(url) when is_binary(url) do
-    case Hosts.address(url) do
-      :local ->
-        url
-
-      {:remote, address, _host} ->
-        case Regex.run(~r{\A(https?|git)://(?:[^/@]*@)?([^/?#@]+)(/[^?#]*)?}, address) do
-          [_, scheme, host | path] -> "#{scheme}://#{host}#{path}"
-          # Over SSH, `Hosts` reads no address that holds a password.
-          nil -> if(address =~ ~r{\A(https?|git)://}, do: nil, else: address)
-        end
-
-      :unknown ->
-        nil
-    end
-  end
-
-  def public_url(_url), do: nil
-
+  # The task cannot reach the remote, so its address is there to read and
+  # no more. One of any but the plain forms could hold a sign-in, and the
+  # task's repository goes without it.
   defp name_remote(_source, _path, nil), do: :ok
 
   defp name_remote(source, path, remote) do
-    case public_url(Git.remote_url(source, remote)) do
+    case Hosts.plain(Git.remote_url(source, remote)) do
       nil ->
         :ok
 
@@ -467,14 +442,14 @@ defmodule Joseph.Workspaces.Copy do
       )
 
   defp carry(source, path, ref) do
-    taken = taken(path)
-
     Git.with_folder(fn whole ->
       Git.with_folder(fn apart ->
         with :ok <- Git.bundle(path, whole, [ref]),
              {:ok, held} <- Git.empty(apart, Git.object_format(source)),
              :ok <- Git.take(held, whole, ["#{ref}:#{ref}"], :all),
              {:ok, id} <- tip(held, ref, :confined) do
+          taken = taken(path, id)
+
           with :ok <- Git.take(source, apart, ["+#{ref}:#{taken}"], :git),
                {:ok, ^id} <- tip(source, taken, :listed) do
             {:ok, id}

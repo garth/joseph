@@ -150,46 +150,51 @@ defmodule Joseph.Workspaces.Git.Call do
     with {:ok, dirs} when dirs != nil <- dirs(dir),
          {:ok, config} <- config([dirs], timeout),
          {:ok, url} <- remote_url(config, remote, dirs, "push"),
-         {:ok, url} <- rewritten(url, config),
-         {:ok, url} <- Hosts.check(url),
+         {:ok, url} <- config |> rewrites() |> rewritten(url) |> Hosts.check(),
          :ok <- receiver("push", url),
          do: {:ok, url}
   end
 
   # What git makes of an address by `url.<base>.insteadOf`: the longest
-  # beginning that matches is replaced. One that would match again, whole,
-  # cannot be kept as it is (`fixed/1`).
-  defp rewritten(url, config) do
-    rules =
-      for {key, value} <- system_settings(config) ++ ServerEnv.git_settings(),
-          [_, base] <- [Regex.run(~r/\Aurl\.(.*)\.insteadof\z/is, key)],
-          value != "",
-          do: {value, base}
+  # beginning that matches is replaced. The commands that are then given
+  # the address have no such setting to rewrite it with again
+  # (`own_settings/2`).
+  defp rewritten(rules, url) do
+    case rules
+         |> Enum.filter(fn {start, _base} -> String.starts_with?(url, start) end)
+         |> Enum.max_by(fn {start, _base} -> byte_size(start) end, fn -> nil end) do
+      nil ->
+        url
 
-    url =
-      case rules
-           |> Enum.filter(fn {start, _base} -> String.starts_with?(url, start) end)
-           |> Enum.max_by(fn {start, _base} -> byte_size(start) end, fn -> nil end) do
-        nil ->
-          url
+      {start, base} ->
+        base <> binary_part(url, byte_size(start), byte_size(url) - byte_size(start))
+    end
+  end
 
-        {start, base} ->
-          base <> binary_part(url, byte_size(start), byte_size(url) - byte_size(start))
-      end
-
-    if Enum.any?(rules, fn {start, _base} -> start == url end),
-      do: {:refused, "git's settings rewrite the remote's address more than once"},
-      else: {:ok, url}
+  defp rewrites(config) do
+    for {key, value} <- system_settings(config) ++ ServerEnv.git_settings(),
+        [_, base] <- [Regex.run(~r/\Aurl\.(.*)\.insteadof\z/is, key)],
+        value != "",
+        do: {value, base}
   end
 
   defp system_settings(config), do: for({"system", key, value} <- config, do: {key, value})
 
-  # The rule that keeps an address as it is, for a fetch and for a push. It
-  # matches the whole address, so no rule matches more, and git takes the
-  # first of two that match as much: this goes before the server's own
-  # settings, and `rewritten/2` has refused one of the system's.
-  defp fixed(nil), do: []
-  defp fixed(url), do: [{"url.#{url}.insteadOf", url}, {"url.#{url}.pushInsteadOf", url}]
+  # The settings of the system and the server for a command that talks to a
+  # remote. With an address given, git is to use that one and no other: it
+  # reads no system file, and gets that file's settings here with the rules
+  # that rewrite addresses left out. What the file includes is in the list
+  # already, so the includes go too.
+  defp own_settings(_theirs, nil), do: {[], ServerEnv.git_settings()}
+
+  defp own_settings(theirs, _address) do
+    kept =
+      for {key, value} <- system_settings(theirs) ++ ServerEnv.git_settings(),
+          not (String.downcase(key) =~ ~r/\A(url|include|includeif)\./),
+          do: {key, value}
+
+    {[{"GIT_CONFIG_NOSYSTEM", "1"}], kept}
+  end
 
   # What the server runs in a repository it only ever sees confined.
   @confined ~w(init remote fetch checkout bundle status rev-parse for-each-ref rev-list update-ref
@@ -1058,9 +1063,11 @@ defmodule Joseph.Workspaces.Git.Call do
           String.ends_with?(key, ~w(.helper .username .usehttppath)),
           do: {key, value}
 
-    settings = fixed(address) ++ ServerEnv.git_settings() ++ users ++ @settings
+    {no_system, own} = own_settings(theirs, address)
+    settings = own ++ users ++ @settings
 
     @variables ++
+      no_system ++
       [{"GIT_WORK_TREE", nil}, {"GIT_COMMON_DIR", nil}, {"GIT_CONFIG_GLOBAL", "/dev/null"}] ++
       Map.to_list(ServerEnv.git_variables(settings)) ++
       [

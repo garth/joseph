@@ -38,7 +38,9 @@ defmodule Joseph.Sandbox.LauncherTest do
     refute script =~ "it's two"
     # Bubblewrap runs a shell that says the sandbox is there, and that
     # shell runs the agent.
-    assert script =~ ~s(exec '/somewhere/bwrap' --clearenv "$@" --json-status-fd 7 --args 9 -- /bin/sh -c ')
+    assert script =~
+             ~s(exec '/somewhere/bwrap' --clearenv "$@" --json-status-fd 7 --args 9 -- /bin/sh -c ')
+
     assert script =~ ~s(' sh '' -- 'claude' '--flag'\n)
     assert script =~ "exec 8> '#{dir}/sandbox.inside' 7> '#{dir}/sandbox.status'"
     # What the agent keeps of the server's environment is named, one by one.

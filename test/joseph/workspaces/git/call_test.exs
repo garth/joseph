@@ -464,6 +464,44 @@ defmodule Joseph.Workspaces.Git.CallTest do
       assert heads.(elsewhere) == ""
     end
 
+    test "is pushed to where it was checked, whatever the system's settings say", context do
+      put_push_local(true)
+      remote = Path.join(context.tmp, "remote.git")
+      git!(context.tmp, ["init", "--quiet", "--bare", "elsewhere.git"])
+      elsewhere = Path.join(context.tmp, "elsewhere.git")
+      id = context.main |> git!(["rev-parse", "HEAD"]) |> String.trim()
+      heads = &git!(&1, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+
+      # Rules for the whole address, one of them for pushes alone and one in
+      # a file that the system's file includes.
+      included = Path.join(context.tmp, "included")
+      File.write!(included, ~s([url "#{elsewhere}"]\n\tinsteadOf = #{remote}x\n))
+      system = Path.join(context.tmp, "system")
+      put_env("GIT_CONFIG_SYSTEM", system)
+
+      for rule <- ["pushInsteadOf = #{remote}", "insteadOf = #{remote}"] do
+        # What the caller checked, before the file was as it is now.
+        File.write!(system, "")
+        assert {:ok, ^remote} = Git.push_address(context.main, "origin")
+
+        File.write!(
+          system,
+          ~s([url "#{elsewhere}"]\n\t#{rule}\n[include]\n\tpath = #{included}\n)
+        )
+
+        assert Git.default_branch(context.main, "origin", record: false, address: remote) ==
+                 "main"
+
+        assert :ok = Git.push_or_refused(context.main, "origin", remote, id, "made")
+        assert heads.(remote) =~ "made"
+        assert heads.(elsewhere) == ""
+        git!(remote, ["update-ref", "-d", "refs/heads/made"])
+      end
+
+      # One that asks for it is followed when the address is worked out.
+      assert {:ok, ^elsewhere} = Git.push_address(context.main, "origin")
+    end
+
     test "is pushed to where the server's own settings rewrite its address to", context do
       put_hosts(["host.invalid", "other.invalid"])
       git!(context.main, ["config", "remote.origin.url", "https://host.invalid/a/b.git"])

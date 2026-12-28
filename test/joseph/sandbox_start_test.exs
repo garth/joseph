@@ -69,12 +69,14 @@ defmodule Joseph.SandboxStartTest do
 
     defp refused(joseph) do
       before = {length(Sessions.list_sessions()), Joseph.Repo.aggregate(Workspace, :count)}
-      assert {:error, {:sandbox, :policy_unreadable}} = Tasks.start_task(joseph, %{brief: "b"})
+
+      assert {:error, {:sandbox, {:policy_unreadable, [_ | _]} = reason}} =
+               Tasks.start_task(joseph, %{brief: "b"})
 
       assert before ==
                {length(Sessions.list_sessions()), Joseph.Repo.aggregate(Workspace, :count)}
 
-      assert Workspaces.explain({:sandbox, :policy_unreadable}) =~ "Nothing was started."
+      assert Workspaces.explain({:sandbox, reason}) =~ "Nothing was started."
     end
 
     test "starts nothing where the file is missing, in place of the starter", %{joseph: joseph} do
@@ -122,7 +124,7 @@ defmodule Joseph.SandboxStartTest do
 
       for length <- 0..(closed + 3) do
         File.write!(Joseph.Policy.path(), binary_part(whole, 0, length))
-        assert {:error, :policy_unreadable} = Sandbox.wanted("scratch", nil)
+        assert {:error, {:policy_unreadable, _}} = Sandbox.wanted("scratch", nil)
       end
     end
 

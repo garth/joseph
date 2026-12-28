@@ -102,22 +102,20 @@ defmodule Joseph.Workspaces.CopyTest do
       assert File.read!(Path.join(path, "kept.txt")) == "from before\n"
     end
 
-    test "gives the remote's address without what signs in" do
-      assert Copy.public_url("https://user:token@example.com/a/b.git?x=1") ==
-               "https://example.com/a/b.git"
+    test "names no remote whose address could hold a sign-in", context do
+      %{source: source, base: base} = context
 
-      assert Copy.public_url("ssh://git@example.com:22/a/b.git") ==
-               "ssh://git@example.com:22/a/b.git"
-
-      # A password has no place in an address over SSH.
-      assert Copy.public_url("ssh://git:pw@example.com:22/a/b.git") == nil
-
-      assert Copy.public_url("git@example.com:a/b.git") == "git@example.com:a/b.git"
-      assert Copy.public_url("/srv/git/b.git") == "/srv/git/b.git"
-      assert Copy.public_url("ext::sh -c 'x'") == nil
-      # A helper's address is the helper's to read, a password included.
-      assert Copy.public_url("helper::https://user:token@example.com/a") == nil
-      assert Copy.public_url("made-up://user:token@example.com/a") == nil
+      for {url, given} <- [
+            {"git@example.com:a/b.git", "git@example.com:a/b.git"},
+            {"https://user:token@example.com/a/b.git", nil},
+            {"file://user:token@example.com/a/b.git?token=x", nil}
+          ] do
+        git!(source, ["config", "remote.origin.url", url])
+        path = Path.join(base, "copy-#{System.unique_integer([:positive])}")
+        assert :ok = Copy.create(source, path, "task", "refs/remotes/origin/main")
+        assert git!(path, ["config", "--default", "", "remote.origin.url"]) == given || ""
+        refute File.read!(Path.join(path, ".git/config")) =~ "token"
+      end
     end
 
     test "needs a sandbox for git", context do
@@ -176,7 +174,7 @@ defmodule Joseph.Workspaces.CopyTest do
       assert :ok = Copy.create(linked, path, "task", "refs/remotes/origin/main")
       commit!(path, "work.txt", "done\n", "the task's work")
       assert {:ok, id} = Copy.snapshot(linked, path, "task")
-      assert :ok = Copy.record(linked, path, "task")
+      assert :ok = Copy.record(linked, path, "task", id)
       assert git!(source, ["rev-parse", "refs/heads/task"]) == id
     end
 
@@ -197,7 +195,7 @@ defmodule Joseph.Workspaces.CopyTest do
       commit!(path, "work.txt", "done\n", "the task's work")
       assert {:ok, id} = Copy.snapshot(source, path, "task")
       assert String.length(id) == 64
-      assert :ok = Copy.record(source, path, "task")
+      assert :ok = Copy.record(source, path, "task", id)
       assert git!(source, ["rev-parse", "refs/heads/task"]) == id
     end
   end
@@ -291,14 +289,14 @@ defmodule Joseph.Workspaces.CopyTest do
       id = git!(path, ["rev-parse", "task"])
 
       assert {:ok, ^id} = Copy.snapshot(source, path, "task")
-      assert git!(source, ["rev-parse", "refs/joseph/taken/task"]) == id
+      assert git!(source, ["rev-parse", "refs/joseph/taken/task/#{id}"]) == id
       assert git!(source, ["show", "#{id}:work.txt"]) == "done"
       # The checkout's own branches are as they were.
       assert {_, 1} = git(source, ["rev-parse", "--verify", "--quiet", "refs/heads/task"])
 
       # What the task does afterwards changes nothing there.
       commit!(path, "work.txt", "changed\n", "later")
-      assert git!(source, ["rev-parse", "refs/joseph/taken/task"]) == id
+      assert git!(source, ["rev-parse", "refs/joseph/taken/task/#{id}"]) == id
 
       # And nothing but its branch came across.
       git!(path, ["branch", "other"])
@@ -373,7 +371,7 @@ defmodule Joseph.Workspaces.CopyTest do
     end
   end
 
-  describe "record/3" do
+  describe "record/4" do
     setup context do
       :ok = Copy.create(context.source, context.path, "task", "refs/remotes/origin/main")
     end
@@ -387,23 +385,35 @@ defmodule Joseph.Workspaces.CopyTest do
       %{source: source, path: path} = context
       commit!(path, "work.txt", "done\n", "the task's work")
       first = take!(context)
-      assert :ok = Copy.record(source, path, "task")
+      assert :ok = Copy.record(source, path, "task", first)
       assert git!(source, ["rev-parse", "refs/heads/task"]) == first
 
       commit!(path, "work.txt", "more\n", "more of it")
       second = take!(context)
-      assert :ok = Copy.record(source, path, "task")
-      assert :ok = Copy.record(source, path, "task")
+      assert :ok = Copy.record(source, path, "task", second)
+      assert :ok = Copy.record(source, path, "task", second)
       assert git!(source, ["rev-parse", "refs/heads/task"]) == second
+    end
 
-      assert :ok = Copy.forget(source, path)
-      assert git!(source, ["for-each-ref", "refs/joseph/taken"]) == ""
+    test "moves it to the commit it is given, whatever was taken since", context do
+      %{source: source, path: path} = context
+      commit!(path, "work.txt", "done\n", "the task's work")
+      first = take!(context)
+      git!(path, ["commit", "--quiet", "--amend", "-m", "written again"])
+      second = take!(context)
+      refute first == second
+
+      assert :ok = Copy.record(source, path, "task", first)
+      assert git!(source, ["rev-parse", "refs/heads/task"]) == first
+      # Both are still there, the one that was written again too.
+      for id <- [first, second],
+          do: assert(git!(source, ["rev-parse", "refs/joseph/taken/task/#{id}"]) == id)
     end
 
     test "makes the branch for a commit the remote already has", context do
       %{source: source, path: path} = context
       id = take!(context)
-      assert :ok = Copy.record(source, path, "task")
+      assert :ok = Copy.record(source, path, "task", id)
       assert git!(source, ["rev-parse", "refs/heads/task"]) == id
     end
 
@@ -416,10 +426,10 @@ defmodule Joseph.Workspaces.CopyTest do
 
       commit!(path, "work.txt", "done\n", "the task's work")
       id = take!(context)
-      assert {:error, {:git, reason}} = Copy.record(source, path, "task")
+      assert {:error, {:git, reason}} = Copy.record(source, path, "task", id)
       assert reason =~ "commits that the task's lacks"
       assert git!(source, ["rev-parse", "refs/heads/task"]) == mine
-      assert git!(source, ["rev-parse", "refs/joseph/taken/task"]) == id
+      assert git!(source, ["rev-parse", "refs/joseph/taken/task/#{id}"]) == id
     end
 
     test "keeps a branch that has the task's commits and more", context do
@@ -428,8 +438,8 @@ defmodule Joseph.Workspaces.CopyTest do
       commit!(source, "mine.txt", "the user's\n", "made in the checkout")
       git!(source, ["checkout", "--quiet", "main"])
       mine = git!(source, ["rev-parse", "task"])
-      take!(context)
-      assert :ok = Copy.record(source, path, "task")
+      id = take!(context)
+      assert :ok = Copy.record(source, path, "task", id)
       assert git!(source, ["rev-parse", "refs/heads/task"]) == mine
     end
 
@@ -437,8 +447,8 @@ defmodule Joseph.Workspaces.CopyTest do
       %{source: source, path: path} = context
       commit!(path, "work.txt", "done\n", "the task's work")
       git!(source, ["checkout", "--quiet", "-b", "task"])
-      take!(context)
-      assert {:error, {:git, reason}} = Copy.record(source, path, "task")
+      id = take!(context)
+      assert {:error, {:git, reason}} = Copy.record(source, path, "task", id)
       assert reason =~ "checked out in the listed checkout"
     end
   end

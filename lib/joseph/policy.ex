@@ -152,12 +152,20 @@ defmodule Joseph.Policy do
   and gives every setting its default for a file that is empty or was cut
   short. The defaults sandbox nothing and allow every push, so here each
   of those is `{:error, {:invalid_policy, problems}}`.
+
+  So is anything this reader could understand in another way than it was
+  meant: a key written twice, of which YAML keeps one, a second document,
+  which would be read in place of the first, and a name in the `sandbox`
+  section that is no listed repository.
   """
   def load_own do
     with {:ok, text} <- File.read(path()),
          {yaml, _body} <- split(text),
-         {:ok, data} when data != %{} <- read_yaml(yaml) do
-      parse(text)
+         {:ok, data} when data != %{} <- read_yaml(yaml),
+         :ok <- one_reading(yaml),
+         {:ok, policy} <- parse(text),
+         :ok <- listed(policy) do
+      {:ok, policy}
     else
       {:ok, _nothing} ->
         {:error, {:invalid_policy, ["#{path()}: the front matter sets nothing"]}}
@@ -172,6 +180,48 @@ defmodule Joseph.Policy do
         {:error, {:invalid_policy, ["#{path()}: #{:file.format_error(reason)}"]}}
     end
   end
+
+  defp one_reading(yaml) do
+    with {:ok, [document]} <- YamlElixir.read_all_from_string(yaml, maps_as_keywords: true),
+         nil <- repeated(document) do
+      :ok
+    else
+      {:ok, _documents} -> invalid("the front matter holds more than one document")
+      {:error, error} -> invalid("front matter: " <> Exception.message(error))
+      key -> invalid("the key #{inspect(key)} is there twice in one section")
+    end
+  end
+
+  # The first key that is twice in one mapping, read as a list of pairs.
+  defp repeated([{_key, _value} | _] = pairs) do
+    keys = for {key, _value} <- pairs, do: key
+
+    List.first(keys -- Enum.uniq(keys)) ||
+      Enum.find_value(pairs, fn {_key, value} -> repeated(value) end)
+  end
+
+  defp repeated(list) when is_list(list), do: Enum.find_value(list, &repeated/1)
+  defp repeated(_value), do: nil
+
+  # A slip in a repository's name would leave the one that was meant out
+  # of the sandbox, or let its work be pushed.
+  defp listed(%__MODULE__{sandbox: sandbox}) do
+    listed = Map.keys(Application.get_env(:joseph, :repos, %{}))
+
+    named =
+      for {key, names} <- [
+            repos: Map.keys(sandbox.repos),
+            folders: Map.keys(sandbox.folders) -- ["all"],
+            no_push: sandbox.no_push
+          ],
+          name <- names,
+          name not in listed,
+          do: "sandbox.#{key} names #{inspect(name)}, which is not a listed repository"
+
+    if named == [], do: :ok, else: {:error, {:invalid_policy, named}}
+  end
+
+  defp invalid(problem), do: {:error, {:invalid_policy, [problem]}}
 
   @doc "The starter AGENTS.md that ships with Joseph."
   def template, do: Application.app_dir(:joseph, "priv/templates/AGENTS.md")
@@ -333,8 +383,8 @@ defmodule Joseph.Policy do
   def push?(%__MODULE__{sandbox: %{no_push: no_push}}, repo), do: repo not in no_push
 
   # The `sandbox` section. A section that is there and is not a mapping is
-  # a mistake, and so is a name or a value it does not know: a slip there
-  # must not read as off.
+  # a mistake, one with nothing in it included, and so is a name or a
+  # value it does not know: a slip there must not read as off.
   defp sandbox(data, section) do
     with :ok <- mapping(data, "sandbox"),
          :ok <- known(section, "sandbox", ~w(default workspaces repos folders no_push)),
@@ -392,8 +442,7 @@ defmodule Joseph.Policy do
   end
 
   defp mapping(data, name) do
-    case Map.get(data, name) do
-      nil -> :ok
+    case Map.get(data, name, %{}) do
       %{} -> :ok
       other -> {:error, "#{name} must be a mapping, not #{inspect(other)}"}
     end
@@ -407,10 +456,7 @@ defmodule Joseph.Policy do
   end
 
   defp switches(section, name) do
-    case Map.get(section, key(name)) do
-      nil ->
-        {:ok, %{}}
-
+    case Map.get(section, key(name), %{}) do
       %{} = map ->
         Enum.reduce_while(map, {:ok, %{}}, fn {entry, value}, {:ok, done} ->
           case mode(value, "#{name}.#{entry}") do

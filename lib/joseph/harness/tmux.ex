@@ -575,7 +575,11 @@ defmodule Joseph.Harness.Tmux do
       ~s( || { echo "joseph: the sandbox's start could not be recorded" >&2; exit 70; }\n),
       "set --\n",
       pass,
-      ["exec ", shell_quote(sandbox.command), ~s( --clearenv "$@" --json-status-fd 7 --args 9 -- )],
+      [
+        "exec ",
+        shell_quote(sandbox.command),
+        ~s( --clearenv "$@" --json-status-fd 7 --args 9 -- )
+      ],
       [@inside_shell, " -c ", shell_quote(@inside), " sh "],
       [shell_quote(sandbox.stat || ""), " "],
       for({folder, identity} <- sandbox.pins, do: [shell_quote(folder), " ", identity, " "]),

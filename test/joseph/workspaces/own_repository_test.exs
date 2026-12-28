@@ -259,7 +259,9 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
 
       assert {:removed, _workspace} = Workspaces.release(mine)
       assert git!(context.source, ["rev-parse", "refs/heads/task-one"]) == id
-      assert git!(context.source, ["for-each-ref", "refs/joseph/taken"]) == ""
+      # The very commit stays held, whatever becomes of the branch.
+      taken = "refs/joseph/taken/#{Path.basename(mine.path)}/#{id}"
+      assert git!(context.source, ["rev-parse", taken]) == id
     end
 
     test "runs nothing the task's repository names", context do

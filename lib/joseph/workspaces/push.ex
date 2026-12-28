@@ -49,10 +49,31 @@ defmodule Joseph.Workspaces.Push do
   not pushed, with the reason in the server's own words.
   """
   def run(%Session{} = session, title, body) do
-    workspace = session.workspace_id && Workspaces.get(session.workspace_id)
-
     with {:ok, title} <- title(title),
-         {:ok, branch} <- branch(session, workspace),
+         {:ok, pushed} <- held(session, &pushed(session, &1)) do
+      {url, note} = pull_request(pushed, title, body(body))
+
+      note =
+        [note | pushed.notes]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.join(" ")
+        |> then(&(&1 != "" && &1))
+
+      # Outside the lock, since this waits for the session's own process.
+      if url, do: Sessions.set_pr_url(session.id, url, %{sender: "session/" <> session.id})
+
+      {:ok, %{branch: pushed.branch, remote: pushed.remote, pr_url: url, note: note || nil}}
+    else
+      {:refused, reason} -> {:error, {:push, reason}}
+    end
+  end
+
+  # From the first check to the last note, one push of a workspace runs at
+  # a time, and the workspace is neither removed nor given to another task
+  # meanwhile: the row is read again under its lock. What is pushed is
+  # one commit, by its id, to one address.
+  defp pushed(session, workspace) do
+    with {:ok, branch} <- branch(session, workspace),
          :ok <- allowed(workspace),
          {:ok, source} <- source(workspace),
          {:ok, remote} <- remote(source),
@@ -60,14 +81,27 @@ defmodule Joseph.Workspaces.Push do
          {:ok, id} <- snapshot(source, workspace, branch),
          {:ok, default} <- default(source, remote, address, branch),
          :ok <- push(source, remote, address, id, branch) do
-      kept = keep(source, workspace.path, remote, branch, id)
-      {url, note} = pull_request(workspace, source, remote, address, default, title, body(body))
-      note = [note | kept] |> Enum.reject(&is_nil/1) |> Enum.join(" ") |> then(&(&1 != "" && &1))
-      if url, do: Sessions.set_pr_url(session.id, url, %{sender: "session/" <> session.id})
+      {:ok,
+       %{
+         workspace: workspace,
+         source: source,
+         branch: branch,
+         remote: remote,
+         address: address,
+         default: default,
+         notes: keep(source, workspace.path, remote, branch, id)
+       }}
+    end
+  end
 
-      {:ok, %{branch: branch, remote: remote, pr_url: url, note: note || nil}}
+  defp held(%Session{workspace_id: id}, fun) do
+    with %Workspace{} = workspace <- id && Workspaces.get(id),
+         {:error, reason} when reason in [:workspace_removed, :workspace_changed] <-
+           Workspaces.occupy(workspace, fun) do
+      {:refused, "the task's repository is gone"}
     else
-      {:refused, reason} -> {:error, {:push, reason}}
+      nil -> own(nil)
+      result -> result
     end
   end
 
@@ -77,7 +111,7 @@ defmodule Joseph.Workspaces.Push do
   # fails, and the task is told which did.
   defp keep(source, path, remote, branch, id) do
     recorded =
-      with {:error, {:git, reason}} <- Copy.record(source, path, branch),
+      with {:error, {:git, reason}} <- Copy.record(source, path, branch, id),
            do:
              "The listed checkout's own branch #{branch} stays where it was: #{reason}. Say so " <>
                "in needs_attention when you complete the task."
@@ -116,11 +150,13 @@ defmodule Joseph.Workspaces.Push do
   def fetch(%Session{} = session) do
     workspace = session.workspace_id && Workspaces.get(session.workspace_id)
 
+    # The remote is asked before the workspace is held, as that can take a
+    # while and concerns the listed checkout alone.
     with :ok <- own(workspace),
          {:ok, source} <- source(workspace),
          {:ok, remote} <- remote(source),
          {:ok, asked} <- fetched(workspace.repo, source, remote),
-         :ok <- refreshed(source, workspace.path) do
+         :ok <- held(session, &with(:ok <- own(&1), do: refreshed(source, &1.path))) do
       {:ok, %{remote: remote, asked: asked}}
     else
       {:refused, reason} -> {:error, {:fetch, reason}}
@@ -273,10 +309,10 @@ defmodule Joseph.Workspaces.Push do
 
   # Without a name for the repository the branch went to, nothing says
   # whose branch a pull request would be for.
-  defp pull_request(workspace, source, remote, address, default, title, body) do
+  defp pull_request(%{workspace: workspace} = push, title, body) do
     with "pull-request" <- Policy.repo_finish(),
-         pushed when is_binary(pushed) <- repository(address) || :none,
-         {:ok, target, base} <- base(source, remote, pushed, default) do
+         pushed when is_binary(pushed) <- repository(push.address) || :none,
+         {:ok, target, base} <- base(push.source, push.remote, pushed, push.default) do
       cond do
         url = Workspaces.open_pull_request_of(workspace, target, pushed, base) ->
           {url, nil}

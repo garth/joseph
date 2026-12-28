@@ -397,13 +397,15 @@ defmodule Joseph.Workspaces do
         body
       )
       when is_binary(branch) and is_binary(target) and is_binary(pushed) do
-    with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
+    with {host, _, _} = repo <- parts(target),
+         {^host, owner, _} = from <- parts(pushed),
+         command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
          gh when is_binary(gh) <- System.find_executable(command) do
       # A branch pushed to a fork is named with the fork's owner.
-      head = if pushed == target, do: branch, else: owner(pushed) <> ":" <> branch
+      head = if from == repo, do: branch, else: owner <> ":" <> branch
 
       args =
-        ["pr", "create", "--repo", target, "--head", head, "--base", base] ++
+        ["pr", "create", "--repo", full(repo), "--head", head, "--base", base] ++
           ["--title=" <> title, "--body=" <> body]
 
       case gh(gh, args, Application.get_env(:joseph, :gh_create_timeout, 30_000)) do
@@ -411,7 +413,7 @@ defmodule Joseph.Workspaces do
           output
           |> String.split("\n", trim: true)
           |> Enum.find_value(:failed, fn line ->
-            if url = web_address(String.trim(line)), do: {:ok, url}
+            if url = pull_address(String.trim(line), repo), do: {:ok, url}
           end)
 
         _ ->
@@ -434,22 +436,33 @@ defmodule Joseph.Workspaces do
   """
   def open_pull_request_of(%Workspace{type: "repo", branch: branch}, target, pushed, base)
       when is_binary(branch) and is_binary(target) and is_binary(pushed) and is_binary(base) do
-    with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
+    with {host, _, _} = repo <- parts(target),
+         {^host, owner, name} <- parts(pushed),
+         command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
          gh when is_binary(gh) <- System.find_executable(command),
          args =
-           ["pr", "list", "--repo", target, "--head", branch, "--base", base, "--state", "open"] ++
+           [
+             "pr",
+             "list",
+             "--repo",
+             full(repo),
+             "--head",
+             branch,
+             "--base",
+             base,
+             "--state",
+             "open"
+           ] ++
              ["--limit", "100", "--json"] ++
              ["url,headRefName,baseRefName,headRepository,headRepositoryOwner"],
          {output, 0} <- gh(gh, args, Application.get_env(:joseph, :gh_timeout, 10_000)),
          {:ok, found} when is_list(found) <- Jason.decode(output) do
-      [name, owner | _] = pushed |> String.split("/") |> Enum.reverse()
-
       Enum.find_value(found, fn
         %{"headRefName" => ^branch, "baseRefName" => ^base, "url" => url} = pull
         when is_binary(url) ->
           if same_name?(get_in(pull, ["headRepositoryOwner", "login"]), owner) and
                same_name?(get_in(pull, ["headRepository", "name"]), name),
-             do: web_address(url)
+             do: pull_address(url, repo)
 
         _other ->
           nil
@@ -466,7 +479,33 @@ defmodule Joseph.Workspaces do
 
   defp same_name?(_a, _b), do: false
 
-  defp owner(repo), do: repo |> String.split("/") |> Enum.at(-2)
+  # A repository's host, owner and name, from what `repo_name/1` gives,
+  # which leaves GitHub's own host out. `gh` is always told the host: a
+  # bare name is one on whichever host its own settings say.
+  defp parts(repo) do
+    case String.split(repo, "/") do
+      [owner, name] -> {"github.com", owner, name}
+      [host, owner, name] -> {host, owner, name}
+      _other -> nil
+    end
+  end
+
+  defp full({host, owner, name}), do: "#{host}/#{owner}/#{name}"
+
+  # The address of a pull request, when it is one on that host. Its
+  # repository may have another name than the one asked for: GitHub answers
+  # for a repository that was renamed with the new name.
+  defp pull_address(url, {host, _owner, _name}) do
+    with url when is_binary(url) <- web_address(url),
+         %URI{host: there, path: "/" <> path} <- URI.parse(url),
+         true <- same_name?(there, host),
+         [_owner, _name, "pull", number] <- String.split(path, "/"),
+         true <- number =~ ~r/\A[1-9][0-9]*\z/ do
+      url
+    else
+      _other -> nil
+    end
+  end
 
   defp github_repo(path) do
     with remote when is_binary(remote) <- pull_request_remote(path),
@@ -1040,10 +1079,9 @@ defmodule Joseph.Workspaces do
          {:ok, source} <- source(workspace.repo),
          {:ok, []} <- Copy.uncommitted(path),
          {:ok, 0} <- Copy.left_behind(source, path, workspace.branch),
-         {:ok, _id} <- Copy.snapshot(source, path, workspace.branch),
-         :ok <- Copy.record(source, path, workspace.branch),
+         {:ok, id} <- Copy.snapshot(source, path, workspace.branch),
+         :ok <- Copy.record(source, path, workspace.branch, id),
          {:ok, _} <- File.rm_rf(path) do
-      Copy.forget(source, path)
       mark_removed(workspace)
     else
       false ->
@@ -1186,7 +1224,7 @@ defmodule Joseph.Workspaces do
 
   defp local(url, source) when is_binary(url) do
     if Hosts.host(url) == :local,
-      do: [url |> String.replace_prefix("file://", "") |> Path.expand(source) |> Dirs.real()],
+      do: [url |> Hosts.folder(source) |> Dirs.real()],
       else: []
   end
 

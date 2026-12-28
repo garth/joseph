@@ -37,7 +37,7 @@ defmodule Joseph.SandboxTest do
         ["--allow-empty", "-m", "first"]
     )
 
-    Application.put_env(:joseph, :repos, %{"app" => source})
+    Application.put_env(:joseph, :repos, %{"app" => source, "elsewhere" => source <> "-other"})
 
     on_exit(fn ->
       Application.delete_env(:joseph, :repos)
@@ -117,7 +117,8 @@ defmodule Joseph.SandboxTest do
       write_policy("sandbox:\n  default: perhaps\n")
       assert {:ok, :off, "no sandbox is set up"} = Sandbox.decide(task())
       set_up(command: "/somewhere/bwrap")
-      assert Sandbox.decide(task()) == {:error, :policy_unreadable}
+      assert {:error, {:policy_unreadable, [problem]}} = Sandbox.decide(task())
+      assert problem =~ "sandbox.default must be on or off"
     end
   end
 
@@ -174,7 +175,7 @@ defmodule Joseph.SandboxTest do
             :unusable,
             {:harness, "codex"},
             :direct_lane,
-            :policy_unreadable,
+            {:policy_unreadable, ["sandbox must be a mapping, not nil"]},
             :no_claude_login,
             {:folder, "/opt/tools"},
             :no_socket,
@@ -367,6 +368,9 @@ defmodule Joseph.SandboxTest do
             between <> "      - #{folder}\n"
         )
       end
+
+      Application.put_env(:joseph, :repos, %{"elsewhere" => Path.join(base, "elsewhere")})
+      on_exit(fn -> Application.delete_env(:joseph, :repos) end)
 
       # Whichever tasks the policy lets write to the shared folder.
       for section <- ["all", "elsewhere"],

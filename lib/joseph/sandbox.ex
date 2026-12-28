@@ -127,7 +127,7 @@ defmodule Joseph.Sandbox do
   @doc """
   How `session` is to start: `{:ok, :on | :off, rule}` with the
   setting that decided (`Joseph.Policy.sandboxed?/3`), or
-  `{:error, :policy_unreadable}`.
+  `{:error, {:policy_unreadable, problems}}`.
 
   A session that has started in the sandbox stays in it. For any other
   the policy is read now. A policy that cannot be read says nothing about
@@ -157,8 +157,10 @@ defmodule Joseph.Sandbox do
         {mode, rule} = Policy.sandboxed?(policy, type, repo)
         {:ok, mode, rule}
 
-      {:error, _} ->
-        if command(), do: {:error, :policy_unreadable}, else: {:ok, :off, "no sandbox is set up"}
+      {:error, {:invalid_policy, problems}} ->
+        if command(),
+          do: {:error, {:policy_unreadable, problems}},
+          else: {:ok, :off, "no sandbox is set up"}
     end
   end
 
@@ -364,7 +366,8 @@ defmodule Joseph.Sandbox do
   end
 
   defp own_policy do
-    with {:error, _reason} <- Policy.load_own(), do: {:error, :policy_unreadable}
+    with {:error, {:invalid_policy, problems}} <- Policy.load_own(),
+         do: {:error, {:policy_unreadable, problems}}
   end
 
   defp recorded(_session_id, :ok), do: {:ok, []}
@@ -748,8 +751,10 @@ defmodule Joseph.Sandbox do
         "sandbox cannot hold apart yet. Give the task a branch, or turn the sandbox off for " <>
         "this repository in AGENTS.md"
 
-  defp why(:policy_unreadable),
-    do: "AGENTS.md cannot be read as a policy just now, so the server cannot tell whether it must"
+  defp why({:policy_unreadable, problems}),
+    do:
+      "AGENTS.md cannot be read as a policy just now, so the server cannot tell how (" <>
+        Enum.join(problems, "; ") <> ")"
 
   defp why(:no_claude_login),
     do:

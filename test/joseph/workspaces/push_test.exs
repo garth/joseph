@@ -124,6 +124,31 @@ defmodule Joseph.Workspaces.PushTest do
     reason
   end
 
+  # What is checked before a push holds until it is over.
+  test "a push waits for whoever holds the workspace, and then reads it again", context do
+    %{task: task, workspace: workspace, remote: remote} = context
+    test = self()
+
+    holder =
+      Task.async(fn ->
+        Workspaces.lock(workspace, fn ->
+          send(test, :held)
+          receive do: (:go -> :ok)
+          workspace |> Ecto.Changeset.change(branch: "another") |> Joseph.Repo.update!()
+        end)
+      end)
+
+    assert_receive :held
+    push = Task.async(fn -> Push.run(task, "A title", nil) end)
+    refute Task.yield(push, 500)
+    assert branches(remote) == ["main"]
+
+    send(holder.pid, :go)
+    Task.await(holder)
+    assert {:error, {:push, _reason}} = Task.await(push, 30_000)
+    assert branches(remote) == ["main"]
+  end
+
   test "the task's branch goes to the remote, and nothing else does", context do
     %{task: task, workspace: workspace, remote: remote, source: source} = context
     git!(source, ["branch", "other"])
@@ -482,7 +507,7 @@ defmodule Joseph.Workspaces.PushTest do
       args = File.read!(Path.join(base, "gh-args"))
 
       assert args =~
-               "/: pr create --repo example/app --head task-one --base main " <>
+               "/: pr create --repo github.com/example/app --head task-one --base main " <>
                  "--title=--fill a title --body=--web\ntext"
 
       # A second call finds the one that is open and makes no other.
@@ -509,7 +534,7 @@ defmodule Joseph.Workspaces.PushTest do
       args = File.read!(Path.join(base, "gh-args"))
 
       assert args =~
-               "/: pr list --repo example/app --head task-one --base main --state open"
+               "/: pr list --repo github.com/example/app --head task-one --base main --state open"
 
       # Owners and names are compared as GitHub compares them.
       listed(base, [pull(%{"url" => other, "headRepositoryOwner" => %{"login" => "Example"}})])
@@ -525,7 +550,7 @@ defmodule Joseph.Workspaces.PushTest do
       assert {:ok, %{pr_url: @pr}} = Push.run(task, "A title", nil)
       args = File.read!(Path.join(base, "gh-args"))
       refute args =~ "pr view"
-      assert args =~ "pr list --repo example/app --head 12 --base main"
+      assert args =~ "pr list --repo github.com/example/app --head 12 --base main"
       assert created(base) == 1
     end
 
@@ -536,7 +561,7 @@ defmodule Joseph.Workspaces.PushTest do
 
       assert {:ok, %{pr_url: @pr}} = Push.run(task, "A title", "text")
       args = File.read!(Path.join(base, "gh-args"))
-      assert args =~ "pr create --repo example/app --head task-one --base main "
+      assert args =~ "pr create --repo github.com/example/app --head task-one --base main "
       refute args =~ "example/other"
     end
 
@@ -555,7 +580,30 @@ defmodule Joseph.Workspaces.PushTest do
       assert {:ok, %{pr_url: @pr}} = Push.run(context.task, "A title", nil)
 
       assert File.read!(Path.join(context.base, "gh-args")) =~
-               "pr create --repo example/app --head someone:task-one --base main"
+               "pr create --repo github.com/example/app --head someone:task-one --base main"
+    end
+
+    # A repository of the same owner and name on another host is another
+    # repository, and gh's own default host may be that one.
+    test "is never on another host than the one pushed to", context do
+      %{task: task, base: base} = context
+      Application.put_env(:joseph, :git_push_local, "https://git.example.org/example/app.git")
+      assert {:ok, %{pr_url: nil, note: note}} = Push.run(task, "A title", nil)
+      assert note =~ "none here"
+      refute File.exists?(Path.join(base, "gh-args"))
+    end
+
+    test "with an address on another host is not taken for the task's", context do
+      %{task: task, base: base} = context
+      listed(base, [pull(%{"url" => "https://git.example.org/example/app/pull/3"})])
+      assert {:ok, %{pr_url: @pr}} = Push.run(task, "A title", nil)
+      assert created(base) == 1
+
+      listed(base, [])
+      gh = Path.join(base, "gh")
+      File.write!(gh, String.replace(File.read!(gh), @pr, "https://git.example.org/a/b/pull/3"))
+      assert {:ok, %{pr_url: nil, note: note}} = Push.run(task, "A title", nil)
+      assert note =~ "could not be opened"
     end
 
     test "is left out where the policy has tasks end with a push", %{task: task, base: base} do

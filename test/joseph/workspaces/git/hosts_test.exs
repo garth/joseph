@@ -221,4 +221,51 @@ defmodule Joseph.Workspaces.Git.HostsTest do
     on_exit(fn -> Process.exit(pid, :kill) end)
     port
   end
+
+  test "a plain address holds no sign-in and has one reading" do
+    for url <- [
+          "https://example.com/a/b.git",
+          "http://example.com:8080/a/b",
+          "ssh://git@example.com:22/a/b.git",
+          "git@example.com:a/b.git",
+          "/srv/git/b.git"
+        ],
+        do: assert(Hosts.plain(url) == url, url)
+
+    for url <- [
+          "https://user@example.com/a/b.git",
+          "https://user:token@example.com/a/b.git",
+          "https://example.com/a/b.git?token=x",
+          "https://example.com/a/b.git#x",
+          "https://example.com/a%2fb.git",
+          "https://example.com:/a/b.git",
+          "https://example.com",
+          "ssh://git:pw@example.com:22/a/b.git",
+          "file:///srv/git/b.git",
+          "file://user:token@example.com/a/b.git",
+          "/srv/git/b.git?token=x",
+          "../b.git",
+          "ext::sh -c 'x'",
+          "helper::https://user:token@example.com/a",
+          "made-up://user:token@example.com/a",
+          "",
+          nil
+        ],
+        do: assert(Hosts.plain(url) == nil, inspect(url))
+  end
+
+  # Checked against git itself: a repository that is really there.
+  test "the folder of an address on this machine is the one git reads" do
+    base = Path.join(System.tmp_dir!(), "joseph-test/hosts-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(base) end)
+    there = Path.join(base, "a b/r.git")
+    File.mkdir_p!(there)
+    {_, 0} = System.cmd("git", ["init", "--quiet", "--bare", there])
+    escaped = String.replace(there, "a b", "a%20b")
+
+    for url <- [there, "a b/r.git" | Enum.map([there, escaped, "host" <> there], &"file://#{&1}")] do
+      assert Path.expand(Hosts.folder(url, base)) == there, url
+      assert {_, 0} = System.cmd("git", ["ls-remote", url], cd: base, stderr_to_stdout: true)
+    end
+  end
 end

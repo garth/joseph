@@ -313,6 +313,49 @@ defmodule Joseph.PolicyTest do
     end
   end
 
+  describe "load_own/0, for a decision that protects something" do
+    setup do
+      repos = Application.get_env(:joseph, :repos)
+      Application.put_env(:joseph, :repos, %{"app" => "/srv/app"})
+
+      on_exit(fn ->
+        if repos,
+          do: Application.put_env(:joseph, :repos, repos),
+          else: Application.delete_env(:joseph, :repos)
+      end)
+    end
+
+    defp own(yaml) do
+      Joseph.SandboxHelpers.write_policy(yaml)
+      Policy.load_own()
+    end
+
+    test "reads a file with one meaning" do
+      yaml =
+        "sandbox:\n  default: on\n  repos:\n    app: off\n  no_push: [app]\n" <>
+          "  folders:\n    all: [/opt/tools]\n    app: [/opt/app]\n"
+
+      assert {:ok, %Policy{sandbox: %{default: :on, repos: %{"app" => :off}}}} = own(yaml)
+    end
+
+    test "reads nothing that could have been meant another way" do
+      for {yaml, problem} <- [
+            {"sandbox:\n  default: on\nsandbox:\n  default: off", ~s("sandbox" is there twice)},
+            {"sandbox:\n  default: on\n  default: off", ~s("default" is there twice)},
+            {"sandbox:\n  repos:\n    app: on\n    app: off", ~s("app" is there twice)},
+            {"sandbox:\n  folders:\n    all:\n      - path: /a\n        path: /b",
+             ~s("path" is there twice)},
+            {"sandbox:\n  default: on\n...\n--- {limits: {}}", "more than one document"},
+            {"sandbox:\n  repos:\n    ap: on", ~s(sandbox.repos names "ap")},
+            {"sandbox:\n  no_push: [ap]", ~s(sandbox.no_push names "ap")},
+            {"sandbox:\n  folders:\n    al: [/opt]", ~s(sandbox.folders names "al")}
+          ] do
+        assert {:error, {:invalid_policy, [message]}} = own(yaml), yaml
+        assert message =~ problem
+      end
+    end
+  end
+
   describe "the sandbox section" do
     defp sandbox(yaml) do
       {:ok, policy} = Policy.parse("---\n#{yaml}\n---\n")
@@ -358,6 +401,16 @@ defmodule Joseph.PolicyTest do
     test "refuses a slip, which must not read as off" do
       for {yaml, problem} <- [
             {"sandbox: on", "sandbox must be a mapping"},
+            # A section somebody began, or whose lines lost their indent.
+            {"sandbox:", "sandbox must be a mapping"},
+            {"sandbox: ~", "sandbox must be a mapping"},
+            {"sandbox:\n  default:", "sandbox.default must be on or off"},
+            {"sandbox:\n  workspaces:", "sandbox.workspaces must be a mapping"},
+            {"sandbox:\n  workspaces:\n    repo:", "sandbox.workspaces.repo must be on or off"},
+            {"sandbox:\n  repos:", "sandbox.repos must be a mapping"},
+            {"sandbox:\n  repos:\n    app:", "sandbox.repos.app must be on or off"},
+            {"sandbox:\n  folders:", "sandbox.folders must be a mapping"},
+            {"sandbox:\n  no_push:", "sandbox.no_push must be a list"},
             {"sandbox:\n  default: yes please", "sandbox.default must be on or off"},
             {"sandbox:\n  default: record", "sandbox.default must be on or off"},
             {"sandbox:\n  defualt: on", "sandbox does not take \"defualt\""},
