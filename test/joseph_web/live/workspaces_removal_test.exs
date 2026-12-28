@@ -78,6 +78,11 @@ defmodule JosephWeb.WorkspacesRemovalTest do
 
     act(view, "removal", %{"id" => id})
     assert text(view, "workspaces", row <> "-loss") =~ "draft.txt"
+
+    # Every name is there, however many there are.
+    for n <- 1..5, do: File.write!(Path.join(kept.path, "note-#{n}.txt"), "x\n")
+    act(view, "removal", %{"id" => id})
+    for n <- 1..5, do: assert(text(view, "workspaces", row <> "-loss") =~ "note-#{n}.txt")
     act(view, "keep", %{})
     refute found?(view, "workspaces", row <> "-removal")
     assert File.dir?(kept.path)
@@ -109,7 +114,26 @@ defmodule JosephWeb.WorkspacesRemovalTest do
     File.write!(Path.join(kept.path, ".git/packed-refs"), "not a list of refs\n")
     act(view, "removal", %{"id" => id})
     assert text(view, "workspaces", row <> "-loss") =~ "draft.txt"
-    assert text(view, "workspaces", row <> "-unread") =~ "not complete"
+    assert text(view, "workspaces", row <> "-unread") =~ "could not list the branches"
+
+    # Removing it takes a step of its own, and the server asks for it too.
+    refute found?(view, "workspaces", row <> "-discard")
+    act(view, "remove", %{"id" => id})
+    assert File.dir?(kept.path)
+    act(view, "removal", %{"id" => id})
+    act(view, "unknown", %{"id" => id})
+    refute found?(view, "workspaces", row <> "-unknown")
+    assert found?(view, "workspaces", row <> "-discard")
+
+    # What changed since has to be agreed to afresh.
+    File.write!(Path.join(kept.path, "more.txt"), "x\n")
+    act(view, "remove", %{"id" => id})
+    assert found?(view, "workspaces", row <> "-unknown")
+    refute found?(view, "workspaces", row <> "-discard")
+
+    act(view, "unknown", %{"id" => id})
+    act(view, "remove", %{"id" => id})
+    refute File.exists?(kept.path)
   end
 
   test "a repository that a task uses has no button, and none that is made up works", context do

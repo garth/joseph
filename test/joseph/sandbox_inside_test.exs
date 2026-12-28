@@ -195,6 +195,7 @@ defmodule Joseph.SandboxInsideTest do
 
       File.rm_rf!(dir)
       File.rm_rf!(Path.join(Joseph.Paths.get(:workspaces), "app"))
+      File.rm_rf!(Workspaces.Copy.root())
       File.rm_rf!(scratch.path)
 
       for id <- [session.id, neighbour.id] do
@@ -503,6 +504,41 @@ defmodule Joseph.SandboxInsideTest do
     refute File.exists?(Path.join(launch.runtime_dir, "launch.sh"))
     assert {:ok, screen} = Tmux.capture(session)
     refute screen =~ @token
+  end
+
+  test "the task's repository stays while its agent runs, and goes once it has ended", context do
+    %{session: session, workspace: workspace, command: command, source: source} = context
+
+    File.write!(command, """
+    #!/bin/sh
+    {
+      echo made > made.txt && git status --short && git add made.txt &&
+        git commit --quiet -m "made inside" && git log --oneline && git gc --quiet
+    } > "$JOSEPH_FILES_DIR/probe.part" 2>&1
+    mv "$JOSEPH_FILES_DIR/probe.part" "$JOSEPH_FILES_DIR/probe"
+    exec cat
+    """)
+
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert {:ok, _} = ClaudeCode.start(session, "the brief", launch)
+    assert Enum.any?(probe(session), &(&1 =~ "made inside"))
+
+    # The session no longer counts as using it, and the agent is still there.
+    session
+    |> Ecto.Changeset.change(status: "archived", cleaned_up_at: DateTime.utc_now())
+    |> Repo.update!()
+
+    assert {:kept, {:git, reason}} = Workspaces.release(workspace)
+    assert reason =~ "still has its folder open"
+    assert File.exists?(Path.join(workspace.path, "made.txt"))
+
+    Tmux.kill(session)
+    wait_for(fn -> not Workspaces.Copy.open?(workspace.path) end)
+    assert {:removed, _} = Workspaces.release(workspace)
+    refute File.exists?(workspace.path)
+    {subject, 0} = System.cmd("git", ["-C", source, "log", "-1", "--format=%s", "task-inside"])
+    assert subject == "made inside\n"
   end
 
   @tag :capture_log

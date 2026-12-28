@@ -8,6 +8,7 @@ These are build notes for people and agents changing the code: what each part do
 
 `Joseph.MCP`: the JSON-RPC server on a Unix socket, tools by role, and the stdio bridge.
 A tool can also depend on the caller itself (`available?/3` in `Joseph.MCP.Tools`): `push_branch` and `fetch_remote` are listed for a session that runs in the sandbox on a branch of its own and are unknown tools to any other ([sandbox.md](sandbox.md#the-push)).
+The answer to `start_task` has a `sandbox_ignored` when AGENTS.md has a mistake in its `sandbox` section on a server with no sandbox ([sandbox.md](sandbox.md)).
 On a server with a sandbox set up, `Joseph.MCP.Server` also starts a listener for the tasks' socket (`Joseph.MCP.TasksSocket`); [sandbox.md](sandbox.md#the-tasks-socket) has when it exists and who it serves.
 A failure to open it is logged and does not stop the main socket.
 A connection reads the session of its token with `Joseph.MCP.session/1`, which only reads, and decides whether its socket serves that session before it records a reconnect.

@@ -759,9 +759,9 @@ defmodule Joseph.Workspaces do
 
   @doc """
   What the user would lose if the server deleted the repository of the
-  task's own that it kept (`remove/1` says why): `{:ok, %{lost: texts,
-  unread: unread, ref: ref, state: state}}`. With `unread` the texts are
-  not all of it, as something could not be read. The ref is where the
+  task's own that it kept (`remove/1` says why): `{:ok, %{lost: lost,
+  unread: unread, ref: ref, state: state}}`, with `lost` and `unread` as
+  `Joseph.Workspaces.Copy.look/3` gives them. The ref is where the
   listed checkout holds the last commit of its branch, or `nil` when it
   could not take it. The state is a digest of the whole folder
   (`Joseph.Workspaces.Copy.state/1`), so that a change the texts do not
@@ -778,21 +778,33 @@ defmodule Joseph.Workspaces do
   Deletes a repository that the server kept, for a user who has seen what
   goes with it: `shown` is the answer of `would_lose/1` that they agreed
   to. When it is no longer the answer nothing is deleted, and `{:changed,
-  loss}` gives the new one. `{:removed, workspace}` or `{:kept, reason}`
-  otherwise, as for `release/1`.
+  loss}` gives the new one. An answer with anything `unread` does not say
+  all that goes, so it takes `unknown: true` as well, for a user who was
+  told what that is and agreed to it, and is `{:kept, :unknown}` without.
+  `{:removed, workspace}` or `{:kept, reason}` otherwise, as for
+  `release/1`.
   """
-  def discard(%Workspace{} = workspace, shown) do
+  def discard(%Workspace{} = workspace, shown, opts \\ []) do
     locked(workspace, fn ->
       with {:ok, workspace} <- kept_copy(workspace),
-           {:loss, ^shown} <- {:loss, loss(workspace)},
-           {:ok, _} <- if(there?(workspace), do: Copy.delete(workspace.path), else: {:ok, []}) do
+           :ok <- if(shown.unread == [] or opts[:unknown], do: :ok, else: {:kept, :unknown}),
+           :ok <- discard_seen(workspace, shown) do
         mark_removed(workspace)
-      else
-        {:loss, loss} -> {:changed, loss}
-        {:kept, _reason} = kept -> kept
-        {:error, reason, _path} -> {:kept, {:git, "its folder could not be deleted: #{reason}"}}
       end
     end)
+  end
+
+  defp discard_seen(workspace, shown) do
+    seen = fn path ->
+      case loss(%{workspace | path: path}) do
+        ^shown -> {:ok, shown}
+        loss -> {:changed, loss}
+      end
+    end
+
+    if there?(workspace),
+      do: Copy.delete(workspace.path, seen),
+      else: with({:ok, _} <- seen.(workspace.path), do: :ok)
   end
 
   defp kept_copy(%Workspace{id: id}) do
@@ -820,8 +832,8 @@ defmodule Joseph.Workspaces do
   defp loss(%Workspace{path: path, branch: branch} = workspace) do
     case there?(workspace) && source(workspace.repo) do
       false ->
-        lost = ["nothing that the server can see, as its folder is not there"]
-        %{lost: lost, unread: false, ref: nil, state: nil}
+        lost = [{"nothing that the server can see, as its folder is not there", []}]
+        %{lost: lost, unread: [], ref: nil, state: nil}
 
       {:ok, source} ->
         # First, so that what changes while the server looks is noticed.
@@ -830,8 +842,8 @@ defmodule Joseph.Workspaces do
         %{lost: lost, unread: unread, ref: id && Copy.taken(path, id), state: state}
 
       {:error, reason} ->
-        lost = ["everything in it, as the server cannot look: #{explain(reason)}"]
-        %{lost: lost, unread: true, ref: nil, state: Copy.state(path)}
+        unread = ["everything in it, as the server cannot look: #{explain(reason)}"]
+        %{lost: [], unread: unread, ref: nil, state: Copy.state(path)}
     end
   end
 
@@ -952,7 +964,7 @@ defmodule Joseph.Workspaces do
   # One lock for each workspace, for whatever reads who holds it, takes
   # it, moves it or removes it. It is taken again freely by the process
   # that holds it, since `:global` would let it go at the inner exit.
-  defp locked(%Workspace{id: id}, fun) do
+  defp locked(%Workspace{id: id} = workspace, fun) do
     key = {__MODULE__, :locked, id}
 
     if Process.get(key) do
@@ -964,6 +976,8 @@ defmodule Joseph.Workspaces do
           Process.put(key, true)
 
           try do
+            # A server that stopped in the middle of a removal.
+            if workspace.copy, do: Copy.put_back(workspace.path)
             fun.()
           after
             Process.delete(key)
@@ -1153,25 +1167,23 @@ defmodule Joseph.Workspaces do
   # stays too when the listed checkout's branch has parted from the task's,
   # so that the user finds both sides.
   defp remove(%Workspace{type: "repo", copy: true, path: path} = workspace) do
-    with true <- File.dir?(path),
-         :ok <- placed(workspace),
+    settled = fn source, path ->
+      with {:ok, id} <- Copy.settled(source, path, workspace.branch),
+           :ok <- Copy.record(source, path, workspace.branch, id),
+           do: {:ok, id}
+    end
+
+    # The folder of all of them is asked for first: without it, as on a disk
+    # that is not there, a repository that cannot be found is not gone.
+    with :ok <- placed(workspace),
+         true <- there?(workspace),
          {:ok, source} <- source(workspace.repo),
-         {:ok, id} <- Copy.settled(source, path, workspace.branch),
-         :ok <- Copy.record(source, path, workspace.branch, id),
-         {:ok, _} <- Copy.delete(path) do
+         :ok <- Copy.delete(path, &settled.(source, &1)) do
       mark_removed(workspace)
     else
-      false ->
-        mark_removed(workspace)
-
-      {:kept, _reason} = kept ->
-        kept
-
-      {:error, reason} ->
-        {:kept, reason}
-
-      {:error, reason, file} ->
-        {:kept, {:file, file, reason}}
+      false -> mark_removed(workspace)
+      {:kept, _reason} = kept -> kept
+      {:error, reason} -> {:kept, reason}
     end
   end
 
@@ -1971,6 +1983,7 @@ defmodule Joseph.Workspaces do
 
   def explain(:in_use), do: "a task uses the workspace"
   def explain(:already_removed), do: "the workspace is gone already"
+  def explain(:unknown), do: "the server could not say all that would be lost"
   def explain(:not_removable), do: "it is not a repository that the server kept"
 
   def explain({:copies_root, root}),

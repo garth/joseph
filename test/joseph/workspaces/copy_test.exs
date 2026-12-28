@@ -589,6 +589,32 @@ defmodule Joseph.Workspaces.CopyTest do
       assert {:ok, _} = Copy.settled(source, path, "task")
     end
 
+    # What git and an agent leave behind in ordinary use.
+    test "is so after ordinary work with git", context do
+      %{source: source, path: path} = context
+      File.write!(Path.join(path, ".git/opencode"), git!(path, ["rev-parse", "HEAD"]))
+      File.write!(Path.join(path, "work.txt"), "more\n")
+      git!(path, ["diff"])
+      git!(path, ["commit", "--quiet", "-a", "-m", "more\n\n#5 is what it is for"])
+      git!(path, ["checkout", "--quiet", "-b", "aside"])
+      git!(path, ["checkout", "--quiet", "task"])
+      git!(path, ["branch", "--quiet", "-d", "aside"])
+      git!(path, ["rm", "--quiet", "work.txt"])
+      git!(path, ["reset", "--quiet", "--hard"])
+      git!(path, ["merge", "--quiet", "origin/main"])
+      git!(path, ["config", "remote.origin.gh-resolved", "base"])
+      git!(path, ["config", "core.hooksPath", ".githooks"])
+      File.mkdir_p!(Path.join(path, ".git/info"))
+      File.write!(Path.join(path, ".git/info/exclude"), "/built\n*.log\n")
+      assert :ok = Copy.refresh(source, path)
+      assert {:ok, _} = Copy.settled(source, path, "task")
+
+      for args <- [["pack-refs", "--all"], ["repack", "--quiet", "-a", "-d"], ["gc", "--quiet"]] do
+        git!(path, args)
+        assert {:ok, _} = Copy.settled(source, path, "task")
+      end
+    end
+
     # Each is a place where work can be that no branch of the task's leads
     # to, or a way for the repository to hide it.
     for {name, args} <- [
@@ -631,6 +657,67 @@ defmodule Joseph.Workspaces.CopyTest do
       git!(path, ["merge", "--quiet", "--no-ff", "--no-commit", "-s", "ours", "origin/main~0"])
       File.write!(Path.join(path, ".git/MERGE_HEAD"), git!(path, ["rev-parse", "HEAD"]) <> "\n")
       assert kept(context) =~ "MERGE_HEAD"
+    end
+
+    test "keeps text that was staged and then changed or taken back", context do
+      %{path: path} = context
+      File.write!(Path.join(path, "idea.txt"), "only ever staged\n")
+      git!(path, ["add", "idea.txt"])
+      id = git!(path, ["rev-parse", ":idea.txt"])
+      git!(path, ["rm", "--quiet", "--force", "idea.txt"])
+      assert Copy.uncommitted(path) == {:ok, []}
+      assert kept(context) =~ "file " <> id
+    end
+
+    # A name that git uses says nothing of what is in the file.
+    for {name, text} <- [
+          {"opencode", "words of the task's\n"},
+          {"opencode/draft", "x\n"},
+          {"info/draft", "x\n"},
+          {"info/exclude", "# words of the task's\n"},
+          {"description", "words of the task's\n"},
+          {"branches/draft", "x\n"},
+          {"logs/draft", "x\n"},
+          {"logs/refs/heads/task", "words of the task's\n"},
+          {"refs/draft", "words of the task's\n"},
+          {"refs/heads/task.old", "words of the task's\n"},
+          {"objects/draft", "x\n"},
+          {"objects/pack/pack-1234.pack", "words of the task's\n"},
+          {"objects/info/packs", "words of the task's\n"},
+          {"ORIG_HEAD", "words of the task's\n"},
+          {"FETCH_HEAD", "words of the task's\n"},
+          {"COMMIT_EDITMSG", "a message no commit has\n"},
+          {"config", "# words of the task's\n"},
+          {"packed-refs", "# words of the task's\n"}
+        ] do
+      test "keeps words in its git folder's #{name}", context do
+        assert {:ok, _} = Copy.settled(context.source, context.path, "task")
+        file = Path.join([context.path, ".git", unquote(name)])
+        File.mkdir_p!(Path.dirname(file))
+        File.write!(file, unquote(text), [:append])
+        assert kept(context) =~ unquote(name)
+      end
+    end
+
+    test "keeps a link in its git folder, and does not follow it", context do
+      %{path: path, base: base} = context
+      info = Path.join(base, "elsewhere")
+      File.mkdir_p!(info)
+      File.write!(Path.join(info, "exclude"), "")
+      File.rm_rf!(Path.join(path, ".git/info"))
+      File.ln_s!(info, Path.join(path, ".git/info"))
+      assert kept(context) =~ "info"
+    end
+
+    test "does not follow a link on the way to a submodule", context do
+      %{source: source, path: path, base: base} = context
+      id = git!(path, ["rev-parse", "HEAD"])
+      git!(path, ["update-index", "--add", "--cacheinfo", "160000,#{id},parts/one"])
+      git!(path, ["commit", "--quiet", "-m", "a part"])
+      # Where it leads there is nothing, which is what an unfilled one has.
+      File.mkdir_p!(Path.join(base, "elsewhere"))
+      File.ln_s!(Path.join(base, "elsewhere"), Path.join(path, "parts"))
+      assert {"submodules", ["parts/one"]} in Copy.look(source, path, "task").lost
     end
 
     test "keeps hooks and anything else in its git folder that git did not put there", context do
@@ -685,6 +772,116 @@ defmodule Joseph.Workspaces.CopyTest do
     end
   end
 
+  describe "snapshot/3 while the task still works" do
+    test "takes nothing when the branch moves while it is taken", context do
+      %{base: base, source: source, path: path} = context
+      :ok = Copy.create(source, path, "task", "refs/remotes/origin/main")
+      commit!(path, "work.txt", "done\n", "the task's work")
+      first = git!(path, ["rev-parse", "task"])
+      commit!(path, "late.txt", "x\n", "made meanwhile")
+      late = git!(path, ["rev-parse", "task"])
+      git!(path, ["reset", "--quiet", "--hard", first])
+
+      # Moves the branch at the moment git is told to carry it.
+      jail = Path.join(base, "jail")
+
+      File.write!(jail, """
+      #!/bin/sh
+      case " $* " in *" bundle "*) echo #{late} > '#{path}/.git/refs/heads/task';; esac
+      exec '#{System.find_executable("bwrap")}' "$@"
+      """)
+
+      File.chmod!(jail, 0o755)
+      Application.put_env(:joseph, :git_jail, jail)
+      assert {:error, {:git, reason}} = Copy.snapshot(source, path, "task")
+      assert reason =~ "another commit while the server took it"
+      for id <- [first, late], do: refute(match?({_, 0}, git(source, ["cat-file", "-e", id])))
+      assert {:ok, ^late} = Copy.snapshot(source, path, "task")
+    end
+  end
+
+  describe "delete/2" do
+    setup context do
+      path = Path.join([Copy.root(), "app", Path.basename(context.base)])
+      File.mkdir_p!(path)
+      File.write!(Path.join(path, "work.txt"), "x\n")
+      File.write!(path <> ".given", "")
+      on_exit(fn -> File.rm_rf!(Copy.root()) end)
+      %{path: path}
+    end
+
+    test "looks again where nobody else can write, and then deletes", %{path: path} do
+      test = self()
+
+      assert :ok =
+               Copy.delete(path, fn at ->
+                 send(test, {:looked, at, File.exists?(path), File.ls!(at)})
+                 {:ok, nil}
+               end)
+
+      assert_received {:looked, ^path, true, ["work.txt"]}
+      assert_received {:looked, aside, false, ["work.txt"]}
+      for gone <- [path, path <> ".given", aside], do: refute(File.exists?(gone))
+    end
+
+    test "puts it back when something was written after the first look", %{path: path} do
+      check = fn at ->
+        case File.ls!(at) do
+          ["work.txt"] ->
+            File.write!(Path.join(at, "late.txt"), "x\n")
+            {:ok, nil}
+
+          names ->
+            {:kept, Enum.sort(names)}
+        end
+      end
+
+      assert {:kept, ["late.txt", "work.txt"]} = Copy.delete(path, check)
+      assert Enum.sort(File.ls!(path)) == ["late.txt", "work.txt"]
+      assert File.exists?(path <> ".given")
+    end
+
+    test "puts it back after the server stopped in the middle", %{path: path} do
+      stopped = fn at -> if at == path, do: {:ok, nil}, else: Process.exit(self(), :kill) end
+      {pid, ref} = spawn_monitor(fn -> Copy.delete(path, stopped) end)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
+      refute File.exists?(path)
+      assert :ok = Copy.put_back(path)
+      assert File.ls!(path) == ["work.txt"]
+      assert File.exists?(path <> ".given")
+    end
+
+    test "leaves it while a program works in it, has a file open or has it mounted", context do
+      %{path: path} = context
+      bwrap = System.find_executable("bwrap")
+
+      for command <- [
+            "cd '#{path}' && echo up && exec cat",
+            "exec 5>'#{path}/work.txt' && echo up && exec cat",
+            "exec '#{bwrap}' --bind / / --dev /dev --bind '#{path}' '#{path}' " <>
+              "sh -c 'echo up && exec cat'"
+          ] do
+        port = Port.open({:spawn_executable, "/bin/sh"}, [:binary, args: ["-c", command]])
+        assert_receive {^port, {:data, "up\n"}}, 5_000
+        assert {:kept, {:git, reason}} = Copy.delete(path, fn _ -> {:ok, nil} end)
+        assert reason =~ "still has its folder open"
+        assert File.exists?(Path.join(path, "work.txt"))
+        Port.close(port)
+        refute open_soon?(path)
+      end
+
+      assert :ok = Copy.delete(path, fn _ -> {:ok, nil} end)
+    end
+
+    defp open_soon?(path, tries \\ 100) do
+      cond do
+        !Copy.open?(path) -> false
+        tries == 0 -> true
+        true -> Process.sleep(20) && open_soon?(path, tries - 1)
+      end
+    end
+  end
+
   describe "look/3" do
     setup %{source: source, path: path} do
       :ok = Copy.create(source, path, "task", "refs/remotes/origin/main")
@@ -700,30 +897,39 @@ defmodule Joseph.Workspaces.CopyTest do
       :ok
     end
 
-    defp lists?(%{lost: lost}, texts), do: Enum.all?(texts, &(Enum.join(lost, "\n") =~ &1))
+    defp lists?(%{lost: lost, unread: unread}, texts) do
+      all = Enum.map(lost, fn {what, names} -> Enum.join([what | names], "\n") end) ++ unread
+      Enum.all?(texts, &(Enum.join(all, "\n") =~ &1))
+    end
+
+    defp loose(%{lost: lost}) do
+      Enum.find_value(lost, [], fn {what, names} -> what =~ "on no branch" && names end)
+    end
 
     test "names every ref and loose commit when the task's branch is gone", context do
       %{source: source, path: path} = context
+      old = git!(path, ["rev-parse", "other@{1}"])
       git!(path, ["branch", "-m", "task", "renamed"])
       look = Copy.look(source, path, "task")
-      assert %{id: nil, unread: false} = look
+      assert %{id: nil, unread: []} = look
+      assert loose(look) == ["commit #{old} before the amend"]
 
       assert lists?(look, [
                "the task's branch is not in it any more",
-               "refs/heads/other, refs/heads/renamed, refs/stash and 1 more",
-               "1 commits or tags that are on no branch"
+               "refs/heads/other\nrefs/heads/renamed\nrefs/stash\nrefs/tags/mine"
              ])
 
       commit!(path, "late.txt", "x\n", "on the renamed branch alone")
+      commit!(path, "later.txt", "x\n", "and one more")
       git!(path, ["checkout", "--quiet", "other"])
       git!(path, ["branch", "-D", "renamed"])
       look = Copy.look(source, path, "task")
-      assert %{id: nil, unread: false} = look
+      assert %{id: nil, unread: []} = look
+      # The one that nothing leads to, and the one that it alone leads to.
+      assert [_, _, _] = loose(look)
+      assert lists?(look, ["before the amend", "on the renamed branch alone", "and one more"])
 
-      assert lists?(look, [
-               "refs/heads/other, refs/stash, refs/tags/mine",
-               "2 commits or tags that are on no branch"
-             ])
+      assert lists?(look, ["refs/heads/other\nrefs/stash\nrefs/tags/mine"])
     end
 
     test "says when something could not be read, and still names the rest", context do
@@ -734,9 +940,9 @@ defmodule Joseph.Workspaces.CopyTest do
       File.rename!(path <> ".given", path <> ".aside")
       File.mkdir!(path <> ".given")
       look = Copy.look(source, path, "task")
-      assert look.unread
+      assert [_ | _] = look.unread
       assert lists?(look, ["its record could not be read", "refs/heads/other"])
-      assert lists?(look, ["1 commits or tags that are on no branch"])
+      assert [_] = loose(look)
       File.rmdir!(path <> ".given")
       File.rename!(path <> ".aside", path <> ".given")
 
@@ -749,17 +955,17 @@ defmodule Joseph.Workspaces.CopyTest do
         File.chmod!(hidden, mode)
         look = Copy.look(source, path, "task")
         File.chmod!(hidden, 0o755)
-        assert look.unread
+        assert [_ | _] = look.unread
         assert lists?(look, ["the server cannot open: hidden" | rest])
       end
 
       File.rm_rf!(Path.join(path, "hidden"))
-      refute Copy.look(source, path, "task").unread
+      assert Copy.look(source, path, "task").unread == []
 
       # Refs that git does not read.
       File.write!(Path.join(path, ".git/packed-refs"), "not a list of refs\n")
       look = Copy.look(source, path, "task")
-      assert %{id: nil, unread: true} = look
+      assert %{id: nil, unread: [_ | _]} = look
       assert lists?(look, ["could not list the branches, tags and stashes"])
     end
 
@@ -769,8 +975,20 @@ defmodule Joseph.Workspaces.CopyTest do
       # `git status` needs the commit that HEAD names, and `ls-files` does not.
       File.write!(Path.join(path, ".git/refs/heads/task"), String.duplicate("1", 40) <> "\n")
       look = Copy.look(source, path, "task")
-      assert look.unread
-      assert lists?(look, ["changes that are not committed: draft.txt"])
+      assert [_ | _] = look.unread
+      assert {"changes that are not committed", ["draft.txt"]} in look.lost
+    end
+
+    test "names all of what would be lost, and says when that is too much to list", context do
+      %{source: source, path: path} = context
+      names = for n <- 1..1000, do: "f#{String.pad_leading("#{n}", 4, "0")}"
+      for name <- names, do: File.write!(Path.join(path, name), "")
+      look = Copy.look(source, path, "task")
+      assert {"changes that are not committed", names} in look.lost
+      assert look.unread == []
+      File.write!(Path.join(path, "g"), "")
+      assert [more] = Copy.look(source, path, "task").unread
+      assert more =~ "1 more than are listed"
     end
   end
 

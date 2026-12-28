@@ -54,7 +54,7 @@ defmodule JosephWeb.WorkspacesComponent do
   asked at that moment and away from the page, and the button in it
   deletes the folder. It deletes only what the box said: when that has
   changed meanwhile, the box says the new and asks again
-  (`Joseph.Workspaces.discard/2`). What came of it is said in
+  (`Joseph.Workspaces.discard/3`). What came of it is said in
   `#workspaces-status`.
 
   `on_mount/4`, in the `:device` live_session, passes the figures on to
@@ -223,12 +223,27 @@ defmodule JosephWeb.WorkspacesComponent do
       workspace ->
         {:noreply,
          socket
-         |> assign(removal: %{id: id, loss: nil, changed: false, busy: true}, said: nil)
+         |> assign(
+           removal: %{id: id, loss: nil, changed: false, unknown: false, busy: true},
+           said: nil
+         )
          |> start_async(:removal, fn -> {id, Workspaces.would_lose(workspace)} end)}
     end
   end
 
   def handle_event("keep", _params, socket), do: {:noreply, assign(socket, :removal, nil)}
+
+  # The step for a repository that the server could not read all of: the
+  # user goes on although the list is not complete.
+  def handle_event("unknown", %{"id" => id}, socket) do
+    case socket.assigns.removal do
+      %{id: ^id, loss: %{}, busy: false} = removal ->
+        {:noreply, assign(socket, :removal, %{removal | unknown: true})}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_event("remove", %{"id" => id}, socket) do
     with %{id: ^id, loss: %{} = loss, busy: false} = removal <- socket.assigns.removal,
@@ -236,7 +251,9 @@ defmodule JosephWeb.WorkspacesComponent do
       {:noreply,
        socket
        |> assign(:removal, %{removal | busy: true})
-       |> start_async(:removal, fn -> {id, Workspaces.discard(workspace, loss)} end)}
+       |> start_async(:removal, fn ->
+         {id, Workspaces.discard(workspace, loss, unknown: removal.unknown)}
+       end)}
     else
       _ -> {:noreply, socket}
     end
@@ -255,7 +272,8 @@ defmodule JosephWeb.WorkspacesComponent do
         {:noreply, assign(socket, :removal, %{removal | loss: loss, busy: false})}
 
       {%{id: ^id} = removal, {:changed, loss}} ->
-        {:noreply, assign(socket, :removal, %{removal | loss: loss, changed: true, busy: false})}
+        removal = %{removal | loss: loss, changed: true, unknown: false, busy: false}
+        {:noreply, assign(socket, :removal, removal)}
 
       {%{id: ^id}, {:kept, reason}} ->
         {:noreply,
@@ -778,19 +796,28 @@ defmodule JosephWeb.WorkspacesComponent do
         <p :if={@removal.changed} class="font-medium">
           The repository has changed since you looked. Nothing was removed.
         </p>
-        <p :if={@removal.loss.lost == []}>
+        <p :if={@removal.loss.lost == [] and @removal.loss.unread == []}>
           The server found nothing in it that would be lost, apart from files that a
           .gitignore names.
         </p>
         <p :if={@removal.loss.lost != []} class="font-medium">This would be lost for good:</p>
         <ul :if={@removal.loss.lost != []} class="list-disc pl-5">
-          <li :for={what <- @removal.loss.lost}>{what}</li>
+          <li :for={{what, names} <- @removal.loss.lost}>
+            {what}
+            <ul :if={names != []} class="max-h-48 list-[circle] overflow-y-auto pl-5" tabindex="0">
+              <li :for={name <- names}>{name}</li>
+            </ul>
+          </li>
           <li>files that a .gitignore names</li>
         </ul>
-        <p :if={@removal.loss.unread} id={"workspace-#{@entry.id}-unread"} class="font-medium">
-          This list is not complete. The server could not read all of the repository, so more
-          than this could be lost.
-        </p>
+        <div :if={@removal.loss.unread != []} id={"workspace-#{@entry.id}-unread"}>
+          <p class="font-medium">
+            The server cannot say all that would be lost. It does not know about:
+          </p>
+          <ul class="list-disc pl-5">
+            <li :for={what <- @removal.loss.unread}>{what}</li>
+          </ul>
+        </div>
         <p :if={@removal.loss.ref} class="text-ink-muted">
           The commits on its branch stay in the listed checkout, under {@removal.loss.ref}.
         </p>
@@ -808,7 +835,16 @@ defmodule JosephWeb.WorkspacesComponent do
           Keep it
         </button>
         <button
-          :if={@removal.loss != nil}
+          :if={@removal.loss != nil and @removal.loss.unread != [] and not @removal.unknown}
+          type="button"
+          id={"workspace-#{@entry.id}-unknown"}
+          phx-click={JS.push("unknown", value: %{id: @entry.id}, target: @target)}
+          class="glass-btn glass-btn-quiet"
+        >
+          Go on without knowing
+        </button>
+        <button
+          :if={@removal.loss != nil and (@removal.loss.unread == [] or @removal.unknown)}
           type="button"
           id={"workspace-#{@entry.id}-discard"}
           disabled={@removal.busy}

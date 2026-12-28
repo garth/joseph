@@ -459,6 +459,37 @@ defmodule Joseph.Workspaces.PushTest do
     assert branches(context.remote) == ~w(main)
   end
 
+  test "goes only to an address of an approved form", context do
+    for url <- ["http://github.com/example/app.git", "git://github.com/example/app.git"] do
+      git!(context.source, ["remote", "set-url", "origin", url])
+      assert refused(context.task) =~ "not of a plain form"
+    end
+  end
+
+  # From the start to the last file: nobody has to remove anything by hand.
+  test "a task that pushed its work and is archived leaves no repository", context do
+    %{coordinator: coordinator, task: task, workspace: workspace, remote: remote} = context
+    path = workspace.path
+    File.write!(Path.join(path, ".gitignore"), "/built\n")
+    File.mkdir_p!(Path.join(path, "built"))
+    File.write!(Path.join(path, "built/out"), "x\n")
+    File.write!(Path.join(path, ".git/opencode"), git!(path, ["rev-parse", "HEAD"]))
+    git!(path, ["add", "--all"])
+    git!(path, ["commit", "--quiet", "-m", "ignore what is built"])
+    assert {:ok, _} = Push.run(task, "A title", nil)
+    commit!(path, "new.txt", "more work\n", "more work")
+    git!(path, ["diff", "origin/main"])
+    assert {:ok, _} = Push.run(task, "A title", nil)
+    id = git!(path, ["rev-parse", "HEAD"])
+
+    assert {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+    assert {:ok, _} = Tasks.archive_task(coordinator, task.id)
+    refute File.exists?(path)
+    refute File.exists?(path <> ".given")
+    assert %{removed_at: %DateTime{}} = Workspaces.get(workspace.id)
+    assert git!(remote, ["rev-parse", "task-one"]) == id
+  end
+
   test "the pull request needs a title", %{task: task} do
     assert {:error, {:push, "the pull request needs a title"}} = Push.run(task, " \n ", nil)
   end

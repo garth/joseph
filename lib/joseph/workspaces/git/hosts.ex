@@ -44,7 +44,7 @@ defmodule Joseph.Workspaces.Git.Hosts do
   @url ~r/\A(?<scheme>ssh|git\+ssh|ssh\+git|git):\/\/(?:(?<user>#{@name})@)?(?<host>#{@host})(?::(?<port>[1-9][0-9]{0,4}))?(?<path>\/#{@path})\z/
   @short ~r/\A(?:(?<user>#{@name})@)?(?<host>#{@host}):(?<path>\/?#{@path})\z/
 
-  @web ~r/\Ahttps?:\/\/#{@host}(?::[1-9][0-9]{0,4})?\/#{@path}\z/
+  @web ~r/\Ahttps:\/\/#{@host}(?::[1-9][0-9]{0,4})?\/#{@path}\z/
   @folder ~r/\A\/#{@path}\z/
 
   @longest 1_024
@@ -97,13 +97,14 @@ defmodule Joseph.Workspaces.Git.Hosts do
   every program reads in the same way, and `nil` for any other. It is what
   the server writes into a task's repository. The forms are the SSH ones
   above, with the user's name and never a password, `https://host[:port]/path`
-  (`http://` too) with nothing else in it, and the path of a folder on this
-  machine, written in full.
+  with nothing else in it, and the path of a folder on this machine, written
+  in full. `http://` and `git://` are not among them, since nothing on the
+  way proves which server answers.
   """
   @spec plain(String.t()) :: String.t() | nil
   def plain(url) when is_binary(url) do
     with {:remote, address, _host} <- address(url),
-         true <- address =~ @web or not (address =~ ~r{\Ahttps?://}) do
+         true <- Enum.any?([@web, ~r{\Assh://}, @short], &(address =~ &1)) do
       address
     else
       :local -> if url =~ @folder, do: url

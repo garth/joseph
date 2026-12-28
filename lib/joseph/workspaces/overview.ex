@@ -47,7 +47,7 @@ defmodule Joseph.Workspaces.Overview do
       `status`), or `nil`, and `:tasks`, how many have;
     * `:kept`, true for a sandboxed task's own repository that no task
       uses any more and that the server kept, which the user can remove
-      (`Joseph.Workspaces.discard/2`);
+      (`Joseph.Workspaces.discard/3`);
     * `:children`, a list of entries (empty but for a repository and the
       scratch group), and `:active_at`, the latest change to any of
       the workspace's sessions, or when its row was made if it has none

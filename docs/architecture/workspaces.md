@@ -14,7 +14,7 @@ Worktrees made before that layout are at `<workspaces>/<repo>/<branch>-<id>`, an
 A task that runs in the sandbox gets a repository of its own in place of a worktree, under `<workspaces>/.sandboxed` (`Copy.root/0`), and its row has `copy` set (`Joseph.Workspaces.Copy`, [sandbox.md](sandbox.md#a-tasks-own-repository)).
 `Workspaces.create/2` makes one when it is given `sandbox: true`, and `Joseph.Tasks` gives that when the task has to be sandboxed.
 A workspace of the other form on the same branch is released when nothing in it is unsaved, and the request is otherwise refused with `{:error, {:workspace_form, repo, branch, copy?}}`.
-`release/1` deletes a task's repository only when it is known to hold nothing that would be lost, and keeps it in every other case ([sandbox.md](sandbox.md#removal)). `would_lose/1` and `discard/2` are for the user's own removal of a kept one.
+`release/1` deletes a task's repository only when it is known to hold nothing that would be lost, and keeps it in every other case ([sandbox.md](sandbox.md#removal)). `would_lose/1` and `discard/3` are for the user's own removal of a kept one.
 `worktree_branch/2`, `unsaved/1` and the other checks ask a task's repository through `Copy`, never through the git that reads a worktree.
 
 ### Archive clean-up
@@ -29,7 +29,7 @@ The check passes only while the session is still archived with the `archived_at`
 Only then does it set `cleaned_up_at`, and a removal that only the low disk allowed and that could not finish (work not committed, another task in the workspace) clears it again, so no later sweep finishes it on a disk with room; a retry checks everything again, so a grace period made longer gives the files back too.
 A removal that cannot get the session's lock in a few tries (`:lock_tries`) leaves the files for the next sweep.
 It sets `files_removed_at` and writes `files_removed` together, in one transaction of the session server (`Sessions.files_removed/3`, which marks only the archive it names), only once the files are gone, logging the removal only where something was removed; until then every sweep tries again, quietly after the first `workspace_kept` or `files_kept` event.
-The folders of a task's sandbox go with its files (`Joseph.Sandbox.remove/1`), and the files are not marked gone while one of them is left.
+The folders of a task's sandbox go with its files (`Joseph.Sandbox.remove/1`), only for a session whose row says it had one, and the files are not marked gone while one of them is left.
 An archive runs `Cleanup.on_archive/1` in its transaction: a new grace period, unless the files are gone already, as they are when the scratch area or worktree was removed while the task was not archived, or when a task with no workspace of its own has no private directory left (`removal_due/1` is then `nil`).
 With 0 days it runs straight after `Sessions.archive/2`, under `Joseph.Sessions.CleanupSupervisor` (`clean_up: :inline` in tests, which also set `keep_days: 0` so older tests see removal at archive).
 
@@ -149,8 +149,9 @@ Without a GNU `timeout` it only stops waiting.
 Workspaces overlay: `JosephWeb.WorkspacesComponent`, the header button `#workspaces-toggle` (right after `#widgets-toggle`, from the `sm` width up; the phone's menu has `#menu-workspaces`, which pushes `open` to `#workspaces-menu`) and an overlay in a portal (`#workspaces-portal`, `#workspaces-panel`).
 It changes one thing only: it removes a sandboxed task's own repository that the server kept ([sandbox.md](sandbox.md#removal)).
 Such a row (`kept` in `Joseph.Workspaces.Overview`: a `copy` that is not removed and that no session uses) has the button `#workspace-<id>-remove`, which opens the box `#workspace-<id>-removal` under the row.
-The box lists what would be lost (`#workspace-<id>-loss`, from `Workspaces.would_lose/1`, asked away from the page), with the buttons `#workspace-<id>-keep` and `#workspace-<id>-discard`, and says in `#workspace-<id>-unread` when the server could not read all of the repository.
-The second passes the answer that was shown to `Workspaces.discard/2`, so a repository that has changed since is not removed and the box shows the new list.
+The box lists what would be lost (`#workspace-<id>-loss`, from `Workspaces.would_lose/1`, asked away from the page), with every name, and has the buttons `#workspace-<id>-keep` and `#workspace-<id>-discard`.
+When the server could not read all of the repository, `#workspace-<id>-unread` lists what it does not know, and `#workspace-<id>-unknown` ("Go on without knowing") stands in the place of the discard button until it is pressed.
+The discard button passes the answer that was shown to `Workspaces.discard/3`, so a repository that has changed since is not removed and the box shows the new list.
 The outcome is said in `#workspaces-status`.
 Its button and shell are `JosephWeb.OverlayComponents.overlay/1`, shared with the history, memory, schedules and settings overlays (rows are `.overlay-row`, header toggles `.overlay-chip`; `JosephWeb.OverlayHelpers` in `test/support` looks inside a portal): the root `div` a LiveComponent needs takes `root_attrs/2` (Esc while open), and the shell draws the button (`open` or `close` for the state it was drawn in, never a toggle), the scrim, the panel with its fixed header and the scrolling body, every id `<name>-<part>`, with the widgets overlay's classes (`widgets-panel`, `widgets-head`, `widgets-body`, `widgets-scrim`) and its open and close rules; the `OverlayPanel` hook in `assets/js/overlay.js` moves the focus to `data-title` and back to what had it when the overlay opened, or else the button, or else `#nav-menu` when the button is hidden.
 LiveViewTest cannot look inside a portal, so the tests render `#<name>-portal`, unwrap its `<template>` and send events with `with_target(view, "#<name>-menu")`.

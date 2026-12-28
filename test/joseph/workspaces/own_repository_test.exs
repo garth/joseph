@@ -352,7 +352,7 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
     end
   end
 
-  describe "discard/2" do
+  describe "discard/3" do
     test "deletes a kept repository once the user has seen all that goes with it", context do
       assert {:ok, mine} = own("task-one")
       commit!(mine.path, "b.txt", "two\n", "made by the task")
@@ -362,15 +362,15 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert {:kept, {:git, _}} = Workspaces.release(mine)
 
       assert {:ok, %{lost: lost, ref: ref} = loss} = Workspaces.would_lose(mine)
-      assert Enum.any?(lost, &(&1 =~ "draft.txt"))
-      assert Enum.any?(lost, &(&1 =~ "refs/tags/mine"))
+      assert {"changes that are not committed", ["draft.txt"]} in lost
+      assert Enum.any?(lost, fn {_what, names} -> "refs/tags/mine" in names end)
       assert git!(context.source, ["rev-parse", ref]) == id
       assert File.exists?(Path.join(mine.path, "draft.txt"))
 
       # What was agreed to is all that may go.
       File.write!(Path.join(mine.path, "more.txt"), "x\n")
       assert {:changed, %{lost: now} = loss_now} = Workspaces.discard(mine, loss)
-      assert Enum.any?(now, &(&1 =~ "more.txt"))
+      assert Enum.any?(now, fn {_what, names} -> "more.txt" in names end)
       assert File.exists?(Path.join(mine.path, "draft.txt"))
 
       assert {:removed, %Workspace{removed_at: %DateTime{}}} =
@@ -392,7 +392,7 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
 
       changes = [
         fn -> write.("a1", "two\n") end,
-        fn -> File.rename!(Path.join(mine.path, "a5"), Path.join(mine.path, "a6")) end,
+        fn -> write.("a5", "six\n") end,
         fn -> write.("ignored", "x\n") end
       ]
 
@@ -406,6 +406,38 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
 
       assert {:ok, shown} = Workspaces.would_lose(mine)
       assert {:removed, _} = Workspaces.discard(mine, shown)
+    end
+
+    test "a repository that cannot be found is gone only when the folder of them all is there" do
+      assert {:ok, mine} = own("task-one")
+      root = Copy.root()
+      File.rename!(root, root <> "-away")
+      assert {:kept, {:copy_outside, _}} = Workspaces.release(mine)
+      File.rename!(root <> "-away", root)
+      assert Workspaces.get(mine.id).removed_at == nil
+      File.rm_rf!(mine.path)
+      assert {:removed, _} = Workspaces.release(mine)
+    end
+
+    test "deletes nothing that was written while it looked, and puts the folder back" do
+      assert {:ok, mine} = own("task-one")
+      assert {:ok, loss} = Workspaces.would_lose(mine)
+
+      port =
+        Port.open({:spawn_executable, "/bin/sh"}, [:binary, cd: mine.path, args: ["-c", "cat"]])
+
+      assert {:kept, {:git, reason}} = Workspaces.discard(mine, loss)
+      assert reason =~ "still has its folder open"
+      assert {:kept, {:git, ^reason}} = Workspaces.release(mine)
+      assert File.dir?(mine.path)
+      Port.close(port)
+
+      # A server that stopped after it moved the folder aside.
+      aside = Path.join([Copy.root(), ".removing", "app", Path.basename(mine.path)])
+      File.mkdir_p!(Path.dirname(aside))
+      File.rename!(mine.path, aside)
+      assert {:ok, %{lost: []}} = Workspaces.would_lose(mine)
+      assert File.dir?(mine.path)
     end
 
     test "leaves a repository that a task uses, and any other workspace", context do
@@ -436,7 +468,7 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
           mine |> Ecto.Changeset.change(path: gone) |> Joseph.Repo.update!()
         end
 
-        assert {:ok, %{lost: [nothing]} = loss} = Workspaces.would_lose(mine)
+        assert {:ok, %{lost: [{nothing, []}]} = loss} = Workspaces.would_lose(mine)
         assert nothing =~ "its folder is not there"
         assert {:removed, %Workspace{removed_at: %DateTime{}}} = Workspaces.discard(mine, loss)
       end
@@ -445,9 +477,13 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
     test "says that nobody looked when the repository is not listed any more" do
       assert {:ok, mine} = own("task-one")
       Application.put_env(:joseph, :repos, %{})
-      assert {:ok, %{lost: [everything], ref: nil} = loss} = Workspaces.would_lose(mine)
+      assert {:ok, %{unread: [everything], ref: nil} = loss} = Workspaces.would_lose(mine)
       assert everything =~ "everything in it"
-      assert {:removed, _} = Workspaces.discard(mine, loss)
+
+      # The user has to agree to what the server cannot say as well.
+      assert Workspaces.discard(mine, loss) == {:kept, :unknown}
+      assert File.dir?(mine.path)
+      assert {:removed, _} = Workspaces.discard(mine, loss, unknown: true)
       refute File.exists?(mine.path)
     end
   end

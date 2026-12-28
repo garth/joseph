@@ -29,6 +29,8 @@ defmodule Joseph.Workspaces.Copy do
       commit, forward only.
     * `settled/3` says whether the repository can be deleted: only when it
       holds nothing but what the server gave it and the task's branch.
+    * `delete/2` deletes it, with a last look at a moment when nothing can
+      write to it.
 
   A task's repository holds nothing of the listed checkout but what the
   remote has, and the task's branch when the checkout already had one.
@@ -44,8 +46,9 @@ defmodule Joseph.Workspaces.Copy do
   alias Joseph.Paths
   alias Joseph.Preferences.Preference
   alias Joseph.Repo
+  alias Joseph.VerifiedFile
   alias Joseph.Workspaces.Git
-  alias Joseph.Workspaces.Git.{Call, Hosts}
+  alias Joseph.Workspaces.Git.{Call, Dirs, Hosts}
 
   @start "refs/joseph/start"
 
@@ -198,7 +201,7 @@ defmodule Joseph.Workspaces.Copy do
           {:error, {:git, output}} -> failed("keep the branch of", path, output)
         end
       else
-        carry(source, path, ref)
+        carry(source, path, ref, id)
       end
     else
       {:error, {:git, output}} -> failed("read the branch of", path, output)
@@ -336,17 +339,21 @@ defmodule Joseph.Workspaces.Copy do
   """
   def settled(source, path, branch) do
     case look(source, path, branch) do
-      %{id: id, lost: []} -> {:ok, id}
-      %{lost: lost} -> {:kept, {:git, Enum.join(lost, "; ")}}
+      %{id: id, lost: [], unread: []} ->
+        {:ok, id}
+
+      %{lost: lost, unread: unread} ->
+        {:kept, {:git, Enum.join(Enum.map(lost, &text/1) ++ unread, "; ")}}
     end
   end
 
   @doc """
   What would be lost if the task's repository at `path` was deleted:
 
-    * `:lost`, a list of short texts;
-    * `:unread`, whether something could not be read, so that more could
-      be lost than `:lost` names. It then says what that was;
+    * `:lost`, a list of `{what, names}`: a short text, and each thing of
+      that kind by its name, which can be none;
+    * `:unread`, a list of texts, each saying what could not be read or
+      is not named. With any in it, more could be lost than `:lost` has;
     * `:id`, the commit that `branch` is at once the listed checkout holds
       it, or `nil` when it does not.
 
@@ -354,18 +361,22 @@ defmodule Joseph.Workspaces.Copy do
   takes nothing else off the list.
 
   Nothing is lost when the repository matches this list and holds nothing
-  else. Whatever is not on it, and whatever cannot be read, is in `:lost`:
+  else. Whatever is not on it is in `:lost`, and whatever cannot be read in
+  `:unread`:
 
     * the task's branch is checked out, and its commit is in the listed
       checkout under a ref that stays (`snapshot/3`);
     * every other ref is one the server gave the repository, at the commit
       it gave it;
-    * no commit or tag is in it that those refs do not lead to, such as
-      one that was amended;
+    * no commit, tag, file or folder is in git's storage that those refs do
+      not lead to, such as a commit that was amended, or a file that was
+      staged and then changed or taken back;
     * no file is changed or untracked, and no submodule is filled;
-    * its git folder has only the files that git makes in any repository.
+    * every file in its git folder, however deep, is one that git or an
+      agent's program is known to make, and holds what such a file holds.
       So there is no merge or rebase half done, no other worktree, no hook,
-      and no setting that could hide a change;
+      no message of a commit that was never made, and no setting that
+      could hide a change;
     * there is no folder in it that the server cannot open.
 
   Files that a `.gitignore` names go with the repository, as with a
@@ -376,54 +387,71 @@ defmodule Joseph.Workspaces.Copy do
     snapshot = snapshot(source, path, branch)
     id = with {:ok, id} <- snapshot, do: id, else: (_error -> nil)
     {files, unread} = changes(path)
-
-    files =
-      if files == [],
-        do: :ok,
-        else: {:lost, "changes that are not committed: #{some(files)}"}
+    held = Git.refs(path, [], :confined)
 
     checked_out =
       if current_branch(path) == branch,
         do: :ok,
-        else: {:lost, "the task's branch is not the one checked out"}
+        else: {:lost, {"the task's branch is not the one checked out", []}}
 
     found =
-      [unopened(closed), files, no_submodule(path), checked_out | unread] ++
-        refs(path, branch, snapshot, id) ++ usual(path)
+      List.flatten([
+        unopened(closed),
+        lost("changes that are not committed", files),
+        no_submodule(path),
+        checked_out,
+        unread,
+        refs(path, branch, snapshot, id, held),
+        usual(path, Git.remote(source), held)
+      ])
 
-    lost =
-      Enum.flat_map(found, fn
-        :ok -> []
-        {:lost, what} -> [what]
-        {:error, {:git, output}} -> [to_string(output)]
-      end)
+    %{
+      id: id,
+      lost: for({:lost, lost} <- found, uniq: true, do: lost),
+      unread: for({:error, {:git, output}} <- found, uniq: true, do: to_string(output))
+    }
+  end
 
-    %{id: id, lost: Enum.uniq(lost), unread: Enum.any?(found, &match?({:error, _}, &1))}
+  # More names than anyone reads, and than a page should hold.
+  @listed 1000
+
+  # Names a task chose, each on one line. When there are more than the list
+  # takes, that is something the list does not say.
+  defp lost(_what, []), do: :ok
+
+  defp lost(what, names) do
+    names = names |> Enum.map(&printable/1) |> Enum.uniq() |> Enum.sort()
+    {listed, more} = Enum.split(names, @listed)
+
+    [{:lost, {what, listed}}] ++
+      if more == [],
+        do: [],
+        else: [{:error, {:git, "#{length(more)} more than are listed of: #{what}"}}]
   end
 
   # Every ref the server did not give, whether or not the branch could be
   # taken: with no `id` the task's branch is one of them. Without the
   # server's record, that is every ref there is.
-  defp refs(path, branch, snapshot, id) do
+  defp refs(path, branch, snapshot, id, held) do
     {given, record} =
       case given(path) do
         {:ok, given} -> {given, :ok}
         error -> {MapSet.new(), error}
       end
 
-    case Git.refs(path, [], :confined) do
+    case held do
       {:ok, held} ->
         taken =
           cond do
             id != nil -> :ok
             Map.has_key?(held, "refs/heads/" <> branch) -> snapshot
-            true -> {:lost, "the task's branch is not in it any more"}
+            true -> {:lost, {"the task's branch is not in it any more", []}}
           end
 
         [taken, record, other_refs(held, branch, id, given), nothing_loose(path, held, given)]
 
       {:error, {:git, output}} ->
-        [failed("list the branches, tags and stashes of", path, output)]
+        [record, failed("list the branches, tags and stashes of", path, output)]
     end
   end
 
@@ -475,6 +503,8 @@ defmodule Joseph.Workspaces.Copy do
 
     case File.lstat(path, time: :posix) do
       {:ok, stat} ->
+        # Moving the folder sets its own times and nothing else's.
+        stat = if name == ".", do: %{stat | mtime: 0, ctime: 0}, else: stat
         seen = {name, stat.type, stat.size, stat.mode, stat.inode, stat.mtime, stat.ctime}
         found = {add(hash, seen), max(newest, stat.ctime), closed}
         if stat.type == :directory, do: inside(root, name, found), else: found
@@ -508,64 +538,176 @@ defmodule Joseph.Workspaces.Copy do
   defp raw(name),
     do: :unicode.characters_to_binary(name, :unicode, :file.native_name_encoding())
 
-  @git_files ~w(HEAD config index objects refs packed-refs logs info description branches
-                ORIG_HEAD FETCH_HEAD COMMIT_EDITMSG opencode)
-  @info_files ~w(exclude refs)
+  # What git, and an agent's program, keep in a git folder. Files that git
+  # reads itself, where one that is not what it should be is an error:
+  @read_by_git ~w(HEAD index)
+  # its storage, where a file with one of these names holds objects that
+  # `nothing_loose/3` asks for, or an index of them:
+  @objects ~r"\Aobjects/(?:[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})|pack/pack-[0-9a-f]+\.(?:pack|idx|rev|bitmap|mtimes)|pack/multi-pack-index(?:-[0-9a-f]+\.(?:bitmap|rev))?|info/commit-graph|info/commit-graphs/(?:commit-graph-chain|graph-[0-9a-f]+\.graph))\z"
+  # and files of a few words, by what each of their lines is.
+  @id "(?:[0-9a-f]{40}|[0-9a-f]{64})"
+  @lines [
+    {~r"\A(?:ORIG_HEAD|refs/.+)\z"s, ~r"\A#{@id}\z"},
+    {~r"\Apacked-refs\z", ~r"\A(?:# pack-refs with:[a-z -]*|\^#{@id}|#{@id} refs/\S+)\z"},
+    {~r"\AFETCH_HEAD\z", ~r"\A#{@id}\t(?:not-for-merge)?\t.*\z"},
+    {~r"\Alogs/(?:HEAD|refs/.+)\z"s, ~r"\A#{@id} #{@id} .*> \d+ [+-]\d{4}(?:\t.*)?\z"},
+    {~r"\Ainfo/refs\z", ~r"\A#{@id}\trefs/\S+\z"},
+    {~r"\Aobjects/info/packs\z", ~r"\A(?:P pack-[0-9a-f]+\.pack)?\z"},
+    # Patterns of files to ignore, with no words between them.
+    {~r"\Ainfo/exclude\z", ~r"\A(?:[^#\s]\S*)?\z"},
+    # The name OpenCode gives the project.
+    {~r"\Aopencode\z", ~r"\A[A-Za-z0-9_-]{1,64}\z"}
+  ]
+  # A file of lines larger than this is not read.
+  @largest 16 * 1024 * 1024
+
   # With the value too, since `core.fileMode=false` hides a change.
   @settings ~w(core.repositoryformatversion=0 core.repositoryformatversion=1 core.filemode=true
                core.bare=false core.logallrefupdates=true)
-  @any_value ~w(extensions.objectformat user.name user.email)
+  # The folder of hooks is one that a project's own setup names. What is in
+  # it is looked at like any other file.
+  @any_value ~w(extensions.objectformat user.name user.email core.hookspath)
   @per_branch ~w(remote merge rebase pushremote)
 
-  defp usual(path) do
-    folder = Path.join(path, ".git")
+  defp usual(path, remote, held) do
+    case File.lstat(Path.join(path, ".git")) do
+      {:ok, %File.Stat{type: :directory}} ->
+        files = git_files(Path.join(path, ".git"), nil)
+        names = MapSet.new(files, &elem(&1, 0))
+        held = with {:ok, held} <- held, do: held, else: (_error -> %{})
 
-    with {:ok, %File.Stat{type: :directory}} <- File.lstat(folder),
-         {:ok, names} <- File.ls(folder),
-         {:ok, inside} <- usual_info(folder) do
-      more = (names -- @git_files) ++ Enum.map(inside -- @info_files, &("info/" <> &1))
+        more =
+          for {name, type} <- files,
+              type != :regular or not known?(path, name, names, held),
+              do: name
 
-      files =
-        if more == [],
-          do: :ok,
-          else: {:lost, "its git folder has more than a new one: #{some(more)}"}
+        [
+          lost("files in its git folder that a new one does not have", more),
+          usual_settings(path, remote)
+        ]
 
-      [files, usual_settings(path)]
-    else
-      _other -> [{:error, {:git, "its git folder is not one the server made"}}]
+      _other ->
+        {:error, {:git, "its git folder is not one the server made"}}
     end
   end
 
-  defp usual_settings(path) do
+  # Every file, link and the like in the git folder, by its name there. A
+  # folder with nothing in it holds nothing, and one that does not open is
+  # found by `walk/1`.
+  defp git_files(folder, name) do
+    case :file.list_dir_all(if(name, do: Path.join(folder, name), else: folder)) do
+      {:ok, names} ->
+        Enum.flat_map(names, fn entry ->
+          name = if(name, do: name <> "/" <> raw(entry), else: raw(entry))
+
+          case File.lstat(Path.join(folder, name)) do
+            {:ok, %File.Stat{type: :directory}} -> git_files(folder, name)
+            {:ok, %File.Stat{type: type}} -> [{name, type}]
+            {:error, _reason} -> []
+          end
+        end)
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  # Whether the server knows what the file is for and it holds no more than
+  # that. What git leaves unread is not known: a ref it passes over, or a
+  # pack without its index.
+  defp known?(path, name, names, held) do
+    cond do
+      name in @read_by_git -> true
+      name == "config" -> with {:ok, text} <- git_file(path, name), do: not (text =~ ~r/[#;]/)
+      name == "COMMIT_EDITMSG" -> said?(path, git_file(path, name))
+      name =~ @objects -> not String.ends_with?(name, ".pack") or index(name) in names
+      String.starts_with?(name, "refs/") and not Map.has_key?(held, name) -> false
+      true -> lines?(git_file(path, name), Enum.find(@lines, fn {file, _} -> name =~ file end))
+    end == true
+  end
+
+  defp index(pack), do: String.replace_suffix(pack, ".pack", ".idx")
+
+  defp lines?({:ok, text}, {_file, line}), do: text |> lines() |> Enum.all?(&(&1 =~ line))
+  defp lines?(_unread_or_unknown, _line), do: false
+
+  # The message file is the last commit's, and a commit that git refused or
+  # the task gave up leaves one that no commit has.
+  defp said?(path, {:ok, text}) do
+    args = ["rev-list", "--max-count=1000", "--format=%B%x00", "HEAD"]
+
+    with false <- words(text) == [],
+         {:ok, said} <- Git.confined(path, args) do
+      said
+      |> String.split(<<0>>)
+      |> Enum.any?(fn commit ->
+        words(text) ==
+          commit |> String.trim_leading() |> String.replace(~r/\A.*\n/, "") |> words()
+      end)
+    else
+      true -> true
+      _error -> false
+    end
+  end
+
+  defp said?(_path, _unread), do: false
+
+  # A message without the lines git adds to it for the editor.
+  defp words(text) do
+    text
+    |> String.split(~r/^# -+ >8 -+$/m, parts: 2)
+    |> hd()
+    |> String.split("\n")
+    |> Enum.reject(&(&1 =~ ~r/^#(?:[ \t]|$)/))
+    |> Enum.flat_map(&String.split/1)
+  end
+
+  # Links are not followed, in any part of the name.
+  defp git_file(path, name) do
+    VerifiedFile.read_whole(path, [".git" | String.split(name, "/")], @largest,
+      open_timeout: 10_000,
+      timeout: 30_000
+    )
+  end
+
+  defp usual_settings(path, remote) do
     with {:ok, bare} <- Git.confined(path, ["rev-parse", "--is-bare-repository"]),
          "false\n" <- bare,
          {:ok, settings} <- Git.confined(path, ["config", "--local", "--list", "-z"]),
-         [] <- settings |> String.split(<<0>>, trim: true) |> Enum.flat_map(&unusual/1) do
+         [] <- settings |> String.split(<<0>>, trim: true) |> Enum.flat_map(&unusual(&1, remote)) do
       :ok
     else
-      [_ | _] = names -> {:lost, "settings of its own: #{some(names)}"}
+      [_ | _] = names -> lost("settings of its own", names)
       {:error, {:git, output}} -> failed("read the settings of", path, output)
       _bare -> {:error, {:git, "its git folder is not one the server made"}}
     end
   end
 
-  defp usual_info(folder) do
-    with {:error, :enoent} <- File.ls(Path.join(folder, "info")), do: {:ok, []}
-  end
-
   # A setting's name when it is not one of the usual, and never its value.
-  defp unusual(setting) do
+  defp unusual(setting, remote) do
     [name | value] = String.split(setting, "\n", parts: 2)
 
     usual? =
       case name do
-        "remote." <> _ -> true
+        "remote." <> rest -> of_remote?(rest, value, remote)
         "branch." <> rest -> rest |> String.split(".") |> List.last() |> Kernel.in(@per_branch)
         _ -> name in @any_value or Enum.join([name | value], "=") in @settings
       end
 
     if usual?, do: [], else: [name]
   end
+
+  # What the server wrote of the remote, whose address may have been
+  # another then, and what `gh` notes of it.
+  defp of_remote?(setting, [value], remote) when is_binary(remote) do
+    cond do
+      setting == remote <> ".url" -> Hosts.plain(value) != nil
+      setting == remote <> ".fetch" -> value == "+refs/heads/*:refs/remotes/#{remote}/*"
+      true -> setting == remote <> ".gh-resolved" and value == "base"
+    end
+  end
+
+  defp of_remote?(_setting, _value, _remote), do: false
 
   # A submodule's folder is empty until it is filled, and then it is a
   # repository of its own, which nothing here looks into.
@@ -574,23 +716,36 @@ defmodule Joseph.Workspaces.Copy do
       filled =
         for "160000 " <> rest <- String.split(listing, <<0>>, trim: true),
             [_, name] <- [String.split(rest, "\t", parts: 2)],
-            File.ls(Path.join(path, name)) not in [{:ok, []}, {:error, :enoent}],
+            not unfilled?(path, String.split(name, "/")),
             do: name
 
-      if filled == [], do: :ok, else: {:lost, "submodules: #{some(filled)}"}
+      lost("submodules", filled)
     else
       {:error, {:git, output}} -> failed("list the submodules of", path, output)
     end
   end
 
-  defp other_refs(held, branch, id, given) do
-    case for {name, at} = ref <- held,
-             {name, at} != {"refs/heads/" <> branch, id},
-             given_line(ref) not in given,
-             do: name do
-      [] -> :ok
-      names -> {:lost, "branches, tags or stashes of its own: #{some(names)}"}
+  # Whether the folder is empty or not there. A link on the way to it is
+  # neither, and is not followed.
+  defp unfilled?(path, []), do: :file.list_dir_all(path) == {:ok, []}
+
+  defp unfilled?(path, [name | rest]) do
+    path = Path.join(path, name)
+
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :directory}} -> unfilled?(path, rest)
+      other -> other == {:error, :enoent}
     end
+  end
+
+  defp other_refs(held, branch, id, given) do
+    names =
+      for {name, at} = ref <- held,
+          {name, at} != {"refs/heads/" <> branch, id},
+          given_line(ref) not in given,
+          do: name
+
+    lost("branches, tags or stashes of its own", names)
   end
 
   # Commits that a ref given earlier led to are the remote's, though the
@@ -608,32 +763,54 @@ defmodule Joseph.Workspaces.Copy do
          {:ok, found} <-
            Git.confined(
              path,
-             ~w(fsck --connectivity-only --unreachable --no-reflogs --no-progress) ++
+             ~w(fsck --connectivity-only --no-reflogs --no-progress) ++
                Enum.uniq(Map.values(held) ++ lines(known))
            ) do
-      case for "unreachable " <> <<kind::binary-size(3), _::binary>> <- lines(found),
-               kind in ["com", "tag"],
-               do: kind do
-        [] ->
-          :ok
+      # Git names those that no other leads to.
+      loose = for "dangling " <> object <- lines(found), do: object
+      kept = Enum.uniq(Map.values(held) ++ lines(known))
 
-        loose ->
-          {:lost, "#{length(loose)} commits or tags that are on no branch, such as amended ones"}
-      end
+      lost(
+        "work that is on no branch, such as an amended commit or a file that was staged and " <>
+          "then changed (git cat-file -p shows each)",
+        commits(path, loose, kept) ++
+          for(object <- loose, not String.starts_with?(object, "commit "), do: kind(object))
+      )
     else
       {:error, {:git, output}} -> failed("check", path, output)
     end
   end
 
-  # Names a task chose, so only a few, on one line.
-  defp some(names) do
-    shown =
-      names
-      |> Enum.sort()
-      |> Enum.take(3)
-      |> Enum.map_join(", ", &(&1 |> printable() |> String.slice(0, 100)))
+  # The loose commits, and those that only they lead to, each as `commit
+  # <id>` with the first line of its message. When git cannot say, the ones
+  # it named stand in the list without that.
+  defp commits(path, loose, kept) do
+    ids = for "commit " <> id <- loose, do: id
+    args = ["rev-list", "--format=%s", "--max-count=#{@listed + 1}"]
 
-    if length(names) > 3, do: shown <> " and #{length(names) - 3} more", else: shown
+    with [_ | _] <- ids,
+         {:ok, output} <- Git.confined(path, args ++ ids ++ ["--not" | kept]) do
+      for ["commit " <> id, title] <- output |> String.split("\n") |> Enum.chunk_every(2),
+          do: String.trim_trailing("commit #{id} #{title}")
+    else
+      _none -> for id <- ids, do: "commit " <> id
+    end
+  end
+
+  # Git's words for a file and a folder are blob and tree.
+  defp kind("blob " <> id), do: "file " <> id
+  defp kind("tree " <> id), do: "folder " <> id
+  defp kind(tag), do: tag
+
+  defp some(names), do: names |> Enum.map(&printable/1) |> Enum.sort() |> Enum.join(", ")
+
+  @doc "One of the `lost` of `look/3` in a few words, with three names at most."
+  def text({what, []}), do: what
+
+  def text({what, names}) do
+    shown = names |> Enum.take(3) |> Enum.map_join(", ", &String.slice(&1, 0, 100))
+    more = if length(names) > 3, do: " and #{length(names) - 3} more", else: ""
+    "#{what}: #{shown}#{more}"
   end
 
   defp printable(name),
@@ -646,6 +823,140 @@ defmodule Joseph.Workspaces.Copy do
       done
     end
   end
+
+  @doc """
+  Deletes the task's repository at `path` once `check`, given the folder
+  it is in, answers `{:ok, _}`: `:ok`, the answer of `check` when that is
+  another, or `{:kept, reason}`.
+
+  `check` runs twice. After the first yes the server moves the repository
+  to a folder of its own that nobody else knows, makes sure that no
+  program has it open (`open?/1`), and asks again there. So what is
+  deleted is what was checked, as nothing can write to it in between. It
+  goes back to `path` when it is not deleted.
+  """
+  def delete(path, check) do
+    with {:ok, _} <- quiet(path, check),
+         :ok <- move_aside(path) do
+      try do
+        with {:ok, _} <- quiet(aside(path), check),
+             {:ok, _} <- delete(aside(path)) do
+          :ok
+        else
+          {:error, reason, _file} -> {:kept, {:git, "its folder could not be deleted: #{reason}"}}
+          other -> other
+        end
+      after
+        put_back(path)
+      end
+    end
+  end
+
+  defp quiet(path, check) do
+    if open?(path),
+      do: {:kept, {:git, "a program on this machine still has its folder open"}},
+      else: check.(path)
+  end
+
+  # Under the folder of all of them, so that git does not see it there
+  # either, and with the same name, which is in the refs of `taken/2`.
+  defp aside(path) do
+    [repo, name] = path |> Path.split() |> Enum.take(-2)
+    Path.join([root(), ".removing", repo, name])
+  end
+
+  defp move_aside(path) do
+    aside = aside(path)
+
+    # The record goes first and comes back last, so wherever the server
+    # stops, `put_back/1` finds the rest.
+    with :ok <- File.mkdir_p(Path.dirname(aside)),
+         moved when moved in [:ok, {:error, :enoent}] <-
+           File.rename(path <> ".given", aside <> ".given"),
+         :ok <- File.rename(path, aside) do
+      :ok
+    else
+      {:error, reason} ->
+        put_back(path)
+        {:kept, {:git, "its folder could not be moved: #{reason}"}}
+    end
+  end
+
+  @doc """
+  Puts a repository back at `path` that the server had moved aside to
+  delete (`delete/2`), as after a stop in the middle of that. It does
+  nothing when there is none, or when something is at `path`.
+  """
+  def put_back(path) do
+    for end_of <- ["", ".given"],
+        match?({:ok, _}, File.lstat(aside(path) <> end_of)),
+        File.lstat(path <> end_of) == {:error, :enoent},
+        do: File.rename(aside(path) <> end_of, path <> end_of)
+
+    :ok
+  end
+
+  @doc """
+  Whether a program on this machine has the folder at `path` open: a
+  sandbox that has it mounted, whatever runs in that, or a program that
+  works in it or has a file in it open. `true` when the server cannot
+  tell, for want of a `/proc`. A program of another user, whose files the
+  server cannot see, counts only when it has the folder mounted.
+  """
+  def open?(path) do
+    path = Dirs.real(path)
+
+    case File.ls("/proc") do
+      {:ok, names} ->
+        Enum.any?(names, &(&1 =~ ~r/\A\d+\z/ and holds?("/proc/" <> &1, path)))
+
+      {:error, _reason} ->
+        true
+    end
+  end
+
+  defp holds?(process, path) do
+    mounted?(process, path) or
+      Enum.any?([process <> "/cwd" | descriptors(process <> "/fd")], fn link ->
+        case :file.read_link_all(link) do
+          {:ok, target} -> inside?(raw(target), path)
+          {:error, _reason} -> false
+        end
+      end)
+  end
+
+  defp descriptors(folder) do
+    case File.ls(folder) do
+      {:ok, names} -> Enum.map(names, &Path.join(folder, &1))
+      {:error, _reason} -> []
+    end
+  end
+
+  # The fourth field of a line is the folder that is mounted, by its place
+  # on its own disk, so only the end of the path is known to be in it.
+  defp mounted?(process, path) do
+    place = "/" <> (path |> Path.split() |> Enum.take(-3) |> Path.join())
+
+    place =
+      Regex.replace(~r/[ \t\n\\]/, place, fn <<char>> ->
+        "\\" <> String.pad_leading(Integer.to_string(char, 8), 3, "0")
+      end)
+
+    case File.read(process <> "/mountinfo") do
+      {:ok, mounts} ->
+        mounts
+        |> lines()
+        |> Enum.any?(fn mount ->
+          folder = mount |> String.split(" ") |> Enum.at(3, "")
+          String.contains?(folder <> "/", place <> "/")
+        end)
+
+      {:error, _reason} ->
+        false
+    end
+  end
+
+  defp inside?(target, path), do: target == path or String.starts_with?(target, path <> "/")
 
   defp count(path, revs) do
     with {:ok, count} <- Git.confined(path, ["rev-list", "--count" | revs]),
@@ -847,13 +1158,15 @@ defmodule Joseph.Workspaces.Copy do
     end
   end
 
-  defp carry(source, path, ref) do
+  # Git carries a ref and not an id, so it reads the branch again. When that
+  # gives another commit, nothing is taken.
+  defp carry(source, path, ref, id) do
     Git.with_folder(fn whole ->
       Git.with_folder(fn apart ->
         with :ok <- Git.bundle(path, whole, [ref]),
              {:ok, held} <- Git.empty(apart, Git.object_format(source)),
              :ok <- Git.take(held, whole, ["#{ref}:#{ref}"], :all),
-             {:ok, id} <- tip(held, ref, :confined) do
+             {:ok, ^id} <- tip(held, ref, :confined) do
           taken = taken(path, id)
 
           with :ok <- Git.take(source, apart, ["+#{ref}:#{taken}"], :git),
@@ -871,6 +1184,7 @@ defmodule Joseph.Workspaces.Copy do
               )
           end
         else
+          {:ok, _other} -> failed("copy the branch of", path, "the branch moved meanwhile")
           :empty -> failed("copy the branch of", path, "it has no such branch")
           {:error, {:git, output}} -> failed("copy the branch of", path, output)
         end
@@ -890,6 +1204,9 @@ defmodule Joseph.Workspaces.Copy do
 
         output =~ "non-fast-forward" ->
           "the listed checkout's branch of that name has commits that the task's lacks"
+
+        output =~ "the branch moved meanwhile" ->
+          "the branch got another commit while the server took it"
 
         output =~ "more refs than the server reads" ->
           "it has more of them than the server reads"

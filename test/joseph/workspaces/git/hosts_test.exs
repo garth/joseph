@@ -225,7 +225,7 @@ defmodule Joseph.Workspaces.Git.HostsTest do
   test "a plain address holds no sign-in and has one reading" do
     for url <- [
           "https://example.com/a/b.git",
-          "http://example.com:8080/a/b",
+          "https://example.com:8080/a/b",
           "ssh://git@example.com:22/a/b.git",
           "git@example.com:a/b.git",
           "/srv/git/b.git"
@@ -233,6 +233,8 @@ defmodule Joseph.Workspaces.Git.HostsTest do
         do: assert(Hosts.plain(url) == url, url)
 
     for url <- [
+          "http://example.com/a/b.git",
+          "git://example.com/a/b.git",
           "https://user@example.com/a/b.git",
           "https://user:token@example.com/a/b.git",
           "https://example.com/a/b.git?token=x",
