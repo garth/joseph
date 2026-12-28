@@ -12,9 +12,11 @@ defmodule Joseph.Workspaces.Copy do
   listed checkout. Commits pass between the two in a folder of the
   server's own that each side sees in turn.
 
-  These repositories are all under `root/0`, a folder that holds nothing
-  else. No worktree of a listed checkout is in it, and git with the
-  server's own reach sees an empty folder in its place.
+  These repositories are all under `root/0`, a folder that is the
+  server's once it has claimed it (`claim/0`) and that holds nothing else.
+  No worktree of a listed checkout is in it, and git with the server's own
+  reach sees an empty folder in its place. A repository anywhere else is
+  not one the server uses, pushes from or deletes (`placed?/1`).
 
     * `create/4` makes the repository, with the remote's branches and
       tags as the server last saw them and the task's branch checked out.
@@ -25,6 +27,8 @@ defmodule Joseph.Workspaces.Copy do
       which is what the server pushes.
     * `record/4` then moves the listed checkout's own branch on to that
       commit, forward only.
+    * `settled/3` says whether the repository can be deleted: only when it
+      holds nothing but what the server gave it and the task's branch.
 
   A task's repository holds nothing of the listed checkout but what the
   remote has, and the task's branch when the checkout already had one.
@@ -43,8 +47,56 @@ defmodule Joseph.Workspaces.Copy do
 
   @start "refs/joseph/start"
 
+  @claim ".joseph"
+
   @doc "The folder that holds every sandboxed task's repository, and nothing else."
   def root, do: Path.join(Paths.get(:workspaces), ".sandboxed")
+
+  @doc """
+  Makes `root/0` the server's own, with a file in it that says so. Only a
+  folder that is not there or is empty can be claimed: one that holds
+  anything, or is a link, is somebody else's, and the answer is `{:error,
+  {:copies_root, root}}`.
+  """
+  def claim do
+    root = root()
+
+    :global.trans({{__MODULE__, :claim}, self()}, fn ->
+      with false <- claimed?(),
+           :ok <- made(root),
+           {:ok, %File.Stat{type: :directory}} <- File.lstat(root),
+           {:ok, []} <- File.ls(root),
+           :ok <- File.chmod(root, 0o700),
+           :ok <-
+             File.write(
+               Path.join(root, @claim),
+               "Repositories of Joseph's sandboxed tasks. The server hides this folder from git.\n",
+               [:exclusive]
+             ) do
+        :ok
+      else
+        true -> :ok
+        _taken -> {:error, {:copies_root, root}}
+      end
+    end)
+  end
+
+  defp made(root) do
+    with :ok <- File.mkdir_p(Path.dirname(root)),
+         {:error, :eexist} <- File.mkdir(root),
+         do: :ok
+  end
+
+  @doc "Whether the server has made `root/0` its own (`claim/0`)."
+  def claimed? do
+    root = root()
+
+    match?({:ok, %File.Stat{type: :directory}}, File.lstat(root)) and
+      match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join(root, @claim)))
+  end
+
+  @doc "Whether `path` is where the server puts a task's repository: `<root>/<repo>/<name>`."
+  def placed?(path), do: path |> Path.dirname() |> Path.dirname() == root() and claimed?()
 
   @doc """
   Makes the repository at `path` from the listed checkout at `source`,
@@ -81,7 +133,7 @@ defmodule Joseph.Workspaces.Copy do
         :ok
       else
         error ->
-          File.rm_rf(path)
+          delete(path)
           error
       end
     else
@@ -106,8 +158,8 @@ defmodule Joseph.Workspaces.Copy do
   server last saw them from the listed checkout at `source`. Nothing is
   fetched from the remote here: the caller does that first, in the listed
   checkout (`Joseph.Workspaces.Git.look/2`). A branch the remote no
-  longer has goes from the task's repository too, and a tag of the task's
-  own stays unless the remote has one of the same name.
+  longer has goes from the task's repository too. A tag of the task's own
+  stays, and one that the remote has under the same name is then left out.
   """
   def refresh(source, path) do
     case bring(source, path, Git.remote(source), nil) do
@@ -131,8 +183,8 @@ defmodule Joseph.Workspaces.Copy do
   made up from what the listed checkout happens to hold. From there the
   listed checkout takes what it lacks, checking each object.
 
-  A commit that a remote already has is not copied, as the listed
-  checkout has it from there.
+  A commit that the server has seen on the remote is not copied, as the
+  listed checkout has it from there.
   """
   def snapshot(source, path, branch) do
     ref = "refs/heads/" <> branch
@@ -214,15 +266,21 @@ defmodule Joseph.Workspaces.Copy do
 
   @doc """
   The files in the task's repository at `path` with changes that are not
-  committed, and the commits on `branch` that no remote has, as the
-  task's repository itself knows the remote: what
-  `Joseph.Workspaces.Git.unsaved/2` gives for a worktree. `remote?` says
-  whether the listed checkout at `source` has a remote.
+  committed, and the commits on `branch` that the server has not seen on
+  the remote: what `Joseph.Workspaces.Git.unsaved/2` gives for a worktree.
+  What the task's repository says of the remote does not count, since the
+  task can write that. `remote?` says whether the listed checkout at
+  `source` has a remote.
   """
   def unsaved(source, path, branch) do
+    remote = Git.remote(source)
+
     with {:ok, uncommitted} <- uncommitted(path),
-         {:ok, number} <- count(path, ["refs/heads/" <> branch, "--not", "--remotes"]) do
-      {:ok, %{uncommitted: uncommitted, unpushed: number, remote?: Git.remote(source) != nil}}
+         {:ok, wanted, _places} <- wanted(source, remote),
+         seen = wanted |> Map.values() |> Enum.uniq(),
+         {:ok, number} <-
+           count(path, ["--ignore-missing", "refs/heads/" <> branch, "--not" | seen]) do
+      {:ok, %{uncommitted: uncommitted, unpushed: number, remote?: remote != nil}}
     end
   end
 
@@ -258,20 +316,159 @@ defmodule Joseph.Workspaces.Copy do
   defp lines(output), do: String.split(output, "\n", trim: true)
 
   @doc """
-  How many commits the task's repository holds that are neither on
-  `branch` nor on a remote: on another branch, in the stash, under a tag
-  or on no branch at all. Nothing takes these from it, so it has to stay
-  while there are any. A tag that the remote of the listed checkout at
-  `source` has can be on a commit that is on no branch, and does not
-  count.
+  Whether the task's repository at `path` can be deleted with nothing of
+  the task's lost: `{:ok, id}`, with the commit its `branch` is at, or
+  `{:kept, reason}`.
+
+  It can when it matches this list and holds nothing else. Whatever is
+  not on it, and whatever cannot be read, keeps the repository:
+
+    * the task's branch is checked out, and its commit is in the listed
+      checkout under a ref that stays (`snapshot/3`);
+    * every other ref is one the server gave the repository, at the commit
+      it gave it;
+    * no commit or tag is in it that those refs do not lead to, such as
+      one that was amended;
+    * no file is changed or untracked, and no submodule is filled;
+    * its git folder has only the files that git makes in any repository.
+      So there is no merge or rebase half done, no other worktree, no hook,
+      and no setting that could hide a change.
+
+  Files that a `.gitignore` names go with the repository, as with a
+  worktree.
   """
-  def left_behind(source, path, branch) do
-    with {:ok, wanted, _places} <- wanted(source, Git.remote(source)),
-         {:ok, held} <- Git.refs(path, ["refs/tags"], :confined) do
-      tags = for {name, id} <- held, wanted[name] == id, uniq: true, do: id
-      count(path, ["--all", "HEAD", "--not", "--remotes", "refs/heads/" <> branch, @start | tags])
+  def settled(source, path, branch) do
+    with :ok <- usual(path),
+         {:ok, []} <- uncommitted(path),
+         :ok <- no_submodule(path),
+         {:branch, ^branch} <- {:branch, current_branch(path)},
+         {:ok, id} <- snapshot(source, path, branch),
+         {:ok, given} <- given(path),
+         {:ok, held} <- no_other_ref(path, branch, id, given),
+         :ok <- nothing_loose(path, held, given) do
+      {:ok, id}
     else
-      {:error, {:git, output}} -> failed("read", path, output)
+      {:kept, _reason} = kept -> kept
+      {:ok, files} -> {:kept, {:git, "changes that are not committed: #{some(files)}"}}
+      {:branch, _other} -> {:kept, {:git, "the task's branch is not the one checked out"}}
+      {:error, reason} -> {:kept, reason}
+    end
+  end
+
+  @git_files ~w(HEAD config index objects refs packed-refs logs info description branches
+                ORIG_HEAD FETCH_HEAD COMMIT_EDITMSG opencode)
+  @info_files ~w(exclude refs)
+  # With the value too, since `core.fileMode=false` hides a change.
+  @settings ~w(core.repositoryformatversion=0 core.repositoryformatversion=1 core.filemode=true
+               core.bare=false core.logallrefupdates=true)
+  @any_value ~w(extensions.objectformat user.name user.email)
+  @per_branch ~w(remote merge rebase pushremote)
+
+  defp usual(path) do
+    folder = Path.join(path, ".git")
+
+    with {:ok, %File.Stat{type: :directory}} <- File.lstat(folder),
+         {:ok, names} <- File.ls(folder),
+         [] <- names -- @git_files,
+         {:ok, inside} <- usual_info(folder),
+         [] <- inside -- @info_files,
+         {:ok, bare} <- Git.confined(path, ["rev-parse", "--is-bare-repository"]),
+         "false\n" <- bare,
+         {:ok, settings} <- Git.confined(path, ["config", "--local", "--list", "-z"]),
+         [] <- settings |> String.split(<<0>>, trim: true) |> Enum.flat_map(&unusual/1) do
+      :ok
+    else
+      [_ | _] = names -> {:kept, {:git, "its git folder has more than a new one: #{some(names)}"}}
+      {:error, {:git, output}} -> {:error, elem(failed("read", path, output), 1)}
+      _other -> {:kept, {:git, "its git folder is not one the server made"}}
+    end
+  end
+
+  defp usual_info(folder) do
+    with {:error, :enoent} <- File.ls(Path.join(folder, "info")), do: {:ok, []}
+  end
+
+  # A setting's name when it is not one of the usual, and never its value.
+  defp unusual(setting) do
+    [name | value] = String.split(setting, "\n", parts: 2)
+
+    usual? =
+      case name do
+        "remote." <> _ -> true
+        "branch." <> rest -> rest |> String.split(".") |> List.last() |> Kernel.in(@per_branch)
+        _ -> name in @any_value or Enum.join([name | value], "=") in @settings
+      end
+
+    if usual?, do: [], else: [name]
+  end
+
+  # A submodule's folder is empty until it is filled, and then it is a
+  # repository of its own, which nothing here looks into.
+  defp no_submodule(path) do
+    with {:ok, listing} <- Git.confined(path, ["ls-files", "--stage", "-z"]) do
+      filled =
+        for "160000 " <> rest <- String.split(listing, <<0>>, trim: true),
+            [_, name] <- [String.split(rest, "\t", parts: 2)],
+            File.ls(Path.join(path, name)) not in [{:ok, []}, {:error, :enoent}],
+            do: name
+
+      if filled == [], do: :ok, else: {:kept, {:git, "submodules: #{some(filled)}"}}
+    end
+  end
+
+  defp no_other_ref(path, branch, id, given) do
+    with {:ok, held} <- Git.refs(path, [], :confined) do
+      case for {name, at} = ref <- held,
+               {name, at} != {"refs/heads/" <> branch, id},
+               given_line(ref) not in given,
+               do: name do
+        [] -> {:ok, held}
+        names -> {:kept, {:git, "branches, tags or stashes of its own: #{some(names)}"}}
+      end
+    end
+  end
+
+  # Commits that a ref given earlier led to are the remote's, though the
+  # ref has since moved on.
+  defp nothing_loose(path, held, given) do
+    ids = given |> Enum.map(&(&1 |> String.split(" ") |> hd())) |> Enum.uniq()
+
+    with {:ok, known} <-
+           Git.confined(path, ["rev-list", "--ignore-missing", "--no-walk=unsorted" | ids]),
+         {:ok, found} <-
+           Git.confined(
+             path,
+             ~w(fsck --connectivity-only --unreachable --no-reflogs --no-progress) ++
+               Enum.uniq(Map.values(held) ++ lines(known))
+           ) do
+      case for "unreachable " <> <<kind::binary-size(3), _::binary>> <- lines(found),
+               kind in ["com", "tag"],
+               do: kind do
+        [] ->
+          :ok
+
+        loose ->
+          {:kept,
+           {:git, "#{length(loose)} commits or tags that are on no branch, such as amended ones"}}
+      end
+    else
+      {:error, {:git, output}} -> failed("check", path, output)
+    end
+  end
+
+  # Names a task chose, so only a few, on one line.
+  defp some(names) do
+    shown =
+      names |> Enum.sort() |> Enum.take(3) |> Enum.map_join(", ", &String.slice(&1, 0, 100))
+
+    if length(names) > 3, do: shown <> " and #{length(names) - 3} more", else: shown
+  end
+
+  @doc "Deletes the task's repository at `path`, with the server's record of it."
+  def delete(path) do
+    with {:ok, _} = done <- File.rm_rf(path) do
+      File.rm(path <> ".given")
+      done
     end
   end
 
@@ -317,7 +514,10 @@ defmodule Joseph.Workspaces.Copy do
   # branch that the remote dropped is taken away.
   defp bring(source, path, remote, start) do
     with {:ok, wanted, places} <- wanted(source, remote),
-         {:ok, held} <- held(path, remote) do
+         {:ok, held} <- held(path, remote),
+         {:ok, given} <- given(path),
+         wanted = Map.drop(wanted, own_tags(held, given)),
+         :ok <- give(source, path, wanted, given, start) do
       if start == nil and wanted == held do
         :ok
       else
@@ -340,6 +540,45 @@ defmodule Joseph.Workspaces.Copy do
     end
   end
 
+  # The server's own record of each ref it ever gave the task's repository
+  # and the commit it was at, one to a line, in a file beside the
+  # repository that the task cannot see. It is written before the refs are
+  # given, and nothing is taken out of it. So a ref it does not hold is of
+  # the task's making, and a record that was lost or cut short only makes
+  # the server keep more.
+  defp given(path) do
+    case File.read(path <> ".given") do
+      {:ok, text} -> {:ok, MapSet.new(String.split(text, "\n", trim: true))}
+      {:error, :enoent} -> {:ok, MapSet.new()}
+      {:error, reason} -> {:error, {:git, "its record could not be read: #{inspect(reason)}"}}
+    end
+  end
+
+  defp give(source, path, wanted, given, start) do
+    with {:ok, wanted} <- with_start(source, wanted, start) do
+      case for ref <- wanted, line = given_line(ref), line not in given, do: [line, "\n"] do
+        [] ->
+          :ok
+
+        lines ->
+          with {:error, reason} <- File.write(path <> ".given", lines, [:append]),
+               do: {:error, {:git, "its record could not be written: #{inspect(reason)}"}}
+      end
+    end
+  end
+
+  defp with_start(_source, wanted, nil), do: {:ok, wanted}
+
+  defp with_start(source, wanted, start) do
+    with {:ok, id} <- tip(source, start, :listed), do: {:ok, Map.put(wanted, @start, id)}
+  end
+
+  defp given_line({name, id}), do: id <> " " <> name
+
+  defp own_tags(held, given) do
+    for {"refs/tags/" <> _ = name, _id} = ref <- held, given_line(ref) not in given, do: name
+  end
+
   defp carried(_source, _path, [], _lacking, _refspecs), do: :ok
 
   defp carried(source, path, names, lacking, refspecs) do
@@ -354,26 +593,21 @@ defmodule Joseph.Workspaces.Copy do
 
   # What the task's repository is to have of the remote, by the names it
   # has there, and where the listed checkout keeps it: what the server saw
-  # when it last looked. Before the first look, as with a remote that
-  # cannot be reached, it is the branches of the remote as an ordinary
-  # fetch left them, and no tag, since nothing says which are the remote's.
+  # when it last looked, which can be nothing. A remote it has not looked
+  # at yet is an error. What an ordinary fetch left in the checkout says
+  # nothing here, since anyone can write that.
   defp wanted(_source, nil), do: {:ok, %{}, []}
 
   defp wanted(source, remote) do
     seen = Call.seen(remote)
-    tracking = "refs/remotes/#{remote}/"
+    places = [{seen <> "heads/", "refs/remotes/#{remote}/"}, {seen <> "tags/", "refs/tags/"}]
 
-    with {:ok, found} when found == %{} <- Git.refs(source, [seen]),
-         {:ok, found} <- Git.refs(source, [tracking]) do
-      # The remote's HEAD is a name for one of its branches.
-      {:ok, Map.delete(found, tracking <> "HEAD"), [{tracking, tracking}]}
+    with true <- Git.observed?(source, remote),
+         {:ok, found} <- Git.refs(source, [seen]) do
+      {:ok, Map.new(found, fn {name, id} -> {moved(name, places), id} end), places}
     else
-      {:ok, found} ->
-        places = [{seen <> "heads/", tracking}, {seen <> "tags/", "refs/tags/"}]
-        {:ok, Map.new(found, fn {name, id} -> {moved(name, places), id} end), places}
-
-      error ->
-        error
+      false -> {:error, {:git, "the server has not seen what the remote has yet"}}
+      error -> error
     end
   end
 
@@ -425,21 +659,18 @@ defmodule Joseph.Workspaces.Copy do
     end
   end
 
-  # Whether the listed checkout already has the commit from a remote, so
+  # Whether the server has seen the commit on the remote, so
   # that there is nothing of the task's to copy.
-  defp published?(source, id),
-    do:
-      match?(
-        {:ok, "0" <> _},
-        Git.output(source, [
-          "rev-list",
-          "--count",
-          id,
-          "--not",
-          "--remotes",
-          "--glob=refs/joseph/remote/*"
-        ])
-      )
+  defp published?(source, id) do
+    with remote when is_binary(remote) <- Git.remote(source),
+         true <- Git.observed?(source, remote),
+         args = ["rev-list", "--count", id, "--not", "--glob=" <> Call.seen(remote) <> "*"],
+         {:ok, count} <- Git.output(source, args) do
+      Git.line(count) == "0"
+    else
+      _ -> false
+    end
+  end
 
   defp carry(source, path, ref) do
     Git.with_folder(fn whole ->

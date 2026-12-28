@@ -163,6 +163,7 @@ defmodule Joseph.Policy do
          {yaml, _body} <- split(text),
          {:ok, data} when data != %{} <- read_yaml(yaml),
          :ok <- one_reading(yaml),
+         :ok <- known(data),
          {:ok, policy} <- parse(text),
          :ok <- listed(policy) do
       {:ok, policy}
@@ -178,6 +179,22 @@ defmodule Joseph.Policy do
 
       {:error, reason} ->
         {:error, {:invalid_policy, ["#{path()}: #{:file.format_error(reason)}"]}}
+    end
+  end
+
+  @sections ~w(delegation workspaces coordinator limits links sandbox connectors)
+
+  # A slip in the name of a section would leave the section out, and one
+  # in `sandbox` would turn the sandbox off.
+  defp known(data) do
+    case Map.keys(data) -- @sections do
+      [] ->
+        :ok
+
+      keys ->
+        {:error,
+         {:invalid_policy,
+          for(key <- keys, do: "#{inspect(key)} is not a section the server knows")}}
     end
   end
 

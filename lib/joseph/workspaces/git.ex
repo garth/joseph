@@ -353,14 +353,64 @@ defmodule Joseph.Workspaces.Git do
   server's own (`Joseph.Workspaces.Git.Call.seen/1`), and drops those the
   remote no longer has. None of the checkout's branches, tags and
   remote-tracking refs change.
+
+  A look that worked leaves a mark for the remote and its address
+  (`observed?/2`), so that a remote with nothing in it differs from one
+  the server never saw, and so does one whose address has changed since.
   """
   def look(dir, remote) do
+    mark = mark(dir, remote)
+
     # `--refmap=` keeps git from bringing the remote-tracking refs up to
     # date on the way, which can fail over one the remote has dropped.
-    fetched(
-      dir,
-      ["fetch", "--quiet", "--prune", "--no-prune-tags", "--no-tags", "--refmap=", "--", remote]
-    )
+    args =
+      ~w(fetch --quiet --prune --no-prune-tags --no-tags --refmap= --) ++ [remote]
+
+    # The mark of another address goes first: a look that ends half-way
+    # leaves none.
+    with :ok <- unmark(dir, remote, mark),
+         :ok <- fetched(dir, args),
+         true <- mark(dir, remote) == mark || {:refused, "the remote's address just changed"},
+         {:ok, tree} <-
+           confined(dir, ["hash-object", "-t", "tree", "-w", "/dev/null"], write: :git),
+         {:ok, _} <- confined(dir, ["update-ref", mark, line(tree)], write: :git) do
+      :ok
+    else
+      {:error, {:git, output}} ->
+        Logger.warning("The server could not note what it saw of a remote in #{dir}: #{output}")
+        {:refused, "the server could not note in the checkout that it saw the remote"}
+
+      refused_or_failed ->
+        refused_or_failed
+    end
+  end
+
+  @doc "Whether the last look at `remote` that worked (`look/2`) was at the address it has now."
+  def observed?(dir, remote) do
+    mark = mark(dir, remote)
+    match?({:ok, %{^mark => _}}, refs(dir, [marks(remote)]))
+  end
+
+  defp marks(remote), do: "refs/joseph/observed/#{remote}/"
+
+  # The address can hold a sign-in, so the name has only its hash.
+  defp mark(dir, remote) do
+    address = remote_url(dir, remote) || ""
+    marks(remote) <> Base.encode16(:crypto.hash(:sha256, address), case: :lower)
+  end
+
+  defp unmark(dir, remote, mark) do
+    with {:ok, held} <- refs(dir, [marks(remote)]) do
+      held
+      |> Map.keys()
+      |> List.delete(mark)
+      |> Enum.reduce_while(:ok, fn name, :ok ->
+        case confined(dir, ["update-ref", "-d", name], write: :git) do
+          {:ok, _} -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+      end)
+    end
   end
 
   @doc """

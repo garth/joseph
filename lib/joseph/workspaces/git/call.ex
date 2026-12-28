@@ -198,7 +198,10 @@ defmodule Joseph.Workspaces.Git.Call do
 
   # What the server runs in a repository it only ever sees confined.
   @confined ~w(init remote fetch checkout bundle status rev-parse for-each-ref rev-list update-ref
-               ls-files)
+               ls-files fsck hash-object)
+
+  # Reads the settings a repository has, and changes none.
+  @local_settings ["config", "--local", "--list", "-z"]
 
   @doc """
   Runs git with `args` in the repository at `dir`, inside a sandbox that
@@ -227,7 +230,8 @@ defmodule Joseph.Workspaces.Git.Call do
   """
   @spec confined(String.t(), [String.t()], keyword()) ::
           Command.result() | {:refused, String.t()}
-  def confined(dir, [command | _] = args, opts) when command in @confined do
+  def confined(dir, [command | _] = args, opts)
+      when command in @confined or args == @local_settings do
     timeout = Keyword.fetch!(opts, :timeout)
     dir = Dirs.real(dir)
 
@@ -1135,10 +1139,9 @@ defmodule Joseph.Workspaces.Git.Call do
   end
 
   # The repositories of sandboxed tasks, which git with the server's reach
-  # never has in view (`Joseph.Workspaces.Copy.root/0`).
+  # never has in view (`Joseph.Workspaces.Copy.root/0`), once there is one.
   defp hidden do
-    root = Dirs.real(Copy.root())
-    if File.dir?(root), do: ["--tmpfs", root], else: []
+    if Copy.claimed?(), do: ["--tmpfs", Dirs.real(Copy.root())], else: []
   end
 
   defp run_in(dir, text, links, args, variables, timeout) do
@@ -1359,7 +1362,7 @@ defmodule Joseph.Workspaces.Git.Call do
               {:ok, %File.Stat{type: type}} when type in [:directory, :regular],
               File.lstat(other)
             ),
-            do: {:keep, other}
+            do: {if(whole?(other), do: :hide, else: :keep), other}
 
       {:error, _} ->
         []
@@ -1367,6 +1370,12 @@ defmodule Joseph.Workspaces.Git.Call do
   end
 
   defp beside(_args), do: []
+
+  # The server puts only worktrees there, whose `.git` is a file. A whole
+  # repository is somebody else's, or a sandboxed task's from before those
+  # had a folder of their own, and git does not get to see it.
+  defp whole?(folder),
+    do: match?({:ok, %File.Stat{type: :directory}}, File.lstat(Path.join(folder, ".git")))
 
   # `worktree list` says which worktrees have gone, so it has to see that
   # the others are there. Each is known by its `.git` file, which is all
@@ -1388,9 +1397,11 @@ defmodule Joseph.Workspaces.Git.Call do
 
   defp listed(_args, _dirs), do: []
 
-  # The object folders of other repositories that this one borrows from
-  # (`objects/info/alternates`), and those that they do.
-  defp borrowed(dirs), do: borrowed([Path.join(dirs.common_dir, "objects")], [], 5)
+  @doc """
+  The object folders of other repositories that the one with `dirs`
+  borrows from (`objects/info/alternates`), and those that they do.
+  """
+  def borrowed(dirs), do: borrowed([Path.join(dirs.common_dir, "objects")], [], 5)
 
   defp borrowed([], found, _depth), do: found
   defp borrowed(_objects, found, 0), do: found
@@ -1423,13 +1434,15 @@ defmodule Joseph.Workspaces.Git.Call do
 
     folders
     |> Enum.reject(fn {mode, path} ->
-      mode != :keep and Enum.any?(written, &(within?(path, &1) and (mode == :read or path != &1)))
+      mode not in [:keep, :hide] and
+        Enum.any?(written, &(within?(path, &1) and (mode == :read or path != &1)))
     end)
     |> Enum.uniq()
     |> Enum.sort_by(fn {_mode, path} -> byte_size(path) end)
     |> Enum.flat_map(fn
       {:read, path} -> ["--ro-bind", path, path]
       {:keep, path} -> ["--ro-bind-try", path, path]
+      {:hide, path} -> ["--tmpfs", path]
       {:write, path} -> ["--bind", path, path]
     end)
   end

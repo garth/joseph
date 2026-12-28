@@ -1068,30 +1068,24 @@ defmodule Joseph.Workspaces do
     end
   end
 
-  # A task's own repository goes once the listed checkout's branch has
-  # the commits on the task's. One with changes that are not committed is
-  # kept, as a worktree is. So is one with commits anywhere but on its
-  # branch, which in a worktree would be in the repository it shares, and
-  # one whose branch the listed checkout's has parted from: both sides
-  # then stay as they are for the user to join.
+  # A task's own repository goes only when it is known to hold nothing that
+  # is not elsewhere (`Copy.settled/3`), and stays in any other case. It
+  # stays too when the listed checkout's branch has parted from the task's,
+  # so that the user finds both sides.
   defp remove(%Workspace{type: "repo", copy: true, path: path} = workspace) do
     with true <- File.dir?(path),
+         :ok <- placed(workspace),
          {:ok, source} <- source(workspace.repo),
-         {:ok, []} <- Copy.uncommitted(path),
-         {:ok, 0} <- Copy.left_behind(source, path, workspace.branch),
-         {:ok, id} <- Copy.snapshot(source, path, workspace.branch),
+         {:ok, id} <- Copy.settled(source, path, workspace.branch),
          :ok <- Copy.record(source, path, workspace.branch, id),
-         {:ok, _} <- File.rm_rf(path) do
+         {:ok, _} <- Copy.delete(path) do
       mark_removed(workspace)
     else
       false ->
         mark_removed(workspace)
 
-      {:ok, [_ | _]} ->
-        {:kept, {:git, "the task's repository has changes that are not committed"}}
-
-      {:ok, _commits} ->
-        {:kept, {:git, "the task's repository has commits that are not on the task's branch"}}
+      {:kept, _reason} = kept ->
+        kept
 
       {:error, reason} ->
         {:kept, reason}
@@ -1112,6 +1106,12 @@ defmodule Joseph.Workspaces do
   defp remove(%Workspace{type: "none"} = workspace), do: mark_removed(workspace)
 
   defp remove(%Workspace{}), do: {:kept, :not_removable}
+
+  # A repository somewhere the server does not put them now was made by
+  # another version or under another setting. It is left alone.
+  defp placed(%Workspace{copy: true, path: path}) do
+    if Copy.placed?(path), do: :ok, else: {:error, {:copy_outside, path}}
+  end
 
   defp mark_removed(workspace) do
     {:removed,
@@ -1161,11 +1161,13 @@ defmodule Joseph.Workspaces do
     name = String.replace(branch, "/", "-") <> "-" <> String.slice(id, 0, 8)
     path = Path.join([Copy.root(), repo, name])
 
-    # The folder is there before git looks at the remote, so that it is
-    # hidden from it.
-    with :ok <- make_dir(Path.dirname(path)),
-         :ok <- apart(source, repo),
+    # The folder is the server's before git looks at the remote, so that it
+    # is hidden from it, and nothing is made before it is known to be free.
+    with :ok <- apart(source, repo),
+         :ok <- Copy.claim(),
+         :ok <- make_dir(Path.dirname(path)),
          {base, default, fetched} = seen_base(source),
+         :ok <- observed(source, repo, fetched),
          :ok <- not_default(repo, branch, default, fetched),
          :ok <- not_checked_out(source, repo, branch),
          :ok <- copied(Copy.create(source, path, branch, base), repo, branch, fetched),
@@ -1184,6 +1186,16 @@ defmodule Joseph.Workspaces do
         {:failed, reason} -> {:ok, %{workspace | fetch_failed: reason}}
       end
     end
+  end
+
+  # A task gets what the server has seen of the remote, and until it has
+  # seen it once there is nothing to give.
+  defp observed(source, repo, fetched) do
+    remote = Git.remote(source)
+
+    if remote == nil or Git.observed?(source, remote),
+      do: :ok,
+      else: {:error, {:never_seen, repo, if(is_tuple(fetched), do: elem(fetched, 1))}}
   end
 
   defp copied({:error, :no_base}, repo, branch, fetched) do
@@ -1215,8 +1227,12 @@ defmodule Joseph.Workspaces do
 
   defp places(path) when is_binary(path) do
     case Dirs.find(path) do
-      {:ok, dirs} -> for place <- [path, dirs.git_dir, dirs.common_dir], do: Dirs.real(place)
-      {:error, _} -> [Dirs.real(path)]
+      {:ok, dirs} ->
+        for place <- [path, dirs.git_dir, dirs.common_dir | Git.Call.borrowed(dirs)],
+            do: Dirs.real(place)
+
+      {:error, _} ->
+        [Dirs.real(path)]
     end
   end
 
@@ -1306,6 +1322,9 @@ defmodule Joseph.Workspaces do
             {:error, {:worktree_branch, _path, _branch, nil}} = error ->
               error
 
+            {:error, {:copy_outside, _path}} = error ->
+              error
+
             # A task's own repository belongs to its branch, which is what
             # the server takes from it: its row is never given another.
             {:error, {:worktree_branch, _path, _branch, _current}} = error
@@ -1347,28 +1366,35 @@ defmodule Joseph.Workspaces do
   """
   def worktree_branch(workspace, branch \\ nil)
 
-  def worktree_branch(%Workspace{type: "repo", lane: lane, path: path} = workspace, branch)
+  def worktree_branch(%Workspace{type: "repo", lane: lane} = workspace, branch)
       when lane != "direct" do
     case branch || workspace.branch do
       nil ->
         :ok
 
-      branch ->
-        if workspace.removed_at == nil and File.dir?(path) do
-          current =
-            if workspace.copy, do: Copy.current_branch(path), else: Git.current_branch(path)
+      branch when workspace.copy and workspace.removed_at == nil ->
+        with :ok <- placed(workspace), do: checked_out(workspace, branch)
 
-          case current do
-            ^branch -> :ok
-            current -> {:error, {:worktree_branch, path, branch, current}}
-          end
-        else
-          {:error, {:worktree_missing, path, branch}}
-        end
+      branch ->
+        checked_out(workspace, branch)
     end
   end
 
   def worktree_branch(_workspace, _branch), do: :ok
+
+  defp checked_out(%Workspace{path: path} = workspace, branch) do
+    if workspace.removed_at == nil and File.dir?(path) do
+      current =
+        if workspace.copy, do: Copy.current_branch(path), else: Git.current_branch(path)
+
+      case current do
+        ^branch -> :ok
+        current -> {:error, {:worktree_branch, path, branch, current}}
+      end
+    else
+      {:error, {:worktree_missing, path, branch}}
+    end
+  end
 
   # What a new task branch is cut from, the remote's default branch, and
   # how the fetch went, as `Git.fetch_or_refused/2` gives it: `{ref,
@@ -1389,10 +1415,9 @@ defmodule Joseph.Workspaces do
     do: base(source, &Git.fetch_or_refused/2, &["refs/remotes/#{&1}/"])
 
   # The same for a sandboxed task, from the server's own look at the
-  # remote. One it has not had a look at yet has only what an ordinary
-  # fetch left.
+  # remote and nothing else.
   defp seen_base(source),
-    do: base(source, &Git.look/2, &[Git.Call.seen(&1) <> "heads/", "refs/remotes/#{&1}/"])
+    do: base(source, &Git.look/2, &[Git.Call.seen(&1) <> "heads/"])
 
   defp base(source, fetch, places) do
     case Git.remote(source) do
@@ -1863,6 +1888,25 @@ defmodule Joseph.Workspaces do
       "the server has not seen the default branch of #{repo}'s remote, so there is nothing " <>
         "published that a sandboxed task's branch #{branch} could start from" <>
         if(reason, do: ", and it could not fetch it because #{reason}", else: "")
+
+  def explain({:copies_root, root}),
+    do:
+      "#{root} is where the repositories of sandboxed tasks go, and it already holds " <>
+        "something else or is a link. The user has to move that away before a sandboxed " <>
+        "task can start"
+
+  def explain({:copy_outside, path}),
+    do:
+      "the task's repository at #{path} is not where the server keeps them, so the server " <>
+        "neither uses nor deletes it. The user has to save what they want from it and delete " <>
+        "it by hand"
+
+  def explain({:never_seen, repo, reason}),
+    do:
+      "the server has not seen the remote of #{repo} yet, and a sandboxed task gets only " <>
+        "what it has seen there" <>
+        if(reason, do: " (#{reason})", else: "") <>
+        ". The task can start once the remote has answered"
 
   def explain({:copies_overlap, repo, root}),
     do:

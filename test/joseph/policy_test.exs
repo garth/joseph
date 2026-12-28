@@ -346,6 +346,9 @@ defmodule Joseph.PolicyTest do
             {"sandbox:\n  folders:\n    all:\n      - path: /a\n        path: /b",
              ~s("path" is there twice)},
             {"sandbox:\n  default: on\n...\n--- {limits: {}}", "more than one document"},
+            {"sandbx:\n  default: on", ~s("sandbx" is not a section)},
+            {"sandbox:\n  default: off\nSandbox:\n  default: on", ~s("Sandbox" is not a section)},
+            {"sandbox:\n  defualt: on", ~s(defualt)},
             {"sandbox:\n  repos:\n    ap: on", ~s(sandbox.repos names "ap")},
             {"sandbox:\n  no_push: [ap]", ~s(sandbox.no_push names "ap")},
             {"sandbox:\n  folders:\n    al: [/opt]", ~s(sandbox.folders names "al")}

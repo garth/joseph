@@ -36,6 +36,7 @@ defmodule Joseph.Workspaces.Push do
   alias Joseph.{Policy, Sessions, Workspaces}
   alias Joseph.Sessions.Session
   alias Joseph.Workspaces.{Copy, Git, Workspace}
+  alias Joseph.Workspaces.Git.Hosts
 
   @title 256
   @body 65_536
@@ -78,6 +79,7 @@ defmodule Joseph.Workspaces.Push do
          {:ok, source} <- source(workspace),
          {:ok, remote} <- remote(source),
          {:ok, address} <- Git.push_address(source, remote),
+         :ok <- plain(address),
          {:ok, id} <- snapshot(source, workspace, branch),
          {:ok, default} <- default(source, remote, address, branch),
          :ok <- push(source, remote, address, id, branch) do
@@ -234,7 +236,11 @@ defmodule Joseph.Workspaces.Push do
 
   # Only a sandboxed task on a repository has a repository of its own.
   defp own(%Workspace{type: "repo", copy: true, removed_at: nil, path: path}) do
-    if File.dir?(path), do: :ok, else: {:refused, "the task's repository is gone"}
+    cond do
+      not File.dir?(path) -> {:refused, "the task's repository is gone"}
+      not Copy.placed?(path) -> {:refused, "the task's repository is not where they are kept"}
+      true -> :ok
+    end
   end
 
   defp own(_workspace),
@@ -273,6 +279,18 @@ defmodule Joseph.Workspaces.Push do
       nil -> {:refused, "the repository has no remote"}
       remote -> {:ok, remote}
     end
+  end
+
+  # An address of another form can hold a password or a token.
+  defp plain(address) do
+    if Hosts.plain(address),
+      do: :ok,
+      else:
+        {:refused,
+         "the remote's address is not of a plain form (https://host/path, " <>
+           "ssh://user@host/path or user@host:path), so it may hold a password or a token. " <>
+           "The user has to take that out of the address and leave the sign-in to git's " <>
+           "credential helper"}
   end
 
   # The remote's default branch has to be known, and to be another. The

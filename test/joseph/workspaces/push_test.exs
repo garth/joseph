@@ -317,6 +317,17 @@ defmodule Joseph.Workspaces.PushTest do
       assert branches(remote) == ~w(main)
     end
 
+    test "is not an address that may hold a password or a token", context do
+      %{task: task, source: source} = context
+
+      for url <- ["https://user:hunter2@example.com/a/b.git", "https://hunter2@example.com/a/b"] do
+        git!(source, ["remote", "set-url", "origin", url])
+        reason = refused(task)
+        assert reason =~ "may hold a password or a token"
+        refute reason =~ "hunter2"
+      end
+    end
+
     test "needs the repository to be listed still", %{task: task, remote: remote} do
       Application.put_env(:joseph, :repos, %{})
 

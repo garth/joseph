@@ -702,9 +702,29 @@ defmodule Joseph.Workspaces.Git.CallTest do
       assert File.ls!(shared) == []
     end
 
+    # Those of sandboxed tasks had no folder of their own at first.
+    test "hides a whole repository beside the worktree it removes", context do
+      other = Path.join(Path.dirname(context.tree), "whole")
+      git!(context.tmp, ["clone", "--quiet", "remote.git", other])
+      # The sandbox, which first writes down what it was told.
+      said = Path.join(context.tmp, "said")
+      jail = Path.join(context.tmp, "jail")
+      bwrap = System.find_executable("bwrap")
+      File.write!(jail, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '#{said}'\nexec #{bwrap} \"$@\"\n")
+      File.chmod!(jail, 0o755)
+      put_jail(jail)
+
+      assert :ok = Git.remove_worktree(context.main, context.tree)
+      refute File.exists?(context.tree)
+      assert File.exists?(Path.join(other, "a.txt"))
+      assert File.read!(said) =~ "--tmpfs\n#{other}\n"
+      refute File.read!(said) =~ "bind-try\n#{other}\n"
+    end
+
     # As above, and looks for a sandboxed task's repository.
     test "does not have the sandboxed tasks' repositories in view of a fetch", context do
       root = Joseph.Workspaces.Copy.root()
+      assert :ok = Joseph.Workspaces.Copy.claim()
       File.mkdir_p!(Path.join(root, "app/task"))
       on_exit(fn -> File.rm_rf!(root) end)
       seen = Path.join(context.tmp, "seen")
@@ -721,6 +741,13 @@ defmodule Joseph.Workspaces.Git.CallTest do
       assert {:error, {:git, _}} = Git.fetch(context.main, "origin")
       assert File.read!(seen) =~ "a.txt"
       refute File.read!(seen) =~ "app"
+
+      # A folder of that name that the server never claimed is the user's,
+      # and git sees it as it always did.
+      File.rm_rf!(root)
+      File.mkdir_p!(Path.join(root, "app/mirror"))
+      assert {:error, {:git, _}} = Git.fetch(context.main, "origin")
+      assert File.read!(seen) =~ "app"
     end
 
     # A submodule's own configuration is one the settings do not reach.

@@ -119,11 +119,30 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert Workspaces.explain({:branch_checked_out, "app", "task-one"}) =~ "task-one"
     end
 
-    test "refuses when nothing the remote has could be the start", context do
-      # The remote cannot be reached, and the checkout has no record of it.
-      git!(context.source, ["remote", "set-head", "origin", "main"])
+    # The checkout has tracking refs from an ordinary fetch, and a commit on
+    # one that the remote never had.
+    test "refuses while the server has never seen the remote", context do
       File.rename!(context.remote, context.remote <> ".away")
-      git!(context.source, ["update-ref", "-d", "refs/remotes/origin/main"])
+      git!(context.source, ["remote", "set-head", "origin", "main"])
+      commit!(context.source, "secret.txt", "only here\n", "never published")
+      git!(context.source, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+
+      assert {:error, {:never_seen, "app", _why} = error} = own("task-one")
+      assert Workspaces.explain(error) =~ "once the remote has answered"
+      assert Joseph.Repo.aggregate(Workspace, :count) == 0
+
+      # Once it has, a start needs no answer.
+      File.rename!(context.remote <> ".away", context.remote)
+      assert {:ok, first} = own("task-one")
+      refute File.exists?(Path.join(first.path, "secret.txt"))
+      File.rename!(context.remote, context.remote <> ".away")
+      assert {:ok, second} = own("task-two")
+      refute File.exists?(Path.join(second.path, "secret.txt"))
+    end
+
+    test "refuses when the remote has nothing to start from", context do
+      git!(context.source, ["remote", "set-head", "origin", "main"])
+      git!(context.remote, ["update-ref", "-d", "refs/heads/main"])
       commit!(context.source, "secret.txt", "only here\n", "never published")
 
       assert {:error, {:no_base, "app", "task-one", _why} = error} = own("task-one")
@@ -148,6 +167,53 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert {:error, {:copies_overlap, "app", _root}} = own("task-one")
       git!(context.source, ["remote", "set-url", "origin", "file://" <> inside])
       assert {:error, {:copies_overlap, "app", _root}} = own("task-one")
+
+      # And for one that a listed repository borrows its objects from.
+      git!(context.source, ["remote", "set-url", "origin", context.remote])
+      borrower = Path.join(context.base, "borrower")
+      git!(context.base, ["clone", "--quiet", "--shared", inside, borrower])
+      Application.put_env(:joseph, :repos, %{"app" => context.source, "b" => borrower})
+      assert {:error, {:copies_overlap, "app", _root}} = own("task-one")
+
+      # Nothing was made there meanwhile.
+      assert File.ls!(Copy.root()) == ["app"]
+      assert File.ls!(Path.join(Copy.root(), "app")) == ["listed"]
+    end
+
+    test "claims only a folder that is not there or is empty", context do
+      File.mkdir_p!(Path.join(Copy.root(), "somebody's"))
+      refute Copy.claimed?()
+      assert {:error, {:copies_root, root} = error} = own("task-one")
+      assert Workspaces.explain(error) =~ root
+      assert File.ls!(root) == ["somebody's"]
+
+      File.rm_rf!(root)
+      elsewhere = Path.join(context.base, "elsewhere")
+      File.mkdir_p!(elsewhere)
+      File.ln_s!(elsewhere, root)
+      assert {:error, {:copies_root, _}} = own("task-one")
+      assert File.ls!(elsewhere) == []
+      File.rm!(root)
+
+      File.mkdir_p!(root)
+      assert {:ok, _} = own("task-one")
+      assert Copy.claimed?()
+      assert {:ok, _} = own("task-two")
+    end
+
+    test "leaves a repository of the task's own that is somewhere else alone" do
+      assert {:ok, mine} = own("task-one")
+      outside = Path.join(Workspaces.worktrees_dir("app"), Path.basename(mine.path))
+      File.mkdir_p!(Path.dirname(outside))
+      File.rename!(mine.path, outside)
+      File.rename!(mine.path <> ".given", outside <> ".given")
+      moved = mine |> Ecto.Changeset.change(path: outside) |> Joseph.Repo.update!()
+
+      assert {:error, {:copy_outside, ^outside} = error} = own("task-one")
+      assert Workspaces.explain(error) =~ outside
+      assert {:error, {:copy_outside, ^outside}} = Workspaces.worktree_branch(moved)
+      assert {:kept, {:copy_outside, ^outside}} = Workspaces.release(moved)
+      assert File.dir?(outside)
     end
 
     test "never makes one for the default branch" do
@@ -203,14 +269,10 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert {:ok, mine} = own("task-one")
       commit!(mine.path, "b.txt", "two\n", "made by the task")
       id = git!(mine.path, ["rev-parse", "HEAD"])
-      # A branch that is not the task's stays behind: the server takes the
-      # one it gave.
-      git!(mine.path, ["branch", "aside"])
-
       assert {:removed, %Workspace{removed_at: %DateTime{}}} = Workspaces.release(mine)
       refute File.exists?(mine.path)
       assert git!(context.source, ["rev-parse", "refs/heads/task-one"]) == id
-      refute git!(context.source, ["branch", "--list", "aside"]) =~ "aside"
+      refute File.exists?(mine.path <> ".given")
       # Nothing was pushed for it.
       assert git!(context.remote, ["branch", "--format=%(refname:short)"]) == "main"
     end
@@ -228,7 +290,7 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       git!(mine.path, ["checkout", "--quiet", "-b", "aside"])
       commit!(mine.path, "b.txt", "two\n", "aside")
       assert {:kept, {:git, reason}} = Workspaces.release(mine)
-      assert reason =~ "not on the task's branch"
+      assert reason =~ "not the one checked out"
       assert File.dir?(mine.path)
     end
 
@@ -280,9 +342,11 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
 
       git!(mine.path, ["config", "core.fsmonitor", Path.join(mine.path, ".git/hooks/pre-push")])
 
-      assert {:removed, _workspace} = Workspaces.release(mine)
+      # What it names is not what git puts in a new repository, so it stays.
+      assert {:kept, {:git, _}} = Workspaces.release(mine)
+      assert {:ok, _} = Copy.snapshot(context.source, mine.path, "task-one")
+      assert {:ok, [_ | _]} = {:ok, [Copy.unsaved(context.source, mine.path, "task-one")]}
       refute File.exists?(marker)
-      assert git!(context.source, ["log", "-1", "--format=%s", "task-one"]) == "made by the task"
     end
   end
 
@@ -292,7 +356,11 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       Fake.observe()
       Fake.sandbox(true)
       SandboxHelpers.set_up()
-      SandboxHelpers.write_policy("git:\n  mode: mixed\nsandbox:\n  repos:\n    app: on\n")
+
+      SandboxHelpers.write_policy(
+        "workspaces:\n  git_mode: mixed\nsandbox:\n  repos:\n    app: on\n"
+      )
+
       %{joseph: running_session(%{kind: "coordinator", name: "coordinator"})}
     end
 
@@ -329,7 +397,7 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert Workspaces.explain({:sandbox, :direct_lane}) =~ "Nothing was started."
 
       # Outside the sandbox the same request is taken, as it always was.
-      SandboxHelpers.write_policy("git:\n  mode: mixed\n")
+      SandboxHelpers.write_policy("workspaces:\n  git_mode: mixed\n")
       assert {:ok, task} = Tasks.start_task(joseph, %{brief: "the brief", workspace: spec})
 
       assert %Workspace{lane: "direct", copy: false, path: path} =

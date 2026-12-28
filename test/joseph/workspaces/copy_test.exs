@@ -40,6 +40,14 @@ defmodule Joseph.Workspaces.CopyTest do
 
   defp look!(source), do: assert(:ok = Git.look(source, "origin"))
 
+  # The mark a look leaves, for an address that no test can reach.
+  defp observed!(source) do
+    hash = :crypto.hash(:sha256, git!(source, ["remote", "get-url", "origin"]))
+    name = "refs/joseph/observed/origin/" <> Base.encode16(hash, case: :lower)
+    git!(source, ["update-ref", name, git!(source, ["rev-parse", "main"])])
+    assert Git.observed?(source, "origin")
+  end
+
   describe "create/4" do
     test "makes a repository of its own on the task's branch", context do
       %{source: source, path: path} = context
@@ -111,6 +119,7 @@ defmodule Joseph.Workspaces.CopyTest do
             {"file://user:token@example.com/a/b.git?token=x", nil}
           ] do
         git!(source, ["config", "remote.origin.url", url])
+        observed!(source)
         path = Path.join(base, "copy-#{System.unique_integer([:positive])}")
         assert :ok = Copy.create(source, path, "task", "refs/remotes/origin/main")
         assert git!(path, ["config", "--default", "", "remote.origin.url"]) == given || ""
@@ -146,15 +155,47 @@ defmodule Joseph.Workspaces.CopyTest do
       assert git!(path, ["tag"]) == "v1"
     end
 
-    test "brings no tag before the server has seen the remote's", context do
+    # What an ordinary fetch left in the checkout is not what the server saw.
+    test "gives nothing before the server has seen the remote", context do
       %{source: source, path: path} = context
 
       for ref <- lines(git!(source, ["for-each-ref", "--format=%(refname)", "refs/joseph"])),
           do: git!(source, ["update-ref", "-d", ref])
 
-      assert :ok = Copy.create(source, path, "task", "refs/remotes/origin/main")
-      assert git!(path, ["tag"]) == ""
-      assert git!(path, ["rev-parse", "origin/main"]) == git!(source, ["rev-parse", "main"])
+      assert {:error, {:git, reason}} =
+               Copy.create(source, path, "task", "refs/remotes/origin/main")
+
+      assert reason =~ "has not seen"
+      refute File.exists?(path)
+      refute File.exists?(path <> ".given")
+    end
+
+    test "gives nothing of a remote that was seen and is empty", context do
+      %{source: source, path: path, remote: remote} = context
+      git!(source, ["update-ref", "refs/remotes/origin/secret", "main"])
+      git!(remote, ["update-ref", "-d", "refs/heads/main"])
+      git!(remote, ["update-ref", "-d", "refs/tags/v1"])
+      look!(source)
+      git!(source, ["branch", "task"])
+
+      assert :ok = Copy.create(source, path, "task", nil)
+
+      assert lines(git!(path, ["for-each-ref", "--format=%(refname)"])) ==
+               ["refs/heads/task", "refs/joseph/start"]
+    end
+
+    test "counts a remote whose address changed as one it never saw", context do
+      %{source: source, base: base, remote: remote} = context
+      assert Git.observed?(source, "origin")
+      git!(source, ["remote", "set-url", "origin", Path.join(base, "elsewhere.git")])
+      refute Git.observed?(source, "origin")
+
+      # Nor does the old address count again after a look at another.
+      File.cp_r!(remote, Path.join(base, "elsewhere.git"))
+      look!(source)
+      assert Git.observed?(source, "origin")
+      git!(source, ["remote", "set-url", "origin", remote])
+      refute Git.observed?(source, "origin")
     end
 
     test "leaves a folder that was there before as it was", context do
@@ -453,7 +494,7 @@ defmodule Joseph.Workspaces.CopyTest do
     end
   end
 
-  describe "uncommitted/1 and left_behind/3" do
+  describe "uncommitted/1" do
     setup context do
       :ok = Copy.create(context.source, context.path, "task", "refs/remotes/origin/main")
     end
@@ -498,45 +539,162 @@ defmodule Joseph.Workspaces.CopyTest do
       File.write!(Path.join(path, "part/draft.txt"), "x\n")
       assert {:ok, [_ | _]} = Copy.uncommitted(path)
     end
+  end
 
-    test "count commits on another branch, in the stash and on none", context do
-      %{source: source, path: path} = context
-      commit!(path, "work.txt", "done\n", "the task's work")
-      assert Copy.left_behind(source, path, "task") == {:ok, 0}
-
-      git!(path, ["checkout", "--quiet", "-b", "aside"])
-      commit!(path, "aside.txt", "x\n", "aside")
-      assert Copy.left_behind(source, path, "task") == {:ok, 1}
-
-      git!(path, ["checkout", "--quiet", "--detach"])
-      git!(path, ["branch", "--quiet", "-D", "aside"])
-      assert Copy.left_behind(source, path, "task") == {:ok, 1}
-
-      git!(path, ["checkout", "--quiet", "task"])
-      assert Copy.left_behind(source, path, "task") == {:ok, 0}
-      File.write!(Path.join(path, "work.txt"), "changed\n")
-      git!(path, ["stash", "push", "--quiet"])
-      assert {:ok, stashed} = Copy.left_behind(source, path, "task")
-      assert stashed > 0
+  describe "settled/3" do
+    setup context do
+      :ok = Copy.create(context.source, context.path, "task", "refs/remotes/origin/main")
+      commit!(context.path, "work.txt", "done\n", "the task's work")
+      :ok
     end
 
-    test "leave out a tag of the remote's that is on no branch", context do
+    defp kept(%{source: source, path: path}) do
+      assert {:kept, {:git, reason}} = Copy.settled(source, path, "task")
+      reason
+    end
+
+    test "is so once the branch is all there is, and its commit is held", context do
+      %{source: source, path: path} = context
+      File.write!(Path.join(path, ".gitignore"), "built/\n")
+      git!(path, ["add", ".gitignore"])
+      git!(path, ["commit", "--quiet", "-m", "ignore"])
+      File.mkdir_p!(Path.join(path, "built"))
+      File.write!(Path.join(path, "built/x"), "x")
+      id = git!(path, ["rev-parse", "task"])
+
+      assert {:ok, ^id} = Copy.settled(source, path, "task")
+      assert git!(source, ["rev-parse", "refs/joseph/taken/task/#{id}"]) == id
+      # Git's own clean-up and an ordinary look round change nothing.
+      git!(path, ["gc", "--quiet"])
+      git!(path, ["config", "branch.task.remote", "origin"])
+      git!(path, ["config", "user.name", "T"])
+      assert {:ok, ^id} = Copy.settled(source, path, "task")
+    end
+
+    test "is so when the remote's own branches and tags have moved on", context do
       %{source: source, path: path} = context
       git!(source, ["checkout", "--quiet", "--detach"])
       commit!(source, "old.txt", "x\n", "a release")
       git!(source, ["tag", "v0"])
-      git!(source, ["push", "--quiet", "origin", "v0"])
-      git!(source, ["checkout", "--quiet", "main"])
+      git!(source, ["push", "--quiet", "origin", "v0", "HEAD:refs/heads/rebased"])
       look!(source)
       assert :ok = Copy.refresh(source, path)
-      assert git!(path, ["tag"]) == "v0\nv1"
-      assert Copy.left_behind(source, path, "task") == {:ok, 0}
+      assert {:ok, _} = Copy.settled(source, path, "task")
+
+      git!(source, ["commit", "--quiet", "--amend", "-m", "written again"])
+      git!(source, ["push", "--quiet", "--force", "origin", "HEAD:refs/heads/rebased"])
+      git!(source, ["push", "--quiet", "origin", ":v0"])
+      look!(source)
+      assert :ok = Copy.refresh(source, path)
+      assert {:ok, _} = Copy.settled(source, path, "task")
+    end
+
+    # Each is a place where work can be that no branch of the task's leads
+    # to, or a way for the repository to hide it.
+    for {name, args} <- [
+          {"another branch, on a commit that is safe", ["branch", "aside"]},
+          {"a tag", ["tag", "mine"]},
+          {"a tag with words of its own", ["tag", "-a", "-m", "words", "mine"]},
+          {"a remote-tracking ref of its own making",
+           ["update-ref", "refs/remotes/origin/task", "HEAD"]},
+          {"a moved remote-tracking ref", ["update-ref", "refs/remotes/origin/main", "HEAD"]},
+          {"a moved start", ["update-ref", "refs/joseph/start", "HEAD"]},
+          {"a note", ["notes", "add", "-m", "words"]},
+          {"an amended commit", ["commit", "--quiet", "--amend", "-m", "again"]},
+          {"an extra worktree", ["worktree", "add", "--quiet", "--detach", "../aside"]},
+          {"a description of the branch", ["config", "branch.task.description", "words"]},
+          {"a filter that hides changes", ["config", "filter.x.clean", "true"]},
+          {"a setting that hides a file's new mode", ["config", "core.fileMode", "false"]},
+          {"a setting that hides a file named like another",
+           ["config", "core.ignoreCase", "true"]},
+          {"a work tree elsewhere", ["config", "core.worktree", "/var/empty"]},
+          {"no branch checked out", ["checkout", "--quiet", "--detach"]}
+        ] do
+      test "keeps #{name}", context do
+        assert {:ok, _} = Copy.settled(context.source, context.path, "task")
+        git!(context.path, unquote(args))
+        kept(context)
+      end
+    end
+
+    test "keeps a stash, and what is left of one that was dropped", context do
+      %{path: path} = context
+      File.write!(Path.join(path, "work.txt"), "changed\n")
+      git!(path, ["stash", "push", "--quiet"])
+      assert kept(context) =~ "refs/stash"
+      git!(path, ["stash", "drop", "--quiet"])
+      assert kept(context) =~ "on no branch"
+    end
+
+    test "keeps a merge that is half done", context do
+      %{path: path} = context
+      git!(path, ["merge", "--quiet", "--no-ff", "--no-commit", "-s", "ours", "origin/main~0"])
+      File.write!(Path.join(path, ".git/MERGE_HEAD"), git!(path, ["rev-parse", "HEAD"]) <> "\n")
+      assert kept(context) =~ "MERGE_HEAD"
+    end
+
+    test "keeps hooks and anything else in its git folder that git did not put there", context do
+      %{path: path} = context
+      File.write!(Path.join(path, ".git/draft"), "x\n")
+      assert kept(context) =~ "draft"
+    end
+
+    test "keeps a tag of the task's that has the name of a new one of the remote's", context do
+      %{source: source, path: path} = context
+      git!(path, ["tag", "-a", "-m", "the task's words", "v2"])
+      mine = git!(path, ["rev-parse", "v2"])
+      git!(source, ["tag", "v2"])
+      git!(source, ["push", "--quiet", "origin", "v2"])
+      look!(source)
+      assert :ok = Copy.refresh(source, path)
+      assert git!(path, ["rev-parse", "v2"]) == mine
+      assert kept(context) =~ "refs/tags/v2"
+    end
+
+    test "keeps a submodule that was filled, clean or not", context do
+      %{path: path, remote: remote} = context
+      allow = ["-c", "protocol.file.allow=always"]
+      git!(path, allow ++ ["submodule", "--quiet", "add", remote, "part"])
+      git!(path, ["commit", "--quiet", "-m", "a part"])
+      part = Path.join(path, "part")
+      commit!(part, "only.txt", "here\n", "in the part alone")
+      git!(path, ["add", "part"])
+      git!(path, ["commit", "--quiet", "-m", "the part's new commit"])
+      assert Copy.uncommitted(path) == {:ok, []}
+      kept(context)
+    end
+
+    # A repository in the folder that no `.gitmodules` names, with its git
+    # folder in it: git shows one commit of it and nothing of the rest.
+    test "keeps a repository inside it that was committed as one", context do
+      %{path: path} = context
+      part = Path.join(path, "part")
+      File.mkdir_p!(part)
+      git!(part, ["init", "--quiet"])
+      commit!(part, "only.txt", "here\n", "in the part alone")
+      git!(path, ["-c", "advice.addEmbeddedRepo=false", "add", "part"])
+      git!(path, ["commit", "--quiet", "-m", "a part"])
+      assert Copy.uncommitted(path) == {:ok, []}
+      kept(context)
+    end
+
+    test "keeps everything when the server's record of what it gave is lost", context do
+      %{path: path} = context
+      File.rm!(path <> ".given")
+      kept(context)
     end
   end
 
   describe "unsaved/3" do
     setup context do
       :ok = Copy.create(context.source, context.path, "task", "refs/remotes/origin/main")
+    end
+
+    test "does not take the task's word for what the remote has", context do
+      %{source: source, path: path} = context
+      commit!(path, "work.txt", "done\n", "the task's work")
+      git!(path, ["update-ref", "refs/remotes/origin/task", "task"])
+      assert {:ok, %{unpushed: 1}} = Copy.unsaved(source, path, "task")
     end
 
     test "lists files not committed and counts commits no remote has", context do
