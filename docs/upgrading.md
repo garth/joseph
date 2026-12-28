@@ -4,6 +4,21 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 28 December 2026: Erlang 29.2.1, and all four coding agents pinned
+
+- The flake now builds the server with Erlang 29.2.1 (29.1.3 before), which fixes eight vulnerabilities. One of them can reach Joseph when it sends notifications to browsers: a push service, or someone who can intercept the connection to one, could send a certificate chain that keeps a processor core busy for minutes ([CVE-2026-123639](https://github.com/erlang/otp/security/advisories/GHSA-2h93-86rm-vw2c)).
+- The flake now pins GitHub Copilot CLI and OpenCode as well as Claude Code and Codex, and keeps each pin when nixpkgs has a newer version. The versions are the ones the flake gave before: Claude Code 2.1.357, Codex 0.177.0, Copilot 1.0.114 and OpenCode 2.4.1. See [Harness versions](setup.md#harness-versions).
+- The update needs no step if you use the flake's module and let Joseph keep its own nixpkgs.
+- With `joseph.inputs.nixpkgs.follows = "nixpkgs"`, or with a package from `overlays.default`, the server is built with your host's nixpkgs and gets the Erlang that one has. Updating Joseph alone then leaves you on the old Erlang, so update your nixpkgs to one with 29.2.1 or newer, or take out the `follows` line or the overlay's package.
+- To see which Erlang your configuration builds the server with, run this in your host's flake, before or after the switch. The list it prints should have `erlang-29.2.1` or newer in it:
+
+  ```sh
+  nix eval .#nixosConfigurations.<host>.config.services.joseph.package.nativeBuildInputs --apply 'map (p: p.name)'
+  ```
+
+- If Copilot or OpenCode comes from your host's own nixpkgs, it still moves when you update that. To use the pinned one, set `services.joseph.copilot.package = joseph.packages.${system}.github-copilot-cli;` or `services.joseph.opencode.package = joseph.packages.${system}.opencode;`.
+- If you use `overlays.harnesses`, it now sets Copilot and OpenCode too, and it sets all four to the pinned versions even where your nixpkgs has newer ones. An agent can go back a version because of that.
+
 ## 28 December 2026: a device not used for 30 days is logged out
 
 - A browser or app that is not used for 30 days is now logged out by the server and has to log in again. Until now only the browser forgot its login, after 60 days. Opening a page is use, and so is a tab left open or the Android app staying connected, so a device you use stays logged in however long ago it logged in. That includes a phone that is switched on with the app connected, even if the app is never opened, so log a lost phone out by hand in **Settings**, under **Logged-in browsers**. A browser that only receives notifications keeps no connection, so one that is never opened is logged out, and gets no more. See [Logging out](using.md#logging-out).

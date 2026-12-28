@@ -3,8 +3,17 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
+  # Where OpenCode comes from, and nothing else (nix/harnesses/default.nix):
+  # a commit of nixos-unstable with the version Joseph is tested with. The
+  # commit is in the address so that `nix flake update` leaves it alone.
+  inputs.nixpkgs-opencode.url = "github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c";
+
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      nixpkgs-opencode,
+    }:
     let
       systems = [
         "x86_64-linux"
@@ -49,7 +58,7 @@
         {
           inherit joseph;
           default = joseph;
-          # The harness CLIs, at the versions Joseph needs
+          # The harness CLIs, each at its own pin
           # (nix/harnesses/default.nix), for services.joseph.<harness>.package.
           inherit (pkgs)
             claude-code
@@ -71,8 +80,9 @@
           subscriptions = import ./nix/tests/subscriptions.nix { inherit nixpkgs pkgs; };
           module = import ./nix/tests/module.nix { inherit nixpkgs pkgs; };
           harnesses = import ./nix/tests/harnesses.nix {
-            inherit nixpkgs;
+            inherit nixpkgs system;
             pkgs = pkgsFor system;
+            harnesses = self.overlays.harnesses;
           };
           voice = import ./nix/tests/voice.nix { inherit nixpkgs pkgs; };
           speech = import ./nix/tests/speech.nix { inherit nixpkgs pkgs; };
@@ -86,11 +96,11 @@
         }
       );
 
-      # `default` adds the `joseph` package. `harnesses` brings
-      # `claude-code` and `codex` up to the versions Joseph needs, for a host
-      # that wants the same builds on its own PATH.
+      # `default` adds the `joseph` package. `harnesses` sets `claude-code`,
+      # `codex`, `github-copilot-cli` and `opencode` to the versions Joseph
+      # is tested with, for a host that wants the same builds on its own PATH.
       overlays.default = final: _prev: { joseph = packageFor final; };
-      overlays.harnesses = import ./nix/harnesses;
+      overlays.harnesses = import ./nix/harnesses { inherit nixpkgs-opencode; };
 
       nixosModules.default =
         { pkgs, lib, ... }:
@@ -100,7 +110,7 @@
         {
           imports = [ ./nix/module.nix ];
           services.joseph.package = lib.mkDefault packages.joseph;
-          # The harness CLIs at the versions Joseph needs. Copilot and
+          # The harness CLIs at the versions Joseph is tested with. Copilot and
           # OpenCode are left to the host: packages.<system>.github-copilot-cli
           # and .opencode are there to set them to.
           services.joseph.claude.package = lib.mkDefault packages.claude-code;
