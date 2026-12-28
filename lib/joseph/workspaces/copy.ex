@@ -262,7 +262,9 @@ defmodule Joseph.Workspaces.Copy do
   # The folder's name is the repository's alone, and is a branch's name
   # with no slash and an id, so it is a name git takes. The commit's id in
   # the name means that the ref never moves.
-  defp taken(path, id), do: "refs/joseph/taken/#{Path.basename(path)}/#{id}"
+
+  @doc "The ref that holds the commit `id` in the listed checkout for good (`snapshot/3`)."
+  def taken(path, id), do: "refs/joseph/taken/#{Path.basename(path)}/#{id}"
 
   @doc """
   The files in the task's repository at `path` with changes that are not
@@ -318,10 +320,22 @@ defmodule Joseph.Workspaces.Copy do
   @doc """
   Whether the task's repository at `path` can be deleted with nothing of
   the task's lost: `{:ok, id}`, with the commit its `branch` is at, or
-  `{:kept, reason}`.
+  `{:kept, reason}`, which is all that `look/3` found.
+  """
+  def settled(source, path, branch) do
+    case look(source, path, branch) do
+      %{id: id, lost: []} -> {:ok, id}
+      %{lost: lost} -> {:kept, {:git, Enum.join(lost, "; ")}}
+    end
+  end
 
-  It can when it matches this list and holds nothing else. Whatever is
-  not on it, and whatever cannot be read, keeps the repository:
+  @doc """
+  What would be lost if the task's repository at `path` was deleted:
+  `:lost`, a list of short texts, and `:id`, the commit that `branch` is
+  at once the listed checkout holds it, or `nil` when it does not.
+
+  Nothing is lost when the repository matches this list and holds nothing
+  else. Whatever is not on it, and whatever cannot be read, is in `:lost`:
 
     * the task's branch is checked out, and its commit is in the listed
       checkout under a ref that stays (`snapshot/3`);
@@ -335,24 +349,38 @@ defmodule Joseph.Workspaces.Copy do
       and no setting that could hide a change.
 
   Files that a `.gitignore` names go with the repository, as with a
-  worktree.
+  worktree, and are not looked for.
   """
-  def settled(source, path, branch) do
-    with :ok <- usual(path),
-         {:ok, []} <- uncommitted(path),
-         :ok <- no_submodule(path),
-         {:branch, ^branch} <- {:branch, current_branch(path)},
-         {:ok, id} <- snapshot(source, path, branch),
-         {:ok, given} <- given(path),
-         {:ok, held} <- no_other_ref(path, branch, id, given),
-         :ok <- nothing_loose(path, held, given) do
-      {:ok, id}
-    else
-      {:kept, _reason} = kept -> kept
-      {:ok, files} -> {:kept, {:git, "changes that are not committed: #{some(files)}"}}
-      {:branch, _other} -> {:kept, {:git, "the task's branch is not the one checked out"}}
-      {:error, reason} -> {:kept, reason}
-    end
+  def look(source, path, branch) do
+    {id, refs} =
+      with {:ok, id} <- snapshot(source, path, branch),
+           {:ok, given} <- given(path),
+           {:ok, held} <- Git.refs(path, [], :confined) do
+        {id, [other_refs(held, branch, id, given), nothing_loose(path, held, given)]}
+      else
+        error -> {nil, [error]}
+      end
+
+    files =
+      case uncommitted(path) do
+        {:ok, []} -> :ok
+        {:ok, files} -> {:lost, "changes that are not committed: #{some(files)}"}
+        error -> error
+      end
+
+    checked_out =
+      if current_branch(path) == branch,
+        do: :ok,
+        else: {:lost, "the task's branch is not the one checked out"}
+
+    lost =
+      Enum.flat_map([files, no_submodule(path), checked_out] ++ refs ++ [usual(path)], fn
+        :ok -> []
+        {:lost, what} -> [what]
+        {:error, {:git, output}} -> [to_string(output)]
+      end)
+
+    %{id: id, lost: lost}
   end
 
   @git_files ~w(HEAD config index objects refs packed-refs logs info description branches
@@ -378,9 +406,9 @@ defmodule Joseph.Workspaces.Copy do
          [] <- settings |> String.split(<<0>>, trim: true) |> Enum.flat_map(&unusual/1) do
       :ok
     else
-      [_ | _] = names -> {:kept, {:git, "its git folder has more than a new one: #{some(names)}"}}
-      {:error, {:git, output}} -> {:error, elem(failed("read", path, output), 1)}
-      _other -> {:kept, {:git, "its git folder is not one the server made"}}
+      [_ | _] = names -> {:lost, "its git folder has more than a new one: #{some(names)}"}
+      {:error, {:git, output}} -> failed("read", path, output)
+      _other -> {:lost, "its git folder is not one the server made"}
     end
   end
 
@@ -412,19 +440,17 @@ defmodule Joseph.Workspaces.Copy do
             File.ls(Path.join(path, name)) not in [{:ok, []}, {:error, :enoent}],
             do: name
 
-      if filled == [], do: :ok, else: {:kept, {:git, "submodules: #{some(filled)}"}}
+      if filled == [], do: :ok, else: {:lost, "submodules: #{some(filled)}"}
     end
   end
 
-  defp no_other_ref(path, branch, id, given) do
-    with {:ok, held} <- Git.refs(path, [], :confined) do
-      case for {name, at} = ref <- held,
-               {name, at} != {"refs/heads/" <> branch, id},
-               given_line(ref) not in given,
-               do: name do
-        [] -> {:ok, held}
-        names -> {:kept, {:git, "branches, tags or stashes of its own: #{some(names)}"}}
-      end
+  defp other_refs(held, branch, id, given) do
+    case for {name, at} = ref <- held,
+             {name, at} != {"refs/heads/" <> branch, id},
+             given_line(ref) not in given,
+             do: name do
+      [] -> :ok
+      names -> {:lost, "branches, tags or stashes of its own: #{some(names)}"}
     end
   end
 
@@ -448,8 +474,7 @@ defmodule Joseph.Workspaces.Copy do
           :ok
 
         loose ->
-          {:kept,
-           {:git, "#{length(loose)} commits or tags that are on no branch, such as amended ones"}}
+          {:lost, "#{length(loose)} commits or tags that are on no branch, such as amended ones"}
       end
     else
       {:error, {:git, output}} -> failed("check", path, output)

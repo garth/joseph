@@ -320,6 +320,9 @@ defmodule Joseph.Workspaces.PushTest do
     test "is not an address that may hold a password or a token", context do
       %{task: task, source: source} = context
 
+      Application.put_env(:joseph, :git_hosts, ["example.com"])
+      on_exit(fn -> Application.delete_env(:joseph, :git_hosts) end)
+
       for url <- ["https://user:hunter2@example.com/a/b.git", "https://hunter2@example.com/a/b"] do
         git!(source, ["remote", "set-url", "origin", url])
         reason = refused(task)

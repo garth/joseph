@@ -756,6 +756,68 @@ defmodule Joseph.Workspaces do
   end
 
   @doc """
+  What the user would lose if the server deleted the repository of the
+  task's own that it kept (`remove/1` says why): `{:ok, %{lost: texts,
+  ref: ref}}`. The ref is where the listed checkout holds the last commit
+  of its branch, or `nil` when it could not take it. `{:kept, reason}` for
+  a workspace that is not such a repository, or that a session still uses.
+  """
+  def would_lose(%Workspace{} = workspace) do
+    locked(workspace, fn ->
+      with {:ok, workspace} <- kept_copy(workspace), do: {:ok, loss(workspace)}
+    end)
+  end
+
+  @doc """
+  Deletes a repository that the server kept, for a user who has seen what
+  goes with it: `shown` is the answer of `would_lose/1` that they agreed
+  to. When it is no longer the answer nothing is deleted, and `{:changed,
+  loss}` gives the new one. `{:removed, workspace}` or `{:kept, reason}`
+  otherwise, as for `release/1`.
+  """
+  def discard(%Workspace{} = workspace, shown) do
+    locked(workspace, fn ->
+      with {:ok, workspace} <- kept_copy(workspace),
+           {:loss, ^shown} <- {:loss, loss(workspace)},
+           {:ok, _} <- Copy.delete(workspace.path) do
+        mark_removed(workspace)
+      else
+        {:loss, loss} -> {:changed, loss}
+        {:kept, _reason} = kept -> kept
+        {:error, reason, _path} -> {:kept, {:git, "its folder could not be deleted: #{reason}"}}
+      end
+    end)
+  end
+
+  defp kept_copy(%Workspace{id: id}) do
+    case get(id) do
+      %Workspace{copy: true, removed_at: nil} = workspace ->
+        cond do
+          in_use?(workspace) -> {:kept, :in_use}
+          match?({:error, _}, placed(workspace)) -> {:kept, {:copy_outside, workspace.path}}
+          true -> {:ok, workspace}
+        end
+
+      %Workspace{removed_at: nil} ->
+        {:kept, :not_removable}
+
+      _gone ->
+        {:kept, :already_removed}
+    end
+  end
+
+  defp loss(%Workspace{path: path, branch: branch} = workspace) do
+    case source(workspace.repo) do
+      {:ok, source} ->
+        %{id: id, lost: lost} = Copy.look(source, path, branch)
+        %{lost: lost, ref: id && Copy.taken(path, id)}
+
+      {:error, reason} ->
+        %{lost: ["everything in it, as the server cannot look: #{explain(reason)}"], ref: nil}
+    end
+  end
+
+  @doc """
   Whether a session still uses the workspace: one that is not archived, or
   an archived one whose files are kept for the grace period after its
   archive (`cleaned_up_at` not yet set).
@@ -1888,6 +1950,10 @@ defmodule Joseph.Workspaces do
       "the server has not seen the default branch of #{repo}'s remote, so there is nothing " <>
         "published that a sandboxed task's branch #{branch} could start from" <>
         if(reason, do: ", and it could not fetch it because #{reason}", else: "")
+
+  def explain(:in_use), do: "a task uses the workspace"
+  def explain(:already_removed), do: "the workspace is gone already"
+  def explain(:not_removable), do: "it is not a repository that the server kept"
 
   def explain({:copies_root, root}),
     do:

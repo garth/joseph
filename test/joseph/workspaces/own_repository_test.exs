@@ -350,6 +350,63 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
     end
   end
 
+  describe "discard/2" do
+    test "deletes a kept repository once the user has seen all that goes with it", context do
+      assert {:ok, mine} = own("task-one")
+      commit!(mine.path, "b.txt", "two\n", "made by the task")
+      id = git!(mine.path, ["rev-parse", "HEAD"])
+      git!(mine.path, ["tag", "mine"])
+      File.write!(Path.join(mine.path, "draft.txt"), "x\n")
+      assert {:kept, {:git, _}} = Workspaces.release(mine)
+
+      assert {:ok, %{lost: lost, ref: ref} = loss} = Workspaces.would_lose(mine)
+      assert Enum.any?(lost, &(&1 =~ "draft.txt"))
+      assert Enum.any?(lost, &(&1 =~ "refs/tags/mine"))
+      assert git!(context.source, ["rev-parse", ref]) == id
+      assert File.exists?(Path.join(mine.path, "draft.txt"))
+
+      # What was agreed to is all that may go.
+      File.write!(Path.join(mine.path, "more.txt"), "x\n")
+      assert {:changed, %{lost: now} = loss_now} = Workspaces.discard(mine, loss)
+      assert Enum.any?(now, &(&1 =~ "more.txt"))
+      assert File.exists?(Path.join(mine.path, "draft.txt"))
+
+      assert {:removed, %Workspace{removed_at: %DateTime{}}} =
+               Workspaces.discard(mine, loss_now)
+
+      refute File.exists?(mine.path)
+      refute File.exists?(mine.path <> ".given")
+      assert git!(context.source, ["rev-parse", ref]) == id
+      assert Workspaces.discard(mine, loss_now) == {:kept, :already_removed}
+    end
+
+    test "leaves a repository that a task uses, and any other workspace", context do
+      stop_sessions_on_exit()
+      assert {:ok, mine} = own("task-one")
+      assert {:ok, loss} = Workspaces.would_lose(mine)
+      session = running_session(%{workspace_id: mine.id})
+      assert Workspaces.would_lose(mine) == {:kept, :in_use}
+      assert Workspaces.discard(mine, loss) == {:kept, :in_use}
+      assert File.dir?(mine.path)
+      assert session.workspace_id == mine.id
+
+      assert {:ok, shared} = worktree("task-two")
+      assert Workspaces.would_lose(shared) == {:kept, :not_removable}
+      assert Workspaces.discard(shared, loss) == {:kept, :not_removable}
+      assert File.dir?(shared.path)
+      assert registered(context.source) =~ shared.path
+    end
+
+    test "says that nobody looked when the repository is not listed any more" do
+      assert {:ok, mine} = own("task-one")
+      Application.put_env(:joseph, :repos, %{})
+      assert {:ok, %{lost: [everything], ref: nil} = loss} = Workspaces.would_lose(mine)
+      assert everything =~ "everything in it"
+      assert {:removed, _} = Workspaces.discard(mine, loss)
+      refute File.exists?(mine.path)
+    end
+  end
+
   describe "a task that has to be sandboxed" do
     setup do
       stop_sessions_on_exit()

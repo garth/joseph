@@ -45,6 +45,9 @@ defmodule Joseph.Workspaces.Overview do
       `direct`), `:lane` and `:branch`;
     * `:task`, the newest session that used the workspace (`id`, `name`,
       `status`), or `nil`, and `:tasks`, how many have;
+    * `:kept`, true for a sandboxed task's own repository that no task
+      uses any more and that the server kept, which the user can remove
+      (`Joseph.Workspaces.discard/2`);
     * `:children`, a list of entries (empty but for a repository and the
       scratch group), and `:active_at`, the latest change to any of
       the workspace's sessions, or when its row was made if it has none
@@ -287,7 +290,8 @@ defmodule Joseph.Workspaces.Overview do
         mode: mode,
         default_lane: default_lane(mode),
         lane: row.lane || "branch",
-        branch: row.branch
+        branch: row.branch,
+        kept: row.copy and not Workspaces.in_use?(row)
       })
       |> with_tasks(sessions)
       |> active(row, sessions)
@@ -347,7 +351,8 @@ defmodule Joseph.Workspaces.Overview do
         tasks: 0,
         children: [],
         active_at: nil,
-        icon: nil
+        icon: nil,
+        kept: false
       },
       fields
     )

@@ -1059,9 +1059,10 @@ defmodule Joseph.Harness do
     fetched it, and has the remote's branches under the remote's name, such as origin/main. \
     git fetch, git pull and git push fail in it, since the sandbox has no sign-in for the \
     remote. When you need the remote's latest commits, as before you merge its default \
-    branch, call fetch_remote and the server brings them. Only the branch #{branch} is kept \
-    when the task is over: another branch, a stash or a tag that you make there goes with \
-    the folder.
+    branch, call fetch_remote and the server brings them. Leave nothing but commits on \
+    #{branch} when the task is over: with changes that are not committed, a stash, or a \
+    branch or tag of your own in it, the folder stays on the user's disk until they \
+    remove it. Files that a .gitignore names are deleted with the folder.
     """
   end
 
