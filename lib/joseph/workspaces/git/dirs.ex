@@ -78,6 +78,31 @@ defmodule Joseph.Workspaces.Git.Dirs do
     end
   end
 
+  @doc """
+  Every name the way to `path` passes, the symbolic links among them and
+  the names those lead through, each in the folder that really holds it.
+  Whoever can write to one of those folders can make `path` lead
+  somewhere else. It follows links as `real/1` does.
+  """
+  @spec passed(String.t()) :: [String.t()]
+  def passed(path), do: path |> Path.expand() |> Path.split() |> passed("/", 0, [])
+
+  defp passed([], _done, _links, places), do: places
+  defp passed(["/" | rest], _done, links, places), do: passed(rest, "/", links, places)
+
+  defp passed([name | rest], done, links, places) do
+    here = Path.join(done, name)
+
+    case File.read_link(here) do
+      {:ok, target} when links < 40 ->
+        (Path.split(Path.expand(target, done)) ++ rest)
+        |> passed("/", links + 1, [here | places])
+
+      _ ->
+        passed(rest, here, links, [here | places])
+    end
+  end
+
   defp look(dir) do
     dot_git = Path.join(dir, ".git")
 

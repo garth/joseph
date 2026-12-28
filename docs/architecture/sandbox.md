@@ -23,8 +23,8 @@ A session with no rule, as on a server with no sandbox, has no mark.
 
 On a server with a sandbox set up, the policy has to be the file itself and whole.
 `Joseph.Policy.load_own/0` reads it for every decision that protects something: whether a task is sandboxed, which folders it is given and whether the server pushes for it.
-Where `Joseph.Policy.load/0` reads the starter in place of a missing file, `load_own/0` gives an error, and so it does for front matter that opens and never closes.
-The starter sandboxes nothing, so a file that was lost or cut short would otherwise turn the sandbox off.
+Where `Joseph.Policy.load/0` reads the starter in place of a missing file, `load_own/0` gives an error, and so it does for a file that is empty, has no front matter that opens and closes, or has front matter that sets nothing.
+The starter and an empty policy sandbox nothing, so a file that was lost, emptied or cut short would otherwise turn the sandbox off.
 Nothing starts while that lasts (`:policy_unreadable`), and `push_branch` is refused.
 A server with no sandbox set up reads the policy as it always has.
 
@@ -73,7 +73,9 @@ The user's own git settings files are not in the view, because a settings file c
 The policy's folders (`Joseph.Policy.sandbox_folders/2`: those under `all`, then those under the repository's name) are checked by `granted/2` at every start, each by where it really is, with the links in its path followed (`grantable?/2`). The start stops with `{:folder, path}` for a folder that is missing, or that is or holds the user's home or one of the server's own folders: the runtime folder, the files, the attachments, the configuration, the vault, the sandboxes, the workspaces, the scratch folders, the database's folder, and what the adapter mounts to write (Claude Code's sign-in). It stops too for a folder inside the runtime folder, the files, the attachments, the configuration, the vault, the sandboxes or the adapter's folder. A folder inside the user's home, the workspaces, the scratch folders or the database's folder is the policy's to give: a project's checkout is usually in one of them, and on many machines the database is in the folder that holds everything else.
 
 `granted/2` gives each folder as the real folder that was checked (`Joseph.Workspaces.Git.Dirs.real/1`) and the path the policy names, and `Joseph.Sandbox.Mounts.args/1` mounts the first at the second (`:read_at`, `:write_at`), so a link changed after the check changes nothing.
-The start stops with `{:folder_through, path}` for a folder that is reached through one tasks can write to: a folder the policy gives to write to, in any section, or the workspace of a task that is not on the direct lane.
+The start stops with `{:folder_through, path}` for a folder that is reached through one tasks can write to: a folder the policy gives to write to, in any section, the workspace of a task that is not on the direct lane, the files areas, the sandboxes, what the adapter mounts to write, or a folder an earlier launch was given.
+The last are kept by `Joseph.Sandbox.Grants`, because a task that is running keeps its mounts when the policy changes. Each launch adds the real folders it may write to to the file `written` in the session's folder under the sandboxes, which no task sees. They count until the session is archived and its terminal has gone. A file there that cannot be read stops the start. `Grants.locked/1` lets one launch at a time read the policy, judge its folders and record them.
+What the adapter mounts to write is mounted by its path, so `plan/3` stops with `{:needs_through, path}` when that path is reached through one of these folders.
 A read-only folder inside a folder the policy gives to write to is refused for the same reason.
 `plan/3` stops with `:sandboxes_shared` when a folder the task would write to is inside the folder of the sandboxes' homes, or holds it.
 
@@ -101,7 +103,7 @@ The paths the server names in a message are therefore the same inside.
 For a running agent, `publish_attachments/1` in `Joseph.Sessions.Server` calls it once the message is `sent` or `delivered`, so a message that is held, or cancelled while it waits, gives its files to nobody.
 It is called again after a restart of the server, for one that stopped between the delivery and the files.
 A message that may not have arrived (`unconfirmed`) gives its files when the agent's own hook confirms it.
-A failure to put the files there fails the task with a plain sentence, and the server's log has the reason.
+A file that has gone since is passed over, as there is nothing to give; any other failure to put the files there fails the task with a plain sentence, and the server's log has the reason.
 Before a start or a resume, `reconcile_attachments/1` in `Joseph.Sessions.Server` removes from the view every folder but those of the messages the agent has had (`Joseph.Attachments.folders_for/2`), so a message cancelled after a launch that timed out leaves nothing there.
 
 ## The launch
@@ -110,11 +112,12 @@ Before a start or a resume, `reconcile_attachments/1` in `Joseph.Sessions.Server
 
 Bubblewrap does not run the agent's command itself.
 `launcher/4` also writes an empty private file, `sandbox.inside`, in the runtime folder, and the launcher opens it as descriptor 8.
-Bubblewrap runs `/bin/sh`, which checks that the agent's command is in the sandbox, writes to descriptor 8, closes it and becomes the agent.
+Bubblewrap runs `/bin/sh`, which checks that the agent's command is in the sandbox, leaves a process beside itself to watch it, closes descriptor 8 and becomes the agent.
+The watcher looks at the shell's command line in `/proc` every 20 ms and writes to descriptor 8 once it has changed, which happens only when the `exec` has worked. An `exec` can fail although the command is there, for one when the interpreter a script names is missing; the shell then ends, the watcher with it, and nothing is written. The watcher ends once it has written.
 `Joseph.Harness.Tmux.start/3` takes a sandboxed agent to have started only once that file holds something.
 A start that does not get there is ended, its `launch.sh` and `sandbox.args` are discarded, and it returns `{:error, {:sandbox, :not_entered}}`, which fails the task through `Joseph.Sandbox.explain/1` with the brief not delivered.
 `Joseph.Harness.Tmux.last_launch/1` uses the same file after a restart of the server: a launcher that ran with nothing written is `:none` when its terminal has gone and `{:error, :sandbox_not_entered}` while it is still there.
-The agent cannot write the file, since descriptor 8 is closed before it runs and the runtime folder is mounted read-only.
+The agent has no way to the file by its name, since the runtime folder is mounted read-only, and descriptor 8 is closed in the shell that becomes the agent.
 
 ## The tasks' socket
 
@@ -143,6 +146,7 @@ A caller that is refused leaves no `bridge_reconnected` event and changes nothin
 - It signs in from the folder the server keeps Claude Code's sign-in in (`login_dir/0`, from `JOSEPH_CLAUDE_LOGIN_DIR`). The folder holds `.credentials.json` and nothing else of Claude Code's, and is mounted to write to, because Claude Code renews the sign-in by writing the file again. `CLAUDE_SECURESTORAGE_CONFIG_DIR` names it, and `launch_env/1` sets that for every Claude Code session the server starts, sandboxed or not: a session that kept the sign-in somewhere else would renew its own copy, and the copies would sign each other out. The variable is Claude Code's own and is not in its documentation, so check it when Claude Code is updated (`sandbox_inside_test.exs` runs a stand-in, not Claude Code).
   The folder is given to a sandboxed task only when `Joseph.Harness.ClaudeCode.Login.check/1` passes it, at `sandbox_needs/0` and again in `launch_env/1`.
   It has to be given as an absolute path with no `.` or `..`, be a folder itself and not a link, belong to the user the server runs as and be closed to its group and to others (mode 0700).
+  Every folder on the way to it, the ones links lead through included, has to belong to root or that user and be closed to writing by its group and by others, or have the sticky bit with the next name on the way belonging to one of the two (`Joseph.Workspaces.Git.Dirs.passed/1` lists the names). Nobody else can then put another folder in its place between the check and the mount.
   By its real path it may not be the user's home or hold it, may not be Claude Code's own folder (`~/.claude`, or `CLAUDE_CONFIG_DIR`) or be inside it or hold it, and may be neither inside nor around the server's runtime folder, files, attachments, configuration, vault, sandboxes, workspaces or scratch folders.
   It may be inside the database's folder, since on many machines that folder holds everything else, but may not be that folder or hold it.
   `.credentials.json` in it has to be a plain file with one name, owned by the server's user, not writable by its group or by others, of at most 1 MiB, that holds a sign-in.
@@ -175,7 +179,7 @@ A link, a FIFO, a device or a file with a second name is refused, and an open th
 
 - The files area and artefacts are read through `Joseph.Files.open/2` and `Joseph.VerifiedFile` ([files.md](files.md)).
 - The home's `.claude.json` is read as described under [Claude Code inside](#claude-code-inside).
-- The sign-in's file is read by `Joseph.Harness.ClaudeCode.Login.read/1`, for the sandboxed start and for `Joseph.Usage.ClaudeApi`, which takes the file's size, owner, mode and time from the open file.
+- The sign-in's file is read by `Joseph.Harness.ClaudeCode.Login.read/2`, for the sandboxed start and for `Joseph.Usage.ClaudeApi`, which takes the file's size, owner, mode and time from the open file.
 - A sandboxed session's transcript is read by `Joseph.Harness.ClaudeCode.Transcript`: `path/1` only says which project folder to ask for, the file is opened below `Joseph.Sandbox.home/1`, and `read/2` takes its lines and `tail/2` its end from that one handle. A transcript of more than 256 MiB is `{:error, :too_large}`, and a line of more than 64 MiB is skipped and counted. The path a hook gives is never read for a sandboxed session. Sessions that are not sandboxed are read by path, as before.
 - Git runs on the task's repository only inside the sandbox for git, held to that one folder ([below](#a-tasks-own-repository)). Whatever reaches a remote, or `gh`, runs in the listed checkout or away from any repository.
 - The mount points that `plan/3` makes in the home are made by bubblewrap, which refuses a destination that is a link and makes nothing outside the home when a folder on the way is one. Such a task does not start.
@@ -251,9 +255,9 @@ A push that fails after the branch went up is not undone, and a pull request tha
 ## Tests
 
 - `test/joseph/sandbox/mounts_test.exs`: the option list, with no bubblewrap needed.
-- `test/joseph/sandbox/launcher_test.exs`: the launcher and the options file, one real run, and a real run that fails, which leaves `sandbox.inside` empty.
-- `test/joseph/sandbox_test.exs`: `decide/1`, `check/2`, `explain/1`, `plan/3`, the policy's folders (through links, beside the server's own, and reached through a folder tasks write), the git settings file and the settings from the server's environment, the Nix socket, attachments, removal.
-- `test/joseph/sandbox_start_test.exs`: a task's start through `Joseph.Tasks` with the fake harness (`Joseph.Harness.Fake.sandbox/1` gives it the capability, and it sends `{:harness, :sandboxed, id, sandbox}` to the observer), a task that cannot be sandboxed, and a policy that is missing or cut short.
+- `test/joseph/sandbox/launcher_test.exs`: the launcher and the options file, one real run, and real runs that fail (no sandbox, no such command, a command whose interpreter is missing), which leave `sandbox.inside` empty.
+- `test/joseph/sandbox_test.exs`: `decide/1`, `check/2`, `explain/1`, `plan/3`, the policy's folders (through links, beside the server's own, and reached through a folder tasks write or a running task was given), the git settings file and the settings from the server's environment, the Nix socket, attachments, removal.
+- `test/joseph/sandbox_start_test.exs`: a task's start through `Joseph.Tasks` with the fake harness (`Joseph.Harness.Fake.sandbox/1` gives it the capability, and it sends `{:harness, :sandboxed, id, sandbox}` to the observer), a task that cannot be sandboxed, and a policy that is missing, empty or cut short.
 - `test/joseph/sandbox_attachments_test.exs`: when a message's files reach the task's view (delivered, held, cancelled, taken in the middle of a turn, unconfirmed), a failure to put them there, a restart, and the clearing before a start or a resume.
 - `test/joseph/mcp/tasks_socket_test.exs`: who the tasks' socket serves, its folder, and that a server with no sandbox has none.
 - `test/joseph/sandbox_inside_test.exs`, tagged `:tmux`: the Claude Code adapter starts a stand-in `claude` in a real sandbox, and the stand-in reports what it could see, read, write and run, the sign-in's folder and the user's instructions among it. A setting the stand-in makes in its repository stays there. A sandbox that bubblewrap cannot make is not a start. Every secret and sign-in in it is invented, and so is the home (`user_home:` in `Joseph.SandboxHelpers.set_up/1`).

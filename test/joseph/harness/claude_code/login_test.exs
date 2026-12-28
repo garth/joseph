@@ -126,6 +126,32 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
       assert Login.folder(Path.join(dir, "elsewhere/.claude/login")) == {:error, :claude_folder}
     end
 
+    test "that somebody else could put another folder in place of is refused", %{dir: dir} do
+      above = Path.join(dir, "above")
+      login = private!(Path.join(above, "login"))
+      File.write!(Login.file(login), @sign_in)
+
+      for mode <- [0o770, 0o707, 0o722] do
+        File.chmod!(above, mode)
+        assert Login.folder(login) == {:error, :replaceable}
+      end
+
+      use_folder(login)
+      assert {{:error, :no_claude_login}, log} = needs()
+      assert log =~ "somebody else could put another folder in its place"
+
+      # The same behind a link: the folder the link is in counts, and so
+      # does the one it leads to.
+      File.ln_s!(above, Path.join(dir, "way"))
+      assert Login.folder(Path.join(dir, "way/login")) == {:error, :replaceable}
+
+      # With the sticky bit nobody else can rename what is the user's.
+      for mode <- ~w(1777 0755 0700) do
+        {_, 0} = System.cmd("chmod", [mode, above])
+        assert Login.folder(login) == {:ok, login}
+      end
+    end
+
     test "that is one of the server's own, or inside one or around one, is refused" do
       for key <- [:runtime, :files, :uploads, :config, :vault, :sandboxes, :workspaces, :scratch] do
         root = Joseph.Paths.get(key)

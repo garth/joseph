@@ -426,7 +426,7 @@ The server runs git itself, to make and remove worktrees, to see what a task has
 A task can run in a sandbox made with [bubblewrap](https://github.com/containers/bubblewrap): a view of the machine that holds the task's own folders and the system's programs, as the same user and with no extra privilege. It is off until you turn it on, in two places.
 
 1. On the server: `services.joseph.sandbox.enable = true;`, and one of the two sign-ins under [Claude Code's sign-in](#claude-codes-sign-in). This alone changes no task.
-2. In the policy: the [`sandbox` section](configuration.md#the-sandbox-for-tasks) of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. Once the server has a sandbox, `AGENTS.md` has to be there and whole: with the file missing or its front matter cut short, no task starts until it is put right, because the starter the server would otherwise fall back on sandboxes nothing. To try it on one repository, write `sandbox: {repos: {<name>: on}}`. To turn it off again, take the entry out or write `off`. Tasks started after the change follow it, and a task that is running stays as it started.
+2. In the policy: the [`sandbox` section](configuration.md#the-sandbox-for-tasks) of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. Once the server has a sandbox, `AGENTS.md` has to be there and whole: with the file missing or empty, or its front matter cut short or setting nothing, no task starts until it is put right, because the starter the server would otherwise fall back on sandboxes nothing. To try it on one repository, write `sandbox: {repos: {<name>: on}}`. To turn it off again, take the entry out or write `off`. Tasks started after the change follow it, and a task that is running stays as it started.
 
 What a sandboxed task has:
 
@@ -471,7 +471,7 @@ Every Claude Code that runs as the server's user must use the same folder, your 
    mv ~/.claude/.credentials.json /var/lib/joseph/claude-login/
    ```
 
-   The server checks the folder whenever a sandboxed task starts. It has to be a folder of its own and not a link, belong to the server's user, be closed to everyone else (mode 0700) and hold a sign-in in a plain file. It may not be your home, Claude Code's own folder or one of the server's folders, nor be inside one of them, the database's folder excepted. If it fails the check, sandboxed Claude Code tasks do not start, and the server's log says what is wrong.
+   The server checks the folder whenever a sandboxed task starts. It has to be a folder of its own and not a link, belong to the server's user, be closed to everyone else (mode 0700) and hold a sign-in in a plain file. The folders above it have to belong to root or the server's user and be closed to writing by anybody else, `/tmp` and the like excepted. It may not be your home, Claude Code's own folder or one of the server's folders, nor be inside one of them, the database's folder excepted. If it fails the check, sandboxed Claude Code tasks do not start, and the server's log says what is wrong.
 
 3. Set `services.joseph.claude.loginDir = "/var/lib/joseph/claude-login";` and, for your own shells, the same value as `CLAUDE_SECURESTORAGE_CONFIG_DIR` (in NixOS, `environment.sessionVariables` or your shell's profile).
 4. Rebuild, start the server, and check with `claude auth status` in a new shell.

@@ -383,6 +383,15 @@ defmodule Joseph.Workspaces.PushTest do
       assert branches(context.remote) == ~w(main)
     end
 
+    test "allows nothing while the file is empty, or is only its first line", context do
+      for text <- ["", "---", "---\n---\n"] do
+        File.write!(Joseph.Policy.path(), text)
+        assert refused(context.task) =~ "the policy could not be read"
+      end
+
+      assert branches(context.remote) == ~w(main)
+    end
+
     test "allows nothing with its front matter cut short", context do
       File.write!(Joseph.Policy.path(), "---\nsandbox:\n  default: on\n  no_push: [app]\n")
 
@@ -396,7 +405,7 @@ defmodule Joseph.Workspaces.PushTest do
     assert reason =~ "only a sandboxed task with a branch and a repository of its own"
 
     # A worktree of the listed checkout is not one, sandboxed or not.
-    SandboxHelpers.write_policy("")
+    SandboxHelpers.write_policy("sandbox:\n  default: off")
 
     {:ok, outside} =
       Tasks.start_task(context.coordinator, %{

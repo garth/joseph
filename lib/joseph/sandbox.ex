@@ -78,7 +78,7 @@ defmodule Joseph.Sandbox do
   """
 
   alias Joseph.{Command, Harness, Paths, Policy, ServerEnv, Workspaces}
-  alias Joseph.Sandbox.Mounts
+  alias Joseph.Sandbox.{Grants, Mounts}
   alias Joseph.Sessions.Session
   alias Joseph.Workspaces.Git.Dirs
   alias Joseph.Workspaces.Workspace
@@ -239,7 +239,7 @@ defmodule Joseph.Sandbox do
          {:ok, home, tmp} <- folders(session.id),
          {:ok, attachments} <- attach(session.id, Map.get(context, :attachments, [])),
          :ok <- own_repository(workspace),
-         {:ok, granted} <- granted(workspace, needs),
+         {:ok, granted} <- granted(session.id, workspace, needs),
          write =
            [context.cwd] ++
              List.wrap(context.env["JOSEPH_FILES_DIR"]) ++ Map.get(needs, :write, []),
@@ -281,23 +281,56 @@ defmodule Joseph.Sandbox do
   # would bring in the user's home or the server's own folders, stops the
   # task: it was asked for, so the task is not to run without it, and a
   # slip in the policy is not to undo the sandbox.
-  defp granted(workspace, needs) do
-    with {:ok, policy} <- Policy.load_own() do
-      kept = kept(needs)
-      written = written(policy)
+  #
+  # The folders to write to are recorded, for the launches after this one
+  # to judge theirs by (`Joseph.Sandbox.Grants`).
+  defp granted(session_id, workspace, needs) do
+    Grants.locked(fn ->
+      with {:ok, policy} <- own_policy(),
+           {:ok, held} <- recorded(session_id, Grants.held()),
+           written = written(policy, held, needs),
+           {:ok, granted} <- grants(policy, workspace, kept(needs), written),
+           :ok <- steady(Map.get(needs, :write, []), written),
+           given = for({real, _path} <- granted.write, do: real) ++ real_writes(needs),
+           {:ok, _} <- recorded(session_id, Grants.record(session_id, given)) do
+        {:ok, granted}
+      end
+    end)
+  end
 
-      policy
-      |> Policy.sandbox_folders(repo(workspace))
-      |> Enum.reduce_while({:ok, %{read: [], write: []}}, fn {path, access}, {:ok, found} ->
-        case grant(path, kept, written) do
-          {:ok, real} -> {:cont, {:ok, Map.update!(found, access, &(&1 ++ [{real, path}]))}}
-          {:error, reason} -> {:halt, {:error, reason}}
-        end
-      end)
-    else
-      {:error, _reason} -> {:error, :policy_unreadable}
+  defp own_policy do
+    with {:error, _reason} <- Policy.load_own(), do: {:error, :policy_unreadable}
+  end
+
+  defp recorded(_session_id, :ok), do: {:ok, []}
+  defp recorded(_session_id, {:ok, held}), do: {:ok, held}
+
+  defp recorded(session_id, {:error, reason}) do
+    log("the folders tasks may write to could not be read or kept for #{session_id}", reason)
+    {:error, {:home, reason}}
+  end
+
+  defp grants(policy, workspace, kept, written) do
+    policy
+    |> Policy.sandbox_folders(repo(workspace))
+    |> Enum.reduce_while({:ok, %{read: [], write: []}}, fn {path, access}, {:ok, found} ->
+      case grant(path, kept, written) do
+        {:ok, real} -> {:cont, {:ok, Map.update!(found, access, &(&1 ++ [{real, path}]))}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  # A folder the harness asks to write to is mounted by its path, so no
+  # task may be able to change where that leads.
+  defp steady(paths, written) do
+    case Enum.find(paths, &through?(&1, written)) do
+      nil -> :ok
+      path -> {:error, {:needs_through, path}}
     end
   end
+
+  defp real_writes(needs), do: needs |> Map.get(:write, []) |> Enum.map(&Dirs.real/1)
 
   # A folder is judged by where it really is, with every link in its
   # path followed, and that place is what the task is given. A name on
@@ -308,7 +341,7 @@ defmodule Joseph.Sandbox do
 
     cond do
       not grantable?(real, kept) -> {:error, {:folder, path}}
-      Enum.any?(passed(path), &inside?(&1, written)) -> {:error, {:folder_through, path}}
+      through?(path, written) -> {:error, {:folder_through, path}}
       true -> {:ok, real}
     end
   end
@@ -323,9 +356,11 @@ defmodule Joseph.Sandbox do
 
   # The folders in which a sandboxed task can change what a name leads
   # to, by where they really are: every folder the policy gives to write
-  # to, whichever tasks have it, and every task's workspace. The checkout
-  # of a direct lane is not one, since no sandboxed task works in it.
-  defp written(%Policy{sandbox: %{folders: folders}}) do
+  # to, whichever tasks have it; those a running task was given (`held`),
+  # which it keeps when the policy changes; every task's workspace and
+  # files; and what the harness asks to write to. The checkout of a direct
+  # lane is not one, since no sandboxed task works in it.
+  defp written(%Policy{sandbox: %{folders: folders}}, held, needs) do
     grants = for {_name, entries} <- folders, {path, :write} <- entries, do: path
 
     workspaces =
@@ -333,32 +368,14 @@ defmodule Joseph.Sandbox do
           is_binary(path) and lane != "direct",
           do: path
 
-    Enum.map(grants ++ workspaces, &Dirs.real/1)
+    own = [Paths.get(:files), Paths.get(:sandboxes)]
+    held ++ real_writes(needs) ++ Enum.map(grants ++ workspaces ++ own, &Dirs.real/1)
   end
+
+  defp through?(path, written), do: Enum.any?(Dirs.passed(path), &inside?(&1, written))
 
   defp inside?(place, folders),
     do: Enum.any?(folders, &(place != &1 and within?(place, &1)))
-
-  # Every name the way to `path` passes, the links among them, each in
-  # the folder that really holds it. It follows links as
-  # `Joseph.Workspaces.Git.Dirs.real/1` does.
-  defp passed(path), do: path |> Path.expand() |> Path.split() |> passed("/", 0, [])
-
-  defp passed([], _done, _links, places), do: places
-  defp passed(["/" | rest], _done, links, places), do: passed(rest, "/", links, places)
-
-  defp passed([name | rest], done, links, places) do
-    here = Path.join(done, name)
-
-    case File.read_link(here) do
-      {:ok, target} when links < 40 ->
-        (Path.split(Path.expand(target, done)) ++ rest)
-        |> passed("/", links + 1, [here | places])
-
-      _ ->
-        passed(rest, here, links, [here | places])
-    end
-  end
 
   # The folder of the sandboxes' homes has to lie apart from everything
   # this task may write to. Inside such a folder, the task would have
@@ -584,14 +601,28 @@ defmodule Joseph.Sandbox do
     end
   end
 
-  # Only a plain file is given, and one that is there already is left.
+  # Only a plain file is given, and one that is there already is left. A
+  # file that has gone is not there for any agent. Any other error is
+  # passed on, so that a task is never told of a file it does not have.
   defp attach_file(from, to) do
     with {:ok, %File.Stat{type: :regular}} <- File.lstat(from),
-         {:error, :enoent} <- File.lstat(to),
-         {:error, _reason} <- File.ln(from, to) do
-      File.cp(from, to)
+         {:to, {:error, :enoent}} <- {:to, File.lstat(to)} do
+      with {:error, _reason} <- File.ln(from, to), do: copy(from, to)
     else
-      _ -> :ok
+      {:ok, _not_a_plain_file} -> :ok
+      {:to, {:ok, _there}} -> :ok
+      {:error, :enoent} -> :ok
+      {:to, error} -> error
+      error -> error
+    end
+  end
+
+  # A copy that broke off is taken away, or the next attempt would take it
+  # for the file.
+  defp copy(from, to) do
+    with {:error, _reason} = error <- File.cp(from, to) do
+      File.rm(to)
+      error
     end
   end
 
@@ -693,7 +724,14 @@ defmodule Joseph.Sandbox do
       "the folder #{path}, which AGENTS.md gives this task (sandbox.folders), is reached " <>
         "through a folder that tasks can write to: one that AGENTS.md gives to write to, or " <>
         "a task's workspace. A task could put another folder in its place. Give the folder " <>
-        "that holds it, or keep it somewhere else"
+        "that holds it, or keep it somewhere else. A folder that AGENTS.md no longer gives " <>
+        "away counts until the tasks that were given it are archived"
+
+  defp why({:needs_through, path}),
+    do:
+      "the folder #{path}, where the harness keeps its sign-in, is reached through a folder " <>
+        "that tasks can write to, so a task could put another folder in its place. Keep it " <>
+        "somewhere else"
 
   defp why(:sandboxes_shared),
     do:

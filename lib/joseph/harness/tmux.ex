@@ -43,12 +43,31 @@ defmodule Joseph.Harness.Tmux do
   @sandbox_inside "sandbox.inside"
 
   # What bubblewrap runs in the sandbox: a shell that makes sure the
-  # agent's command is there, says so on the descriptor the launcher
-  # opened for it, closes that and becomes the agent.
+  # agent's command is there and becomes the agent. A shell cannot say that
+  # it has become something else, and an `exec` can still fail, for one
+  # when the interpreter a script names is missing. So a process beside it
+  # watches its command line, which changes only once the `exec` has
+  # worked, and says so on the descriptor the launcher opened for it. While
+  # the shell is ending the line reads as empty. The watcher is the
+  # sandbox's own child and not the agent's, and ends when it has spoken.
+  # When the `exec` fails the shell ends, and the sandbox and the watcher
+  # with it.
   @inside_shell "/bin/sh"
   @inside """
   command -v "$1" >/dev/null 2>&1 || { echo "joseph: $1 is not in the sandbox" >&2; exit 127; }
-  echo inside >&8 || exit 70
+  IFS= read -r was </proc/$$/cmdline
+  [ -n "$was" ] || { echo "joseph: the agent's start could not be watched" >&2; exit 70; }
+  (
+    while [ -d "/proc/$$" ]; do
+      now=
+      IFS= read -r now </proc/$$/cmdline
+      if [ -n "$now" ] && [ "$now" != "$was" ]; then
+        echo inside >&8
+        exit
+      fi
+      sleep 0.02
+    done </dev/null >/dev/null 2>&1 &
+  )
   exec 8>&-
   exec "$@"
   """
@@ -186,8 +205,9 @@ defmodule Joseph.Harness.Tmux do
   # A launcher that has gone has run the agent, except for a session in
   # the sandbox: that one runs bubblewrap, which may still fail to make
   # the sandbox or to find the agent's command in it. So a sandboxed start
-  # counts only once the shell that bubblewrap runs inside has written to
-  # the file the launcher opened for it (`sandboxed/4`). A terminal that
+  # counts only once the shell that bubblewrap runs inside has become the
+  # agent, which is when the file the launcher opened is written to
+  # (`sandboxed/4`). A terminal that
   # ends without that started no agent, and neither did one that has not
   # written it by the end of the wait, which is ended.
   defp entered(%Session{sandbox: true} = session, path, wait) do
@@ -440,10 +460,11 @@ defmodule Joseph.Harness.Tmux do
   once the agent runs.
 
   Bubblewrap does not run `argv` itself. It runs a shell (`/bin/sh`)
-  that checks the command is there, writes to `sandbox.inside`, a file
-  beside the launcher that the script opened for it and that is empty
-  until then, closes it and becomes the agent. Nothing but a shell
-  inside a sandbox that was made can write there, so `start/3` and
+  that checks the command is there and becomes the agent. A process it
+  leaves beside it writes to `sandbox.inside`, a file beside the
+  launcher that the script opened for it and that is empty until then,
+  once the shell has become the agent. Nothing outside the sandbox writes
+  there and a failed `exec` leaves it empty, so `start/3` and
   `last_launch/1` take a sandboxed agent to have started only once the
   file holds something.
   """

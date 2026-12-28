@@ -125,7 +125,7 @@ defmodule Joseph.Sandbox.LauncherTest do
     out = Path.join(dir, "out")
     File.mkdir_p!(out)
 
-    script = ~s(env > "#{out}/env"; ls /proc/self/fd > "#{out}/fds")
+    script = ~s(env > "#{out}/env"; ls /proc/self/fd > "#{out}/fds"; sleep 0.5)
     env = %{"JOSEPH_MCP_TOKEN" => @token, "QUOTED" => "it's here"}
 
     [sh, path] =
@@ -175,6 +175,16 @@ defmodule Joseph.Sandbox.LauncherTest do
 
     assert {output, 127} = run(sh, path)
     assert output =~ "no-such-command-here is not in the sandbox"
+    assert File.read!(inside) == ""
+
+    # Nor is one that is there and cannot be run, since the interpreter it
+    # names is missing.
+    broken = Path.join(out, "broken")
+    File.write!(broken, "#!/no/such/interpreter\n")
+    File.chmod!(broken, 0o755)
+    [sh, path] = Tmux.launcher(dir, [broken], %{}, %{sandbox: real_sandbox(dir, out)})
+    assert {_, status} = run(sh, path)
+    assert status in [126, 127]
     assert File.read!(inside) == ""
   end
 end

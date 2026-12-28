@@ -130,7 +130,7 @@ defmodule Joseph.Usage.ClaudeApi do
     shared = Joseph.Harness.ClaudeCode.login_dir()
 
     if shared && Path.dirname(path) == Path.expand(shared) do
-      case Login.read(Path.dirname(path)) do
+      case Login.read(Path.dirname(path), Path.basename(path)) do
         {:ok, %{text: text, mtime: mtime}} -> {:ok, text, mtime}
         {:error, :no_file} -> {:error, :enoent}
         {:error, _reason} -> {:error, :unreadable}

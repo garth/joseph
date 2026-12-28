@@ -44,7 +44,7 @@ defmodule Joseph.SandboxStartTest do
         # starter, so it has one here, with nothing in it.
         if set_up? do
           set_up()
-          write_policy("")
+          write_policy("sandbox:\n  default: off")
         end
 
         task = start(joseph)
@@ -92,6 +92,38 @@ defmodule Joseph.SandboxStartTest do
       File.write!(Joseph.Policy.path(), cut <> "\n\n# Guidance\n")
       assert {:ok, %Joseph.Policy{}} = Joseph.Policy.load()
       refused(joseph)
+    end
+
+    test "starts nothing where it is empty, or holds nothing but its first line", %{
+      joseph: joseph
+    } do
+      write_policy("sandbox:\n  workspaces:\n    scratch: on\n")
+      whole = File.read!(Joseph.Policy.path())
+      assert {:ok, :on, _rule} = Sandbox.wanted("scratch", nil)
+
+      # What is left when the disk fills up, or when an editor empties the
+      # file before it writes, and front matter that says nothing.
+      for text <- [
+            "",
+            "\n",
+            "---",
+            "---\n",
+            "---\n\n---\n",
+            "---\n# sandbox:\n---\n",
+            "# Guidance\n"
+          ] do
+        File.write!(Joseph.Policy.path(), text)
+        assert {:ok, %Joseph.Policy{}} = Joseph.Policy.load()
+        refused(joseph)
+      end
+
+      # A file cut anywhere before the end of its front matter.
+      {closed, _} = :binary.match(whole, "\n---\n\n#")
+
+      for length <- 0..(closed + 3) do
+        File.write!(Joseph.Policy.path(), binary_part(whole, 0, length))
+        assert {:error, :policy_unreadable} = Sandbox.wanted("scratch", nil)
+      end
     end
 
     test "leaves a task that is in the sandbox in it", %{joseph: joseph} do

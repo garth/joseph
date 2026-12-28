@@ -1,6 +1,7 @@
 defmodule Joseph.SandboxTest do
   use Joseph.DataCase
 
+  import ExUnit.CaptureLog
   import Joseph.SandboxHelpers
   import Joseph.SessionHelpers
 
@@ -82,7 +83,7 @@ defmodule Joseph.SandboxTest do
     test "no task is sandboxed until the policy says so" do
       assert {:ok, :off, "sandbox.default=off"} = Sandbox.decide(task())
       set_up()
-      write_policy("")
+      write_policy("sandbox:\n  default: off")
       assert {:ok, :off, "sandbox.default=off"} = Sandbox.decide(task())
     end
 
@@ -180,6 +181,7 @@ defmodule Joseph.SandboxTest do
             {:home, :eacces},
             {:workspace, "it is not a git checkout"},
             {:folder_through, "/opt/tools/inner"},
+            {:needs_through, "/opt/login"},
             :sandboxes_shared,
             :something_else
           ] do
@@ -198,7 +200,7 @@ defmodule Joseph.SandboxTest do
   describe "plan/2" do
     setup do
       set_up(command: "/somewhere/bwrap")
-      write_policy("")
+      write_policy("sandbox:\n  default: off")
     end
 
     test "gives the task a home of its own where the user's is, and its own folders" do
@@ -394,6 +396,76 @@ defmodule Joseph.SandboxTest do
 
       assert Sandbox.plan(session, Harness.context(session)) ==
                {:error, {:folder_through, folder}}
+    end
+
+    test "a folder a running task was given still counts when the policy gives it no more" do
+      {first, second} = {task(), task()}
+
+      base =
+        Path.join(System.tmp_dir!(), "joseph-test/held-#{System.unique_integer([:positive])}")
+
+      {shared, tools} = {Path.join(base, "shared"), Path.join(base, "tools")}
+      for dir <- [shared, tools], do: File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(base) end)
+
+      write_policy(
+        "sandbox:\n  folders:\n    all:\n      - path: #{shared}\n        write: true\n"
+      )
+
+      assert {:ok, sandbox} = Sandbox.plan(first, Harness.context(first))
+      assert {Dirs.real(shared), shared} in pairs(sandbox.args, "--bind")
+
+      # The user takes the folder away, and gives one that is reached
+      # through it, by a link the first task can change.
+      link = Path.join(shared, "link")
+      File.ln_s!(tools, link)
+      write_policy("sandbox:\n  folders:\n    all:\n      - #{link}\n")
+
+      for session <- [first, second] do
+        assert Sandbox.plan(session, Harness.context(session)) ==
+                 {:error, {:folder_through, link}}
+      end
+
+      # The same for a folder the harness writes to.
+      needs = %{write: [link]}
+      write_policy("sandbox:\n  default: off")
+
+      assert Sandbox.plan(second, Harness.context(second), needs) ==
+               {:error, {:needs_through, link}}
+
+      # A record that cannot be read is not taken for an empty one.
+      record = Path.join(Path.dirname(Sandbox.home(first.id)), "written")
+      kept = File.read!(record)
+      File.write!(record, "[")
+
+      assert capture_log(fn ->
+               assert {:error, {:home, _}} = Sandbox.plan(second, Harness.context(second))
+             end) =~ "could not be read"
+
+      File.write!(record, kept)
+
+      # Once the task is archived and its agent has gone, it is over.
+      first |> Ecto.Changeset.change(archived_at: DateTime.utc_now()) |> Repo.update!()
+      write_policy("sandbox:\n  folders:\n    all:\n      - #{link}\n")
+      assert {:ok, sandbox} = Sandbox.plan(second, Harness.context(second))
+      assert {Dirs.real(tools), link} in pairs(sandbox.args, "--ro-bind")
+    end
+
+    test "gives no folder reached through a task's files or what the harness writes to" do
+      session = task()
+      base = Path.join(System.tmp_dir!(), "joseph-test/own-#{System.unique_integer([:positive])}")
+      {login, tools} = {Path.join(base, "login"), Path.join(base, "tools")}
+      files = Joseph.Files.dir(session.id)
+      for dir <- [login, tools, files], do: File.mkdir_p!(dir)
+      on_exit(fn -> for dir <- [base, files], do: File.rm_rf!(dir) end)
+
+      for folder <- [login, files], link = Path.join(folder, "link") do
+        File.ln_s!(tools, link)
+        write_policy("sandbox:\n  folders:\n    all:\n      - #{link}\n")
+
+        assert Sandbox.plan(session, Harness.context(session), %{write: [login]}) ==
+                 {:error, {:folder_through, link}}
+      end
     end
 
     test "starts nothing where the sandboxes' homes are not apart from what the task writes to" do
@@ -722,7 +794,7 @@ defmodule Joseph.SandboxTest do
   describe "attach/2 and remove/1" do
     test "puts a task's attachments in a folder of its own, and removes it with the home" do
       set_up(command: "/somewhere/bwrap")
-      write_policy("")
+      write_policy("sandbox:\n  default: off")
       session = task()
       folder = Path.join(Joseph.Attachments.root(), Ecto.UUID.generate())
       File.mkdir_p!(folder)
@@ -746,6 +818,27 @@ defmodule Joseph.SandboxTest do
       refute File.exists?(Path.dirname(dir))
       # The attachment itself is the server's and stays.
       assert File.exists?(Path.join(folder, "notes.txt"))
+    end
+
+    @tag :capture_log
+    test "a file that cannot be looked at is an error, and is not passed over" do
+      session = task()
+      folder = Path.join(Joseph.Attachments.root(), Ecto.UUID.generate())
+      File.mkdir_p!(folder)
+      File.write!(Path.join(folder, "notes.txt"), "an invented note")
+
+      on_exit(fn ->
+        File.chmod(folder, 0o700)
+        File.rm_rf!(folder)
+      end)
+
+      # Its name can be read and nothing else of it.
+      File.chmod!(folder, 0o400)
+      assert Sandbox.attach(session.id, [folder]) == {:error, {:home, :eacces}}
+
+      File.chmod!(folder, 0o700)
+      assert {:ok, dir} = Sandbox.attach(session.id, [folder])
+      assert File.exists?(Path.join([dir, Path.basename(folder), "notes.txt"]))
     end
   end
 end

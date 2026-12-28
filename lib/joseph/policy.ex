@@ -147,18 +147,26 @@ defmodule Joseph.Policy do
   @doc """
   Reads the policy for a decision that protects something: whether a
   task runs in the sandbox, and whether the server pushes for one. The
-  file itself has to be there and whole. Where `load/0` reads the starter
-  in place of a missing file, and takes front matter that opens and never
-  closes for the body, this gives `{:error, {:invalid_policy, problems}}`:
-  the starter sandboxes nothing and allows every push, so a file that was
-  lost or cut short would otherwise undo both.
+  file itself has to be there, with front matter that opens, closes and
+  sets something. `load/0` reads the starter in place of a missing file,
+  and gives every setting its default for a file that is empty or was cut
+  short. The defaults sandbox nothing and allow every push, so here each
+  of those is `{:error, {:invalid_policy, problems}}`.
   """
   def load_own do
-    case File.read(path()) do
-      {:ok, text} ->
-        if text =~ ~r/\A---[ \t]*\r?\n/ and not (text =~ ~r/\r?\n---[ \t]*(\r?\n|\z)/),
-          do: {:error, {:invalid_policy, ["#{path()}: the front matter opens and never closes"]}},
-          else: parse(text)
+    with {:ok, text} <- File.read(path()),
+         {yaml, _body} <- split(text),
+         {:ok, data} when data != %{} <- read_yaml(yaml) do
+      parse(text)
+    else
+      {:ok, _nothing} ->
+        {:error, {:invalid_policy, ["#{path()}: the front matter sets nothing"]}}
+
+      :none ->
+        {:error, {:invalid_policy, ["#{path()}: no front matter that opens and closes"]}}
+
+      {:error, {:invalid_policy, _problems}} = error ->
+        error
 
       {:error, reason} ->
         {:error, {:invalid_policy, ["#{path()}: #{:file.format_error(reason)}"]}}
@@ -170,8 +178,10 @@ defmodule Joseph.Policy do
 
   @doc "Reads a policy from the text of an AGENTS.md."
   def parse(text) when is_binary(text) do
-    with {:ok, yaml, body} <- split(text),
-         {:ok, data} <- read_yaml(yaml) do
+    # A text with no front matter is all guidance.
+    {yaml, body} = with :none <- split(text), do: {"", text}
+
+    with {:ok, data} <- read_yaml(yaml) do
       delegation = section(data, "delegation")
       workspaces = section(data, "workspaces")
       coordinator = section(data, "coordinator")
@@ -556,9 +566,9 @@ defmodule Joseph.Policy do
 
   defp split(text) do
     case Regex.run(~r/\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?\z/s, text) do
-      [_, yaml] -> {:ok, yaml, ""}
-      [_, yaml, body] -> {:ok, yaml, body}
-      nil -> {:ok, "", text}
+      [_, yaml] -> {yaml, ""}
+      [_, yaml, body] -> {yaml, body}
+      nil -> :none
     end
   end
 

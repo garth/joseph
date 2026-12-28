@@ -142,7 +142,7 @@ The architecture files, with the modules each one covers:
 | [android.md](docs/architecture/android.md) | `android/` and `assets/js/android.js`, `Joseph.Phone` (the connection the app keeps), `Joseph.Phone.Outbox` (its notifications), `Joseph.Phone.Adb` (the adb address), `Joseph.Phone.Location` (where the phone is), `Joseph.Phone.Unlock` (the proof that the phone is unlocked when the assistant gesture sends) |
 | [usage.md](docs/architecture/usage.md) | `Joseph.Usage` |
 | [messages.md](docs/architecture/messages.md) | `Joseph.Messages` (links, chains and their limits, delivery), `Joseph.MCP.MessageTools`, `Joseph.Messages.Watch` |
-| [sandbox.md](docs/architecture/sandbox.md) | `Joseph.Sandbox` (who is sandboxed, the refusal to start without it), `Joseph.Sandbox.Mounts` (what a sandboxed task sees), the sandboxed launch, the tasks' socket (`Joseph.MCP.TasksSocket`), Claude Code's sign-in folder (`Joseph.Harness.ClaudeCode.Login`), `Joseph.Workspaces.Copy` (the repository of its own that a sandboxed task works in), `Joseph.Workspaces.Push` (the push and the fetch the server makes for a sandboxed task) |
+| [sandbox.md](docs/architecture/sandbox.md) | `Joseph.Sandbox` (who is sandboxed, the refusal to start without it), `Joseph.Sandbox.Mounts` (what a sandboxed task sees), `Joseph.Sandbox.Grants` (the folders a running task keeps), the sandboxed launch, the tasks' socket (`Joseph.MCP.TasksSocket`), Claude Code's sign-in folder (`Joseph.Harness.ClaudeCode.Login`), `Joseph.Workspaces.Copy` (the repository of its own that a sandboxed task works in), `Joseph.Workspaces.Push` (the push and the fetch the server makes for a sandboxed task) |
 
 To find where an identifier is described, search `docs/architecture/` and `lib/` for it.
 

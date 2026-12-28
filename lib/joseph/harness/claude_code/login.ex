@@ -11,6 +11,12 @@ defmodule Joseph.Harness.ClaudeCode.Login do
 
     * given as an absolute path with no `.` or `..` in it;
     * a folder itself, and not a link to one;
+    * reached only through folders in which nobody but the server's user
+      and root can put another in its place: each belongs to one of the
+      two, and is closed to writing by others or has the sticky bit, as
+      `/tmp` has. `Joseph.Sandbox.plan/3` also refuses one that is
+      reached through a folder a task can write to, so the path still
+      leads to the folder that was checked when it is mounted;
     * the server's user's own, with no access for its group or for
       others (mode 0700);
     * not the user's home, and not a folder that holds it;
@@ -103,6 +109,7 @@ defmodule Joseph.Harness.ClaudeCode.Login do
     with :ok <- plain_path(dir),
          path = Path.expand(dir),
          :ok <- private(path),
+         :ok <- steady(path),
          :ok <- apart(Dirs.real(path)) do
       {:ok, path}
     end
@@ -136,6 +143,25 @@ defmodule Joseph.Harness.ClaudeCode.Login do
       {:error, _reason} ->
         {:error, :no_folder}
     end
+  end
+
+  # Whoever can write to a folder on the way can rename what is in it,
+  # and with the sticky bit only what is their own.
+  defp steady(path) do
+    owners = [0, uid()]
+
+    steady? =
+      Enum.all?(Dirs.passed(path), fn place ->
+        with {:ok, %File.Stat{uid: holder, mode: mode}} <- File.lstat(Path.dirname(place)),
+             {:ok, %File.Stat{uid: owner}} <- File.lstat(place) do
+          holder in owners and owner in owners and
+            ((mode &&& 0o022) == 0 or (mode &&& 0o1000) != 0)
+        else
+          _ -> false
+        end
+      end)
+
+    if steady?, do: :ok, else: {:error, :replaceable}
   end
 
   defp apart(real) do
@@ -208,7 +234,8 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   end
 
   @doc """
-  Reads the sign-in's file in the folder `dir`: `{:ok, %{text: text,
+  Reads the sign-in's file in the folder `dir`, or the file `name` there:
+  `{:ok, %{text: text,
   mtime: seconds}}`, with the time the file was last written, or
   `{:error, reason}`: `:no_file`, `:refused` (not a plain file with one
   name at that place, or one that could not be opened in time),
@@ -218,17 +245,17 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   The file is opened once, and what is checked and read is the open
   file.
   """
-  def read(dir) do
+  def read(dir, name \\ @name) do
     # This look only tells a file that is not there from one that is
     # refused. Nothing else is taken from it.
-    case File.lstat(file(dir)) do
+    case File.lstat(Path.join(dir, name)) do
       {:error, :enoent} -> {:error, :no_file}
-      _ -> read_open(dir)
+      _ -> read_open(dir, name)
     end
   end
 
-  defp read_open(dir) do
-    case VerifiedFile.open(dir, [@name], before_open: Process.get(@before_open)) do
+  defp read_open(dir, name) do
+    case VerifiedFile.open(dir, [name], before_open: Process.get(@before_open)) do
       {:ok, file} ->
         try do
           with {:ok, stat} <- stat(file),
@@ -280,6 +307,11 @@ defmodule Joseph.Harness.ClaudeCode.Login do
 
   def explain(:open_to_others),
     do: "its group or other users have access to it, and it has to be closed to them (mode 0700)"
+
+  def explain(:replaceable),
+    do:
+      "a folder on the way to it belongs to another user, or can be written by its group or " <>
+        "by others, so somebody else could put another folder in its place"
 
   def explain(:home), do: "it is the user's home folder, or holds it"
 

@@ -92,6 +92,14 @@ defmodule Joseph.Usage.ClaudeApiTest do
       assert File.read_link!(path) == elsewhere
     end
 
+    test "a file that was asked for by name is the one that is read", %{credentials: path} do
+      other = Path.join(Path.dirname(path), "other.json")
+      File.write!(other, "{")
+      answer()
+      assert ClaudeApi.fetch(credentials: other) == {:error, :not_json}
+      assert {:ok, _reading} = ClaudeApi.fetch(credentials: path)
+    end
+
     test "a FIFO put in the file's place after the look is not waited for",
          %{credentials: path} do
       Process.put({Joseph.Harness.ClaudeCode.Login, :before_open}, fn path ->

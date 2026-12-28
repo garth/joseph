@@ -569,7 +569,13 @@ defmodule Joseph.SandboxInsideTest do
     refute File.exists?(Path.join(launch.runtime_dir, "launch.sh"))
     refute File.exists?(Path.join(launch.runtime_dir, "sandbox.args"))
 
-    # The same for a command that is not in the sandbox.
+    # The same for a command that is there and cannot be run, and for one
+    # that is not in the sandbox.
+    File.write!(command, "#!/no/such/interpreter\n")
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert ClaudeCode.start(session, "the brief", launch) == {:error, {:sandbox, :not_entered}}
+    assert Tmux.last_launch(session) == :none
+
     File.rm!(command)
     {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
     assert ClaudeCode.start(session, "the brief", launch) == {:error, {:sandbox, :not_entered}}
