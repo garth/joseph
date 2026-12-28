@@ -70,6 +70,7 @@ defmodule Joseph.Workspaces do
   alias Joseph.Sessions.Session
   alias Joseph.Vault
   alias Joseph.Workspaces.{Copy, Git, Workspace}
+  alias Joseph.Workspaces.Git.{Dirs, Hosts}
 
   @default_scratch_ttl 7 * 24 * 60 * 60
 
@@ -383,27 +384,26 @@ defmodule Joseph.Workspaces do
   not open it or gave no answer.
 
   The title and the text are the task's. They go to `gh` as values of
-  their options, so neither is read as an option. The repository's name
-  is read in the listed checkout, as `pull_request/1` reads it.
+  their options, so neither is read as an option. `target` is the
+  repository it is opened in and `pushed` the one the branch is in, both
+  as `repo_name/1` gives them.
   """
   def open_pull_request(
-        %Workspace{type: "repo", repo: listed, branch: branch},
-        remote,
+        %Workspace{type: "repo", branch: branch},
+        target,
+        pushed,
         base,
         title,
         body
       )
-      when is_binary(branch) do
+      when is_binary(branch) and is_binary(target) and is_binary(pushed) do
     with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
-         gh when is_binary(gh) <- System.find_executable(command),
-         source when is_binary(source) <- repo_path(listed),
-         repo when is_binary(repo) <- github_repo(source) do
+         gh when is_binary(gh) <- System.find_executable(command) do
       # A branch pushed to a fork is named with the fork's owner.
-      pushed = repo_name(Git.remote_url(source, remote) || "")
-      head = if pushed in [nil, repo], do: branch, else: owner(pushed) <> ":" <> branch
+      head = if pushed == target, do: branch, else: owner(pushed) <> ":" <> branch
 
       args =
-        ["pr", "create", "--repo", repo, "--head", head, "--base", base] ++
+        ["pr", "create", "--repo", target, "--head", head, "--base", base] ++
           ["--title=" <> title, "--body=" <> body]
 
       case gh(gh, args, Application.get_env(:joseph, :gh_create_timeout, 30_000)) do
@@ -423,25 +423,21 @@ defmodule Joseph.Workspaces do
   end
 
   @doc """
-  The address of the open pull request from the workspace's branch, in
-  the repository `remote` names, against `base`, or `nil`. `gh` is asked
+  The address of the open pull request in the repository `target` from the
+  workspace's branch, in the repository `pushed`, against `base`, or
+  `nil`. `gh` is asked
   for the open pull requests of that branch and base, and one counts
   only when its branch, the repository that branch is in and its base
   are exactly those. So a branch whose name is also a pull request's
   number, or another repository's branch of the same name, finds
   nothing.
   """
-  def open_pull_request_of(%Workspace{type: "repo", repo: listed, branch: branch}, remote, base)
-      when is_binary(branch) and is_binary(base) do
+  def open_pull_request_of(%Workspace{type: "repo", branch: branch}, target, pushed, base)
+      when is_binary(branch) and is_binary(target) and is_binary(pushed) and is_binary(base) do
     with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
          gh when is_binary(gh) <- System.find_executable(command),
-         source when is_binary(source) <- repo_path(listed),
-         repo when is_binary(repo) <- github_repo(source),
-         # A remote whose address names no repository `gh` knows is taken
-         # for the same repository, as `open_pull_request/5` takes it.
-         pushed = repo_name(Git.remote_url(source, remote) || "") || repo,
          args =
-           ["pr", "list", "--repo", repo, "--head", branch, "--base", base, "--state", "open"] ++
+           ["pr", "list", "--repo", target, "--head", branch, "--base", base, "--state", "open"] ++
              ["--limit", "100", "--json"] ++
              ["url,headRefName,baseRefName,headRepository,headRepositoryOwner"],
          {output, 0} <- gh(gh, args, Application.get_env(:joseph, :gh_timeout, 10_000)),
@@ -463,7 +459,7 @@ defmodule Joseph.Workspaces do
     end
   end
 
-  def open_pull_request_of(_workspace, _remote, _base), do: nil
+  def open_pull_request_of(_workspace, _target, _pushed, _base), do: nil
 
   defp same_name?(a, b) when is_binary(a) and is_binary(b),
     do: String.downcase(a) == String.downcase(b)
@@ -1033,16 +1029,21 @@ defmodule Joseph.Workspaces do
     end
   end
 
-  # A task's own repository goes once the commits on its branch are in
-  # the listed checkout, or on a remote. One with changes that are not
-  # committed is kept, as a worktree is, and so is one whose branch the
-  # server could not take.
+  # A task's own repository goes once the listed checkout's branch has
+  # the commits on the task's. One with changes that are not committed is
+  # kept, as a worktree is. So is one with commits anywhere but on its
+  # branch, which in a worktree would be in the repository it shares, and
+  # one whose branch the listed checkout's has parted from: both sides
+  # then stay as they are for the user to join.
   defp remove(%Workspace{type: "repo", copy: true, path: path} = workspace) do
     with true <- File.dir?(path),
          {:ok, source} <- source(workspace.repo),
          {:ok, []} <- Copy.uncommitted(path),
+         {:ok, 0} <- Copy.left_behind(source, path, workspace.branch),
          {:ok, _id} <- Copy.snapshot(source, path, workspace.branch),
+         :ok <- Copy.record(source, path, workspace.branch),
          {:ok, _} <- File.rm_rf(path) do
+      Copy.forget(source, path)
       mark_removed(workspace)
     else
       false ->
@@ -1050,6 +1051,9 @@ defmodule Joseph.Workspaces do
 
       {:ok, [_ | _]} ->
         {:kept, {:git, "the task's repository has changes that are not committed"}}
+
+      {:ok, _commits} ->
+        {:kept, {:git, "the task's repository has commits that are not on the task's branch"}}
 
       {:error, reason} ->
         {:kept, reason}
@@ -1117,14 +1121,16 @@ defmodule Joseph.Workspaces do
   defp add_copy(source, repo, branch) do
     id = Ecto.UUID.generate()
     name = String.replace(branch, "/", "-") <> "-" <> String.slice(id, 0, 8)
-    path = Path.join(worktrees_dir(repo), name)
+    path = Path.join([Copy.root(), repo, name])
 
-    {base, default, fetched} = base(source)
-
-    with :ok <- not_default(repo, branch, default, fetched),
+    # The folder is there before git looks at the remote, so that it is
+    # hidden from it.
+    with :ok <- make_dir(Path.dirname(path)),
+         :ok <- apart(source, repo),
+         {base, default, fetched} = seen_base(source),
+         :ok <- not_default(repo, branch, default, fetched),
          :ok <- not_checked_out(source, repo, branch),
-         :ok <- make_dir(Path.dirname(path)),
-         :ok <- Copy.create(source, path, branch, base),
+         :ok <- copied(Copy.create(source, path, branch, base), repo, branch, fetched),
          {:ok, workspace} <-
            insert_worktree(source, %Workspace{
              id: id,
@@ -1141,6 +1147,52 @@ defmodule Joseph.Workspaces do
       end
     end
   end
+
+  defp copied({:error, :no_base}, repo, branch, fetched) do
+    reason = if is_tuple(fetched), do: elem(fetched, 1)
+    {:error, {:no_base, repo, branch, reason}}
+  end
+
+  defp copied(result, _repo, _branch, _fetched), do: result
+
+  # The folder of the tasks' repositories and the places the server's git
+  # works in are never one inside the other, or git would have both in
+  # view: every listed checkout with its git folders, and this one's
+  # remote when it is on this machine.
+  defp apart(source, repo) do
+    root = Dirs.real(Copy.root())
+    listed = for name <- Map.keys(Application.get_env(:joseph, :repos, %{})), do: repo_path(name)
+
+    places =
+      Enum.flat_map(Enum.uniq([source | listed]), &places/1) ++
+        case Git.remote(source) do
+          nil -> []
+          remote -> local(Git.remote_url(source, remote), source)
+        end
+
+    if Enum.any?(places, &(inside?(&1, root) or inside?(root, &1))),
+      do: {:error, {:copies_overlap, repo, Copy.root()}},
+      else: :ok
+  end
+
+  defp places(path) when is_binary(path) do
+    case Dirs.find(path) do
+      {:ok, dirs} -> for place <- [path, dirs.git_dir, dirs.common_dir], do: Dirs.real(place)
+      {:error, _} -> [Dirs.real(path)]
+    end
+  end
+
+  defp places(_no_path), do: []
+
+  defp local(url, source) when is_binary(url) do
+    if Hosts.host(url) == :local,
+      do: [url |> String.replace_prefix("file://", "") |> Path.expand(source) |> Dirs.real()],
+      else: []
+  end
+
+  defp local(_no_url, _source), do: []
+
+  defp inside?(path, folder), do: path == folder or String.starts_with?(path, folder <> "/")
 
   defp not_checked_out(source, repo, branch) do
     case Git.worktrees(source) do
@@ -1295,15 +1347,24 @@ defmodule Joseph.Workspaces do
   # where the checkout's current commit has to do. The default branch is
   # known even then, from the checkout or the remote, so that no task
   # branch can be it; `nil` only with no remote, or none that says.
-  defp base(source) do
+  defp base(source),
+    do: base(source, &Git.fetch_or_refused/2, &["refs/remotes/#{&1}/"])
+
+  # The same for a sandboxed task, from the server's own look at the
+  # remote. One it has not had a look at yet has only what an ordinary
+  # fetch left.
+  defp seen_base(source),
+    do: base(source, &Git.look/2, &[Git.Call.seen(&1) <> "heads/", "refs/remotes/#{&1}/"])
+
+  defp base(source, fetch, places) do
     case Git.remote(source) do
       remote when is_binary(remote) ->
-        fetched = Git.fetch_or_refused(source, remote)
+        fetched = fetch.(source, remote)
 
         case Git.default_branch(source, remote, ask: not Git.unreachable?(fetched)) do
           branch when is_binary(branch) ->
-            ref = "refs/remotes/#{remote}/#{branch}"
-            {if(Git.ref_exists?(source, ref), do: ref), branch, fetched}
+            refs = for place <- places.(remote), do: place <> branch
+            {Enum.find(refs, &Git.ref_exists?(source, &1)), branch, fetched}
 
           nil ->
             {nil, :unknown, fetched}
@@ -1758,6 +1819,18 @@ defmodule Joseph.Workspaces do
         "worktree of it, so the server could not take a sandboxed task's commits into " <>
         "it. Ask the user to switch that checkout to another branch, or give the task " <>
         "another branch"
+
+  def explain({:no_base, repo, branch, reason}),
+    do:
+      "the server has not seen the default branch of #{repo}'s remote, so there is nothing " <>
+        "published that a sandboxed task's branch #{branch} could start from" <>
+        if(reason, do: ", and it could not fetch it because #{reason}", else: "")
+
+  def explain({:copies_overlap, repo, root}),
+    do:
+      "a listed repository, or the remote of #{repo}, is in the same place as #{root}, which " <>
+        "holds the sandboxed tasks' repositories alone. The user has to move one of them " <>
+        "before a sandboxed task can start"
 
   def explain({:sandbox, reason}), do: Joseph.Sandbox.explain(reason)
 

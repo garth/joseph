@@ -445,6 +445,52 @@ defmodule Joseph.Workspaces.Git.CallTest do
       refute log =~ "evil"
     end
 
+    test "is pushed to at the one address found, whatever the settings say later", context do
+      put_push_local(true)
+      remote = Path.join(context.tmp, "remote.git")
+      git!(context.tmp, ["init", "--quiet", "--bare", "elsewhere.git"])
+      elsewhere = Path.join(context.tmp, "elsewhere.git")
+      id = context.main |> git!(["rev-parse", "HEAD"]) |> String.trim()
+      heads = &git!(&1, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+
+      assert {:ok, ^remote} = address = Git.push_address(context.main, "origin")
+      {:ok, pinned} = address
+      git!(context.main, ["remote", "set-url", "origin", elsewhere])
+      put_rewrites([{elsewhere, remote}])
+
+      assert Git.default_branch(context.main, "origin", record: false, address: pinned) == "main"
+      assert :ok = Git.push_or_refused(context.main, "origin", pinned, id, "made")
+      assert heads.(remote) =~ "made"
+      assert heads.(elsewhere) == ""
+    end
+
+    test "is pushed to where the server's own settings rewrite its address to", context do
+      put_hosts(["host.invalid", "other.invalid"])
+      git!(context.main, ["config", "remote.origin.url", "https://host.invalid/a/b.git"])
+      assert Git.push_address(context.main, "origin") == {:ok, "https://host.invalid/a/b.git"}
+
+      # The longest that matches is the one git takes.
+      put_rewrites([
+        {"https://other.invalid/", "https://host.invalid/"},
+        {"ssh://git@other.invalid/", "https://host.invalid/a/"}
+      ])
+
+      assert Git.push_address(context.main, "origin") == {:ok, "ssh://git@other.invalid/b.git"}
+
+      # The host counts that the push goes to.
+      put_hosts(["host.invalid"])
+
+      capture_log(fn ->
+        assert {:refused, reason} = Git.push_address(context.main, "origin")
+        assert reason =~ "not one"
+      end)
+
+      # The repository's own settings rewrite nothing.
+      put_rewrites([])
+      git!(context.main, ["config", "url.https://other.invalid/.insteadOf", "https://host"])
+      assert Git.push_address(context.main, "origin") == {:ok, "https://host.invalid/a/b.git"}
+    end
+
     # An HTTP server that asks for a login, so that git looks for one.
     test "asks the user's credential helper and not the repository's", context do
       port = login_server()
@@ -616,6 +662,27 @@ defmodule Joseph.Workspaces.Git.CallTest do
       assert message =~ ~r/\Ax{1000}/
       assert byte_size(message) <= 65_536
       assert File.ls!(shared) == []
+    end
+
+    # As above, and looks for a sandboxed task's repository.
+    test "does not have the sandboxed tasks' repositories in view of a fetch", context do
+      root = Joseph.Workspaces.Copy.root()
+      File.mkdir_p!(Path.join(root, "app/task"))
+      on_exit(fn -> File.rm_rf!(root) end)
+      seen = Path.join(context.tmp, "seen")
+      ssh = Path.join(context.tmp, "ssh")
+      File.write!(ssh, "#!/bin/sh\nls -A '#{root}' '#{context.main}' > '#{seen}'\nexit 1\n")
+      File.chmod!(ssh, 0o755)
+      put_hosts(["host.invalid"])
+      git!(context.main, ["config", "remote.origin.url", "ssh://host.invalid/a/b"])
+      global = Path.join(context.tmp, "global")
+      File.write!(global, "[core]\n\tsshCommand = #{ssh}\n")
+      put_env("GIT_CONFIG_GLOBAL", global)
+      put_env("GIT_SSH_COMMAND", nil)
+
+      assert {:error, {:git, _}} = Git.fetch(context.main, "origin")
+      assert File.read!(seen) =~ "a.txt"
+      refute File.read!(seen) =~ "app"
     end
 
     # A submodule's own configuration is one the settings do not reach.
@@ -835,12 +902,18 @@ defmodule Joseph.Workspaces.Git.CallTest do
 
       refute File.exists?(Path.join(context.main, "a.txt"))
 
-      # A git folder that is a file, as a worktree's is, names a folder
-      # that is not in the sandbox.
-      assert {:error, {:git, _reason}} =
+      # The listed checkout may be a worktree of another, whose git folder
+      # then has the refs.
+      assert {:ok, _output} =
                Git.confined(context.tree, ["update-ref", "refs/heads/more", id], write: :git)
 
-      refute git!(context.main, ["branch", "--list", "more"]) =~ "more"
+      assert git!(context.main, ["rev-parse", "more"]) |> String.trim() == id
+
+      # Reading it writes in neither.
+      assert {:error, {:git, _reason}} =
+               Git.confined(context.tree, ["update-ref", "refs/heads/most", id], write: :listed)
+
+      refute git!(context.main, ["branch", "--list", "most"]) =~ "most"
     end
   end
 
@@ -950,7 +1023,23 @@ defmodule Joseph.Workspaces.Git.CallTest do
     end
   end
 
+  defp put_push_local(value) do
+    Application.put_env(:joseph, :git_push_local, value)
+    on_exit(fn -> Application.delete_env(:joseph, :git_push_local) end)
+  end
+
+  # `{to, from}` pairs, as the server's own environment gives git settings.
+  defp put_rewrites(rewrites) do
+    put_env("GIT_CONFIG_COUNT", to_string(length(rewrites)))
+
+    for {{to, from}, n} <- Enum.with_index(rewrites) do
+      put_env("GIT_CONFIG_KEY_#{n}", "url.#{to}.insteadOf")
+      put_env("GIT_CONFIG_VALUE_#{n}", from)
+    end
+  end
+
   defp put_jail(nil), do: Application.delete_env(:joseph, :git_jail)
+
   defp put_jail(jail), do: Application.put_env(:joseph, :git_jail, jail)
 
   defp put_env(name, value) do

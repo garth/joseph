@@ -6,8 +6,8 @@ defmodule Joseph.Workspaces.Push do
   What it pushes is fixed here and not by the task. The branch is the one
   the task was given when it was created, which the session keeps: the
   workspace's row and the task's repository must both still be on it.
-  The server takes that branch as it stands into the listed checkout
-  (`Joseph.Workspaces.Copy.snapshot/3`) and pushes the commit it then
+  The server takes that branch as it stands into the listed checkout, to a
+  ref of its own (`Joseph.Workspaces.Copy.snapshot/3`), and pushes the commit it then
   holds, by its id, to the branch of the same name on the repository's
   remote. So what leaves the machine is what the server took, whatever
   the task does to its repository meanwhile. It is never the remote's
@@ -20,8 +20,11 @@ defmodule Joseph.Workspaces.Push do
   never in the task's repository, so the remote, its address and the
   repository's name for `gh` are read from settings the task cannot
   write. The push goes to the address the remote is fetched from, and a
-  remote with another address for pushes is refused. The remote's default
-  branch is asked of the remote each time.
+  remote with another address for pushes is refused. That address is
+  worked out once (`Joseph.Workspaces.Git.push_address/2`), and everything
+  of the push then uses it: the question which branch is the remote's
+  default, asked after the commit is fixed, the push itself, and the name
+  of the repository for the pull request.
 
   The pull request is opened with `gh` when the policy has tasks end with
   one (`repo_finish`), with the title and text the task gives, against
@@ -53,19 +56,44 @@ defmodule Joseph.Workspaces.Push do
          :ok <- allowed(workspace),
          {:ok, source} <- source(workspace),
          {:ok, remote} <- remote(source),
-         {:ok, default} <- default(source, remote, branch),
+         {:ok, address} <- Git.push_address(source, remote),
          {:ok, id} <- snapshot(source, workspace, branch),
-         :ok <- push(source, remote, id, branch) do
-      # The task's repository learns that the remote has its branch.
-      Copy.refresh(source, workspace.path)
-
-      {url, note} = pull_request(workspace, source, remote, default, title, body(body))
+         {:ok, default} <- default(source, remote, address, branch),
+         :ok <- push(source, remote, address, id, branch) do
+      kept = keep(source, workspace.path, remote, branch, id)
+      {url, note} = pull_request(workspace, source, remote, address, default, title, body(body))
+      note = [note | kept] |> Enum.reject(&is_nil/1) |> Enum.join(" ") |> then(&(&1 != "" && &1))
       if url, do: Sessions.set_pr_url(session.id, url, %{sender: "session/" <> session.id})
 
-      {:ok, %{branch: branch, remote: remote, pr_url: url, note: note}}
+      {:ok, %{branch: branch, remote: remote, pr_url: url, note: note || nil}}
     else
       {:refused, reason} -> {:error, {:push, reason}}
     end
+  end
+
+  # What this machine notes of a push that the remote took: the listed
+  # checkout's branch moves on to it, and the task's repository learns
+  # that the remote has its branch. The branch stays pushed when either
+  # fails, and the task is told which did.
+  defp keep(source, path, remote, branch, id) do
+    recorded =
+      with {:error, {:git, reason}} <- Copy.record(source, path, branch),
+           do:
+             "The listed checkout's own branch #{branch} stays where it was: #{reason}. Say so " <>
+               "in needs_attention when you complete the task."
+
+    learnt =
+      with :ok <- Copy.seen(source, remote, branch, id),
+           :ok <- Copy.refresh(source, path) do
+        :ok
+      else
+        _error ->
+          "The task's repository could not be told that the remote has the branch, so git " <>
+            "status there still counts its commits as not pushed. fetch_remote brings it up " <>
+            "to date."
+      end
+
+    Enum.reject([recorded, learnt], &(&1 == :ok))
   end
 
   @doc """
@@ -73,12 +101,12 @@ defmodule Joseph.Workspaces.Push do
   new into the task's own repository, which cannot reach the remote
   itself.
 
-  The fetch is the server's ordinary one, in the listed checkout. What it
-  brought then goes to the task's repository
+  The fetch is the server's own look at the remote, in the listed checkout
+  (`Joseph.Workspaces.Git.look/2`). What it brought then goes to the task's repository
   (`Joseph.Workspaces.Copy.refresh/2`). One fetch of a repository runs at
   a time, and the remote is not asked again within `config :joseph,
-  :fetch_gap` milliseconds (15 seconds by default) of the last time, so
-  a task that asks in a loop does not keep the server at the remote.
+  :fetch_gap` milliseconds (15 seconds by default) of the last time,
+  whether that worked or not, so a task that asks in a loop does not keep the server at the remote.
 
   `{:ok, %{remote: remote, asked: boolean}}`, with `asked` false when the
   remote was asked moments ago, or `{:error, {:fetch, reason}}` in the
@@ -106,18 +134,20 @@ defmodule Joseph.Workspaces.Push do
       gap = Application.get_env(:joseph, :fetch_gap, 15_000)
 
       case :persistent_term.get(key, nil) do
-        last when is_integer(last) and now - last < gap ->
+        {last, :ok} when now - last < gap ->
           {:ok, false}
 
-        _ ->
-          case Git.fetch_or_refused(source, remote) do
-            :ok ->
-              :persistent_term.put(key, System.monotonic_time(:millisecond))
-              {:ok, true}
+        {last, refused} when now - last < gap ->
+          refused
 
-            {_refused_or_failed, reason} ->
-              {:refused, reason}
-          end
+        _ ->
+          result =
+            with {_refused_or_failed, reason} <- Git.look(source, remote), do: {:refused, reason}
+
+          # A failure counts too: a remote that is down is the one that must
+          # not be asked again at once.
+          :persistent_term.put(key, {System.monotonic_time(:millisecond), result})
+          with :ok <- result, do: {:ok, true}
       end
     end)
   end
@@ -210,8 +240,8 @@ defmodule Joseph.Workspaces.Push do
 
   # The remote's default branch has to be known, and to be another. The
   # remote is asked, at the address the push goes to.
-  defp default(path, remote, branch) do
-    case Git.default_branch(path, remote, record: false) do
+  defp default(path, remote, address, branch) do
+    case Git.default_branch(path, remote, record: false, address: address) do
       nil ->
         {:refused,
          "the remote's default branch could not be found, so the server cannot tell that " <>
@@ -232,23 +262,26 @@ defmodule Joseph.Workspaces.Push do
     end
   end
 
-  defp push(path, remote, id, branch) do
-    case Git.push_or_refused(path, remote, id, branch) do
+  defp push(path, remote, address, id, branch) do
+    case Git.push_or_refused(path, remote, address, id, branch) do
       :ok -> :ok
       {:refused, reason} -> {:refused, reason}
       {:failed, reason} -> {:refused, reason}
     end
   end
 
-  defp pull_request(workspace, source, remote, default, title, body) do
+  # Without a name for the repository the branch went to, nothing says
+  # whose branch a pull request would be for.
+  defp pull_request(workspace, source, remote, address, default, title, body) do
     with "pull-request" <- Policy.repo_finish(),
-         {:ok, base} <- base(source, remote, default) do
+         pushed when is_binary(pushed) <- repository(address) || :none,
+         {:ok, target, base} <- base(source, remote, pushed, default) do
       cond do
-        url = Workspaces.open_pull_request_of(workspace, remote, base) ->
+        url = Workspaces.open_pull_request_of(workspace, target, pushed, base) ->
           {url, nil}
 
         true ->
-          case Workspaces.open_pull_request(workspace, remote, base, title, body) do
+          case Workspaces.open_pull_request(workspace, target, pushed, base, title, body) do
             {:ok, url} ->
               {url, nil}
 
@@ -272,22 +305,31 @@ defmodule Joseph.Workspaces.Push do
       "The branch is pushed. The server opens pull requests only on a repository its gh " <>
         "command knows, and whose default branch it can find, so there is none here."
 
-  # The branch a pull request is opened against: the default branch of
-  # the repository `gh` opens it in. That is the one pushed to, unless
-  # the checkout names another to work against (`upstream`, `github`),
-  # whose default branch is then the checkout's record of it, or asked.
-  defp base(source, remote, default) do
-    case Workspaces.pull_request_remote(source) do
-      nil ->
-        :none
+  # The tests push to a folder, and give here the address it stands for.
+  defp repository(address) do
+    case Application.get_env(:joseph, :git_push_local) do
+      stands_for when is_binary(stands_for) -> Workspaces.repo_name(stands_for)
+      _ -> Workspaces.repo_name(address)
+    end
+  end
 
-      ^remote ->
-        {:ok, default}
+  # The repository a pull request is opened in and the branch it is
+  # against, which is that repository's default branch. It is the one
+  # pushed to, unless the checkout names another to work against
+  # (`upstream`, `github`), whose default branch is then the checkout's
+  # record of it, or asked.
+  defp base(source, remote, pushed, default) do
+    case Workspaces.pull_request_remote(source) do
+      other when other in [nil, remote] ->
+        {:ok, pushed, default}
 
       other ->
-        case Git.default_branch(source, other) do
-          nil -> :none
-          branch -> {:ok, branch}
+        with target when is_binary(target) <-
+               Workspaces.repo_name(Git.remote_url(source, other) || ""),
+             branch when is_binary(branch) <- Git.default_branch(source, other) do
+          {:ok, target, branch}
+        else
+          _ -> :none
         end
     end
   end

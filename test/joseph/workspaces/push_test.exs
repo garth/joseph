@@ -15,7 +15,7 @@ defmodule Joseph.Workspaces.PushTest do
   alias Joseph.Sessions
   alias Joseph.Tasks
   alias Joseph.Workspaces
-  alias Joseph.Workspaces.Push
+  alias Joseph.Workspaces.{Copy, Push}
 
   @moduletag :bwrap
   @moduletag skip: !SandboxHelpers.usable?() && "bubblewrap cannot make a sandbox here"
@@ -64,6 +64,7 @@ defmodule Joseph.Workspaces.PushTest do
       Application.delete_env(:joseph, Fake)
       File.rm_rf!(base)
       File.rm_rf!(Path.join(Paths.get(:workspaces), "app"))
+      File.rm_rf!(Copy.root())
     end)
 
     coordinator = running_session(%{kind: "coordinator", name: "coordinator"})
@@ -189,6 +190,34 @@ defmodule Joseph.Workspaces.PushTest do
     assert refused(task) =~ "default branch could not be found"
 
     assert git!(remote, ["rev-parse", "task-one"]) == git!(remote, ["rev-parse", "main"])
+  end
+
+  test "a push leaves the listed checkout's own branch alone when it went its own way",
+       context do
+    %{task: task, workspace: workspace, source: source, remote: remote} = context
+    git!(source, ["checkout", "--quiet", "-b", "task-one"])
+    commit!(source, "mine.txt", "the user's\n", "made in the checkout")
+    git!(source, ["checkout", "--quiet", "main"])
+    mine = git!(source, ["rev-parse", "task-one"])
+
+    assert {:ok, %{note: note}} = Push.run(task, "A title", nil)
+    assert note =~ "stays where it was"
+    assert git!(source, ["rev-parse", "task-one"]) == mine
+
+    assert git!(remote, ["rev-parse", "task-one"]) ==
+             git!(workspace.path, ["rev-parse", "HEAD"])
+  end
+
+  test "a push says so when the task's repository could not learn of it", context do
+    %{task: task, workspace: workspace, remote: remote} = context
+    # The tracking ref cannot be written while there is one below it.
+    git!(workspace.path, ["update-ref", "refs/remotes/origin/task-one/x", "HEAD"])
+    lock = Path.join(workspace.path, ".git/refs/remotes/origin/task-one.lock")
+    File.write!(lock, "")
+
+    assert {:ok, %{note: note}} = Push.run(task, "A title", nil)
+    assert note =~ "fetch_remote"
+    assert branches(remote) == ~w(main task-one)
   end
 
   describe "which branch is pushed" do
@@ -393,6 +422,8 @@ defmodule Joseph.Workspaces.PushTest do
       git!(source, ["remote", "add", "github", "https://github.com/example/app.git"])
       git!(source, ["update-ref", "refs/remotes/github/main", "main"])
       git!(source, ["symbolic-ref", "refs/remotes/github/HEAD", "refs/remotes/github/main"])
+      # The folder pushed to stands for the same repository.
+      Application.put_env(:joseph, :git_push_local, "https://github.com/example/app.git")
       gh = Path.join(base, "gh")
       File.write!(Path.join(base, "pr-list"), "[]")
 
@@ -500,6 +531,24 @@ defmodule Joseph.Workspaces.PushTest do
       refute args =~ "example/other"
     end
 
+    test "is not opened for a remote whose address names no repository", context do
+      %{task: task, base: base, remote: remote} = context
+      Application.put_env(:joseph, :git_push_local, "https://github.example.org/x")
+
+      assert {:ok, %{pr_url: nil, note: note}} = Push.run(task, "A title", nil)
+      assert note =~ "none here"
+      assert branches(remote) == ~w(main task-one)
+      refute File.exists?(Path.join(base, "gh-args"))
+    end
+
+    test "from a fork names the fork's owner", context do
+      Application.put_env(:joseph, :git_push_local, "git@github.com:someone/app.git")
+      assert {:ok, %{pr_url: @pr}} = Push.run(context.task, "A title", nil)
+
+      assert File.read!(Path.join(context.base, "gh-args")) =~
+               "pr create --repo example/app --head someone:task-one --base main"
+    end
+
     test "is left out where the policy has tasks end with a push", %{task: task, base: base} do
       SandboxHelpers.write_policy("sandbox:\n  default: on\nworkspaces:\n  repo_finish: push")
 
@@ -534,7 +583,7 @@ defmodule Joseph.Workspaces.PushTest do
 
       assert {:ok, %{remote: "origin", asked: true}} = Push.fetch(task)
       assert git!(workspace.path, ["rev-parse", "origin/main"]) == there
-      assert git!(source, ["rev-parse", "origin/main"]) == there
+      assert git!(source, ["rev-parse", "refs/joseph/remote/origin/heads/main"]) == there
 
       # The task's branch and files stay as they were.
       assert git!(workspace.path, ["rev-parse", "--abbrev-ref", "HEAD"]) == "task-one"
@@ -558,6 +607,23 @@ defmodule Joseph.Workspaces.PushTest do
 
       refute git!(workspace.path, ["rev-parse", "origin/main"]) ==
                git!(remote, ["rev-parse", "main"])
+    end
+
+    test "does not ask a remote that failed again moments later either", context do
+      %{task: task, remote: remote} = context
+      Application.put_env(:joseph, :fetch_gap, 60_000)
+      :persistent_term.erase({Push, :fetched, "app"})
+      on_exit(fn -> :persistent_term.erase({Push, :fetched, "app"}) end)
+
+      File.rename!(remote, remote <> ".away")
+      assert {:error, {:fetch, reason}} = Push.fetch(task)
+
+      # It is back, and the answer is still the one from before.
+      File.rename!(remote <> ".away", remote)
+      assert Push.fetch(task) == {:error, {:fetch, reason}}
+
+      Application.put_env(:joseph, :fetch_gap, 0)
+      assert {:ok, %{asked: true}} = Push.fetch(task)
     end
 
     test "says in the server's words why nothing was fetched", %{task: task} do

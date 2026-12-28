@@ -8,7 +8,7 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
 
   alias Joseph.Harness.Fake
   alias Joseph.{SandboxHelpers, Sessions, Tasks, Workspaces}
-  alias Joseph.Workspaces.Workspace
+  alias Joseph.Workspaces.{Copy, Workspace}
 
   @moduletag :bwrap
   @moduletag skip: !SandboxHelpers.usable?() && "bubblewrap cannot make a sandbox here"
@@ -40,6 +40,7 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       Application.delete_env(:joseph, Fake)
       File.rm_rf!(base)
       File.rm_rf!(Path.join(Joseph.Paths.get(:workspaces), "app"))
+      File.rm_rf!(Copy.root())
     end)
 
     %{base: base, source: source, remote: remote}
@@ -77,9 +78,12 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert {:ok, %Workspace{copy: true} = mine} = own("task-one")
       assert {:ok, %Workspace{copy: false} = shared} = worktree("task-two")
 
-      # Both are where a repository's task folders go.
+      # The one is apart from everything git reaches with the server's own
+      # rights.
+      assert Path.dirname(mine.path) == Path.join(Copy.root(), "app")
+      assert Path.dirname(shared.path) == Workspaces.worktrees_dir("app")
+
       for workspace <- [mine, shared] do
-        assert Path.dirname(workspace.path) == Workspaces.worktrees_dir("app")
         assert git!(workspace.path, ["rev-parse", "--abbrev-ref", "HEAD"]) == workspace.branch
         assert File.read!(Path.join(workspace.path, "a.txt")) == "one\n"
       end
@@ -111,8 +115,39 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert own("task-two") == {:error, {:branch_checked_out, "app", "task-two"}}
 
       assert Joseph.Repo.aggregate(Workspace, :count) == 0
-      assert File.ls(Workspaces.worktrees_dir("app")) in [{:ok, []}, {:error, :enoent}]
+      assert File.ls(Path.join(Copy.root(), "app")) in [{:ok, []}, {:error, :enoent}]
       assert Workspaces.explain({:branch_checked_out, "app", "task-one"}) =~ "task-one"
+    end
+
+    test "refuses when nothing the remote has could be the start", context do
+      # The remote cannot be reached, and the checkout has no record of it.
+      git!(context.source, ["remote", "set-head", "origin", "main"])
+      File.rename!(context.remote, context.remote <> ".away")
+      git!(context.source, ["update-ref", "-d", "refs/remotes/origin/main"])
+      commit!(context.source, "secret.txt", "only here\n", "never published")
+
+      assert {:error, {:no_base, "app", "task-one", _why} = error} = own("task-one")
+      assert Workspaces.explain(error) =~ "nothing published"
+      assert Joseph.Repo.aggregate(Workspace, :count) == 0
+      assert File.ls(Path.join(Copy.root(), "app")) in [{:ok, []}, {:error, :enoent}]
+    end
+
+    test "refuses when a listed repository is in the folder of the tasks' repositories",
+         context do
+      inside = Path.join([Copy.root(), "app", "listed"])
+      File.mkdir_p!(Path.dirname(inside))
+      git!(context.base, ["clone", "--quiet", context.remote, inside])
+      Application.put_env(:joseph, :repos, %{"app" => context.source, "b" => inside})
+
+      assert {:error, {:copies_overlap, "app", _root} = error} = own("task-one")
+      assert Workspaces.explain(error) =~ "alone"
+
+      # And so for a remote that is there.
+      Application.put_env(:joseph, :repos, %{"app" => context.source})
+      git!(context.source, ["remote", "set-url", "origin", inside])
+      assert {:error, {:copies_overlap, "app", _root}} = own("task-one")
+      git!(context.source, ["remote", "set-url", "origin", "file://" <> inside])
+      assert {:error, {:copies_overlap, "app", _root}} = own("task-one")
     end
 
     test "never makes one for the default branch" do
@@ -178,6 +213,53 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       refute git!(context.source, ["branch", "--list", "aside"]) =~ "aside"
       # Nothing was pushed for it.
       assert git!(context.remote, ["branch", "--format=%(refname:short)"]) == "main"
+    end
+
+    test "keeps a repository whose settings hide a draft" do
+      assert {:ok, mine} = own("task-one")
+      git!(mine.path, ["config", "status.showUntrackedFiles", "no"])
+      File.write!(Path.join(mine.path, "draft.txt"), "not committed\n")
+      assert {:kept, {:git, _}} = Workspaces.release(mine)
+      assert File.exists?(Path.join(mine.path, "draft.txt"))
+    end
+
+    test "keeps a repository with commits on another branch" do
+      assert {:ok, mine} = own("task-one")
+      git!(mine.path, ["checkout", "--quiet", "-b", "aside"])
+      commit!(mine.path, "b.txt", "two\n", "aside")
+      assert {:kept, {:git, reason}} = Workspaces.release(mine)
+      assert reason =~ "not on the task's branch"
+      assert File.dir?(mine.path)
+    end
+
+    test "keeps both sides when the listed checkout's branch went its own way", context do
+      assert {:ok, mine} = own("task-one")
+      commit!(mine.path, "b.txt", "two\n", "made by the task")
+      git!(context.source, ["checkout", "--quiet", "-b", "task-one"])
+      commit!(context.source, "c.txt", "three\n", "made by the user")
+      git!(context.source, ["checkout", "--quiet", "main"])
+      theirs = git!(context.source, ["rev-parse", "task-one"])
+
+      assert {:kept, {:git, _}} = Workspaces.release(mine)
+      assert git!(context.source, ["rev-parse", "task-one"]) == theirs
+      assert git!(mine.path, ["log", "-1", "--format=%s", "task-one"]) == "made by the task"
+    end
+
+    test "leaves the branch where a push put it, once the folder is gone", context do
+      assert {:ok, mine} = own("task-one")
+      commit!(mine.path, "b.txt", "two\n", "made by the task")
+      id = git!(mine.path, ["rev-parse", "HEAD"])
+
+      git!(context.source, [
+        "fetch",
+        "--quiet",
+        mine.path,
+        "task-one:refs/remotes/origin/task-one"
+      ])
+
+      assert {:removed, _workspace} = Workspaces.release(mine)
+      assert git!(context.source, ["rev-parse", "refs/heads/task-one"]) == id
+      assert git!(context.source, ["for-each-ref", "refs/joseph/taken"]) == ""
     end
 
     test "runs nothing the task's repository names", context do

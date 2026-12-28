@@ -76,6 +76,7 @@ defmodule Joseph.Workspaces.Git.Call do
   require Logger
 
   alias Joseph.{Command, ServerEnv}
+  alias Joseph.Workspaces.Copy
   alias Joseph.Workspaces.Git.{Dirs, Hosts, Ssh}
 
   # Git runs a hook that its configuration defines when `hook.<event>` is
@@ -110,7 +111,9 @@ defmodule Joseph.Workspaces.Git.Call do
   Runs git with `args` for the checkout at `dir`, or for no repository
   when `dir` is `nil`, and gives what `Joseph.Command.run/3` does, or
   `{:refused, reason}` when the checkout is not one to run git in.
-  `:timeout` is the limit in milliseconds.
+  `:timeout` is the limit in milliseconds. `:address` is an address that
+  `address/3` gave, for a command that talks to a remote: git then uses
+  that one, whatever the settings say by now.
   """
   @spec run(String.t() | nil, [String.t()], keyword()) ::
           Command.result() | {:refused, String.t()}
@@ -123,12 +126,74 @@ defmodule Joseph.Workspaces.Git.Call do
          {:ok, others} <- others(args),
          {:ok, config} <- config([dirs | others], timeout),
          :ok <- allowed(args, config) do
-      command(kind, dirs, args, config, timeout)
+      command(kind, dirs, args, config, Keyword.take(opts, [:timeout, :address]))
     end
   end
 
+  @doc """
+  The one address that the server pushes to for `remote` of the checkout
+  at `dir`, as `{:ok, address}`, or `{:refused, reason}` when it has none
+  to push to.
+
+  It is the address the remote is fetched from, with the rewrites that
+  the system's and the server's own settings ask for
+  (`url.<base>.insteadOf`) already made, and the host is checked after
+  them. A caller asks once and gives the answer to each command of one
+  push (`run/3`'s `:address`), so that what it learnt of the remote and
+  what it sends concern the same one.
+  """
+  @spec address(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:refused, String.t()} | :timeout
+  def address(dir, remote, opts) do
+    timeout = Keyword.fetch!(opts, :timeout)
+
+    with {:ok, dirs} when dirs != nil <- dirs(dir),
+         {:ok, config} <- config([dirs], timeout),
+         {:ok, url} <- remote_url(config, remote, dirs, "push"),
+         {:ok, url} <- rewritten(url, config),
+         {:ok, url} <- Hosts.check(url),
+         :ok <- receiver("push", url),
+         do: {:ok, url}
+  end
+
+  # What git makes of an address by `url.<base>.insteadOf`: the longest
+  # beginning that matches is replaced. One that would match again, whole,
+  # cannot be kept as it is (`fixed/1`).
+  defp rewritten(url, config) do
+    rules =
+      for {key, value} <- system_settings(config) ++ ServerEnv.git_settings(),
+          [_, base] <- [Regex.run(~r/\Aurl\.(.*)\.insteadof\z/is, key)],
+          value != "",
+          do: {value, base}
+
+    url =
+      case rules
+           |> Enum.filter(fn {start, _base} -> String.starts_with?(url, start) end)
+           |> Enum.max_by(fn {start, _base} -> byte_size(start) end, fn -> nil end) do
+        nil ->
+          url
+
+        {start, base} ->
+          base <> binary_part(url, byte_size(start), byte_size(url) - byte_size(start))
+      end
+
+    if Enum.any?(rules, fn {start, _base} -> start == url end),
+      do: {:refused, "git's settings rewrite the remote's address more than once"},
+      else: {:ok, url}
+  end
+
+  defp system_settings(config), do: for({"system", key, value} <- config, do: {key, value})
+
+  # The rule that keeps an address as it is, for a fetch and for a push. It
+  # matches the whole address, so no rule matches more, and git takes the
+  # first of two that match as much: this goes before the server's own
+  # settings, and `rewritten/2` has refused one of the system's.
+  defp fixed(nil), do: []
+  defp fixed(url), do: [{"url.#{url}.insteadOf", url}, {"url.#{url}.pushInsteadOf", url}]
+
   # What the server runs in a repository it only ever sees confined.
-  @confined ~w(init remote fetch checkout bundle status rev-parse for-each-ref rev-list update-ref)
+  @confined ~w(init remote fetch checkout bundle status rev-parse for-each-ref rev-list update-ref
+               ls-files)
 
   @doc """
   Runs git with `args` in the repository at `dir`, inside a sandbox that
@@ -147,9 +212,11 @@ defmodule Joseph.Workspaces.Git.Call do
   Options:
 
     * `:timeout`, the limit in milliseconds
-    * `:write`: `:none` (the default) binds the folder read-only, `:all`
-      lets git write in it, and `:git` lets it write in its `.git` folder
-      alone, which then has to be a folder
+    * `:write`: `:none` (the default) binds the folder read-only and
+      `:all` lets git write in it. The other two are for the listed
+      checkout, whose git folder may be elsewhere, as a linked worktree's
+      is, or borrow objects from another repository: `:listed` binds all
+      of these read-only, and `:git` lets git write in the git folders
     * `:folder`, `{:read, path}` or `{:write, path}`: one more folder to
       see, for what carries commits from one repository to the other
   """
@@ -200,8 +267,6 @@ defmodule Joseph.Workspaces.Git.Call do
   end
 
   defp confined_folders(dir, write) do
-    dot_git = Path.join(dir, ".git")
-
     cond do
       not match?({:ok, %File.Stat{type: :directory}}, File.lstat(dir)) ->
         {:refused, "not a folder: #{dir}"}
@@ -212,11 +277,12 @@ defmodule Joseph.Workspaces.Git.Call do
       write == :all ->
         {:ok, [{:write, dir}]}
 
-      write == :git and match?({:ok, %File.Stat{type: :directory}}, File.lstat(dot_git)) ->
-        {:ok, [{:read, dir}, {:write, dot_git}]}
-
       true ->
-        {:refused, "the repository's git folder is not a folder inside its checkout"}
+        with {:ok, dirs} <- dirs(dir) do
+          how = if write == :git, do: :write, else: :read
+          read = for path <- [dir, dirs.work_tree | borrowed(dirs)], path, do: {:read, path}
+          {:ok, read ++ for(path <- [dirs.git_dir, dirs.common_dir], do: {how, Dirs.real(path)})}
+        end
     end
   end
 
@@ -411,10 +477,11 @@ defmodule Joseph.Workspaces.Git.Call do
 
   defp allowed(_args, _config), do: :ok
 
-  defp command(:network, dirs, args, config, timeout),
-    do: remote_command(dirs, args, config, timeout)
+  defp command(:network, dirs, args, config, opts),
+    do: remote_command(dirs, args, config, opts[:address], opts[:timeout])
 
-  defp command(kind, dirs, args, config, timeout) do
+  defp command(kind, dirs, args, config, opts) do
+    timeout = opts[:timeout]
     jail = jail()
     args = harden(args)
 
@@ -545,14 +612,15 @@ defmodule Joseph.Workspaces.Git.Call do
   @error_output 65_536
   @links ~w(objects refs logs packed-refs reftable shallow)
 
-  defp remote_command(nil, _args, _config, _timeout),
+  defp remote_command(nil, _args, _config, _address, _timeout),
     do: {:refused, "the server talks to a remote only from a repository"}
 
-  defp remote_command(dirs, [command | _] = args, config, timeout) do
+  defp remote_command(dirs, [command | _] = args, config, address, timeout) do
     {own, theirs} = Enum.split_with(config, &planted?/1)
 
     with {:ok, options, remote, rest} <- remote_args(args),
-         {:ok, url} <- remote_url(config, remote, dirs, command),
+         {:ok, url} <-
+           if(address, do: {:ok, address}, else: remote_url(config, remote, dirs, command)),
          {:ok, url} <- Hosts.check(url),
          :ok <- receiver(command, url),
          :ok <- unlinked(dirs.common_dir),
@@ -562,7 +630,7 @@ defmodule Joseph.Workspaces.Git.Call do
           "fetch" ->
             # With a refspec given, git also refuses a group of remotes.
             ["fetch", "--upload-pack=git-upload-pack", "--no-recurse-submodules"] ++
-              ["--no-write-fetch-head" | options] ++ ["--", remote, refspec(remote)]
+              ["--no-write-fetch-head" | options] ++ ["--", remote | refspecs(remote, options)]
 
           "ls-remote" ->
             ["ls-remote", "--upload-pack=git-upload-pack" | options] ++ ["--", remote | rest]
@@ -583,10 +651,12 @@ defmodule Joseph.Workspaces.Git.Call do
       links =
         for name <- @links,
             path = Path.join(dirs.common_dir, name),
-            exists?(path),
+            # Git locks the packed refs to take a ref away, packed or not, and
+            # the lock goes beside the file that the link names.
+            name == "packed-refs" or exists?(path),
             do: {name, path}
 
-      variables = remote_environment(theirs)
+      variables = remote_environment(theirs, address)
 
       with {:ok, variables, files} <- connection(url, theirs, variables),
            do: run_remote(jail(), text, links, files, args, variables, timeout)
@@ -666,13 +736,30 @@ defmodule Joseph.Workspaces.Git.Call do
 
   defp refspec(remote), do: "+refs/heads/*:refs/remotes/#{remote}/*"
 
+  # A fetch that prunes is the server's own look at the remote
+  # (`Joseph.Workspaces.Git.look/2`): it writes under the names below and
+  # nowhere else, so pruning there takes away nothing that anyone but the
+  # server put there.
+  defp refspecs(remote, options) do
+    if "--prune" in options,
+      do: for(kind <- ~w(heads tags), do: "+refs/#{kind}/*:#{seen(remote)}#{kind}/*"),
+      else: [refspec(remote)]
+  end
+
+  @doc """
+  Where the listed checkout keeps the branches (`heads/`) and tags
+  (`tags/`) of `remote` as the server last saw them there, for the
+  repositories it makes for sandboxed tasks.
+  """
+  def seen(remote), do: "refs/joseph/remote/#{remote}/"
+
   # A repository on this machine that takes a push runs its own hooks to
   # do so, as the server's user and outside any sandbox, and whoever can
   # write to that repository wrote them. So the server pushes to a host
   # and never to a path. `config :joseph, :git_push_local` lets the tests
   # push to one.
   defp receiver("push", url) do
-    if Hosts.host(url) == :local and not Application.get_env(:joseph, :git_push_local, false),
+    if Hosts.host(url) == :local and !Application.get_env(:joseph, :git_push_local, false),
       do: {:refused, "the server does not push to a repository on this machine"},
       else: :ok
   end
@@ -688,10 +775,10 @@ defmodule Joseph.Workspaces.Git.Call do
   #
   # The check is made just before git runs, and a task that swaps a folder
   # for a link in the moment between the two still gets past it.
-  @written ~w(objects objects/pack objects/info refs refs/remotes logs logs/refs logs/refs/remotes
-              packed-refs reftable shallow)
+  @written ~w(objects objects/pack objects/info refs refs/remotes refs/joseph logs logs/refs
+              logs/refs/remotes logs/refs/joseph packed-refs reftable shallow)
   @listed ~w(objects objects/pack objects/info reftable)
-  @walked ~w(refs/remotes logs/refs/remotes)
+  @walked ~w(refs/remotes refs/joseph logs/refs/remotes logs/refs/joseph)
   @most_walked 100_000
 
   defp unlinked(common_dir) do
@@ -792,7 +879,7 @@ defmodule Joseph.Workspaces.Git.Call do
   defp plain?(branch) do
     branch != "" and not String.starts_with?(branch, "-") and
       not String.contains?(branch, "..") and
-      not (branch =~ ~r/[\s\x00-\x1f\x7f:*?\[\\^~]/)
+      not (branch =~ ~r/[\x00-\x20\x7f:*?\[\\^~]/)
   end
 
   # The address a fetch uses, which is the remote's first. An empty one
@@ -965,13 +1052,13 @@ defmodule Joseph.Workspaces.Git.Call do
   # The user's own credential helpers, which are in the global
   # configuration, given to git as the server's settings: git reads no
   # global configuration here, so nothing else in that file counts.
-  defp remote_environment(theirs) do
+  defp remote_environment(theirs, address) do
     users =
       for {"global", "credential." <> _ = key, value} <- theirs,
           String.ends_with?(key, ~w(.helper .username .usehttppath)),
           do: {key, value}
 
-    settings = ServerEnv.git_settings() ++ users ++ @settings
+    settings = fixed(address) ++ ServerEnv.git_settings() ++ users ++ @settings
 
     @variables ++
       [{"GIT_WORK_TREE", nil}, {"GIT_COMMON_DIR", nil}, {"GIT_CONFIG_GLOBAL", "/dev/null"}] ++
@@ -1011,7 +1098,9 @@ defmodule Joseph.Workspaces.Git.Call do
         ~s(printf '%s' "$JOSEPH_GIT_CONFIG_TEXT" | exec "$@" 3<&0 </dev/null)
 
     argv =
-      ["--die-with-parent", "--dev-bind", "/", "/", "--dev", "/dev", "--tmpfs", @private_dir] ++
+      ["--die-with-parent", "--dev-bind", "/", "/"] ++
+        hidden() ++
+        ["--dev", "/dev", "--tmpfs", @private_dir] ++
         [
           "--file",
           "3",
@@ -1036,6 +1125,13 @@ defmodule Joseph.Workspaces.Git.Call do
 
   defp run_remote(nil, text, links, _files, args, variables, timeout) do
     private_folder(fn dir -> run_in(dir, text, links, args, variables, timeout) end)
+  end
+
+  # The repositories of sandboxed tasks, which git with the server's reach
+  # never has in view (`Joseph.Workspaces.Copy.root/0`).
+  defp hidden do
+    root = Dirs.real(Copy.root())
+    if File.dir?(root), do: ["--tmpfs", root], else: []
   end
 
   defp run_in(dir, text, links, args, variables, timeout) do

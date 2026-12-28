@@ -188,38 +188,42 @@ The editor is outside this: it opens a task's folder as the server's user, with 
 A worktree shares the listed checkout's git folder: its objects, its branches, its settings and hooks, and the other worktrees.
 A sandbox that holds a worktree therefore has to hold that folder too, and git that the server later runs there with its own reach reads what a task wrote.
 So a sandboxed task on a repository does not get a worktree.
-It gets a repository of its own (`Joseph.Workspaces.Copy`): a full repository in the task's folder, with git storage and settings of its own and nothing borrowed from another, where a worktree would be.
+It gets a repository of its own (`Joseph.Workspaces.Copy`): a full repository, with git storage and settings of its own and nothing borrowed from another, at `<workspaces>/.sandboxed/<repo>/<branch>-<id>`.
+`Copy.root/0` gives that first folder, which holds the sandboxed tasks' repositories and nothing else.
 `Joseph.Workspaces.create/2` makes one when it is given `sandbox: true`, and marks the row with `copy` (a column of `workspaces`).
 Tasks outside the sandbox get a worktree exactly as before, and none of what follows runs for them.
 
 One rule holds throughout: git never has a task's repository and the listed checkout in one view.
 
 - Git runs on a task's repository only through `Joseph.Workspaces.Git.confined/3` (`confined/3` in `Joseph.Workspaces.Git.Call`): a few commands, wholly inside the sandbox for git, which holds that one folder and has no network, no home and none of the user's settings. Nothing is read from the repository before that sandbox is up, so no setting, link or hook in it is acted on with the server's reach. Without a sandbox for git (`config :joseph, :git_jail`) the call is refused, and a sandboxed task on a repository does not start (`:no_git_jail`).
-- Git with the server's reach, to fetch, to push and to ask the remote, runs only in the listed checkout (`Joseph.Workspaces.repo_path/1`), which no sandboxed task can write.
+- Git with the server's reach, to fetch, to push and to ask the remote, runs only in the listed checkout (`Joseph.Workspaces.repo_path/1`), which no sandboxed task can write. It sees an empty folder in the place of `Copy.root/0`. No worktree is made in that folder, and a task is refused when a listed repository, its git folder or a remote on this machine is inside it or holds it (`{:copies_overlap, repo, root}`).
 - Commits pass between the two as a file in a folder of the server's own (`Joseph.Workspaces.Git.with_folder/1`), which each side sees in turn.
 
 What each step does:
 
-- `Copy.create/4` makes the repository with `git init`, names the remote with an address that holds nothing to sign in with (`Copy.public_url/1`), brings the remote's branches and the tags on them as the listed checkout has them, and checks the task's branch out. The branch starts at the checkout's own branch of that name when it has one, or else at the base. A branch that is checked out in the listed checkout or in a worktree of it is refused (`{:branch_checked_out, repo, branch}`), since two places would then hold it.
-- `Copy.refresh/2` brings what the listed checkout has since learnt of the remote. The task cannot fetch, having no sign-in, so it asks with the tool `fetch_remote` (`Joseph.Workspaces.Push.fetch/1`): the server fetches in the listed checkout, at most once in `config :joseph, :fetch_gap` milliseconds for a repository (15 seconds by default) and one at a time, and then refreshes the task's repository.
-- `Copy.snapshot/3` takes the task's branch as it stands into the listed checkout and gives the commit's id. The whole branch first goes into an empty repository of the server's own, which takes it only when nothing is missing, so every commit and file the id stands for came from the task's repository and was checked on the way. The listed checkout then takes what it lacks from there. From then on the id is fixed, whatever the task does to its repository.
-- Removal (`Joseph.Workspaces.release/1`) keeps a task's repository that has files not committed, as it keeps such a worktree. Otherwise it takes a snapshot, so the branch's commits are in the listed checkout, and deletes the folder. Only the task's own branch is taken: other branches, stashes and settings the task made go with the folder.
+- `Git.look/2` fetches from the remote into names of the server's own, `refs/joseph/remote/<remote>/` in the listed checkout (`Joseph.Workspaces.Git.Call.seen/1`): the remote's branches under `heads/` and its tags under `tags/`, with those the remote has dropped taken away. The checkout's own tags and `refs/remotes/` can name commits that were never published, so what a task is given comes from here.
+- `Copy.create/4` makes the repository with `git init`, names the remote with an address that holds nothing to sign in with (`Copy.public_url/1`), brings the remote's branches and tags from those names, and checks the task's branch out. Before the first look at a remote has succeeded, as on a machine that is offline, it brings the branches under `refs/remotes/` and no tags. The branch starts at the checkout's own branch of that name when it has one, or else at the remote's default branch. With a remote whose default branch the server has not seen there is no start that is known to be published, and the task is refused (`{:no_base, repo, branch, reason}`). A branch that is checked out in the listed checkout or in a worktree of it is refused (`{:branch_checked_out, repo, branch}`), since two places would then hold it. A folder that is there already is left as it is.
+- `Copy.refresh/2` brings what the listed checkout has since learnt of the remote. The task cannot fetch, having no sign-in, so it asks with the tool `fetch_remote` (`Joseph.Workspaces.Push.fetch/1`): the server looks at the remote again, at most once in `config :joseph, :fetch_gap` milliseconds for a repository (15 seconds by default) and one at a time, and then refreshes the task's repository. A fetch that failed counts for that time too, and its reason is given again. A branch or tag the remote has dropped goes from the task's repository as well.
+- `Copy.snapshot/3` takes the task's branch as it stands into the listed checkout and gives the commit's id. The whole branch first goes into an empty repository of the server's own, which takes it only when nothing is missing, so every commit and file the id stands for came from the task's repository and was checked on the way. The listed checkout then takes what it lacks from there, under a name of the server's own for that task, `refs/joseph/taken/<folder>`. No branch of the checkout moves. From then on the id is fixed, whatever the task does to its repository.
+- `Copy.record/3` moves the checkout's branch of the same name on to that commit, and makes the branch when there is none. It only moves it forward. When the branch has commits the task's lacks, or is checked out somewhere, it stays where it is and the answer says so.
+- Removal (`Joseph.Workspaces.release/1`) deletes the folder only when nothing in it would be lost. It keeps a repository with changes that are not committed (`Copy.uncommitted/1`), and here a new file counts even when the repository's own `.git/info/exclude` hides it, as does a change to a file marked `assume-unchanged` or `skip-worktree`. It keeps one with commits that are neither on the task's branch nor from the remote, such as another branch or a stash (`Copy.left_behind/3`). It then takes a snapshot and records it, and keeps the repository when the checkout's branch could not move. After that it deletes the folder and drops the server's name for it (`Copy.forget/2`). Files that a committed or uncommitted `.gitignore` names go with the folder, as they do with a worktree, and so do settings the task made.
 
 A workspace of the other form on the same branch is released first when it holds nothing unsaved, and otherwise the new task is refused (`{:workspace_form, repo, branch, copy?}`).
 A task's repository is never given to a task outside the sandbox, nor a worktree to one inside.
 The direct lane works in the listed checkout itself, so a sandboxed task cannot use it (`:direct_lane`), and that is settled before the checkout is fetched for or moved.
 
-What it costs, measured on a copy of this repository (about 370 refs, 71 MB of git storage):
+What it costs, measured on a copy of this repository (about 370 refs, 18 MB of git storage):
 
 | | A worktree | A task's own repository |
 | --- | --- | --- |
-| Time to make | 0.1 s | 1.6 s |
-| Git storage of its own | next to nothing | 20 MB |
+| Time to make | 0.1 s | 0.9 s |
+| Git storage of its own | next to nothing | 21 MB |
 | Checked-out files | 20 MB | 20 MB |
 | A refresh with nothing new | | 0.1 s |
-| A snapshot of a branch with new commits | | 0.9 s |
+| A snapshot of a branch with new commits | | 0.8 s |
+| The checks before removal | | 0.2 s |
 
-A snapshot of a branch that has not moved, or that a remote already has, takes under 0.1 s.
+A snapshot of a branch that has not moved, or that a remote already has, takes about 0.1 s.
 The storage goes with the folder when the task's files are removed.
 The server keeps no copy of the remote besides the listed checkout.
 
@@ -233,11 +237,13 @@ A sandboxed task has no key or login for a remote, so the server pushes for it.
 
 - The branch is the one the task was given when it was made, which the session keeps (`sessions.branch`). The workspace's row and the task's repository must both still be on it, the workspace must be a task's own repository, and the task names nothing.
 - A repository under the policy's `sandbox.no_push` is refused (`Joseph.Policy.push?/2`), and so is every push while the policy cannot be read (`Joseph.Policy.load_own/0`).
-- Which remote, its address, its default branch and the repository's name on GitHub are read in the listed checkout, never in the task's repository. The remote's default branch has to be known and to be another branch, and the remote itself is asked (`Git.default_branch/3` with `record: false`).
+- Which remote, its address, its default branch and the repository's name on GitHub are read in the listed checkout, never in the task's repository.
+- `Git.push_address/2` works the address out once, with the rewrite rules of the server's settings applied and the host checked. Every later step is given that address and does not work it out again, so a setting changed in the middle of a push cannot split it over two repositories.
 - `Copy.snapshot/3` takes the branch into the listed checkout and gives the commit's id.
-- `Joseph.Workspaces.Git.push_or_refused/4` pushes that commit, by its id, to the branch of the same name, through `Joseph.Workspaces.Git.Call`. It takes no option from the caller and is never forced. Tags do not go with it (`--no-follow-tags`), whatever the user's settings say. It runs like a fetch: in the server's own git folder, with none of the repository's settings, hooks or helpers, to an allowed host only. A remote with a separate address for pushes (`pushurl`) is refused, so a push goes where a fetch comes from. A branch's name has to be one git takes, with no character that means something in a refspec. A remote that is a path on this machine is refused, because the repository that takes such a push runs its own hooks as the server's user.
-- `Copy.refresh/2` then tells the task's repository that the remote has its branch.
-- With `repo_finish` at `pull-request`, `Joseph.Workspaces.open_pull_request_of/3` looks for an open pull request from exactly this branch of the repository pushed to, against the base, and `open_pull_request/5` opens one with `gh pr create` otherwise, away from any repository a task can write, with the task's title and text as the values of `--title=` and `--body=`. The base is the default branch of the repository `gh` opens it in, which for a fork is the parent's. The address is recorded on the session as `complete_task` records one.
+- The remote at that address is then asked for its default branch (`Git.default_branch/3` with `record: false`), which has to be known and to be another branch. It is asked after the snapshot so that the answer is as new as it can be.
+- `Joseph.Workspaces.Git.push_or_refused/5` pushes that commit, by its id, to the branch of the same name, through `Joseph.Workspaces.Git.Call`. It takes no option from the caller and is never forced. Tags do not go with it (`--no-follow-tags`), whatever the user's settings say. It runs like a fetch: in the server's own git folder, with none of the repository's settings, hooks or helpers, to an allowed host only. A remote with a separate address for pushes (`pushurl`) is refused, so a push goes where a fetch comes from. A branch's name has to be one git takes, with no character that means something in a refspec. A remote that is a path on this machine is refused, because the repository that takes such a push runs its own hooks as the server's user.
+- `Copy.record/3` then moves the checkout's branch on, `Copy.seen/4` notes that the remote has the commit, and `Copy.refresh/2` tells the task's repository. The branch is on the remote by then, so when one of these fails the push still counts, and a note to the task says which.
+- With `repo_finish` at `pull-request`, `Joseph.Workspaces.open_pull_request_of/4` looks for an open pull request from exactly this branch of the repository pushed to, against the base, and `open_pull_request/6` opens one with `gh pr create` otherwise, away from any repository a task can write, with the task's title and text as the values of `--title=` and `--body=`. The base is the default branch of the repository `gh` opens it in, which for a fork is the parent's. The address is recorded on the session as `complete_task` records one.
 
 Every refusal is one of the server's own sentences.
 A push that fails after the branch went up is not undone, and a pull request that could not be opened comes back as a note beside `pushed: true`.
@@ -251,10 +257,10 @@ A push that fails after the branch went up is not undone, and a pull request tha
 - `test/joseph/sandbox_attachments_test.exs`: when a message's files reach the task's view (delivered, held, cancelled, taken in the middle of a turn, unconfirmed), a failure to put them there, a restart, and the clearing before a start or a resume.
 - `test/joseph/mcp/tasks_socket_test.exs`: who the tasks' socket serves, its folder, and that a server with no sandbox has none.
 - `test/joseph/sandbox_inside_test.exs`, tagged `:tmux`: the Claude Code adapter starts a stand-in `claude` in a real sandbox, and the stand-in reports what it could see, read, write and run, the sign-in's folder and the user's instructions among it. A setting the stand-in makes in its repository stays there. A sandbox that bubblewrap cannot make is not a start. Every secret and sign-in in it is invented, and so is the home (`user_home:` in `Joseph.SandboxHelpers.set_up/1`).
-- `test/joseph/workspaces/copy_test.exs`: a task's own repository made, refreshed and taken a snapshot of, with programs, links and borrowed storage planted in it.
-- `test/joseph/workspaces/own_repository_test.exs`: which form of workspace a task gets, the two forms meeting on one branch, removal, and the refusals that come before anything is made.
+- `test/joseph/workspaces/copy_test.exs`: a task's own repository made, refreshed and taken a snapshot of, with programs, links and borrowed storage planted in it, tags and branches that are only the checkout's, and work left anywhere but on the task's branch.
+- `test/joseph/workspaces/own_repository_test.exs`: which form of workspace a task gets, the two forms meeting on one branch, removal and what it keeps, repositories that share a place with the tasks', and the refusals that come before anything is made.
 - `test/joseph/workspaces/git/call_test.exs`: the confined commands, and that nothing else in the server reaches them.
-- `test/joseph/workspaces/push_test.exs`: the push against a remote in the temporary folder (`config :joseph, :git_push_local` lets a test push to a path), what is pushed when the task changes its repository after the snapshot, the branch the session keeps, tags, a separate push address, and the pull request with a stand-in `gh`.
+- `test/joseph/workspaces/push_test.exs`: the push against a remote in the temporary folder (`config :joseph, :git_push_local` lets a test push to a path), what is pushed when the task changes its repository after the snapshot, the branch the session keeps, tags, a separate push address, a rewrite rule added in the middle of a push, and the pull request with a stand-in `gh`.
 - `test/joseph/harness/claude_code/trust_test.exs`: `seed/2` with a link, a second name and a broken file in place of the state file.
 - `test/joseph/sessions/cleanup_sandbox_test.exs`: an archived task's clean-up while its sandbox's folders are still there.
 - `test/joseph_web/live/sandbox_mark_test.exs`: the mark's three states on the card and the page.
