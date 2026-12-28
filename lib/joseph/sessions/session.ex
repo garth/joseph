@@ -64,7 +64,9 @@ defmodule Joseph.Sessions.Session do
     # in an error, `blocked` for one whose agent waits at a prompt in its
     # terminal, `stalled` for a session in a turn whose agent shows no
     # sign of life, `awaiting_peer` for an idle worker that waits for a
-    # peer's reply (`Joseph.Messages`), `peer_no_reply` for one whose
+    # peer's reply (`Joseph.Messages`), `waiting` for one that waits for
+    # something it named that is not a person, until a time it gave
+    # (`Joseph.Tasks.declare_wait/4`), `peer_no_reply` for one whose
     # reply did not come in time, `message_unconfirmed` for one with a
     # message that may or may not have arrived, `message_waiting` for one
     # that has not been able to take a message, or to start, for a while.

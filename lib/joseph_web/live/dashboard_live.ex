@@ -136,8 +136,6 @@ defmodule JosephWeb.DashboardLive do
   @impl true
   def handle_params(params, _uri, socket) do
     first? = socket.assigns.page == nil
-    # The reader has gone elsewhere in the list: the answered rows go.
-    socket = socket |> NeedsComponents.seen() |> count_waiting()
     page = page_number(params["page"])
     collapsed = collapsed_groups(params)
     search = search_text(params["search"])
@@ -1537,6 +1535,7 @@ defmodule JosephWeb.DashboardLive do
           session={@task.session}
           class="mt-1 text-xs text-ink-muted"
         />
+        <.task_wait id={"#{@id}-wait"} wait={@task.wait} class="mt-1 text-xs text-ink-muted" />
         <%!-- An archived task's files are kept for a while, and then go. --%>
         <p
           :if={@task.files}
@@ -1628,15 +1627,52 @@ defmodule JosephWeb.DashboardLive do
   # pressed is ignored. Tests set it to 0 unless they test it. When the
   # card left the list, as an archived one does unless archived tasks are
   # shown, the next card moves up under the finger, and a tap on its
-  # archive button is ignored for as long.
+  # archive button is ignored for as long. An answered question's row
+  # leaves the "Needs you" list in the same way (`react`).
   defp bounced?({id, done, at, _left?}, id, action) when done != action, do: recent?(at)
   defp bounced?({_id, "archive", at, true}, _other, "archive"), do: recent?(at)
   defp bounced?(_last, _id, _action), do: false
+
+  defp recent?(nil), do: false
 
   defp recent?(at),
     do:
       System.monotonic_time(:millisecond) - at <
         Application.get_env(:joseph, :card_action_bounce_ms, 1_000)
+
+  # Sends the user's choice for a message, from its row in the list
+  # (`listed?`) or from the conversation.
+  defp react(socket, message, emoji, session, listed?) do
+    asked_in =
+      case session do
+        nil -> socket.assigns.coordinator
+        id when is_binary(id) -> Sessions.get_session(id)
+        _other -> nil
+      end
+
+    answer =
+      with %Session{kind: "coordinator"} <- asked_in,
+           {seq, ""} <- Integer.parse(message),
+           {:ok, _input} <-
+             Reactions.choose(asked_in, seq, emoji, %{device: socket.assigns.current_device.id}) do
+        {:ok, seq}
+      else
+        {:error, reason} -> {:error, reason}
+        _ -> {:error, :not_offered}
+      end
+
+    case answer do
+      {:ok, seq} when listed? ->
+        {:noreply,
+         assign(socket, :task_action_status, NeedsComponents.answered(asked_in.id, seq))}
+
+      {:ok, _seq} ->
+        {:noreply, socket}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, Reactions.explain(reason))}
+    end
+  end
 
   defp card_action(socket, action, id, meta) do
     result =
@@ -2001,49 +2037,22 @@ defmodule JosephWeb.DashboardLive do
   # hand cannot send an emoji that was not offered, or a second answer.
   # A button in a row of the "Needs you" list names the conversation its
   # message is in (`session`), which may be one that has ended. The row
-  # stays, ticked, on this page.
+  # goes with the event the answer writes, and the rows under it move up.
+  # The page keeps a tap meant for the row that went from answering the
+  # one that took its place (assets/js/tap_guard.js).
   def handle_event("react", %{"message" => message, "emoji" => emoji} = params, socket)
       when is_binary(message) and is_binary(emoji) do
-    asked_in =
-      case params["session"] do
-        nil -> socket.assigns.coordinator
-        id when is_binary(id) -> Sessions.get_session(id)
-        _other -> nil
-      end
-
-    answer =
-      with %Session{kind: "coordinator"} <- asked_in,
-           {seq, ""} <- Integer.parse(message),
-           {:ok, _input} <-
-             Reactions.choose(asked_in, seq, emoji, %{device: socket.assigns.current_device.id}) do
-        {:ok, seq}
-      else
-        {:error, reason} -> {:error, reason}
-        _ -> {:error, :not_offered}
-      end
-
-    case answer do
-      {:ok, seq} ->
-        socket = NeedsComponents.keep(socket, asked_in.id, seq)
-
-        # The button that was pressed in the list is gone or disabled, so
-        # the row takes the focus, which would otherwise be lost.
-        {:noreply,
-         if(is_binary(params["session"]),
-           do: NeedsComponents.focus(socket, asked_in.id, seq),
-           else: socket
-         )}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, Reactions.explain(reason))}
-    end
+    react(socket, message, emoji, params["session"], is_binary(params["session"]))
   end
+
+  def handle_event("react", _params, socket),
+    do: {:noreply, put_flash(socket, :error, Reactions.explain(:not_offered))}
 
   def handle_event("toggle_need", %{"id" => id}, socket) when is_binary(id),
     do: {:noreply, NeedsComponents.toggle(socket, id)}
 
   def handle_event("toggle_needs", _params, socket),
-    do: {:noreply, socket |> NeedsComponents.collapse() |> count_waiting()}
+    do: {:noreply, NeedsComponents.collapse(socket)}
 
   def handle_event("toggle_later", _params, socket),
     do: {:noreply, update(socket, :needs_later_open, &(not &1))}
@@ -2059,13 +2068,6 @@ defmodule JosephWeb.DashboardLive do
         {:noreply, socket}
     end
   end
-
-  # The phone's tasks panel was closed: the answered rows go.
-  def handle_event("needs_seen", _params, socket),
-    do: {:noreply, socket |> NeedsComponents.seen() |> count_waiting()}
-
-  def handle_event("react", _params, socket),
-    do: {:noreply, put_flash(socket, :error, Reactions.explain(:not_offered))}
 
   def handle_event("new_conversation", _params, socket) do
     socket =
@@ -2316,18 +2318,8 @@ defmodule JosephWeb.DashboardLive do
          socket
          |> assign(:form, message_form())
          |> assign(:reply_to, nil)
-         |> answered(reply)
          |> push_event("composer:clear", %{})}
     end
-  end
-
-  # A reply that answers a question of the "Needs you" list keeps its row
-  # on this page, ticked.
-  defp answered(socket, nil), do: socket
-
-  defp answered(socket, reply) do
-    session = reply[:session] || coordinator_id(socket.assigns.coordinator)
-    NeedsComponents.keep(socket, session, reply.message)
   end
 
   # The events that add a row to the "Needs you" list, take one off or
@@ -2338,8 +2330,8 @@ defmodule JosephWeb.DashboardLive do
                    input_waiting input_unconfirmed input_delivered input_wait_over
                    input_requested permission_requested permission_answered permission_expired
                    status_changed session_created stopped_without_report stalled stall_over
-                   turn_failed limit_wait blocked peer_wait_over chain_paused chain_resumed chain_ended
-                   peer_unlinked)
+                   turn_failed limit_wait blocked peer_wait_over wait_started wait_over
+                   chain_paused chain_resumed chain_ended peer_unlinked)
 
   defp needs_event(socket, %{type: type}) when type in @needs_events do
     before = open_questions(socket)
@@ -2797,7 +2789,7 @@ defmodule JosephWeb.DashboardLive do
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
                   stopped_without_report stalled stall_over turn_failed blocked progress
-                  limit_wait limit_resumed
+                  limit_wait limit_resumed wait_declared wait_started wait_over
                   peer_wait_over chain_paused chain_resumed chain_ended peer_unlinked
                   files_removed workspace_kept files_kept workspace_promoted
                   workspace_removed)
@@ -3184,7 +3176,6 @@ defmodule JosephWeb.DashboardLive do
     |> JS.remove_attribute("data-open", to: "#tasks-backdrop")
     |> JS.set_attribute({"aria-expanded", "false"}, to: "#tasks-open")
     |> JS.pop_focus()
-    |> JS.push("needs_seen")
   end
 
   # Reads Joseph's session and, unless `messages` is `:keep`, the
@@ -3351,13 +3342,18 @@ defmodule JosephWeb.DashboardLive do
   defp tasks(sessions, socket) do
     ids = Enum.map(sessions, & &1.id)
     notes = Sessions.latest_progress(ids)
+    waits = Sessions.waits(sessions)
     began = ids |> Enum.filter(&running?(sessions, &1)) |> Sessions.turns_began()
     topics = Topics.of_tasks(ids, coordinator_id(socket.assigns.coordinator))
     icons = Icons.versions()
 
     Enum.map(
       sessions,
-      &task(&1, notes[&1.id], began[&1.id], Map.get(topics, &1.id, []), icons, socket)
+      fn %{id: id} = session ->
+        session
+        |> task(notes[id], began[id], Map.get(topics, id, []), icons, socket)
+        |> Map.put(:wait, waits[id])
+      end
     )
   end
 

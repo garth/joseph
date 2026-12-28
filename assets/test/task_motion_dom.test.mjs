@@ -47,6 +47,9 @@ const PAGE = `<!doctype html>
   #tasks > :not(:last-child) { margin-bottom: 8px; }
   [data-motion-skip] { display: none; }
 </style></head><body>
+<div id="copy-toast" role="status"></div>
+<h2 id="hidden" style="visibility: hidden" tabindex="-1">Hidden</h2>
+<h2 id="outside" tabindex="-1">Outside</h2>
 <div id="tasks" data-motion="on"><div id="tasks-empty" data-motion-skip>No tasks yet.</div></div>
 <script type="module">
   import {TaskMotion} from "/js/task_motion.js"
@@ -80,6 +83,11 @@ const PAGE = `<!doctype html>
   }
 
   window.kept = new Map()
+  // The answers that reach LiveView, which listens on the window.
+  window.sent = []
+  window.addEventListener("click", ({target}) => {
+    if (target.getAttribute("phx-click") === "react") window.sent.push(target.id)
+  })
   // LiveView copies a hook's functions onto the object it calls them on.
   window.hook = Object.assign(Object.create(TaskMotion), {el: list})
   window.load = (specs) => {
@@ -247,5 +255,152 @@ test("the task list's motion in a browser", {skip}, async t => {
     await page.waitForTimeout(50)
     await patch(["h-active", "b:active", "a:active"])
     assert.equal(await page.evaluate(() => document.activeElement === document.body), true)
+  })
+
+  // The "Needs you" group has `data-keep-focus`: a row that is answered,
+  // here or elsewhere, leaves with the focus in it.
+  const keeping = async specs => {
+    await fresh([])
+    await page.evaluate(() => (document.getElementById("tasks").dataset.keepFocus = "hidden outside"))
+    await page.evaluate(specs => window.load(specs), specs)
+  }
+  const focused = () => page.evaluate(() => document.activeElement.id || document.activeElement.tagName)
+
+  await t.test("the focus of a row that left goes to the next one, then back up", async () => {
+    await keeping(["heading", "a", "b", "c"])
+    await page.focus("#b-button")
+    await patch(["heading", "a", "c"])
+    assert.equal(await focused(), "c-button")
+    await patch(["heading", "a"])
+    assert.equal(await focused(), "a-button")
+    // The ghosts are copies that cannot take it.
+    await settle()
+    assert.equal(await focused(), "a-button")
+  })
+
+  await t.test("the last row of all gives the focus to what is shown outside", async () => {
+    await keeping(["heading", "a"])
+    await page.focus("#a-button")
+    await patch([])
+    assert.equal(await focused(), "outside")
+  })
+
+  await t.test("a row that left without the focus leaves it where it is", async () => {
+    await keeping(["heading", "a", "b"])
+    await page.focus("#outside")
+    await patch(["heading", "b"])
+    assert.equal(await focused(), "outside")
+    await page.focus("#b-button")
+    await page.focus("#outside")
+    await patch(["heading"])
+    assert.equal(await focused(), "outside")
+  })
+
+  await t.test("a pressed button that goes leaves the focus with its row", async () => {
+    await keeping(["heading", "a", "later", "b"])
+    await page.evaluate(() => {
+      const now = document.createElement("button")
+      now.id = "b-now"
+      window.kept.get("b").append(now)
+      now.focus()
+      now.remove()
+    })
+    await patch(["heading", "b", "a", "later"])
+    assert.equal(await focused(), "b-button")
+  })
+
+  await t.test("a list that does not keep the focus leaves it to others", async () => {
+    await fresh(["h-active", "a:active", "b:active"])
+    await page.focus("#a-button")
+    await patch(["h-active", "b:active"])
+    assert.equal(await focused(), "BODY")
+  })
+
+  // It also has `data-guard-taps`: the rows move under a finger that is
+  // already on its way to a button. Nothing is animated here, so that a tap
+  // comes well within the second on a busy machine too.
+  const guarding = async specs => {
+    await fresh([])
+    await page.emulateMedia({reducedMotion: "reduce"})
+    await page.evaluate(() => {
+      const list = document.getElementById("tasks")
+      list.dataset.guardTaps = ""
+      const observer = new MutationObserver(() => {
+        for (const el of list.querySelectorAll(":scope > div > button:not([phx-click])"))
+          el.setAttribute("phx-click", "react")
+      })
+      observer.observe(list, {childList: true})
+    })
+    await page.evaluate(specs => window.load(specs), specs)
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(r)))
+  }
+  // A click where the button stands now.
+  const tap = async id => {
+    const box = await page.evaluate(id => {
+      const {x, y, width, height} = document.getElementById(id).getBoundingClientRect()
+      return {x: x + width / 2, y: y + height / 2}
+    }, id)
+    await page.mouse.click(box.x, box.y)
+  }
+  const sent = () => page.evaluate(() => window.sent)
+  const said = () => page.evaluate(() => document.getElementById("copy-toast").textContent)
+
+  await t.test("a tap on the row that took another's place is not sent, and the page says so", async () => {
+    await guarding(["a", "b", "c"])
+    // The row went for a reason this page had no part in.
+    await patch(["b", "c"])
+    await tap("b-button")
+    assert.deepEqual(await sent(), [])
+    assert.match(await said(), /no answer was sent/)
+
+    // A patch that moves nothing does not begin the second again.
+    await page.waitForTimeout(700)
+    await patch(["b", "c"])
+    await page.waitForTimeout(350)
+    await tap("b-button")
+    assert.deepEqual(await sent(), ["b-button"])
+  })
+
+  await t.test("the second begins when the row goes, however long after the answer", async () => {
+    await guarding(["a", "b"])
+    await tap("a-button")
+    assert.deepEqual(await sent(), ["a-button"])
+    await page.waitForTimeout(1_100)
+    await patch(["b"])
+    await tap("b-button")
+    assert.deepEqual(await sent(), ["a-button"])
+  })
+
+  await t.test("a row that comes moves the others too", async () => {
+    await guarding(["a", "b"])
+    await patch(["new", "a", "b"])
+    await tap("a-button")
+    assert.deepEqual(await sent(), [])
+  })
+
+  await t.test("an answer by keyboard is sent at once", async () => {
+    await guarding(["a", "b"])
+    await patch(["b"])
+    await page.focus("#b-button")
+    await page.keyboard.press("Space")
+    await page.keyboard.press("Enter")
+    assert.deepEqual(await sent(), ["b-button", "b-button"])
+    assert.equal(await said(), "")
+  })
+
+  await t.test("rows that move because the reader folded a group hold nothing back", async () => {
+    await guarding(["a"])
+    await page.evaluate(() => {
+      const heading = document.createElement("h3")
+      heading.id = "heading"
+      heading.innerHTML = '<button id="fold" aria-expanded="false">Fold</button>'
+      document.getElementById("tasks").prepend(heading)
+      window.hook.updated()
+    })
+    await page.waitForTimeout(1_050)
+    await page.evaluate(() => document.getElementById("fold").setAttribute("aria-expanded", "true"))
+    await patch(["a", "b"])
+    await tap("b-button")
+    assert.deepEqual(await sent(), ["b-button"])
   })
 })

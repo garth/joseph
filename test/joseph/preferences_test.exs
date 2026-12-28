@@ -131,6 +131,74 @@ defmodule Joseph.PreferencesTest do
     end
   end
 
+  describe "connectors/0" do
+    @listed "connectors:\n  - server: timesheet_example\n    read: [whoami]"
+
+    test "are the policy's, and none on a server that has never had any" do
+      assert Preferences.connectors() == {:ok, []}
+
+      write_policy(@listed)
+
+      assert {:ok, [%{server: "timesheet_example", read: ["whoami"]}]} =
+               Preferences.connectors()
+    end
+
+    test "a policy that cannot be read is none where the last good one had none" do
+      write_policy("workspaces:\n  git_mode: branch")
+      assert Preferences.connectors() == {:ok, []}
+
+      write_policy("connectors: timesheet_example")
+      assert Preferences.connectors() == {:ok, []}
+    end
+
+    test "a policy that cannot be read is an error where the last good one had some" do
+      write_policy(@listed)
+      assert {:ok, [_connector]} = Preferences.connectors()
+
+      write_policy("connectors: timesheet_example")
+      assert {:error, {:invalid_policy, [problem]}} = Preferences.connectors()
+      assert problem =~ "connectors must be a list"
+
+      # An empty list is how a policy says that it has none any more, and
+      # that is remembered too.
+      write_policy("connectors: []")
+      assert Preferences.connectors() == {:ok, []}
+      write_policy("connectors: timesheet_example")
+      assert Preferences.connectors() == {:ok, []}
+    end
+
+    test "a policy that has lost its list is an error where the last good one had some" do
+      write_policy(@listed)
+      assert {:ok, [_connector]} = Preferences.connectors()
+      path = Joseph.Policy.path()
+
+      lost = fn ->
+        assert {:error, {:invalid_policy, [problem]}} = Preferences.connectors()
+        problem
+      end
+
+      # The file is gone, and then comes back broken.
+      File.rm!(path)
+      assert lost.() =~ "connectors: []"
+      write_policy("connectors: timesheet_example")
+      assert lost.() =~ "connectors must be a list"
+
+      for text <- ["", "# Guidance", "---\n#{@listed}\n", "---\nconnectors:\n---\n"] do
+        File.write!(path, text)
+        assert lost.() =~ "says nothing of them"
+      end
+
+      write_policy(@listed)
+      assert {:ok, [_connector]} = Preferences.connectors()
+    end
+
+    test "are in the context a task's agent is launched with" do
+      write_policy(@listed)
+      session = create_session(%{harness: "claude-code"})
+      assert {:ok, [%{server: "timesheet_example"}]} = Harness.context(session).connectors
+    end
+  end
+
   describe "describe/1" do
     test "gives the harness's options, the choice and what AGENTS.md says" do
       write_policy(@configured)

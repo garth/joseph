@@ -177,6 +177,137 @@ defmodule Joseph.PolicyTest do
       assert problem =~ "delegation.default_model must be a string"
     end
 
+    test "reads the connectors, and says of a tool whether it reads or changes" do
+      write_policy("""
+      connectors:
+        - server: timesheet_example
+          label: Timesheet
+          read: [whoami, list_activities]
+        - server: tickets-example
+      """)
+
+      assert {:ok, %Policy{connectors: [timesheet, tickets]}} = Policy.load()
+
+      assert timesheet == %{
+               server: "timesheet_example",
+               label: "Timesheet",
+               read: ~w(whoami list_activities),
+               sources: ~w(user local managed enterprise)
+             }
+
+      assert %{server: "tickets-example", label: "tickets-example", read: []} = tickets
+
+      from = %{"name" => "timesheet_example", "source" => "user"}
+
+      assert Policy.connector("mcp__timesheet_example__list_activities", from) ==
+               {:read, timesheet}
+
+      assert Policy.connector("mcp__timesheet_example__create_activity", from) ==
+               {:change, timesheet}
+
+      # A tool the list has never heard of counts as a change, and so does
+      # one that only begins like a tool that reads.
+      assert Policy.connector("mcp__timesheet_example__list_activities_and_clear", from) ==
+               {:change, timesheet}
+
+      assert Policy.connector("mcp__tickets-example__get_ticket", %{
+               "name" => "tickets-example",
+               "source" => "local"
+             }) == {:change, tickets}
+
+      assert Policy.connector("mcp__timesheet_example_two__whoami", from) == nil
+      assert Policy.connector("Bash", nil) == nil
+      assert Policy.connector(nil, nil) == nil
+    end
+
+    test "is sure of a connector only when the call's server is the one meant" do
+      write_policy("""
+      connectors:
+        - server: claude_ai_Time_Sheet
+          read: [whoami]
+        - server: tickets
+          read: [get_ticket, deep__get_ticket]
+          source: plugin
+      """)
+
+      whoami = &Policy.connector("mcp__claude_ai_Time_Sheet__whoami", &1)
+      ticket = &Policy.connector("mcp__tickets__" <> &1, %{"name" => &2, "source" => &3})
+
+      # The server's name is given as the person sees it.
+      assert {:read, _} = whoami.(%{"name" => "claude.ai Time Sheet", "source" => "claudeai"})
+
+      # The same name from the task's repository, another server, or no word
+      # of the server at all.
+      for origin <- [
+            %{"name" => "claude.ai Time Sheet", "source" => "project"},
+            %{"name" => "claude_ai_Time_Sheet", "source" => "user"},
+            %{"name" => "claude.ai Time", "source" => "claudeai"},
+            %{"name" => "claude.ai Time Sheet"},
+            %{},
+            "claudeai",
+            nil
+          ] do
+        assert {:unsure, %{server: "claude_ai_Time_Sheet"}} = whoami.(origin)
+      end
+
+      # `source` in the entry says where the server is from. A server whose
+      # name holds `__` is not the one its first part names.
+      assert {:read, _} = ticket.("get_ticket", "tickets", "plugin")
+      assert {:unsure, _} = ticket.("get_ticket", "tickets", "user")
+      assert {:read, _} = ticket.("deep__get_ticket", "tickets", "plugin")
+      assert {:unsure, _} = ticket.("deep__get_ticket", "tickets__deep", "plugin")
+    end
+
+    test "refuses connectors that a tool's name or a person could not tell apart" do
+      for {servers, problem} <- [
+            {[{"tickets", "A"}, {"tickets", "B"}], "are the same server"},
+            {[{"tickets", "A"}, {"tickets_", "B"}], "are the same server"},
+            {[{"tickets__two", "A"}, {"tickets", "B"}], "cannot tell"},
+            {[{"tickets", "Desk"}, {"timesheet", "desk "}], "have the same label"}
+          ] do
+        list = for {server, label} <- servers, do: %{server: server, label: label}
+
+        assert {:error, {:invalid_policy, [message]}} =
+                 Policy.parse("---\nconnectors: #{Jason.encode!(list)}\n---\n")
+
+        assert message =~ problem
+      end
+
+      assert {:ok, %Policy{connectors: [_, _]}} =
+               Policy.parse("---\nconnectors: [{server: tickets}, {server: tickets_two}]\n---\n")
+    end
+
+    test "tells a list with no connectors from a file that says nothing of them" do
+      assert {:ok, %Policy{connectors: [], connectors_given?: true}} =
+               Policy.parse("---\nconnectors: []\n---\n")
+
+      for text <- ["", "# Guidance", "---\nconnectors:\n---\n", "---\nconnectors: []\n"] do
+        assert {:ok, %Policy{connectors: [], connectors_given?: false}} = Policy.parse(text)
+      end
+    end
+
+    test "has no connectors unless the file names some, and none when it cannot be read" do
+      assert {:ok, %Policy{connectors: []}} = Policy.parse("# Guidance")
+      assert Policy.connector("mcp__timesheet_example__create_activity", nil) == nil
+
+      write_policy("delegation:\n  reuse: sometimes")
+      assert Policy.connector("mcp__timesheet_example__create_activity", nil) == nil
+    end
+
+    test "refuses connectors that could never match a tool" do
+      for {yaml, problem} <- [
+            {"connectors: timesheet", "connectors must be a list"},
+            {"connectors:\n  - label: Timesheet", "each entry needs a server"},
+            {"connectors:\n  - server: Time sheet", "letters, digits, _ and - only"},
+            {"connectors:\n  - server: timesheet\n    label: 5", "label of timesheet"},
+            {"connectors:\n  - server: timesheet\n    read: whoami", "read of timesheet"},
+            {"connectors:\n  - server: timesheet\n    source: [user]", "source of timesheet"}
+          ] do
+        assert {:error, {:invalid_policy, [message]}} = Policy.parse("---\n#{yaml}\n---\n")
+        assert message =~ problem
+      end
+    end
+
     test "the starter template is a valid policy" do
       assert {:ok, %Policy{max_concurrent: 4, body: "# How to coordinate" <> _}} = Policy.load()
     end

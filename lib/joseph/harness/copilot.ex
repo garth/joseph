@@ -194,19 +194,21 @@ defmodule Joseph.Harness.Copilot do
   Nobody reads this terminal: not the user and not Joseph. A reply you write here is seen \
   by nobody. What you find or do reaches someone only through a call to a joseph tool. In \
   this terminal the joseph tools are named joseph-complete_task, joseph-request_input, \
-  joseph-fail_task and joseph-report_progress, and every turn of yours must call one of \
-  the first three. The tools for linked tasks are joseph-send_message and \
+  joseph-fail_task, joseph-report_waiting and joseph-report_progress, and every turn of \
+  yours must call one of the first four. The tools for linked tasks are joseph-send_message and \
   joseph-list_peers.
   """
 
   @worker_closing """
   Before a turn of yours ends, check that you called joseph-complete_task, \
-  joseph-request_input or joseph-fail_task in it, and if you did not, call one now: a reply \
-  left in the terminal is never seen. The one turn that may end without them is one that sent \
+  joseph-request_input, joseph-report_waiting or joseph-fail_task in it, and if you did \
+  not, call one now: a reply left in the terminal is never seen. The one turn that may end \
+  without them is one that sent \
   a peer a message with expects_reply set to true and now waits for its answer. In \
   complete_task, put the result itself in outcome, not an account of the work. \
   A question asked with joseph-request_input stays open until it is answered, even if \
-  you do more work in the same turn after asking, so do not ask it again.
+  you do more work in the same turn after asking, so do not ask it again. To wait for \
+  something that is not a person, call joseph-report_waiting, never joseph-request_input.
   """
 
   @brief_footer """
@@ -214,7 +216,8 @@ defmodule Joseph.Harness.Copilot do
   From the Joseph server: nobody reads this terminal. When the work is done, call \
   joseph-complete_task with the result itself (the answer, figures, findings, links) in \
   outcome. If you need an answer first, call joseph-request_input once: the question stays \
-  open while you do anything else in that turn. If you cannot finish, call joseph-fail_task.\
+  open while you do anything else in that turn. If you must wait for something that is not a \
+  person, call joseph-report_waiting. If you cannot finish, call joseph-fail_task.\
   """
 
   @impl true

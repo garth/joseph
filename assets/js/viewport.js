@@ -141,6 +141,10 @@ const SHEET_PROPERTIES = [...PROPERTIES, "--keyboard-bottom"]
 // What an overlay's sheet is drawn with (JosephWeb.OverlayComponents).
 const SHEET = ".widgets-panel"
 
+// The terminal's touch keys, which stay above the keyboard while any of the
+// terminal shows (.terminal-keys in app.css).
+const KEYS = "[data-terminal-keys]"
+
 // `keep` is told of each element the script writes on, once, so that
 // LiveView can be made to leave its style alone.
 export function watchViewport(win = window, {keep = () => {}} = {}) {
@@ -165,6 +169,7 @@ export function watchViewport(win = window, {keep = () => {}} = {}) {
 
   // The overlay sheets that are open.
   const sheets = () => (doc.querySelectorAll ? [...doc.querySelectorAll(SHEET)] : [])
+  const keys = () => (doc.querySelectorAll ? [...doc.querySelectorAll(KEYS)] : [])
 
   const writeOn = (element, values) => {
     if (!kept.has(element)) {
@@ -180,7 +185,7 @@ export function watchViewport(win = window, {keep = () => {}} = {}) {
   // that finds nothing changed writes nothing.
   const write = (values, sheetValues) => {
     const page = targets()
-    const open = sheets()
+    const open = [...sheets(), ...keys()]
     for (const element of page) writeOn(element, values)
     for (const element of open) writeOn(element, sheetValues)
     written = new Set([...page, ...open])
@@ -200,23 +205,24 @@ export function watchViewport(win = window, {keep = () => {}} = {}) {
 
   const close = () => {
     root.classList.remove("keyboard-open")
-    for (const element of new Set([...written, ...targets(), ...sheets()])) {
+    for (const element of new Set([...written, ...targets(), ...sheets(), ...keys()])) {
       for (const name of SHEET_PROPERTIES) element.style.removeProperty(name)
     }
     written = new Set()
   }
 
   // On a page that scrolls as a document, the field in focus goes above
-  // the keyboard. For the terminal that is the bottom of its screen, where
-  // the prompt is, and not its hidden field. Done once for each field (and
-  // again if the keyboard grows), so the reader can scroll away after.
+  // the keyboard. For the terminal that is its bottom edge, where the prompt
+  // and the touch keys are, and not its hidden field. Done once for each
+  // field (and again if the keyboard grows), so the reader can scroll away
+  // after.
   const reveal = keyboard => {
     const active = doc.activeElement
     if (!active || !active.getBoundingClientRect) return
     if (revealed && revealed.element === active && revealed.height <= keyboard.height) return
     revealed = {element: active, height: keyboard.height}
 
-    const target = (active.closest && active.closest("[data-terminal-screen]")) || active
+    const target = (active.closest && active.closest("[data-terminal]")) || active
     const by = revealBy(target.getBoundingClientRect().bottom, keyboard)
     if (by > 0) win.scrollBy(0, by)
   }

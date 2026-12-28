@@ -42,6 +42,10 @@ defmodule Joseph.Harness.Codex.InstructionsTest do
     assert instructions =~ ~s[await tools.mcp__joseph__complete_task({outcome: "..."})]
     assert instructions =~ ~s[await tools.mcp__joseph__request_input({question: "..."})]
     assert instructions =~ ~s[await tools.mcp__joseph__fail_task({reason: "..."})]
+
+    assert instructions =~
+             ~s[await tools.mcp__joseph__report_waiting({reason: "...", minutes: 60})]
+
     assert instructions =~ "request_user_input_async"
     assert instructions =~ ~r/must hold the result itself/
 
@@ -49,7 +53,10 @@ defmodule Joseph.Harness.Codex.InstructionsTest do
     assert instructions =~ shared
 
     [_, closing] = String.split(instructions, shared, parts: 2)
-    assert closing =~ ~r/check that you called complete_task, request_input or\s+fail_task/
+
+    assert closing =~
+             ~r/check that you called complete_task, request_input,\s+report_waiting or fail_task/
+
     assert closing =~ ~r/put the result itself in outcome/
   end
 

@@ -85,7 +85,7 @@ defmodule Joseph.MCPTest do
       worker: worker
     } do
       assert tool_names(worker) ==
-               ~w(report_progress request_input complete_task fail_task
+               ~w(report_progress request_input report_waiting complete_task fail_task
                   widget_schema get_widget request_widget_change send_message list_peers)
     end
 
@@ -328,7 +328,7 @@ defmodule Joseph.MCPTest do
       assert [%{"id" => 1}, %{"id" => 2, "result" => %{"tools" => tools}}, %{"id" => 3} = call] =
                replies
 
-      assert length(tools) == 9
+      assert length(tools) == 10
       assert call["result"]["isError"] == false
       assert List.last(Sessions.list_events(worker.id)).type == "progress"
     end

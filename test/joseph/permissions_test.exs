@@ -534,6 +534,308 @@ defmodule Joseph.PermissionsTest do
     end
   end
 
+  describe "a tool of a connector in the policy" do
+    setup do
+      File.mkdir_p!(Joseph.Paths.get(:config))
+      on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
+
+      File.write!(Joseph.Policy.path(), """
+      ---
+      connectors:
+        - server: timesheet_example
+          label: Timesheet
+          read: [list_activities]
+      ---
+      """)
+    end
+
+    @server %{"name" => "timesheet_example", "source" => "user"}
+
+    defp over_mcp(session, tool, input \\ %{}, about \\ %{}) do
+      params =
+        Map.merge(
+          %{
+            "tool_name" => "mcp__timesheet_example__" <> tool,
+            "tool_input" => input,
+            "mcp_server" => @server
+          },
+          about
+        )
+
+      line = Jason.encode!(%{jsonrpc: "2.0", id: 1, method: "joseph/permission", params: params})
+
+      Task.async(fn ->
+        line |> Protocol.handle_line(session) |> IO.iodata_to_binary() |> Jason.decode!()
+      end)
+    end
+
+    test "is allowed at once, with nobody asked, when it only reads" do
+      session = working_session()
+
+      assert %{"result" => %{"behavior" => "allow"}} =
+               session |> over_mcp("list_activities") |> Task.await()
+
+      assert Sessions.pending_permissions(session.id) == []
+      refute "permission_requested" in types(session)
+      assert status(session) == "running"
+    end
+
+    test "is put to the person under the connector's label, and runs only when allowed" do
+      session = working_session()
+      input = %{"description" => "Review", "duration_minutes" => 30}
+      task = over_mcp(session, "create_activity", input)
+
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+
+      assert event.payload == %{
+               "tool_name" => "mcp__timesheet_example__create_activity",
+               "tool_input" => input,
+               "connector" => "Timesheet",
+               "connector_server" => "timesheet_example"
+             }
+
+      assert %{tool: "create_activity", via: "Timesheet"} =
+               JosephWeb.PermissionView.build(event.payload)
+
+      assert status(session) == "waiting_input"
+      assert Task.yield(task, 100) == nil
+
+      :ok = Sessions.answer_permission(session.id, event.seq, :allow)
+      assert %{"result" => %{"behavior" => "allow"}} = Task.await(task)
+    end
+
+    test "asks for a tool the policy has never heard of, and a refusal is passed on" do
+      session = working_session()
+      task = over_mcp(session, "list_activities_and_clear")
+
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+      :ok = Sessions.answer_permission(session.id, event.seq, {:deny, "No."})
+      assert %{"result" => %{"behavior" => "deny", "message" => "No."}} = Task.await(task)
+    end
+
+    test "asks, and says why, for a tool on the read list whose server is not the one meant" do
+      session = working_session()
+
+      for server <- [nil, %{"name" => "timesheet_example", "source" => "project"}] do
+        task = over_mcp(session, "list_activities", %{}, %{"mcp_server" => server})
+        [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+
+        # The card gives the server's own name, not the connector's label.
+        assert event.payload["connector_unsure"]
+        refute Map.has_key?(event.payload, "connector")
+
+        assert %{via: "timesheet_example", notes: [note]} =
+                 JosephWeb.PermissionView.build(event.payload)
+
+        assert note =~ "it isn't certain that it belongs to it"
+        :ok = Sessions.answer_permission(session.id, event.seq, {:deny, "No."})
+        assert %{"result" => %{"behavior" => "deny"}} = Task.await(task)
+      end
+    end
+
+    test "is refused with no card while the agent is in plan mode, which would drop the call" do
+      session = working_session()
+      about = %{"hook_event_name" => "PreToolUse", "permission_mode" => "plan"}
+
+      assert %{"result" => %{"behavior" => "deny", "message" => message}} =
+               session |> over_mcp("create_activity", %{}, about) |> Task.await()
+
+      assert message == Permission.planning()
+      refute "permission_requested" in types(session)
+
+      assert %{"result" => %{"behavior" => "allow"}} =
+               session |> over_mcp("list_activities", %{}, about) |> Task.await()
+    end
+
+    test "says so when Claude Code's own rules ask, after the gate has" do
+      session = working_session()
+      about = %{"hook_event_name" => "PermissionRequest"}
+      task = over_mcp(session, "create_activity", %{}, about)
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+
+      assert %{notes: [note]} = JosephWeb.PermissionView.build(event.payload)
+      assert note =~ "a second request for the same call"
+      :ok = Sessions.answer_permission(session.id, event.seq, :allow)
+      assert %{"result" => %{"behavior" => "allow"}} = Task.await(task)
+    end
+
+    test "is refused, in words for the agent, when nobody decides in time" do
+      Application.put_env(:joseph, :permission_timeout, 50)
+      session = working_session()
+
+      assert %{"result" => %{"behavior" => "deny", "message" => message}} =
+               session |> over_mcp("create_activity") |> Task.await()
+
+      assert message =~ "nothing was sent to Timesheet"
+      assert "permission_expired" in types(session)
+    end
+
+    test "is refused when the task has ended" do
+      session = working_session()
+      {:ok, _} = Sessions.cancel(session.id)
+
+      assert %{"result" => %{"behavior" => "deny", "message" => message}} =
+               session |> over_mcp("create_activity") |> Task.await()
+
+      assert message =~ "nothing was sent"
+    end
+
+    # What `joseph permission gate` answers for a call, run as Claude Code
+    # runs it: the call on standard input, and the session's token and the
+    # server's socket in the environment. An allow is `{0, output}`, with
+    # what was printed, and a refusal `{2, reason}`, with what went to
+    # standard error and nothing printed.
+    defp gate(session, socket, input) do
+      System.put_env("JOSEPH_MCP_SOCKET", socket)
+      System.put_env("JOSEPH_MCP_TOKEN", Joseph.MCP.token(session.id))
+      Task.async(fn -> run_gate(Jason.encode!(input)) end)
+    end
+
+    defp run_gate(input) do
+      said =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          printed =
+            ExUnit.CaptureIO.capture_io(input, fn ->
+              send(self(), {:status, Joseph.CLI.run(["permission", "gate"])})
+            end)
+
+          send(self(), {:printed, printed})
+        end)
+
+      assert_received {:status, status}
+      assert_received {:printed, printed}
+
+      case status do
+        0 ->
+          assert said == ""
+          {0, Jason.decode!(printed)["hookSpecificOutput"]}
+
+        2 ->
+          assert printed == ""
+          {2, String.trim(said)}
+      end
+    end
+
+    defp gate_socket(_context) do
+      before = Map.new(~w(JOSEPH_MCP_SOCKET JOSEPH_MCP_TOKEN), &{&1, System.get_env(&1)})
+
+      on_exit(fn ->
+        Enum.each(before, fn
+          {name, nil} -> System.delete_env(name)
+          {name, value} -> System.put_env(name, value)
+        end)
+      end)
+
+      socket = socket_path()
+      start_supervised!({Joseph.MCP.Server, socket: socket})
+      %{socket: socket}
+    end
+
+    @call %{
+      "hook_event_name" => "PreToolUse",
+      "tool_name" => "mcp__timesheet_example__create_activity",
+      "tool_input" => %{"description" => "Review", "duration_minutes" => 30},
+      "tool_use_id" => "toolu_made_up",
+      "mcp_server" => @server
+    }
+
+    test "waits at the gate, and an allowed call is sent as the person saw it", context do
+      %{socket: socket} = gate_socket(context)
+      session = working_session()
+      task = gate(session, socket, @call)
+
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+      assert event.payload["tool_input"] == @call["tool_input"]
+      assert event.payload["connector"] == "Timesheet"
+      assert Task.yield(task, 100) == nil
+
+      :ok = Sessions.answer_permission(session.id, event.seq, :allow)
+
+      assert Task.await(task) ==
+               {0,
+                %{
+                  "hookEventName" => "PreToolUse",
+                  "permissionDecision" => "allow",
+                  "updatedInput" => @call["tool_input"]
+                }}
+    end
+
+    test "tells the server what was sent, which holds it against what was allowed", context do
+      %{socket: socket} = gate_socket(context)
+      session = working_session()
+      task = gate(session, socket, @call)
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+      :ok = Sessions.answer_permission(session.id, event.seq, :allow)
+      assert {0, _output} = Task.await(task)
+
+      sent = fn about ->
+        input = @call |> Map.put("hook_event_name", "PostToolUse") |> Map.merge(about)
+
+        # Claude Code reads what a hook prints, so it prints nothing.
+        assert ExUnit.CaptureIO.capture_io(Jason.encode!(input), fn ->
+                 assert Joseph.CLI.run(["permission", "sent"]) == 0
+               end) == ""
+      end
+
+      sent.(%{})
+      refute "unapproved_call" in types(session)
+
+      sent.(%{"tool_input" => %{"description" => "Review", "duration_minutes" => 300}})
+      assert %{type: "unapproved_call", payload: payload} = last_event(session)
+      assert %{"fault" => "changed", "failed" => false} = payload
+      refute inspect(payload) =~ "300"
+    end
+
+    test "is refused at the gate with what the person said, or when nobody decides", context do
+      %{socket: socket} = gate_socket(context)
+      session = working_session()
+      task = gate(session, socket, @call)
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+      :ok = Sessions.answer_permission(session.id, event.seq, {:deny, "Not today."})
+
+      assert Task.await(task) == {2, "Not today."}
+
+      Application.put_env(:joseph, :permission_timeout, 50)
+      assert {2, reason} = session |> gate(socket, @call) |> Task.await()
+      assert reason =~ "nothing was sent to Timesheet"
+    end
+
+    test "is refused at the gate when the server goes away while the person decides",
+         context do
+      %{socket: socket} = gate_socket(context)
+      session = working_session()
+      task = gate(session, socket, @call)
+      [_event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+
+      :ok = stop_supervised(Joseph.MCP.Server)
+
+      # The agent reads the refusal and nothing about the connection.
+      assert Task.await(task, 20_000) == {2, Permission.unanswered()}
+    end
+
+    test "is refused at the gate when the hook cannot make sense of the call" do
+      assert run_gate("not JSON") == {2, Permission.unanswered()}
+
+      # Anything that is not the server's decision is a refusal.
+      for answer <- [nil, %{}, %{"behavior" => "ask"}, %{"behavior" => "deny"}] do
+        assert Permission.gate_output(@call, answer) == {:refuse, Permission.unanswered()}
+      end
+
+      assert Permission.unanswered() =~ "nothing was sent. Do not try it again"
+    end
+
+    test "is asked about as any tool is when the policy can no longer be read" do
+      File.write!(Joseph.Policy.path(), "---\nconnectors: none\n---\n")
+      session = working_session()
+      task = over_mcp(session, "list_activities")
+
+      [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+      refute Map.has_key?(event.payload, "connector")
+      :ok = Sessions.answer_permission(session.id, event.seq, :allow)
+      assert %{"result" => %{"behavior" => "allow"}} = Task.await(task)
+    end
+  end
+
   test "an expired request is an error over MCP" do
     Application.put_env(:joseph, :permission_timeout, 50)
     session = working_session()

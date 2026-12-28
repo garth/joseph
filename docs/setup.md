@@ -217,6 +217,7 @@ After the first `nixos-rebuild switch`, as the user the service runs as:
 
 1. Sign in to Claude Code: run `claude` once and follow its login (`sudo -u joseph -i claude` with the default account). Joseph and its tasks use that login.
    The module also makes Claude Code compact at about 200000 tokens (`claude.autoCompactWindow`; see [Compaction of Claude Code sessions](configuration.md#compaction-of-claude-code-sessions)).
+   If the account has connectors that change things in other services, decide which of them ask you first (see [Connectors that ask first](configuration.md#connectors-that-ask-first)) and turn on `claude.guardRefusals` with that list.
 2. Sign in to GitHub: `gh auth login`. Tasks open pull requests with `gh` and push with that user's credentials, so check that the user can push to each listed repository (see [How a task in a repository ends](configuration.md#how-a-task-in-a-repository-ends)).
 3. For the `codex` harness: `codex login` (see [Codex](harnesses.md#codex)). It is installed already; `codex.enable = false` leaves it out.
 4. If you want the `copilot` harness: nothing more when `gh auth status` shows you signed in, otherwise `copilot login` (see [GitHub Copilot](harnesses.md#github-copilot)).
@@ -242,7 +243,7 @@ The app is at <http://localhost:4000>. Joseph's agent starts with the server. In
 
 With `services.joseph.editor.enable = true`, a workspace opens in VS Code in the browser. [The editor](using.md#the-editor) in the user guide says how it is used and what its limits are.
 
-The editor is [openvscode-server](https://github.com/gitpod-io/openvscode-server), run as `joseph-editor.service` by the account the server runs as. Its version is the one in the host's nixpkgs, so it changes only when you update that. Telemetry is off. Extensions come from [Open VSX](https://open-vsx.org), not Microsoft's marketplace, which only Microsoft's own builds may use; the ones you install are kept in `editor.dataDir` and run as that account.
+The editor is [openvscode-server](https://github.com/gitpod-io/openvscode-server), run as `joseph-editor.service` by the account the server runs as. Its version is the one in the host's nixpkgs, so it changes only when you update that. Telemetry is off. Extensions come from [Open VSX](https://open-vsx.org), not Microsoft's marketplace, which only Microsoft's own builds may use; the ones you install are kept in `editor.dataDir` and run as that account. Your settings, shortcuts, tasks and snippets are in `preferences` in the same folder, for every browser ([Preferences](using.md#preferences)). Settings can hold a token, so only that account can read them. The server never clears `preferences/kept`, where it puts the files that lost to another browser's and those that were deleted. It takes up to 1,000 files and 50 MB. When it is full, the log says `a preference was not saved (kept_full)`, and the file in question stays as it is in its browser until you delete what you no longer need from the folder.
 
 How it is kept private:
 
@@ -280,6 +281,8 @@ Run that way, the editor also has to be restarted when a device is logged out. N
 How the server tells one run from the next: name a file in `JOSEPH_EDITOR_RUN_FILE` and have whatever starts the editor write something new there before each start, a random ID for instance. It proves the most when the server's account cannot write it, as in the NixOS module. Without it the server goes by the socket file (its device, inode and change time), which any process of that account can change, so a terminal left running in the editor could make the server open it again. A logout while the server cannot tell which run is there (no socket, or no run file yet) costs a second restart: the first run it sees may be the old one.
 
 The hold is kept in `JOSEPH_EDITOR_HOLD_FILE`, or `editor-hold` in the runtime location, so it is still there after the server restarts. Delete that file only when you have restarted the editor yourself and the server cannot see that you did.
+
+Name a folder in `JOSEPH_EDITOR_PREFERENCES_DIR` to have the server keep the editor's settings, shortcuts, tasks and snippets for every browser. The folder has to belong to the server's account, which closes it to everyone else, and neither it nor a folder above it may be one that others can write to or a symbolic link of a user's. The log says `the preferences cannot be kept` and why when it is not. Without the variable, each browser has its own.
 
 In development the editor works only at the address the server is configured with, `http://localhost:<PORT>`, since its websockets must come from that origin. `http://127.0.0.1:<PORT>` is another origin and gets no terminal.
 
@@ -522,6 +525,7 @@ The server makes no backups of its own, so a rebuilt server has what you bring b
 | The machine and the service's settings | Your host's flake | `nixos-rebuild`, or `nixos-anywhere` on a new machine. |
 | Schedules, named workspaces, artefacts, dictation's word lists, memory, widgets | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
 | `AGENTS.md` | The config folder (`paths.config`) | From your own copy. Keeping the folder in a git repository with a remote is the simplest. Without the file, the starter policy applies. |
+| The editor's settings, shortcuts, snippets and extensions | `editor.dataDir` | From a backup of the directory, if you make one. Without it, the settings, shortcuts and snippets come back from a browser that has them when you open the editor there, and you install the extensions again. |
 | Files attached to messages | The uploads location (`paths.uploads`) | From a backup of the directory, if you make one. Without it, restored conversations name their attachments and show them as deleted. |
 | Sessions, logs (and with them the history of conversations with Joseph), logged-in devices, stashed drafts, the choices under **Settings** | The database (`paths.database`) | From a backup of the file. Without one the server starts empty, and you log in again with `joseph login`. |
 

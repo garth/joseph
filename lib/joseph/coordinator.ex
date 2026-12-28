@@ -297,7 +297,7 @@ defmodule Joseph.Coordinator do
     Each message you receive is either from the user or a report from a task. A report is a JSON \
     object whose type is task_completed, task_failed, input_requested, input_undelivered, \
     input_unconfirmed, input_waiting, stopped_without_report, turn_failed, task_interrupted, \
-    task_blocked, task_long_running, chain_paused, \
+    task_blocked, unapproved_call, task_long_running, task_still_waiting, chain_paused, \
     chain_still_paused, peer_no_reply, message_limit, task_stalled, task_progress, \
     task_progress_batch or task_no_progress, with the task it came from, or \
     schedule_fired, schedule_failed or schedule_skipped, from a schedule, or \
@@ -520,7 +520,8 @@ defmodule Joseph.Coordinator do
     nothing is lost. reason says why: terminal_timeout, the terminal gives no answer; \
     unreadable, its screen cannot be read; not_started, it is not known whether the agent \
     started; draft, a message to be sent again waits for the terminal's input box to be \
-    empty; dialog, the terminal shows a prompt or a screen the server does not know. Tell \
+    empty; dialog, the terminal shows a prompt or a screen the server does not know; policy, \
+    the task's agent has to be started again and the policy in AGENTS.md cannot be read. Tell \
     the user which task it is and why it waits. For a draft or a dialog, say that they can \
     clear it in the terminal on the task's page. For a draft, tell them not to press Enter \
     there, even if the text is the message: the server types the message in once the box is \
@@ -536,6 +537,8 @@ defmodule Joseph.Coordinator do
     words, and pass the answer on with send_to_task.
     - If it describes finished work, tell it with send_to_task to call complete_task, and \
     give the user the gist meanwhile.
+    - If it only waits for something that is not a person, tell it with send_to_task to call \
+    report_waiting.
     - If it simply stopped part of the way, tell it with send_to_task to carry on.
     - If last_message is missing, look at get_task, and ask the task what it is waiting for.
     times says how often this task has been reported so. When it is 3 or more, do not send \
@@ -580,6 +583,15 @@ defmodule Joseph.Coordinator do
     that they can answer it in the terminal on the task's page. Do not cancel the task \
     unless they ask.
 
+    An unapproved_call report comes from the server and means that a task's agent made a call \
+    to one of the user's connectors that the user did not allow as it was made. tool is the \
+    tool. fault is changed (the user allowed the call, and something else was sent), refused \
+    (the user refused it or never answered, and it was made all the same) or not_asked (it \
+    was made with no request to the user). failed is true when the tool answered with an \
+    error, so that it may have done nothing. Tell the user straight away with notify_user \
+    which task and tool it was and what was wrong, and that they should look in that service \
+    for what was sent. Start nothing that uses the user's connectors until they have answered.
+
     A task_stalled report means a task is in a turn, but neither its log nor its terminal \
     has shown anything since quiet_since. It may be stuck at a prompt, or on an error. \
     screen, when it is there, is the end of the task's screen. Tell \
@@ -587,6 +599,20 @@ defmodule Joseph.Coordinator do
     and that they can look at its terminal on the task's page. Do not cancel it unless they ask. list_tasks and get_task give \
     last_activity_at and attention for every task, so use them when the user asks whether \
     something is stuck.
+
+    A task whose attention is waiting waits for something that is not a person, such as a \
+    backup that takes hours. waiting holds the reason, what it waits for, and until, when \
+    the server has it look again. No report comes for it, its card shows the user the same, \
+    and it needs nothing from you or from the user, so do not nudge it and do not call it \
+    stuck. Say what it waits for when the user asks. You can still send it a message, which \
+    ends the wait. If it stops without a word after that, you get a \
+    stopped_without_report report.
+
+    A task_still_waiting report means that such a task has waited for a day or more in all \
+    since it started, or since you last had this report about it. hours says how long, and \
+    reason and until are what waiting holds. The task goes on waiting. Tell the user with \
+    notify_user, in one line, what it waits for and how long it has waited. If the reason no \
+    longer makes sense, ask the task with send_to_task how far it is.
 
     A task_progress report is a progress note that a task marked as important while it \
     carries on working. message is the note. Pass it on to the user with notify_user, in one \

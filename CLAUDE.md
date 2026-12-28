@@ -131,13 +131,13 @@ The architecture files, with the modules each one covers:
 | [secrets.md](docs/architecture/secrets.md) | `Joseph.Secrets` |
 | [workspaces.md](docs/architecture/workspaces.md) | `Joseph.Workspaces`, archive clean-up, `Joseph.Sessions.AutoArchive` (finished tasks archived by the server), how a repo task ends, git modes and lanes, `Joseph.Workspaces.Git.Call` (how the server runs git), `Joseph.Workspaces.Git.Ssh` (SSH's configuration in the sandbox), `Joseph.Command`, the workspaces overlay and the shared overlay shell (`JosephWeb.OverlayComponents`), project icons (`Joseph.Workspaces.Icons`), the terminal button (`Joseph.Workspaces.SshCommand`) |
 | [files.md](docs/architecture/files.md) | `Joseph.Files`, `Joseph.VerifiedFile`, the image and document viewers, `JosephWeb.Markdown`, `Joseph.Vault`, `Joseph.Memory` |
-| [terminal.md](docs/architecture/terminal.md) | `Joseph.Terminal` |
+| [terminal.md](docs/architecture/terminal.md) | `Joseph.Terminal`, the touch keys under it (`JosephWeb.TerminalComponents`) |
 | [web-ui.md](docs/architecture/web-ui.md) | The pages, `JosephWeb.DashboardLive`, the settings overlay, the task list, the Needs you group (`JosephWeb.NeedsComponents`), motion, the phone's header and menu, permission requests on screen (`JosephWeb.PermissionView`), liquid glass, the on-screen keyboard, the wake lock |
 | [operations.md](docs/architecture/operations.md) | `Joseph.CrashLog` and `Joseph.Failure` (what the log leaves out), `Joseph.Auth`, `Joseph.Push`, `JosephWeb.Health`, LiveDashboard and metrics, the README screenshots, Nix |
 | [widgets.md](docs/architecture/widgets.md) | `Joseph.Widgets`, `Joseph.Widgets.Requests`, feeders, bars, tabs |
 | [schedules.md](docs/architecture/schedules.md) | `Joseph.Schedules`, the rules for time and time zones |
 | [subscriptions.md](docs/architecture/subscriptions.md) | `Joseph.Subscriptions`, MQTT and the notifications it sends (`Joseph.Subscriptions.Dispatcher`, `Joseph.Subscriptions.Courier`, `Joseph.Subscriptions.Connection`), the tasks it starts (`Joseph.Subscriptions.Starter`) |
-| [editor.md](docs/architecture/editor.md) | `Joseph.Editor`, `JosephWeb.EditorProxy`, `Joseph.Editor.Guard` |
+| [editor.md](docs/architecture/editor.md) | `Joseph.Editor`, `JosephWeb.EditorProxy`, `Joseph.Editor.Guard`, `Joseph.Editor.Preferences` (the same settings in every browser) |
 | [dictation.md](docs/architecture/dictation.md) | `Joseph.Dictation`, `Joseph.QuickAnswers` (short answers to a locked phone, with no tools and nothing of the user's), `Joseph.Speech` and `Joseph.Speech.Limiter` (the voice that reads replies aloud) |
 | [android.md](docs/architecture/android.md) | `android/` and `assets/js/android.js`, `Joseph.Phone` (the connection the app keeps), `Joseph.Phone.Outbox` (its notifications), `Joseph.Phone.Adb` (the adb address), `Joseph.Phone.Location` (where the phone is), `Joseph.Phone.Unlock` (the proof that the phone is unlocked when the assistant gesture sends) |
 | [usage.md](docs/architecture/usage.md) | `Joseph.Usage` |

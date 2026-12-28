@@ -34,6 +34,7 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
 | `claude.autoCompactWindow` | `233000` | The auto-compact window in tokens for Claude Code sessions, passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Claude Code compacts 33000 tokens below the window (20000 kept for the reply, a 13000 margin), so 233000 compacts at about 200000. Claude Code 2.1.331 sends no window for Opus 5.5 and Haiku 5.5, so without this they use the whole 1M window and compact at 967000. The least Claude Code accepts is 100000. The variable overrides `autoCompactWindow` in any settings file, `/autocompact` and `--autocompact`. `null` sets nothing. See [Compaction of Claude Code sessions](#compaction-of-claude-code-sessions). |
 | `claude.loginDir` | `null` | A folder that holds Claude Code's sign-in and nothing else. The server tells every Claude Code session it starts to keep the sign-in there, and a sandboxed one is given that folder and no other part of Claude Code's own. Sets `JOSEPH_CLAUDE_LOGIN_DIR`. The folder has to be made and filled by hand, and a sandboxed Claude Code task does not start while it fails the server's check: see [Claude Code's sign-in](setup.md#claude-codes-sign-in). |
+| `claude.guardRefusals` | `false` | Load Claude Code's guard for mods (`sec-default@builtin`) through a file in `/etc/claude-code/managed-settings.d`, so that a connector call you refuse stays refused when a mod would allow it. Turn it on when the policy has [`connectors`](#connectors-that-ask-first). Managed settings hold for every user of the machine, and the guard passes over some hooks of the mods they install, such as those on the system prompt. |
 | `codex.enable` | `true` | Offer OpenAI's Codex CLI as the harness `codex` when it is found. `false` never offers it. See [Codex](harnesses.md#codex). |
 | `codex.package` | the flake's `codex` | The Codex package, added to the `PATH` and run as the harness's command. The flake pins a newer release than nixpkgs has. `null` looks for `codex` on the `PATH`, and is the default when `nix/module.nix` is imported without the flake. |
 | `codex.models`, `codex.efforts` | `[ ]` | The models and effort levels a Codex session may ask for. Empty, they come from Codex's own catalogue for the account it is logged in with. |
@@ -63,7 +64,7 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `sandbox.claudeTokenFile` | `null` | A file holding a token that a sandboxed Claude Code signs in with (`claude setup-token` makes one) when there is no `claude.loginDir`. Such a token does not reach the connectors of your claude.ai account. Sets `JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE`. |
 | `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](setup.md#running-the-editor). |
 | `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
-| `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
+| `editor.dataDir` | `/var/lib/joseph/editor` | Where the extensions you install are kept, and in `preferences` your settings, shortcuts, tasks and snippets for every browser. |
 | `editor.reconnectionGraceTime` | `900` | Seconds the editor keeps a window's extension processes for a browser that went away without closing it. It does not end a terminal. |
 | `editor.extraArgs` | `[ ]` | Further arguments for openvscode-server. |
 | `subscriptions.topics` | `[ ]` | The MQTT topic filters a subscription may listen to. Each filter a subscription names must be within one of these. With none, no subscription is used. An empty filter, or one with a comma or a space in it, is refused. See [Notifications from MQTT](using.md#notifications-from-mqtt). |
@@ -100,6 +101,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_EDITOR_RESTART_FILE` | A file the server writes when a device is logged out, for whatever runs the editor to watch and restart it. The editor stays shut from the logout until it has restarted. |
 | `JOSEPH_EDITOR_RUN_FILE` | A file whose contents differ for each run of the editor, written by whatever starts it, by which the server knows the editor has restarted. Unset, it goes by the socket file, which proves less. |
 | `JOSEPH_EDITOR_HOLD_FILE` | Where the server keeps the fact that the editor is shut, so that a restart of the server does not open it. Unset, `editor-hold` in the runtime location. |
+| `JOSEPH_EDITOR_PREFERENCES_DIR` | The folder where the server keeps the editor's settings, shortcuts, tasks and snippets, so that every browser has the same. Unset, each browser keeps its own. |
 | `JOSEPH_SSH_DESTINATION` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host` or a host alone. The NixOS module sets it from `sshDestination`. Unset, the command names the app's host (`PHX_HOST`, or the host of `JOSEPH_URL`) and SSH logs in as the user's own name. |
 | `JOSEPH_GIT_JAIL` | The path of bubblewrap (`bwrap`), in which the server runs its own git commands on local files. The NixOS module sets it. Unset or empty, they run without a sandbox, still with the repository's hooks and filters turned off, and the server logs a warning at start. See [How the server uses git](setup.md#how-the-server-uses-git). |
 | `JOSEPH_GIT_HOSTS` | The hosts, separated by commas, that the server's own git may fetch from besides github.com, gitlab.com, codeberg.org and bitbucket.org. The NixOS module sets it from `gitHosts`. |
@@ -239,6 +241,10 @@ limits:                    # messages between tasks; 0 turns one off
   chain_join_window: 30m
 links:
   across_repositories: false
+connectors:                # MCP servers whose tools change something elsewhere
+  - server: timesheet      # as in the tools' names: mcp__timesheet__create_entry
+    label: Timesheet
+    read: [whoami, list_entries, get_entry]
 ---
 
 # How to coordinate
@@ -278,8 +284,46 @@ Some habits are built into Joseph's own instructions, so a fresh install and an 
 | `limits.peer_reply_wait` | How long a task waits for a peer's reply before Joseph is told, counted from when the question reached the peer. Default `30m`. `0` means a task does not wait: a turn that ends with no report after a question gets the ordinary reminder. |
 | `limits.chain_join_window` | How long a chain of messages takes in a message that is no reply: within it of the link's latest message, a task's next message to the same peer carries that message's chain on, so that starting a new chain does not reset the chain limits. Default `30m`. `0` makes such a message start a new chain. |
 | `links.across_repositories` | Whether Joseph may link two tasks that work on different repositories. Default `false`. |
+| `connectors` | The MCP servers whose tools change something outside this machine, and which of their tools only read. A Claude Code task asks you before any other call to one. `[]` for none. See [Connectors that ask first](#connectors-that-ask-first). |
 
 The limits are there to catch loops and wasted time. A duration is written `30m`, `12h`, `7d` or `90s`, or as a number of seconds, and `0` turns any limit off. They hold whatever workspaces the tasks are in. A link across repositories lets a task that may push to one project be steered by what a task on another one sends it, so keep it off unless you often ask for work that spans projects. Joseph then links such tasks only when your request spans both.
+
+### Connectors that ask first
+
+A task's agent may have MCP servers of its own besides Joseph's, such as the connectors of the Claude account it is logged in to: a ticket system, a time tracker, a calendar. In Claude Code's `auto` mode a task calls their tools without asking. List such a server under `connectors` and every call to one of its tools that changes something waits for your tap on a [permission request](using.md#permission-requests-for-connectors), which shows the tool, the connector and everything the call would send.
+
+```yaml
+connectors:
+  - server: timesheet
+    label: Timesheet
+    read:
+      - whoami
+      - list_entries
+      - get_entry
+```
+
+- `server` is the server's name as it stands in its tools' names, between `mcp__` and the next `__`: `timesheet` for `mcp__timesheet__create_entry`, and `claude_ai_Timesheet` for a connector of a Claude account called Timesheet. A task's log shows the full name of each tool it asked for. Letters, digits, `_` and `-` only. Two entries cannot name the same server, and one name cannot be another with `__` and more after it, since a tool's name would not say which of the two it belongs to.
+- `label` is what the request calls it. Left out, it is the server's name. No two entries may have the same label.
+- `read` lists the tools that only read, by their names without the prefix. They are allowed at once and nobody is asked. Every other tool of the server asks, and so does a tool the server gains later, until you add it here. Names are matched whole, with no patterns, so that a new tool is never let through by a name that happens to fit.
+- `source` is seldom needed. The `read` list counts only for the server you mean, so Claude Code also has to say that the server comes from the right place: the Claude account for a `claude_ai_` name, and your own or the machine's configuration for any other. A server of the same name in a repository's `.mcp.json` asks at every call. To give a plugin's or a repository's server a `read` list, write `source: plugin` or `source: project`.
+
+Once the list has an entry, every other connector of the Claude account (a `claude_ai_` name) asks at every call too, reading included, until you list it. So a connector you add or rename on claude.ai asks from the start. Any other MCP server that isn't listed is not asked about: when you rename one, its tools stop asking until the entry has the new name.
+
+Change the list with care, because a running task keeps the check it was started with until its agent is started again. When you add, rename, reconnect or remove a connector, first let the running Claude Code tasks end, then change the connector and the list together, and compare the names in the list with those a new task has.
+
+The check is a hook written into the settings of each Claude Code task when it starts and each time it is resumed, a task from a schedule included. Claude Code runs it before every call to a tool of these servers and waits for it, in every permission mode, and a refusal holds against an allow rule saved in the task's folder and the `bypassPermissions` mode. To hold Claude Code's mods (plugins that hook into the program itself) to your refusals as well, turn on [`claude.guardRefusals`](#nixos-module-options); the server's log has a warning at each launch while nothing does. When the server cannot be asked, because it is restarting or the hook cannot run, the call is refused and the task is told that nobody allowed it. A change to the list reaches a running task at its next resume, and a new task at once.
+
+After each call the server compares what was sent with what you allowed. If they differ, or a call was made that you refused or were never asked about, Joseph tells you which tool it was and the task's log says so. This comes after the call and can't take it back.
+
+Once the list has had an entry, no task's agent is launched while `AGENTS.md` cannot be read as a policy, since the server then does not know which tools have to ask. The same goes for a file that is gone or that no longer says anything about connectors. To have none any more, write `connectors: []`. A new task fails and Joseph is told why. A message to a task whose agent has to be started again waits, the task's page says why, and it goes in once the file is mended. On a server whose policy has never listed a connector, such a message goes in as it always did. Tasks are held in the same way while Claude Code's managed settings on the machine (`/etc/claude-code`) turn off hooks such as this one.
+
+What it covers is the calls of a Claude Code task that Joseph started, and of the subagents that task runs on this machine. An agent that runs somewhere else with the same account, such as a cloud session a task starts, has the connectors and not the hook. It is also no barrier to a task that sets out to get round it, since a task has a shell and with it the account's login.
+
+An entry whose `server` matches no tool is not reported. To check an entry, ask a new task for the names of the tools it has from that server, without calling one, and compare them with the entry. Then test the check with a tool that only reads, such as `whoami`: leave it off the `read` list at first, have the task call it, and see that the request comes and that **Deny** stops it. Put it on the list, and the next call goes through without a request. Don't use a call that changes something as the test, since it does change something if the check isn't there.
+
+There is no way to allow a tool for good from the request. Each call is asked about by itself, and several calls made together arrive one after another. A request nobody answers within a day, or whose task ends first, is refused: the call is not made and the agent is told so.
+
+This covers Claude Code only. A Codex, Copilot or OpenCode task has the MCP servers of that program's own configuration, and nothing here asks before it calls them. It also does not stop an agent that goes round the tool; [What a task can reach](setup.md#what-a-task-can-reach) says what an agent can do as the server's user.
 
 Joseph chooses where each task works:
 
