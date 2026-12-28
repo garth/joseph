@@ -322,10 +322,13 @@ defmodule Joseph.Sandbox do
 
   # `{path, identity}` for each folder of the task's, by the path it has
   # inside. A folder of the policy's is looked at by its real path, and
-  # has to be there still, with no link on the way.
+  # has to be there still, with no link on the way. A test swaps one just
+  # before that with a function under `{Sandbox, :before_pins}` in the
+  # process's dictionary.
   defp pins(stat, granted, write) do
     granted = granted.write ++ granted.read
     folders = granted ++ for(path <- write, do: {path, path})
+    Process.get({__MODULE__, :before_pins}, fn -> :ok end).()
 
     with {:ok, identities} <- identities(stat, for({from, _to} <- folders, do: from)),
          true <- Enum.all?(granted, fn {real, _path} -> Dirs.real(real) == real end) do

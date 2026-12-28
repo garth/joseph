@@ -402,6 +402,31 @@ defmodule Joseph.SandboxTest do
                {:error, {:folder_through, folder}}
     end
 
+    test "a folder that changed after it was judged stops the start" do
+      session = task()
+
+      base =
+        Path.join(System.tmp_dir!(), "joseph-test/swapped-#{System.unique_integer([:positive])}")
+
+      {shared, other} = {Path.join(base, "shared"), Path.join(base, "other")}
+      for dir <- [shared, other], do: File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(base) end)
+      write_policy("sandbox:\n  folders:\n    all:\n      - #{shared}\n")
+      assert {:ok, _} = Sandbox.plan(session, Harness.context(session))
+
+      for swap <- [fn -> File.ln_s!(other, shared) end, fn -> :gone end] do
+        File.rm_rf!(shared)
+        File.mkdir_p!(shared)
+
+        Process.put({Sandbox, :before_pins}, fn ->
+          File.rm_rf!(shared)
+          swap.()
+        end)
+
+        assert Sandbox.plan(session, Harness.context(session)) == {:error, :folders_changed}
+      end
+    end
+
     test "a folder a running task was given still counts when the policy gives it no more" do
       {first, second} = {task(), task()}
 

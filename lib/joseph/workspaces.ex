@@ -779,7 +779,7 @@ defmodule Joseph.Workspaces do
     locked(workspace, fn ->
       with {:ok, workspace} <- kept_copy(workspace),
            {:loss, ^shown} <- {:loss, loss(workspace)},
-           {:ok, _} <- Copy.delete(workspace.path) do
+           {:ok, _} <- if(there?(workspace), do: Copy.delete(workspace.path), else: {:ok, []}) do
         mark_removed(workspace)
       else
         {:loss, loss} -> {:changed, loss}
@@ -794,6 +794,7 @@ defmodule Joseph.Workspaces do
       %Workspace{copy: true, removed_at: nil} = workspace ->
         cond do
           in_use?(workspace) -> {:kept, :in_use}
+          not there?(workspace) -> {:ok, workspace}
           match?({:error, _}, placed(workspace)) -> {:kept, {:copy_outside, workspace.path}}
           true -> {:ok, workspace}
         end
@@ -806,8 +807,15 @@ defmodule Joseph.Workspaces do
     end
   end
 
+  # Whether anything is at the workspace's path. What cannot be looked at
+  # counts as there.
+  defp there?(%Workspace{path: path}), do: File.lstat(path) != {:error, :enoent}
+
   defp loss(%Workspace{path: path, branch: branch} = workspace) do
-    case source(workspace.repo) do
+    case there?(workspace) && source(workspace.repo) do
+      false ->
+        %{lost: ["nothing that the server can see, as its folder is not there"], ref: nil}
+
       {:ok, source} ->
         %{id: id, lost: lost} = Copy.look(source, path, branch)
         %{lost: lost, ref: id && Copy.taken(path, id)}
@@ -2035,7 +2043,7 @@ defmodule Joseph.Workspaces do
 
     with {:error, _changeset} <- Repo.insert(changeset) do
       if workspace.copy,
-        do: File.rm_rf(workspace.path),
+        do: Copy.delete(workspace.path),
         else: Git.remove_worktree(source, workspace.path)
 
       {:error, {:workspace_exists, workspace.repo, workspace.branch}}

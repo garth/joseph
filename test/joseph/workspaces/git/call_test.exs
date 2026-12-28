@@ -5,7 +5,7 @@ defmodule Joseph.Workspaces.Git.CallTest do
   import ExUnit.CaptureLog
 
   alias Joseph.Workspaces.Git
-  alias Joseph.Workspaces.Git.Call
+  alias Joseph.Workspaces.Git.{Call, Dirs}
 
   # A repository with one commit and a linked worktree, a second
   # repository as its remote, and a program that leaves a mark when run.
@@ -464,6 +464,26 @@ defmodule Joseph.Workspaces.Git.CallTest do
       assert heads.(elsewhere) == ""
     end
 
+    test "borrows from the folder that the kernel goes to by a link and ..", context do
+      # `there/link` leads to `far/away`, so `there/link/../lender` is
+      # `far/lender`, and not `there/lender`.
+      for lender <- ["far/lender", "there/lender"] do
+        File.mkdir_p!(Path.join(context.tmp, lender))
+        git!(Path.join(context.tmp, lender), ["init", "--quiet", "--bare"])
+      end
+
+      File.mkdir_p!(Path.join(context.tmp, "far/away"))
+      File.ln_s!(Path.join(context.tmp, "far/away"), Path.join(context.tmp, "there/link"))
+
+      File.write!(
+        Path.join(context.main, ".git/objects/info/alternates"),
+        Path.join(context.tmp, "there/link/../lender/objects") <> "\n"
+      )
+
+      assert Call.borrowed(%{common_dir: Path.join(context.main, ".git")}) ==
+               [Dirs.real(Path.join(context.tmp, "far/lender/objects"))]
+    end
+
     test "is pushed to where it was checked, whatever the system's settings say", context do
       put_push_local(true)
       remote = Path.join(context.tmp, "remote.git")
@@ -475,7 +495,7 @@ defmodule Joseph.Workspaces.Git.CallTest do
       # Rules for the whole address, one of them for pushes alone and one in
       # a file that the system's file includes.
       included = Path.join(context.tmp, "included")
-      File.write!(included, ~s([url "#{elsewhere}"]\n\tinsteadOf = #{remote}x\n))
+      File.write!(included, ~s([url "#{elsewhere}"]\n\tinsteadOf = #{remote}\n))
       system = Path.join(context.tmp, "system")
       put_env("GIT_CONFIG_SYSTEM", system)
 

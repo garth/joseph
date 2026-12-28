@@ -397,6 +397,23 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert registered(context.source) =~ shared.path
     end
 
+    test "forgets one whose folder the user deleted, wherever it was", context do
+      for branch <- ["task-one", "task-two"] do
+        assert {:ok, mine} = own(branch)
+        File.rm_rf!(mine.path)
+
+        # One that was made while the workspaces were kept somewhere else.
+        if branch == "task-two" do
+          gone = Path.join(context.base, "gone/.sandboxed/app/task-two")
+          mine |> Ecto.Changeset.change(path: gone) |> Joseph.Repo.update!()
+        end
+
+        assert {:ok, %{lost: [nothing]} = loss} = Workspaces.would_lose(mine)
+        assert nothing =~ "its folder is not there"
+        assert {:removed, %Workspace{removed_at: %DateTime{}}} = Workspaces.discard(mine, loss)
+      end
+    end
+
     test "says that nobody looked when the repository is not listed any more" do
       assert {:ok, mine} = own("task-one")
       Application.put_env(:joseph, :repos, %{})
