@@ -187,4 +187,39 @@ defmodule Joseph.Sandbox.LauncherTest do
     assert status in [126, 127]
     assert File.read!(inside) == ""
   end
+
+  # Some shells read a process's command line a byte at a time and get
+  # only the beginning of it when the process ends meanwhile. Here the
+  # wait between two looks takes no time, so that this happens often.
+  @tag skip: !usable?() && "bubblewrap cannot make a sandbox here"
+  test "run for real, a shell that ends while it is looked at has not become the agent",
+       %{dir: dir} do
+    out = Path.join(dir, "out")
+    File.mkdir_p!(out)
+    inside = Path.join(dir, "sandbox.inside")
+
+    for {name, text} <- [
+          {"sleep", "#!/bin/sh\n"},
+          {"broken", "#!/no/such/interpreter\n"},
+          {"agent", "#!/bin/sh\nPATH=${PATH#*:}\nsleep 0.2\n"}
+        ] do
+      File.write!(Path.join(out, name), text)
+      File.chmod!(Path.join(out, name), 0o755)
+    end
+
+    start = fn name ->
+      sandbox = real_sandbox(dir, out)
+      env = %{"PATH" => out <> ":" <> System.get_env("PATH")}
+      [sh, path] = Tmux.launcher(dir, [Path.join(out, name)], env, %{sandbox: sandbox})
+      {_, status} = run(sh, path)
+      {status, File.read!(inside)}
+    end
+
+    for _ <- 1..20 do
+      assert {status, ""} = start.("broken")
+      assert status in [126, 127]
+    end
+
+    for _ <- 1..5, do: assert(start.("agent") == {0, "inside\n"})
+  end
 end

@@ -64,6 +64,15 @@ defmodule Joseph.Workspaces.CopyTest do
       assert {_, 1} = git(source, ["rev-parse", "--verify", "--quiet", "refs/heads/task"])
     end
 
+    # Git allows a space of another kind at either end of a name, and
+    # Elixir's `String.trim/1` takes it off.
+    test "keeps the whole of a branch's name", context do
+      %{source: source, path: path} = context
+      name = "\u00A0task\u00A0"
+      assert :ok = Copy.create(source, path, name, "refs/remotes/origin/main")
+      assert Copy.current_branch(path) == name
+    end
+
     test "leaves behind what only the listed checkout has", context do
       %{source: source, path: path} = context
       git!(source, ["checkout", "--quiet", "-b", "private"])

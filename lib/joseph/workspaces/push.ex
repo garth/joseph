@@ -102,11 +102,12 @@ defmodule Joseph.Workspaces.Push do
   itself.
 
   The fetch is the server's own look at the remote, in the listed checkout
-  (`Joseph.Workspaces.Git.look/2`). What it brought then goes to the task's repository
-  (`Joseph.Workspaces.Copy.refresh/2`). One fetch of a repository runs at
-  a time, and the remote is not asked again within `config :joseph,
-  :fetch_gap` milliseconds (15 seconds by default) of the last time,
-  whether that worked or not, so a task that asks in a loop does not keep the server at the remote.
+  (`Joseph.Workspaces.Git.look/2`). What it brought then goes to the
+  task's repository (`Joseph.Workspaces.Copy.refresh/2`). One fetch of a
+  repository runs at a time, and the remote is not asked again within
+  `config :joseph, :fetch_gap` milliseconds (15 seconds by default) of
+  the last time, whether that worked or not, so a task that asks in a
+  loop does not keep the server at the remote.
 
   `{:ok, %{remote: remote, asked: boolean}}`, with `asked` false when the
   remote was asked moments ago, or `{:error, {:fetch, reason}}` in the

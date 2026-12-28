@@ -113,7 +113,7 @@ Before a start or a resume, `reconcile_attachments/1` in `Joseph.Sessions.Server
 Bubblewrap does not run the agent's command itself.
 `launcher/4` also writes an empty private file, `sandbox.inside`, in the runtime folder, and the launcher opens it as descriptor 8.
 Bubblewrap runs `/bin/sh`, which checks that the agent's command is in the sandbox, leaves a process beside itself to watch it, closes descriptor 8 and becomes the agent.
-The watcher looks at the shell's command line in `/proc` every 20 ms and writes to descriptor 8 once it has changed, which happens only when the `exec` has worked. An `exec` can fail although the command is there, for one when the interpreter a script names is missing; the shell then ends, the watcher with it, and nothing is written. The watcher ends once it has written.
+The watcher looks at the shell's command line in `/proc` every 20 ms and writes to descriptor 8 once it has changed, which happens only when the `exec` has worked. A shell that reads a byte at a time can get just the beginning of the line when the process ends or changes meanwhile, so a changed line counts once it can be read a second time. An `exec` can fail although the command is there, for one when the interpreter a script names is missing; the shell then ends, the watcher with it, and nothing is written. The watcher ends once it has written.
 `Joseph.Harness.Tmux.start/3` takes a sandboxed agent to have started only once that file holds something.
 A start that does not get there is ended, its `launch.sh` and `sandbox.args` are discarded, and it returns `{:error, {:sandbox, :not_entered}}`, which fails the task through `Joseph.Sandbox.explain/1` with the brief not delivered.
 `Joseph.Harness.Tmux.last_launch/1` uses the same file after a restart of the server: a launcher that ran with nothing written is `:none` when its terminal has gone and `{:error, :sandbox_not_entered}` while it is still there.
@@ -185,8 +185,6 @@ A link, a FIFO, a device or a file with a second name is refused, and an open th
 - The mount points that `plan/3` makes in the home are made by bubblewrap, which refuses a destination that is a link and makes nothing outside the home when a folder on the way is one. Such a task does not start.
 - `Joseph.Sandbox.remove/1` deletes with `File.rm_rf/1`, which removes a link and never what it points to.
 
-The editor is outside this: it opens a task's folder as the server's user, with no sandbox ([editor.md](editor.md)).
-
 ## A task's own repository
 
 A worktree shares the listed checkout's git folder: its objects, its branches, its settings and hooks, and the other worktrees.
@@ -255,7 +253,7 @@ A push that fails after the branch went up is not undone, and a pull request tha
 ## Tests
 
 - `test/joseph/sandbox/mounts_test.exs`: the option list, with no bubblewrap needed.
-- `test/joseph/sandbox/launcher_test.exs`: the launcher and the options file, one real run, and real runs that fail (no sandbox, no such command, a command whose interpreter is missing), which leave `sandbox.inside` empty.
+- `test/joseph/sandbox/launcher_test.exs`: the launcher and the options file, one real run, and real runs that fail (no sandbox, no such command, a command whose interpreter is missing, that one also many times over with a watcher that never waits), which leave `sandbox.inside` empty.
 - `test/joseph/sandbox_test.exs`: `decide/1`, `check/2`, `explain/1`, `plan/3`, the policy's folders (through links, beside the server's own, and reached through a folder tasks write or a running task was given), the git settings file and the settings from the server's environment, the Nix socket, attachments, removal.
 - `test/joseph/sandbox_start_test.exs`: a task's start through `Joseph.Tasks` with the fake harness (`Joseph.Harness.Fake.sandbox/1` gives it the capability, and it sends `{:harness, :sandboxed, id, sandbox}` to the observer), a task that cannot be sandboxed, and a policy that is missing, empty or cut short.
 - `test/joseph/sandbox_attachments_test.exs`: when a message's files reach the task's view (delivered, held, cancelled, taken in the middle of a turn, unconfirmed), a failure to put them there, a restart, and the clearing before a start or a resume.

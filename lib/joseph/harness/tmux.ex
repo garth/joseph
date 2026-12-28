@@ -48,7 +48,10 @@ defmodule Joseph.Harness.Tmux do
   # when the interpreter a script names is missing. So a process beside it
   # watches its command line, which changes only once the `exec` has
   # worked, and says so on the descriptor the launcher opened for it. While
-  # the shell is ending the line reads as empty. The watcher is the
+  # the shell is ending the line reads as empty. Some shells read it a byte
+  # at a time and get only its beginning when the shell ends or changes
+  # meanwhile, so a changed line counts once it can be read again: after
+  # the shell's end it never can. The watcher is the
   # sandbox's own child and not the agent's, and ends when it has spoken.
   # When the `exec` fails the shell ends, and the sandbox and the watcher
   # with it.
@@ -62,8 +65,9 @@ defmodule Joseph.Harness.Tmux do
       now=
       IFS= read -r now </proc/$$/cmdline
       if [ -n "$now" ] && [ "$now" != "$was" ]; then
-        echo inside >&8
-        exit
+        now=
+        IFS= read -r now </proc/$$/cmdline
+        [ -z "$now" ] || { echo inside >&8; exit; }
       fi
       sleep 0.02
     done </dev/null >/dev/null 2>&1 &
