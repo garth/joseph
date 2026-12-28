@@ -56,6 +56,31 @@ defmodule JosephWeb.UnusedDeviceTest do
     assert {:error, {:redirect, %{to: "/login"}}} = live(page)
   end
 
+  # The page was once let in all the same, until its next look.
+  test "a device logged out as its page connects is sent to log in", %{
+    conn: conn,
+    device: device
+  } do
+    page = get(conn, "/")
+    name = "unused-device-test-#{device.id}"
+    on_exit(fn -> :telemetry.detach(name) end)
+
+    # Between the page's look at its cookie and its check-in.
+    :telemetry.attach(
+      name,
+      [:joseph, :repo, :query],
+      fn _event, _measurements, %{query: query}, _config ->
+        if query =~ ~r/\ASELECT .* FROM "devices" .*"token_hash" = / do
+          :telemetry.detach(name)
+          unused(device)
+        end
+      end,
+      nil
+    )
+
+    assert {:error, {:redirect, %{to: "/login"}}} = live(page)
+  end
+
   test "it can log in again, as a new device", %{conn: conn, device: device} do
     unused(device)
     assert conn |> get("/login") |> html_response(200)

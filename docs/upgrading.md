@@ -12,6 +12,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 - The session cookie now lasts 400 days in the browser and is renewed as you use the app, by a tab that stays open too. It no longer decides how long you stay logged in.
 - The fact that a logout still has to restart the editor is now kept in the database as well as in the hold file. Deleting that file by hand no longer opens the editor: see the [install guide](setup.md#running-the-editor).
 - The update needs no step. The Android app needs no new version.
+- If you go back to the release before this one, restart the editor by hand once that release is running (`systemctl restart joseph-editor`), because it does not read the database's record of a restart that is still to come. It logs out no unused device and does not count an open tab as use. If you stay on it for weeks, open Joseph on every device you want to keep logged in just before you update again, since the 30 days from the update are given only the first time.
 
 ## 27 December 2026: keys for the terminal on a phone
 

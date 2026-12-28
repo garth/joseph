@@ -197,7 +197,7 @@ defmodule JosephWeb.SecureCookieTest do
   @tag :logged_out
   test "an open page can have the cookie renewed, and a browser that is logged out cannot" do
     conn = log_in_by_link()
-    renew = fn conn -> conn |> recycle() |> get("/login/renew") end
+    renew = fn conn -> conn |> recycle() |> post("/login/renew") end
     assert conn |> renew.() |> set_cookie() == nil
 
     week_old = fn conn ->
@@ -206,12 +206,31 @@ defmodule JosephWeb.SecureCookieTest do
       |> Plug.Test.init_test_session(%{renewed: System.os_time(:second) - 8 * 86_400})
     end
 
-    renewed = conn |> week_old.() |> get("/login/renew")
+    renewed = conn |> week_old.() |> post("/login/renew")
     assert response(renewed, 204) == ""
     assert set_cookie(renewed) =~ "max-age=#{400 * 86_400}"
 
-    refused = get(build_conn(), "/login/renew")
+    refused = post(build_conn(), "/login/renew")
     assert redirected_to(refused) == "/login"
+  end
+
+  # The answer shows nothing, so another site could otherwise have a
+  # browser keep its device logged in with nobody seeing it.
+  test "another site cannot have it renewed, and that is no use of the device", %{
+    conn: conn,
+    device: device
+  } do
+    then = Joseph.DeviceHelpers.almost_unused(device)
+    # Plug.Test's connections skip the check unless told not to.
+    conn = Plug.Conn.put_private(conn, :plug_skip_csrf_protection, false)
+
+    assert conn |> get("/login/renew") |> response(404)
+
+    assert_raise Plug.CSRFProtection.InvalidCSRFTokenError, fn ->
+      post(conn, "/login/renew")
+    end
+
+    assert Joseph.DeviceHelpers.last_used(device) == then
   end
 
   # A bookmark can name a folder that is no longer a workspace's, and the

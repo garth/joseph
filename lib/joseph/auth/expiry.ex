@@ -8,6 +8,14 @@ defmodule Joseph.Auth.Expiry do
   is restarted, so that a terminal the device left there does not go on
   running, and what waited for its app is deleted.
 
+  When every device is unused none is revoked, and the editor is restarted
+  all the same, once: at the first look that finds it so, and not again
+  until a device has been in use.
+
+  Each look also restarts the editor if a logout still owes it that
+  (`Joseph.Auth.editor_restart_owed?/0`) and the editor is open, as it is
+  when what revoked the device was stopped before it could ask.
+
   It looks every `config :joseph, :device_expiry` milliseconds (an hour;
   `nil`, as in tests, leaves the process out). The first look is that long
   after the server starts, since a machine that has just booted can have
@@ -19,27 +27,42 @@ defmodule Joseph.Auth.Expiry do
 
   require Logger
 
+  alias Joseph.Auth
+  alias Joseph.Editor.Guard
+
   def start_link(every), do: GenServer.start_link(__MODULE__, every, name: __MODULE__)
 
   @impl true
   def init(every) do
     Process.send_after(self(), :check, every)
-    {:ok, every}
+    {:ok, %{every: every, all_unused?: false}}
   end
 
   @impl true
-  def handle_info(:check, every) do
-    try do
-      Joseph.Auth.revoke_unused()
-    rescue
-      error ->
-        Logger.error(
-          "Logging out unused devices failed: " <>
-            Joseph.Failure.describe(:error, error, __STACKTRACE__)
-        )
-    end
+  def handle_info(:check, state) do
+    all_unused? =
+      try do
+        look(state.all_unused?)
+      rescue
+        error ->
+          Logger.error(
+            "Logging out unused devices failed: " <>
+              Joseph.Failure.describe(:error, error, __STACKTRACE__)
+          )
 
-    Process.send_after(self(), :check, every)
-    {:noreply, every}
+          state.all_unused?
+      end
+
+    Process.send_after(self(), :check, state.every)
+    {:noreply, %{state | all_unused?: all_unused?}}
+  end
+
+  # Whether every device was unused, given whether it was so at the last look.
+  defp look(before?) do
+    if not Guard.held?() and Auth.editor_restart_owed?(), do: Guard.restart()
+
+    all_unused? = Auth.revoke_unused() == :all_unused
+    if all_unused? and not before?, do: Guard.restart()
+    all_unused?
   end
 end

@@ -130,7 +130,7 @@ defmodule JosephWeb.Auth do
   def on_mount(:device_only, _params, session, socket) do
     case Auth.get_device_by_token(session[@session_key]) do
       nil -> {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
-      device -> {:cont, socket |> Phoenix.Component.assign(:current_device, device) |> check_in()}
+      device -> socket |> Phoenix.Component.assign(:current_device, device) |> check_in()
     end
   end
 
@@ -142,37 +142,38 @@ defmodule JosephWeb.Auth do
       device ->
         device = time_zone(device, socket)
 
-        {:cont,
-         socket
-         |> Phoenix.Component.assign(:current_device, device)
-         |> check_in()
-         |> track(params)
-         |> watch_logins()}
+        with {:cont, socket} <-
+               socket |> Phoenix.Component.assign(:current_device, device) |> check_in(),
+             do: {:cont, socket |> track(params) |> watch_logins()}
     end
   end
 
   defp check_in(socket) do
-    if Phoenix.LiveView.connected?(socket) do
-      id = socket.assigns.current_device.id
-      # A device logged out since it was looked up is seen at the next check.
-      Auth.check_in(id)
-      check_later()
+    id = socket.assigns.current_device.id
 
-      Phoenix.LiveView.attach_hook(socket, :check_device, :handle_info, fn
-        {__MODULE__, :check_device}, socket ->
-          if Auth.check_in(id) do
-            check_later()
-            {:halt, socket}
-          else
-            {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
-          end
-
-        _message, socket ->
-          {:cont, socket}
-      end)
-    else
-      socket
+    cond do
+      not Phoenix.LiveView.connected?(socket) -> {:cont, socket}
+      Auth.check_in(id) -> {:cont, keep_checking(socket, id)}
+      # Logged out since it was looked up.
+      true -> {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
     end
+  end
+
+  defp keep_checking(socket, id) do
+    check_later()
+
+    Phoenix.LiveView.attach_hook(socket, :check_device, :handle_info, fn
+      {__MODULE__, :check_device}, socket ->
+        if Auth.check_in(id) do
+          check_later()
+          {:halt, socket}
+        else
+          {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
+        end
+
+      _message, socket ->
+        {:cont, socket}
+    end)
   end
 
   defp check_later do

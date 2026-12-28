@@ -469,7 +469,7 @@ defmodule Joseph.AuthTest do
       other = another()
       ahead = DateTime.add(DateTime.utc_now(), 40, :day)
 
-      assert Auth.revoke_unused(ahead) == 0
+      assert Auth.revoke_unused(ahead) == :all_unused
       assert Auth.active_device?(device.id)
       assert Auth.active_device?(other.id)
 

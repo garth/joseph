@@ -86,8 +86,10 @@ defmodule JosephWeb.Router do
 
     delete "/logout", LoginController, :delete
     # Asked for by a page that stays open (assets/js/keep_login.js).
-    # :browser is what renews the cookie.
-    get "/login/renew", LoginController, :renew
+    # :browser is what renews the cookie. A POST, since it is use of the
+    # device that the user does not see, and only a page of the app's own
+    # may ask for it.
+    post "/login/renew", LoginController, :renew
     get "/files/:session_id/*path", FilesController, :show
     get "/uploads/:id/:name", UploadsController, :show
     # Pages that became overlays: each old address opens its overlay over

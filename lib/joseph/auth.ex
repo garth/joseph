@@ -536,7 +536,8 @@ defmodule Joseph.Auth do
 
   @doc """
   Revokes the devices that have gone unused for #{@unused_days} days at
-  `now`, as `revoke_device/2` does, and returns how many there were. They
+  `now`, as `revoke_device/2` does, and returns how many there were, or
+  `:all_unused` when there are some and no other device is in use. They
   could not log in any more as it was. This ends what is left of them,
   such as a terminal in the editor and what waited for their app.
 
@@ -544,16 +545,19 @@ defmodule Joseph.Auth do
   so one that checked in since it was listed stays logged in, and the
   editor is left alone.
 
-  When not one device is still in use, nothing is revoked. A clock that is
-  weeks ahead makes every device look unused, and a revoked one stays
-  logged out when the clock is right again. If the user really has been
-  away, the devices are refused all the same, and they are revoked once
-  the user has logged in.
+  With `:all_unused` nothing is revoked. A clock that is weeks ahead makes
+  every device look unused, and a revoked one stays logged out when the
+  clock is right again. If the user really has been away, the devices are
+  refused all the same, and they are revoked once the user has logged in.
+  What they left in the editor is ended by `Joseph.Auth.Expiry`, which can
+  be done on a wrong clock too.
   """
   def revoke_unused(now \\ DateTime.utc_now()) do
-    if Repo.exists?(active_devices(Device, now)) do
-      ids = Repo.all(from d in unused_devices(Device, now), select: d.id)
+    ids = Repo.all(from d in unused_devices(Device, now), select: d.id)
 
+    if ids != [] and not Repo.exists?(active_devices(Device, now)) do
+      :all_unused
+    else
       Enum.count(ids, fn id ->
         revoked? = revoke(unused_devices(Device, now), id, nil)
 
@@ -565,8 +569,6 @@ defmodule Joseph.Auth do
 
         revoked?
       end)
-    else
-      0
     end
   end
 

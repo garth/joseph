@@ -68,7 +68,9 @@ defmodule Joseph.Editor.Guard do
   So the write that revokes a device also marks in its row that a restart
   is owed (`Joseph.Auth.editor_restart_owed?/0`): the one is never in the
   database without the other. The mark is taken off when the hold is let
-  go. A server that starts with a mark is held, whatever the file says.
+  go. A server that starts with a mark is held, whatever the file says,
+  and one that is running looks for a mark every hour
+  (`Joseph.Auth.Expiry`).
   The mark does not name a run, so the editor that is there is the one to
   end, and at worst it is restarted once more than it had to be.
 
@@ -273,7 +275,7 @@ defmodule Joseph.Editor.Guard do
   end
 
   # A mark that stays costs one restart of the editor more, when the
-  # server next starts.
+  # server next starts or `Joseph.Auth.Expiry` next looks.
   defp restarted do
     if Editor.socket(), do: Joseph.Auth.editor_restarted()
     :ok

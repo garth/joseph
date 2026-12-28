@@ -404,6 +404,64 @@ defmodule Joseph.Editor.GuardTest do
     refute Guard.held?()
   end
 
+  # One look of the process that revokes unused devices, done.
+  defp look(expiry) do
+    send(expiry, :check)
+    :sys.get_state(expiry)
+  end
+
+  # None of them is revoked then (`Joseph.Auth.revoke_unused/1`), and what
+  # they left in the editor once went on running.
+  test "when every device is unused the editor is restarted, once", %{socket: socket} do
+    device = device()
+    expiry = start_supervised!({Joseph.Auth.Expiry, 60_000})
+    look(expiry)
+    refute Guard.held?()
+
+    capture_log(fn ->
+      for _ <- 1..2 do
+        Joseph.DeviceHelpers.unused(device)
+        look(expiry)
+        assert Guard.held?()
+        EditorUpstream.restart(socket)
+        wait_until(fn -> not Guard.held?() end)
+
+        look(expiry)
+        refute Guard.held?()
+        assert Joseph.Repo.reload!(device).revoked_at == nil
+
+        # In use again, as when a clock that was weeks ahead is put right.
+        Joseph.DeviceHelpers.last_used(device, 0)
+        look(expiry)
+        refute Guard.held?()
+      end
+    end)
+  end
+
+  # What revoked the device was stopped before it could ask for the
+  # restart, and the server went on.
+  test "an open editor that is owed a restart gets it", %{socket: socket} do
+    device()
+
+    Joseph.Repo.update_all(Joseph.Auth.Device,
+      set: [revoked_at: DateTime.utc_now(), editor_restart_owed: true]
+    )
+
+    expiry = start_supervised!({Joseph.Auth.Expiry, 60_000})
+    refute Guard.held?()
+
+    capture_log(fn ->
+      look(expiry)
+      assert Guard.held?()
+      EditorUpstream.restart(socket)
+      wait_until(fn -> not Guard.held?() end)
+    end)
+
+    refute Joseph.Auth.editor_restart_owed?()
+    look(expiry)
+    refute Guard.held?()
+  end
+
   # The device was once revoked first and the editor restarted after, so
   # a server that stopped between the two left the device's terminals
   # running, and a second try found the device revoked and did nothing.

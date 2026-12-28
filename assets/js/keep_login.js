@@ -14,6 +14,7 @@ export function keepLogin({
   now = () => Date.now(),
   get = (...args) => fetch(...args),
   repeat = (run, ms) => setInterval(run, ms),
+  token = document.querySelector("meta[name='csrf-token']").getAttribute("content"),
 } = {}) {
   let last = now()
   repeat(async () => {
@@ -23,7 +24,7 @@ export function keepLogin({
     try {
       // A device that is logged out is sent to the login page, which the
       // page itself hears of over its connection.
-      await get(ADDRESS, {redirect: "manual"})
+      await get(ADDRESS, {method: "POST", headers: {"x-csrf-token": token}, redirect: "manual"})
     } catch {
       last = before
     }
