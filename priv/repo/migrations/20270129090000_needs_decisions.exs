@@ -20,6 +20,7 @@ defmodule Joseph.Repo.Migrations.NeedsDecisions do
       add :action, :string, null: false
       add :session_id, :binary_id, null: false
       add :input_seq, :integer, null: false
+      add :delivered_at, :utc_datetime_usec
       add :lost_at, :utc_datetime_usec
       add :inserted_at, :utc_datetime_usec, null: false
     end
@@ -29,22 +30,29 @@ defmodule Joseph.Repo.Migrations.NeedsDecisions do
 
     flush()
 
-    # Two of Joseph's questions could both wait for the answer of one task
-    # when the earlier was about several. The later one takes its place, as
-    # it would now. The tasks a question names are in its message's event.
+    # An answer that is still on its way to Joseph as the server is updated.
+    # It gets the decision it would have now, so that its question opens
+    # again if the answer is lost. A question is settled at the time of the
+    # event that queued its answer.
     execute("""
-    UPDATE needs SET settled_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'), settled_how = 'replaced'
-    WHERE kind = 'question' AND waits AND settled_at IS NULL AND EXISTS (
-      SELECT 1
-      FROM needs AS later
-      JOIN events AS asked ON asked.session_id = needs.session_id AND asked.seq = needs.seq
-      JOIN events AS again ON again.session_id = later.session_id AND again.seq = later.seq
-      JOIN json_each(asked.payload, '$.tasks') AS task
-      JOIN json_each(again.payload, '$.tasks') AS same ON same.value = task.value
-      JOIN sessions AS waiting ON waiting.id = task.value AND waiting.status = 'waiting_input'
-      WHERE later.kind = 'question' AND later.waits AND later.settled_at IS NULL
-        AND later.inserted_at > needs.inserted_at
-    )
+    INSERT INTO needs_decisions
+      (id, subject, version, attempt, action, session_id, input_seq, inserted_at)
+    SELECT
+      lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
+        substr(hex(randomblob(2)), 2) || '-8' || substr(hex(randomblob(2)), 2) || '-' ||
+        hex(randomblob(6))),
+      'question:' || needs.session_id, CAST(needs.seq AS TEXT), 0, 'answer',
+      queued.session_id, inputs.seq, needs.settled_at
+    FROM inputs
+    CROSS JOIN events AS queued ON queued.session_id = inputs.session_id
+      AND queued.type = 'input_queued'
+      AND json_extract(queued.payload, '$.input_seq') = inputs.seq
+    JOIN needs ON needs.settled_at = queued.inserted_at
+      AND needs.seq = coalesce(json_extract(queued.payload, '$.reaction.message'),
+        json_extract(queued.payload, '$.reply_to.message'))
+    WHERE inputs.sender = 'user' AND inputs.state IN ('queued', 'sent', 'unconfirmed')
+      AND needs.kind = 'question' AND needs.settled_how IN ('answered', 'replied')
+    GROUP BY needs.id
     """)
   end
 

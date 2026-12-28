@@ -10,6 +10,7 @@ defmodule Joseph.MessagesTest do
 
   import Joseph.SessionHelpers
 
+  alias Joseph.MCP.Tools
   alias Joseph.Harness.Fake
   alias Joseph.Messages
   alias Joseph.Messages.{Chain, Link, Message}
@@ -568,6 +569,37 @@ defmodule Joseph.MessagesTest do
 
       assert {:error, {:chain_not_paused, ^chain, "active"}} =
                Messages.resume_chain(joseph, chain)
+    end
+
+    test "what was decided about one pause does nothing to a later one",
+         %{joseph: joseph, a: a, b: b} do
+      policy("limits:\n  chain_hops: 2")
+      first = send!(a, b, "1")
+      second = send!(a, b, "2", %{reply_to: first.message})
+      third = send!(a, b, "3", %{reply_to: second.message})
+      send!(a, b, "4", %{reply_to: third.message})
+      [report] = Enum.filter(reports(joseph), &(&1["type"] == "chain_paused"))
+      assert %{"pause" => 1, "chain" => chain} = report["payload"]
+
+      # The first pause is over, and the fourth message pauses it again.
+      resume = %{"chain" => chain, "pause" => 1, "extend" => 1}
+      assert {:ok, %{delivered: 1}} = Tools.call(joseph, "resume_chain", resume)
+      assert %Chain{status: "paused", pauses: 2} = Repo.get(Chain, chain_id(chain))
+
+      for {tool, args} <- [{"resume_chain", %{}}, {"end_chain", %{"reason" => "enough"}}] do
+        args = Map.put(args, "chain", chain)
+        assert {:error, text} = Tools.call(joseph, tool, Map.put(args, "pause", 1))
+        assert text =~ "paused again since the pause you gave"
+        assert {:error, text} = Tools.call(joseph, tool, Map.put(args, "pause", "the first"))
+        assert text =~ "paused again since the pause you gave"
+        assert {:error, text} = Tools.call(joseph, tool, args)
+        assert text =~ "paused more than once"
+        assert %Chain{status: "paused", pauses: 2} = Repo.get(Chain, chain_id(chain))
+      end
+
+      # Some agents send a number as text.
+      args = %{"chain" => chain, "reason" => "enough", "pause" => "2"}
+      assert {:ok, %{cancelled: 1}} = Tools.call(joseph, "end_chain", args)
     end
 
     test "pauses as a loop when a task sends the same thing three times, and Joseph can end it",

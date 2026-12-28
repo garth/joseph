@@ -501,7 +501,10 @@ defmodule Joseph.MCP.Tools do
                 "otherwise make from another row: the task_id of a task that waits for " <>
                 "an answer or stopped, the address of a pull request, or the reference " <>
                 "of a paused chain, such as c_12. Your question then takes the place of " <>
-                "that row. Name only what an answer to this question decides. Without it " <>
+                "that row. It stands for each thing as it is now: when a pull request gets " <>
+                "a commit, its checks change, or it is merged or closed, the question is " <>
+                "closed and you are told. A merged or closed one is refused. Name only " <>
+                "what an answer to this question decides. Without it " <>
                 "both rows are shown, whatever the message and about mention."
           },
           later: %{

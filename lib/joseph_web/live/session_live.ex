@@ -852,6 +852,10 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "input_waiting"}), do: "Still waiting"
   defp event_title(%{type: "input_wait_over"}), do: "No longer waiting"
   defp event_title(%{type: "input_dropped"}), do: "Message dropped, though it may have arrived"
+
+  defp event_title(%{type: "input_cancelled", payload: %{"reason" => "question_changed"}}),
+    do: "Answer not sent, as the task has asked something else since"
+
   defp event_title(%{type: "user_notified"}), do: "Said to the user"
   defp event_title(%{type: "policy_decision"} = event), do: "Policy: #{get(event, "decision")}"
 

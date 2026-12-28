@@ -1,7 +1,6 @@
 defmodule Joseph.NeedsDecisionsMigrationTest do
-  # The migration that adds the table of decisions and lets one question
-  # wait for a task, run on a database of its own as the release before it
-  # left one.
+  # The migration that adds the table of decisions, run on a database of its
+  # own as the release before it left one.
   use ExUnit.Case, async: false
 
   alias Joseph.Repo
@@ -67,36 +66,46 @@ defmodule Joseph.NeedsDecisionsMigrationTest do
     Repo.query!(
       "INSERT INTO needs (id, session_id, seq, kind, title, task_id, waits, inserted_at) " <>
         "VALUES (?, ?, ?, 'question', ?, ?, ?, ?)",
-      ["need-#{seq}", @joseph, seq, "Question #{seq}", hd(tasks), waits, at]
+      ["need-#{seq}", @joseph, seq, "Question #{seq}", List.first(tasks), waits, at]
     )
   end
 
-  test "keeps the last question that waits for a task, and can be undone", %{repo: repo} do
-    session(@joseph, "coordinator", "idle")
-    for id <- ["a", "b", "c"], do: session(id, "worker", "waiting_input")
-    session("d", "worker", "running")
+  # The user's answer to message `seq`, as an input in `state`.
+  defp answer(seq, input, state) do
+    at = "2027-01-03T10:0#{seq}:00.000000Z"
+    payload = %{input_seq: input, body: "Yes", reply_to: %{message: seq}}
 
-    # About two tasks, and then about one of them.
+    Repo.query!(
+      "INSERT INTO events (session_id, seq, type, sender, payload, inserted_at) " <>
+        "VALUES (?, ?, 'input_queued', 'user', ?, ?)",
+      [@joseph, 100 + seq, Jason.encode!(payload), at]
+    )
+
+    Repo.query!(
+      "INSERT INTO inputs (session_id, seq, sender, body, state, idempotency_key, " <>
+        "inserted_at, updated_at) VALUES (?, ?, 'user', 'Yes', ?, ?, ?, ?)",
+      [@joseph, input, state, "key-#{input}", at, at]
+    )
+
+    Repo.query!("UPDATE needs SET settled_at = ?, settled_how = 'replied' WHERE seq = ?", [
+      at,
+      seq
+    ])
+  end
+
+  test "closes no question, whatever tasks it mentions, and can be undone", %{repo: repo} do
+    session(@joseph, "coordinator", "idle")
+    for id <- ["a", "b"], do: session(id, "worker", "waiting_input")
+
+    # About two tasks, and then about one of them. Nobody can tell whether
+    # the second asks what the first did.
     question(1, ["a", "b"], 1)
     question(2, ["a"], 1)
-    # Alone with its task.
-    question(3, ["c"], 1)
-    # Of one task too, but no task waits for them.
-    question(4, ["d"], 0)
-    question(5, ["d"], 0)
 
     assert migrate(repo, :up, to: @decisions) |> List.last() == @decisions
 
-    assert Repo.query!("SELECT seq, settled_how FROM needs ORDER BY seq").rows == [
-             [1, "replaced"],
-             [2, nil],
-             [3, nil],
-             [4, nil],
-             [5, nil]
-           ]
-
     # The schemas read what is there.
-    assert [%{settled_at: %DateTime{}, head: nil} | _] =
+    assert [%{settled_at: nil, head: nil}, %{settled_at: nil}] =
              Repo.all(Joseph.Needs.Need) |> Enum.sort_by(& &1.seq)
 
     assert Repo.all(Joseph.Needs.Decision) == []
@@ -104,6 +113,23 @@ defmodule Joseph.NeedsDecisionsMigrationTest do
     assert migrate(repo, :down, to: @decisions) == [@decisions]
     %{rows: rows} = Repo.query!("PRAGMA table_info(needs)")
     refute Enum.any?(rows, fn [_cid, name | _] -> name == "head" end)
-    assert Repo.query!("SELECT count(*) FROM needs").rows == [[5]]
+    assert Repo.query!("SELECT count(*) FROM needs WHERE settled_at IS NULL").rows == [[2]]
+  end
+
+  test "an answer that is on its way at the update keeps its question", %{repo: repo} do
+    session(@joseph, "coordinator", "running")
+    for seq <- 1..3, do: question(seq, [], 0)
+    answer(1, 11, "queued")
+    answer(2, 12, "delivered")
+
+    migrate(repo, :up, to: @decisions)
+
+    assert [decision] = Repo.all(Joseph.Needs.Decision)
+    assert {:ok, _} = Ecto.UUID.cast(decision.id)
+
+    assert %{action: "answer", attempt: 0, session_id: @joseph, input_seq: 11} = decision
+    assert {decision.subject, decision.version} == {"question:" <> @joseph, "1"}
+    assert decision.delivered_at == nil and decision.lost_at == nil
+    assert Joseph.Needs.Decision.answered(DateTime.utc_now()) == [{@joseph, 1}]
   end
 end

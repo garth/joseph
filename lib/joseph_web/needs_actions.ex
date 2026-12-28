@@ -22,7 +22,7 @@ defmodule JosephWeb.NeedsActions do
   """
 
   import Phoenix.Component, only: [assign: 3]
-  import Phoenix.LiveView, only: [push_event: 3]
+  import Phoenix.LiveView, only: [push_event: 3, put_flash: 3]
 
   alias Joseph.Coordinator
   alias Joseph.Needs
@@ -34,6 +34,7 @@ defmodule JosephWeb.NeedsActions do
   @unanswered "No answer came in time, so this may or may not have been sent. If the row is still " <>
                 "here in a moment, send it again: the same words are taken once."
   @kept " Your words are still in the box. Read the row again, and send them if they still fit."
+  @moved " Your words are in the message box."
   @look " Read the row again before you press."
 
   @doc "Sends what the user typed in the row `need`, from the form's params."
@@ -54,9 +55,11 @@ defmodule JosephWeb.NeedsActions do
         refuse(socket, id, params, refs, row)
 
       true ->
-        case send_reply(row, body, ComposerComponents.message_key(params), refs, socket) do
-          {:ok, to} ->
-            socket |> sent_event(id, params) |> note(id, {:ok, "Sent to #{to}."})
+        key = Sessions.free_key("user", ComposerComponents.message_key(params))
+
+        case send_reply(row, body, key, refs, socket) do
+          {:ok, words} ->
+            socket |> sent_event(id, params) |> note(id, {:ok, words})
 
           {:error, reason} when reason in [:decision_changed, :question_settled] ->
             socket = NeedsComponents.load(socket)
@@ -82,13 +85,14 @@ defmodule JosephWeb.NeedsActions do
     rows = decided(row, action)
 
     with true <- same?(refs, rows) || {:error, :decision_changed},
-         {:ok, words} <- send_action(rows, action, refs, socket) do
+         {:ok, words} <- send_action(rows, action, decision(row, action, refs), socket) do
       note(socket, id, {:ok, words})
     else
       {:error, reason} when reason in [:decision_changed, :question_settled] ->
         socket = NeedsComponents.load(socket)
         rows = decided(NeedsComponents.find(socket, id), action)
-        note(socket, id, {:error, "Not sent: " <> changed(refs, rows) <> @look})
+        look = if(rows == [], do: "", else: @look)
+        note(socket, id, {:error, "Not sent: " <> changed(refs, rows) <> look})
 
       {:error, reason} ->
         note(socket, id, {:error, explain(reason)})
@@ -104,7 +108,8 @@ defmodule JosephWeb.NeedsActions do
   Which of `keys`, given by the `RowReply` hook to what was typed in a row,
   belong to a message the server has. The page asks when it connects, since
   the word that a message was taken may have been lost with the connection
-  before.
+  before. It then drops the words it kept, so a message that was cancelled
+  or lost before it arrived does not count.
   """
   def sent(keys) when is_list(keys) do
     keys =
@@ -129,28 +134,38 @@ defmodule JosephWeb.NeedsActions do
 
   defp references(rows), do: Enum.flat_map(rows, &Decision.split(&1.decision))
 
+  # What the message says it decides. The row of several pull requests is
+  # about all of them, and the server checks that they still are all.
+  defp decision(%{kind: :pull_requests}, action, refs),
+    do: %{action: action, refs: refs, whole: true}
+
+  defp decision(_row, action, refs), do: %{action: action, refs: refs}
+
   defp send_reply(%{kind: :question} = row, body, key, refs, socket) do
-    to_joseph(socket, body, %{
+    meta = %{
       idempotency_key: key,
       reply_to: %{session: row.session_id, message: row.seq},
-      decision: %{action: "answer", refs: refs}
-    })
+      decision: decision(row, "answer", refs)
+    }
+
+    with {:ok, joseph} <- to_joseph(socket, body, meta), do: {:ok, "Sent to #{joseph}."}
   end
 
-  defp send_reply(%{kind: :task, chain: nil, task: task}, body, key, refs, socket),
-    do: to_task(task, body, key, %{action: "reply", refs: refs}, socket)
+  defp send_reply(%{kind: :task, chain: nil, task: task} = row, body, key, refs, socket) do
+    with {:ok, to} <- to_task(task, body, key, decision(row, "reply", refs), socket),
+         do: {:ok, "Sent to #{to}."}
+  end
 
   defp send_reply(row, body, key, refs, socket) do
-    to_joseph(socket, Needs.remark(row[:rows] || [row], body), %{
-      idempotency_key: key,
-      decision: %{action: "remark", refs: refs}
-    })
+    meta = %{idempotency_key: key, decision: decision(row, "remark", refs)}
+
+    with {:ok, joseph} <- to_joseph(socket, Needs.remark(row[:rows] || [row], body), meta),
+         do: {:ok, "Sent to #{joseph}. #{done("remark")}"}
   end
 
   # The key comes from the action and the references, so that a second
   # press, here or on another device, is the same request.
-  defp send_action(rows, action, refs, socket) do
-    decision = %{action: action, refs: refs}
+  defp send_action(rows, action, %{refs: refs} = decision, socket) do
     hash = :crypto.hash(:sha256, Enum.join(Enum.sort(refs), " "))
     key = "needs:#{action}:#{Base.encode16(hash, case: :lower)}"
 
@@ -177,12 +192,20 @@ defmodule JosephWeb.NeedsActions do
   defp to_joseph(socket, body, meta) do
     meta = Map.put(meta, :device, socket.assigns.current_device.id)
 
-    with {:ok, _input} <- Sessions.answered(fn -> Coordinator.send_message(body, meta) end),
+    with {:ok, input} <- Sessions.answered(fn -> Coordinator.send_message(body, meta) end),
+         :ok <- still_going(input),
          do: {:ok, "Joseph"}
   end
 
+  # The key finds a request that was made before. One that was lost since
+  # is not sent again by a page that still shows the row as it was then.
+  defp still_going(%{state: state}) when state in ["cancelled", "dropped", "undelivered"],
+    do: {:error, :decision_changed}
+
+  defp still_going(_input), do: :ok
+
   defp to_task(task, body, key, decision, socket) do
-    with {:ok, _input} <-
+    with {:ok, input} <-
            Sessions.answered(fn ->
              Sessions.send_input(task.id, %{
                body: body,
@@ -191,7 +214,8 @@ defmodule JosephWeb.NeedsActions do
                idempotency_key: key,
                decision: decision
              })
-           end) do
+           end),
+         :ok <- still_going(input) do
       {:ok, "the task #{task.name || "with no name"}"}
     end
   end
@@ -217,7 +241,7 @@ defmodule JosephWeb.NeedsActions do
       end
 
     text = "Not sent: " <> changed(refs, List.wrap(row))
-    note(socket, id, {:error, if(row, do: text <> @kept, else: text)})
+    note(socket, id, {:error, text <> if(row, do: @kept, else: @moved)})
   end
 
   # What is no longer as it was, in words: `refs` are the references the
@@ -259,7 +283,7 @@ defmodule JosephWeb.NeedsActions do
 
   defp gone([%{subject: subject} = old]) do
     case Decision.taken([subject])[{subject, old.version}] do
-      %{count: count, lost: false} when count > old.attempt ->
+      %{count: count, lost: nil} when count > old.attempt ->
         "this was decided a moment ago, here or on another device."
 
       _ ->
@@ -304,11 +328,21 @@ defmodule JosephWeb.NeedsActions do
 
   # What came of it, under the row's box and read out by the page's own
   # status line, as the row may be gone by then. A refusal is scrolled into
-  # view, since on a phone the line can be behind the pager.
+  # view, since on a phone the line can be behind the pager. One whose row
+  # has gone has nowhere to be read, so it is a notice at the top of the
+  # page.
   defp note(socket, id, {how, text} = note) do
     socket
     |> assign(:needs_notes, Map.put(socket.assigns.needs_notes, id, note))
     |> assign(:task_action_status, text)
-    |> then(&if(how == :error, do: push_event(&1, "needs:noted", %{row: "need-#{id}"}), else: &1))
+    |> noted(id, how, text)
+  end
+
+  defp noted(socket, _id, :ok, _text), do: socket
+
+  defp noted(socket, id, :error, text) do
+    if NeedsComponents.find(socket, id),
+      do: push_event(socket, "needs:noted", %{row: "need-#{id}"}),
+      else: put_flash(socket, :error, text)
   end
 end

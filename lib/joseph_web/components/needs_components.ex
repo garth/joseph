@@ -498,16 +498,15 @@ defmodule JosephWeb.NeedsComponents do
           message={@row.seq}
           session={@row.session_id}
           options={@row.options}
+          decision={@row.decision}
           labelled
         />
-        <p
-          :if={@row.kind == :task and @row.chain == nil and asked_before(@row.requested)}
-          id={"#{@id}-sent-before"}
-          class="mt-2 text-xs text-ink-muted"
-        >
-          You sent the task a message at <.clock id={"#{@id}-requested"} at={@row.requested.at} />,
-          and it is still waiting.
-        </p>
+        <.before
+          :if={@pulls == [] and (@row.kind == :question or @row.chain == nil)}
+          id={@id}
+          row={@row}
+          class="mt-2"
+        />
         <.reply_form :if={answerable?(@row)} row={@row} />
         <%!-- Read out by the page's status line, which stays when the row
         goes. --%>
@@ -564,12 +563,7 @@ defmodule JosephWeb.NeedsComponents do
         </span>
         Joseph has been told, and you can decide first.
       </p>
-      <p :if={asked_before(@row.requested)} class="text-xs text-ink-muted">
-        You asked Joseph {if @row.requested.action == "resume",
-          do: "to let them carry on",
-          else: "to end it"} at <.clock id={"#{@id}-requested"} at={@row.requested.at} />,
-        and it is still paused.
-      </p>
+      <.before id={@id} row={@row} />
       <div class="flex flex-wrap gap-2">
         <.ask id={"#{@id}-resume"} row={@row} asks="resume">Let them carry on</.ask>
         <.ask id={"#{@id}-end"} row={@row} asks="end">End the exchange</.ask>
@@ -655,9 +649,53 @@ defmodule JosephWeb.NeedsComponents do
   defp limit("chain_wall_time"), do: "it reached the limit on time"
   defp limit(_reason), do: "it reached a limit"
 
-  # Something the user asked for that Joseph had, and that is not done.
-  defp asked_before(%{lost: false}), do: true
-  defp asked_before(_requested), do: false
+  # What the user decided about this before: something that was asked for
+  # and is not done, or something that never arrived, with the words they
+  # typed so that they can send them again.
+  attr :id, :string, required: true
+  attr :row, :map, required: true
+  attr :class, :any, default: nil
+
+  defp before(assigns) do
+    ~H"""
+    <p
+      :if={@row.requested && @row.requested.lost == nil}
+      id={"#{@id}-sent-before"}
+      class={[@class, "text-xs text-ink-muted"]}
+    >
+      {asked_for(@row.requested.action)} at
+      <.clock
+        id={"#{@id}-requested"}
+        at={@row.requested.at}
+      />, and it is still {still(@row)}.
+    </p>
+    <div :if={@row.unsent} id={"#{@id}-unsent"} class={[@class, "text-xs text-ink-muted"]}>
+      <p>
+        What you sent at <.clock id={"#{@id}-unsent-at"} at={@row.unsent.at} />
+        {if @row.unsent.outdated,
+          do: "was not passed on, because the task had asked this by then.",
+          else: "was not delivered, so nothing came of it."}
+      </p>
+      <p
+        :if={@row.unsent.text}
+        id={"#{@id}-unsent-text"}
+        class="mt-1 whitespace-pre-wrap break-words border-l-2 border-[color:var(--glass-line)] pl-2 text-ink"
+        phx-no-format
+      >{@row.unsent.text}</p>
+    </div>
+    """
+  end
+
+  defp asked_for("merge"), do: "You asked Joseph to merge it"
+  defp asked_for("fix"), do: "You asked Joseph to have it fixed"
+  defp asked_for("resume"), do: "You asked Joseph to let them carry on"
+  defp asked_for("end"), do: "You asked Joseph to end it"
+  defp asked_for(action) when action in ["reply", "carry_on"], do: "You sent the task a message"
+  defp asked_for(_remark), do: "You wrote to Joseph about it"
+
+  defp still(%{kind: :pull_request}), do: "open"
+  defp still(%{chain: %{}}), do: "paused"
+  defp still(_row), do: "waiting"
 
   # One pull request: its link, what GitHub says of it, what the task
   # reported, and the button for what comes next.
@@ -703,12 +741,7 @@ defmodule JosephWeb.NeedsComponents do
       >
         Have it fixed
       </.ask>
-      <p :if={asked_before(@pull.requested)} class="basis-full text-xs text-ink-muted">
-        You asked Joseph to {if @pull.requested.action == "merge",
-          do: "merge it",
-          else: "have it fixed"} at <.clock id={"#{@id}-requested"} at={@pull.requested.at} />, and it
-        is still open.
-      </p>
+      <.before id={@id} row={@pull} class="basis-full" />
       <p
         :if={@note}
         id={"#{@id}-line-note"}

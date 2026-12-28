@@ -1047,7 +1047,12 @@ defmodule Joseph.Sessions.Server do
   # An agent in the middle of a turn gets the input too, if its harness can
   # take one then. Such an input is `sent`: the agent has it in hand, and
   # nothing says when it reads it.
-  defp maybe_deliver(%{session: %Session{status: status}, permissions: permissions} = state)
+  #
+  # An answer from the "Needs you" list that has been overtaken goes to
+  # nobody, and is cancelled first.
+  defp maybe_deliver(state), do: state |> drop_outdated() |> deliver_next()
+
+  defp deliver_next(%{session: %Session{status: status}, permissions: permissions} = state)
        when status in @ready and permissions == %{} do
     case next_queued(state) do
       nil ->
@@ -1089,7 +1094,7 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  defp maybe_deliver(%{session: %Session{status: "running"}, permissions: permissions} = state)
+  defp deliver_next(%{session: %Session{status: "running"}, permissions: permissions} = state)
        when permissions == %{} do
     with %Input{} = input <- next_queued(state),
          {:ok, adapter} <- Harness.fetch(state.session.harness),
@@ -1123,7 +1128,38 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  defp maybe_deliver(state), do: state
+  defp deliver_next(state), do: state
+
+  # What the user sent from the task's row answers what the row said then. A
+  # question the task has asked since would be answered by it too, with
+  # words that were meant for another. It is looked for before every
+  # delivery, so an answer that was typed and has to go again, or that
+  # waited through a restart, is caught as well. The row of the new
+  # question shows the words that were not sent (`Joseph.Needs.list/1`).
+  defp drop_outdated(%{session: %Session{kind: "coordinator"}} = state), do: state
+
+  defp drop_outdated(%{session: %Session{id: id} = session} = state) do
+    # A closed task is given nothing, so there is nothing to look for.
+    outdated = if Session.closed?(session), do: [], else: Joseph.Needs.Decision.outdated(id)
+
+    # The agent was started with one of them, so it asked with that in hand.
+    case Enum.reject(outdated, &launched_with?(state, &1)) do
+      [] ->
+        state
+
+      inputs ->
+        {_inputs, state} =
+          transact(state, fn state ->
+            Enum.map_reduce(
+              inputs,
+              state,
+              &cancel_input!(&2, &1, %{reason: "question_changed"})
+            )
+          end)
+
+        state
+    end
+  end
 
   # Has the adapter type the input into the agent's terminal. That it may
   # have arrived is written down just before it is typed, so that a server

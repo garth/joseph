@@ -723,7 +723,8 @@ defmodule Joseph.Tasks do
   With reactions it may also hold `:later` or `:default`, which put the
   question in Later (`Joseph.Needs.later/4`), as `later` in the event, and
   `:stands_for`, the tasks, pull requests and chains whose decision the
-  question asks for (`Joseph.Needs.stands_for/1`), as `stands_for`.
+  question asks for, each as it is now (`Joseph.Needs.stands_for/2`), as
+  `stands_for`.
   """
   def notify_user(
         %Session{kind: "coordinator"} = caller,

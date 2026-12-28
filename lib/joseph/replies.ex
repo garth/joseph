@@ -35,7 +35,13 @@ defmodule Joseph.Replies do
 
       <joseph-reply-to message_id="57" conversation="earlier">The question Choices offered: 👍 Yes; 👎 No</joseph-reply-to>
 
-  and the reference keeps the earlier conversation's session and number
+  When the message stands for a pull request or a paused exchange, the line
+  says which commit or which pause the answer is about, as it was when
+  Joseph asked (`Joseph.Needs.decides/1`):
+
+      <joseph-reply-to message_id="57" decides="pull request <address> at commit <hash>">Merge it?</joseph-reply-to>
+
+  For a question of an earlier conversation the reference keeps the session and number
   (`session`, `conversation`) and the emoji of a button (`chosen`).
   """
 
@@ -58,7 +64,8 @@ defmodule Joseph.Replies do
   def resolve(session_id, seq) when is_integer(seq) do
     case Sessions.get_event(session_id, seq) do
       %Event{type: "user_notified", payload: payload} ->
-        {:ok, %{message: seq, quote: payload["message"] |> masked() |> opening()}}
+        {:ok,
+         decides(%{message: seq, quote: payload["message"] |> masked() |> opening()}, payload)}
 
       _other ->
         :error
@@ -77,21 +84,29 @@ defmodule Joseph.Replies do
          %Event{type: "user_notified", payload: payload} <- Sessions.get_event(earlier, seq) do
       text = masked(payload["message"])
 
-      {:ok,
-       %{
-         message: seq,
-         quote: opening(text),
-         question: opening(text, @question_length) <> choices(payload["reactions"]),
-         session: earlier,
-         conversation: session.conversation,
-         chosen: reference[:chosen]
-       }}
+      reply = %{
+        message: seq,
+        quote: opening(text),
+        question: opening(text, @question_length) <> choices(payload["reactions"]),
+        session: earlier,
+        conversation: session.conversation,
+        chosen: reference[:chosen]
+      }
+
+      {:ok, decides(reply, payload)}
     else
       _ -> :error
     end
   end
 
   def resolve(_session_id, _seq), do: :error
+
+  defp decides(reply, payload) do
+    case Joseph.Needs.decides(payload) do
+      [] -> reply
+      decides -> Map.put(reply, :decides, decides)
+    end
+  end
 
   # The choices the question's buttons offered, which the agent that
   # reads the answer never saw either. Labels are stored text, so they
@@ -149,14 +164,19 @@ defmodule Joseph.Replies do
   def payload(payload, _attrs), do: payload
 
   @doc "The line that tells Joseph's agent which message a reply answers."
-  def line(%{message: seq, question: question}) when is_binary(question) do
-    ~s(<joseph-reply-to message_id="#{seq}" conversation="earlier">) <>
+  def line(%{message: seq, question: question} = reply) when is_binary(question) do
+    ~s(<joseph-reply-to message_id="#{seq}" conversation="earlier"#{decided(reply)}>) <>
       escape_tags(question) <> "</joseph-reply-to>"
   end
 
-  def line(%{message: seq, quote: quote}) do
-    ~s(<joseph-reply-to message_id="#{seq}">) <> escape_tags(quote) <> "</joseph-reply-to>"
+  def line(%{message: seq, quote: quote} = reply) do
+    ~s(<joseph-reply-to message_id="#{seq}"#{decided(reply)}>) <>
+      escape_tags(quote) <> "</joseph-reply-to>"
   end
+
+  # The server's own words: addresses, hashes and numbers.
+  defp decided(%{decides: decides}), do: ~s( decides="#{Enum.join(decides, "; ")}")
+  defp decided(_reply), do: ""
 
   @doc """
   `text` with every `<joseph-reply-to` and `</joseph-reply-to` in it

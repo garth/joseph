@@ -22,6 +22,9 @@ defmodule Joseph.Sessions do
   @registry Joseph.Sessions.Registry
   # Longer than the ten seconds an adapter waits for a launch to run.
   @start_timeout 30_000
+  # The states of an input that the agent did not get, or is not known to
+  # have got, and that nothing more is done about.
+  @lost ~w(cancelled dropped undelivered)
 
   ## Sessions
 
@@ -1132,16 +1135,49 @@ defmodule Joseph.Sessions do
       nil
   end
 
-  @doc "Which of `keys` a session has an input from `sender` with, in any state."
+  @doc """
+  Which of `keys` a session has an input from `sender` with that arrived
+  or is still on its way. The key of an input that was lost, because it
+  was cancelled, dropped or left undelivered, counts only when the words
+  were sent again (`free_key/2`) and those were not lost.
+  """
   def inputs_with_keys(_sender, []), do: []
 
   def inputs_with_keys(sender, keys) do
-    Repo.all(
-      from i in Input,
-        where: i.sender == ^sender and i.idempotency_key in ^keys,
-        distinct: true,
-        select: i.idempotency_key
-    )
+    there =
+      Repo.all(
+        from i in Input,
+          where:
+            i.sender == ^sender and i.state not in @lost and
+              (i.idempotency_key in ^keys or
+                 fragment("substr(?, 1, instr(?, '~') - 1)", i.idempotency_key, i.idempotency_key) in ^keys),
+          select: i.idempotency_key
+      )
+      |> MapSet.new(&(&1 |> String.split("~") |> hd()))
+
+    Enum.filter(keys, &(&1 in there))
+  end
+
+  @doc """
+  The key to send an input from `sender` with that has the key `key`: the
+  key itself, or for each input that was lost with it one with a number
+  after it. A lost input keeps its key, so the same words sent again
+  under it would be taken for sent already.
+  """
+  def free_key(sender, key) do
+    lost =
+      Repo.aggregate(
+        from(i in Input,
+          where:
+            i.sender == ^sender and i.state in @lost and
+              (i.idempotency_key == ^key or
+                 fragment("substr(?, 1, ?)", i.idempotency_key, ^(String.length(key) + 1)) ==
+                   ^(key <> "~"))
+        ),
+        :count
+      )
+
+    if lost == 0, do: key, else: "#{key}~#{lost}"
   end
 
   @doc """

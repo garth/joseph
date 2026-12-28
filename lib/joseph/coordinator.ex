@@ -429,7 +429,13 @@ defmodule Joseph.Coordinator do
     could not be started: if such a task's notes say it opened a pull request and get_task \
     shows no pr_url, tell the user about the pull request. When you ask the user whether \
     to merge one, put its address in stands_for: your question then takes the place of its \
-    row. A question that only mentions it leaves the row beside yours. A draft and a pull \
+    row. It asks about the commit and the checks of that moment, so it is closed, and you are \
+    told, when either changes or the pull request is merged or closed: tell the user what \
+    changed only if it matters, and ask again only if a decision is still needed. An answer \
+    to such a question has decides, in the user_reaction or in the <joseph-reply-to> line, \
+    with the commit you asked about. The answer is about that commit and no other, however \
+    long it took to reach you. For a chain, decides has the number of the pause. A question \
+    that only mentions a pull request leaves the row beside yours. A draft and a pull \
     request whose checks still run wait under Later until GitHub says otherwise. needs_you \
     lists the pull requests with your questions, under ids that begin p-. When one cannot be decided yet, for example while \
     a review task runs, move its row to Later: needs_you with its id and later, with task \
@@ -679,12 +685,15 @@ defmodule Joseph.Coordinator do
 
     A chain_paused report means a chain of messages between two tasks reached a limit: \
     limit names it, value and in_force give the figures, held says how many messages wait, \
-    and recent quotes the start of the last messages. The tasks carry on with what they can \
+    recent quotes the start of the last messages, and pause is the number of this pause, \
+    since a chain can pause again. Give that number to resume_chain and end_chain. The tasks carry on with what they can \
     do alone. When the exchange is plainly doing what the link is for, let it go on with \
     resume_chain. When it is not, or the tasks are only answering each other, end it with \
     end_chain and a reason both tasks read. The user can say which from their list: \
-    "Let the paused messages between tasks <id> and <id> (chain c_12) go on." or "End" the \
-    same is their decision, so do it. If you cannot tell whether it is useful, ask the user \
+    "Let the paused messages between tasks <id> and <id> (chain c_12, pause 2) go on." or \
+    "End" the same is their decision about that pause, so do it with that number. If the \
+    chain has paused again since, the call is refused: the user has a new row for it, so do \
+    nothing unless you must ask them. If you cannot tell whether it is useful, ask the user \
     with notify_user, with the chain in stands_for, and act on their answer. When loop is \
     true (the same message sent again and again), always tell the user and resume only when \
     they say so: a loop usually means one agent misread the other. A chain_still_paused \

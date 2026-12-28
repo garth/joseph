@@ -26,10 +26,11 @@ defmodule Joseph.Needs.Need do
     # `withdrawn` (a later message of Joseph's names it), `replaced` (a
     # later question names it, or waits for the same task's answer),
     # `task` (the question of the task it waited for is over, or the task
-    # was archived), `settled` (Joseph closed it, with a few words on how
-    # it ended) or `lapsed` (an optional question nobody answered in
-    # time). `answer` is what the row then says, and `chosen` the emoji of
-    # the button.
+    # was archived), `changed` (a pull request it stands for is not
+    # as it was when Joseph asked), `settled` (Joseph closed it, with a few
+    # words on how it ended) or `lapsed` (an optional question nobody
+    # answered in time). `answer` is what the row then says, and `chosen`
+    # the emoji of the button.
     field :settled_at, :utc_datetime_usec
     field :settled_how, :string
     field :answer, :string

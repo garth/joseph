@@ -13,6 +13,14 @@ defmodule Joseph.MCP.MessageTools do
 
   @task_id %{type: "string", description: "A task's ID, as start_task or list_tasks gives it."}
 
+  @pause %{
+    type: "integer",
+    description:
+      "Which pause you decide on, as the chain_paused report or the user's message gives it. " <>
+        "The call is refused when the chain has paused again since, and when you leave this " <>
+        "out for a chain that has paused more than once."
+  }
+
   @definitions [
     %{
       name: "send_message",
@@ -126,7 +134,8 @@ defmodule Joseph.MCP.MessageTools do
           extend: %{
             type: "integer",
             description: "How much to raise the limit that tripped, in its own unit."
-          }
+          },
+          pause: @pause
         },
         required: ["chain"]
       }
@@ -143,7 +152,8 @@ defmodule Joseph.MCP.MessageTools do
         type: "object",
         properties: %{
           chain: %{type: "string", description: "The chain's id, such as c_7."},
-          reason: %{type: "string", description: "Why, in a few words, which both tasks read."}
+          reason: %{type: "string", description: "Why, in a few words, which both tasks read."},
+          pause: @pause
         },
         required: ["chain"]
       }
@@ -200,11 +210,26 @@ defmodule Joseph.MCP.MessageTools do
 
   def run(%Session{} = caller, "resume_chain", args) do
     extend = if is_integer(args["extend"]), do: args["extend"]
-    caller |> Messages.resume_chain(args["chain"], extend) |> answer()
+    caller |> Messages.resume_chain(args["chain"], extend, pause(args)) |> answer()
   end
 
-  def run(%Session{} = caller, "end_chain", args),
-    do: caller |> Messages.end_chain(args["chain"], text(args["reason"])) |> answer()
+  def run(%Session{} = caller, "end_chain", args) do
+    caller
+    |> Messages.end_chain(args["chain"], text(args["reason"]), pause(args))
+    |> answer()
+  end
+
+  # Text that is no number is no pause the chain has had.
+  defp pause(%{"pause" => pause}) when is_integer(pause), do: pause
+
+  defp pause(%{"pause" => pause}) when is_binary(pause) do
+    case Integer.parse(String.trim(pause)) do
+      {pause, ""} -> pause
+      _ -> 0
+    end
+  end
+
+  defp pause(_args), do: :unsaid
 
   defp answer({:ok, result}), do: {:ok, result}
   defp answer({:error, reason}), do: {:error, message(reason)}
@@ -291,6 +316,17 @@ defmodule Joseph.MCP.MessageTools do
 
   def message({:chain_not_paused, ref, status}),
     do: "the chain #{ref} is #{status}, not paused, so there is nothing to resume."
+
+  def message({:pause_changed, ref}),
+    do:
+      "the chain #{ref} has gone on and paused again since the pause you gave, so nothing was " <>
+        "done. What was decided was about the time before. The last chain_paused report about " <>
+        "it has the pause it is in now: decide on that one, or ask the user about it."
+
+  def message({:pause_unsaid, ref}),
+    do:
+      "the chain #{ref} has paused more than once, so nothing was done. Say with pause which " <>
+        "one you mean, as the chain_paused report or the user's message gives it."
 
   def message({:unknown_ref, ref}), do: "#{inspect(ref)} is not an id the server gave."
 

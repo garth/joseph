@@ -1644,10 +1644,12 @@ defmodule JosephWeb.DashboardLive do
         Application.get_env(:joseph, :card_action_bounce_ms, 1_000)
 
   # Sends the user's choice for a message, from its row in the list
-  # (`listed?`) or from the conversation.
-  defp react(socket, message, emoji, session, listed?) do
+  # or from the conversation.
+  defp react(socket, message, emoji, params) do
+    listed? = is_binary(params["session"])
+
     asked_in =
-      case session do
+      case params["session"] do
         nil -> socket.assigns.coordinator
         id when is_binary(id) -> Sessions.get_session(id)
         _other -> nil
@@ -1657,7 +1659,10 @@ defmodule JosephWeb.DashboardLive do
       with %Session{kind: "coordinator"} <- asked_in,
            {seq, ""} <- Integer.parse(message),
            {:ok, _input} <-
-             Reactions.choose(asked_in, seq, emoji, %{device: socket.assigns.current_device.id}) do
+             Reactions.choose(asked_in, seq, emoji, %{
+               device: socket.assigns.current_device.id,
+               decision: params["decision"]
+             }) do
         {:ok, seq}
       else
         {:error, reason} -> {:error, reason}
@@ -1672,8 +1677,15 @@ defmodule JosephWeb.DashboardLive do
       {:ok, _seq} ->
         {:noreply, socket}
 
+      # The buttons are drawn again, so that the next press is about the
+      # question as it is now.
       {:error, reason} ->
-        {:noreply, put_flash(socket, :error, Reactions.explain(reason))}
+        socket = put_flash(socket, :error, Reactions.explain(reason))
+
+        case Integer.parse(message) do
+          {seq, ""} when not listed? -> {:noreply, show_question(socket, seq)}
+          _ -> {:noreply, socket |> NeedsComponents.load() |> count_waiting()}
+        end
     end
   end
 
@@ -2045,7 +2057,7 @@ defmodule JosephWeb.DashboardLive do
   # one that took its place (assets/js/tap_guard.js).
   def handle_event("react", %{"message" => message, "emoji" => emoji} = params, socket)
       when is_binary(message) and is_binary(emoji) do
-    react(socket, message, emoji, params["session"], is_binary(params["session"]))
+    react(socket, message, emoji, params)
   end
 
   def handle_event("react", _params, socket),
@@ -2345,7 +2357,7 @@ defmodule JosephWeb.DashboardLive do
   # was lost before Joseph had it, a task's questions and permission
   # requests, and everything that sets or clears a task's `attention`.
   @needs_events ~w(user_notified input_queued input_cancelled input_dropped input_undelivered
-                   input_waiting input_unconfirmed input_delivered input_wait_over
+                   input_waiting input_unconfirmed input_requeued input_delivered input_wait_over
                    input_requested permission_requested permission_answered permission_expired
                    status_changed session_created stopped_without_report stalled stall_over
                    turn_failed limit_wait blocked peer_wait_over wait_started wait_over
@@ -2361,7 +2373,8 @@ defmodule JosephWeb.DashboardLive do
     # again.
     before
     |> MapSet.symmetric_difference(now)
-    |> Enum.reduce(socket, &show_question(&2, &1))
+    |> Enum.uniq_by(&elem(&1, 0))
+    |> Enum.reduce(socket, fn {seq, _decision}, socket -> show_question(socket, seq) end)
   end
 
   defp needs_event(socket, _event), do: socket
@@ -2390,13 +2403,15 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # The questions of the conversation in use that are open in the list.
+  # With the reference of each, which is another once the question was
+  # answered and is open again.
   defp open_questions(socket) do
     conversation = coordinator_id(socket.assigns.coordinator)
 
-    for %{kind: :question, settled: nil, session_id: ^conversation, seq: seq} <-
-          socket.assigns.needs,
+    for %{kind: :question, settled: nil, session_id: ^conversation} = row <-
+          socket.assigns.needs ++ socket.assigns.needs_later,
         into: MapSet.new(),
-        do: seq
+        do: {row.seq, row.decision}
   end
 
   # Draws the message of a question again, as its row in the list stands.

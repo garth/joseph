@@ -57,7 +57,8 @@ defmodule JosephWeb.ConversationComponents do
       tasks: strings(event, "tasks"),
       options: Reactions.offered(event),
       reaction: reaction(reactions, event),
-      closed: closed(event, reactions)
+      closed: closed(event, reactions),
+      decision: decision(event, reactions)
     }
 
   # Where Joseph's harness compacted the conversation, or a compaction
@@ -116,6 +117,7 @@ defmodule JosephWeb.ConversationComponents do
   defp closed_label("replaced"), do: "Asked again"
   defp closed_label("settled"), do: "Closed by Joseph"
   defp closed_label("lapsed"), do: "Lapsed"
+  defp closed_label("changed"), do: "Closed because the pull request changed"
   defp closed_label(_task), do: "Closed when its task moved on"
 
   # How a question was settled with none of its buttons: with a reply, or
@@ -123,6 +125,12 @@ defmodule JosephWeb.ConversationComponents do
   defp closed(event, reactions) do
     if Reactions.offered(event) != [] and reaction(reactions, event) == nil,
       do: Joseph.Needs.closed(event.session_id, event.seq)
+  end
+
+  # The reference its buttons answer with, while it can be answered.
+  defp decision(event, reactions) do
+    if Reactions.offered(event) != [] and reaction(reactions, event) == nil,
+      do: Joseph.Needs.reference(event.session_id, event.seq)
   end
 
   # The tasks a message from Joseph is about. A message from
@@ -271,6 +279,7 @@ defmodule JosephWeb.ConversationComponents do
         chosen={@message.reaction}
         readonly={@readonly}
         closed={@message[:closed] != nil}
+        decision={@message[:decision]}
       />
       <p :if={@message[:closed]} id={"#{@id}-closed"} class="mt-1.5 text-xs text-ink-muted">
         {closed_label(@message.closed.settled_how)}

@@ -27,7 +27,9 @@ defmodule Joseph.Reactions do
   answered with a reaction once: the first choice stands, and a second is
   refused. The body quotes the opening of the stored message, and gives
   the option's label, both masked as the quote of a reply is
-  (`Joseph.Replies`).
+  (`Joseph.Replies`). For a question that stands for a pull request or a
+  paused exchange, `decides` says which commit or pause the choice is about
+  (`Joseph.Needs.decides/1`).
 
   Events are never changed, so what a message shows is worked out from the
   events after it: `of/1` for a whole log and `target/1` for one event.
@@ -279,7 +281,9 @@ defmodule Joseph.Reactions do
   Records that the user answered Joseph's message number `message` (the
   `seq` of its `user_notified` event) with `emoji`, and sends the answer
   to Joseph's session as an input from the user. `meta` may carry the
-  `:device` it came from.
+  `:device` it came from and, as `:decision`, the reference the button was
+  drawn with (`Joseph.Needs.Decision`), so that the question is answered
+  only as it was then.
 
   Only an emoji that message offers is taken, and a message is answered
   this way once. Returns `{:ok, input}`. A repeat of the choice already
@@ -287,7 +291,9 @@ defmodule Joseph.Reactions do
   `{:error, reason}`, where `reason` is `:not_offered`,
   `{:already_answered, emoji}` (with `nil` for an answer in words),
   `:closed` for a question that Joseph withdrew or asked again or that its
-  task settled, or a reason `Joseph.Sessions.send_input/2` gives, and
+  task settled, `:changed` for one whose pull request changed,
+  `:decision_changed` for one that was answered before and is open again
+  because that answer never arrived, or a reason `Joseph.Sessions.send_input/2` gives, and
   `explain/1` has words for each. Whether the question is still open is
   decided where the answer is queued (`Joseph.Needs.admit/3`), so a
   button pressed after a reply, or twice at once, sends nothing.
@@ -314,11 +320,14 @@ defmodule Joseph.Reactions do
       text =
         [option["emoji"], masked(option["label"])] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
 
-      case Joseph.Coordinator.send_message(text, %{
-             device: meta[:device],
-             idempotency_key: key("reaction:#{id}:#{message}"),
-             reply_to: %{session: id, message: message, chosen: option["emoji"]}
-           }) do
+      sent = %{
+        device: meta[:device],
+        idempotency_key: key("reaction:#{id}:#{message}"),
+        reply_to: %{session: id, message: message, chosen: option["emoji"]}
+      }
+
+      case Joseph.Coordinator.send_message(text, Map.merge(sent, decision(meta))) do
+        {:error, :decision_changed} -> {:error, refused(id, message)}
         {:error, :question_settled} -> {:error, settled(id, message)}
         other -> other
       end
@@ -328,7 +337,7 @@ defmodule Joseph.Reactions do
   defp choose_now(id, message, emoji, meta) do
     with {:ok, event, option} <- find_option(id, message, emoji) do
       reaction = %{emoji: option["emoji"], label: option["label"], message: message}
-      body = body(reaction, event.payload["message"])
+      body = body(reaction, event.payload)
 
       attrs = %{
         body: body,
@@ -338,15 +347,30 @@ defmodule Joseph.Reactions do
         reaction: reaction
       }
 
-      case Sessions.send_input(id, attrs) do
+      case Sessions.send_input(id, Map.merge(attrs, decision(meta))) do
         {:ok, %Input{body: ^body} = input} -> {:ok, input}
         # The key was used before, by another choice for the same message.
         {:ok, %Input{}} -> {:error, {:already_answered, chosen(id, message)}}
         # The question was settled another way: with a reply, or by Joseph.
         {:error, :question_settled} -> {:error, settled(id, message)}
+        {:error, :decision_changed} -> {:error, refused(id, message)}
         {:error, reason} -> {:error, reason}
       end
     end
+  end
+
+  # What a button's reference adds to the message. A page from before there
+  # were any sends none.
+  defp decision(%{decision: ref}) when is_binary(ref),
+    do: %{decision: %{action: "answer", refs: [ref]}}
+
+  defp decision(_meta), do: %{}
+
+  # Why the reference of a button is not that of the question now.
+  defp refused(session_id, message) do
+    if Joseph.Needs.open?(session_id, message),
+      do: :decision_changed,
+      else: settled(session_id, message)
   end
 
   # The key of the answer to a question, which is what lets a choice be
@@ -378,6 +402,9 @@ defmodule Joseph.Reactions do
       %{settled: %{settled_how: "lapsed"}} ->
         :lapsed
 
+      %{settled: %{settled_how: "changed"}} ->
+        :changed
+
       _other ->
         :closed
     end
@@ -407,13 +434,16 @@ defmodule Joseph.Reactions do
 
   # What Joseph's agent reads. Reports from tasks reach it as JSON objects
   # with a type, and so does this, with the type first.
-  defp body(reaction, text) do
+  defp body(reaction, asked) do
+    decides = Joseph.Needs.decides(asked)
+
     [
       type: "user_reaction",
       emoji: reaction.emoji,
       label: masked(reaction.label),
       message_id: reaction.message,
-      message: text |> masked() |> opening()
+      message: asked["message"] |> masked() |> opening(),
+      decides: if(decides != [], do: decides)
     ]
     |> Enum.reject(fn {_key, value} -> value == nil end)
     |> Jason.OrderedObject.new()
@@ -460,6 +490,16 @@ defmodule Joseph.Reactions do
   def explain(:lapsed) do
     "This question has lapsed and Joseph went on without an answer, so yours was not " <>
       "sent. Send Joseph a message if it should still count."
+  end
+
+  def explain(:changed) do
+    "A pull request this question was about has changed since, so the answer was not sent. " <>
+      "Joseph has been told."
+  end
+
+  def explain(:decision_changed) do
+    "This question was answered before and that answer never arrived, so it is open again. " <>
+      "Nothing was sent this time: press again if this is still your answer."
   end
 
   def explain({:not_accepting_input, _status}),

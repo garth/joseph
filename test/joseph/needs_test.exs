@@ -52,6 +52,8 @@ defmodule Joseph.NeedsTest do
     task
   end
 
+  defp input(session, seq), do: Repo.get_by!(Sessions.Input, session_id: session.id, seq: seq)
+
   defp titles, do: Enum.map(Needs.list(), & &1.title)
 
   # What the user sent to a conversation. A note the server puts there
@@ -438,12 +440,14 @@ defmodule Joseph.NeedsTest do
       task = waiting_task(joseph, "upload-limits")
       seq = relay(joseph, "Which limit?", %{}, [task.id])
       {:ok, _} = Reactions.choose(joseph, seq, "📦")
+      # Joseph was told of the task's question, and has the answer after that.
+      :ok = Sessions.signal(joseph.id, "turn_ended")
 
-      check(DateTime.add(DateTime.utc_now(), 5, :minute))
-      assert Needs.list() == []
+      check(later_on(5))
+      assert Needs.list(later_on(5)) == []
 
-      check(DateTime.add(DateTime.utc_now(), 11, :minute))
-      assert [%{kind: :task, text: "Which limit should stay?"}] = Needs.list()
+      check(later_on(11))
+      assert [%{kind: :task, text: "Which limit should stay?"}] = Needs.list(later_on(11))
       assert told(joseph.id) == []
     end
 
@@ -1136,7 +1140,8 @@ defmodule Joseph.NeedsTest do
       assert Needs.count() == 1
       assert Reactions.of(Sessions.list_events(joseph.id)) == %{}
 
-      {:ok, again} = Reactions.choose(Sessions.get_session(joseph.id), seq, "📎")
+      again = %{decision: Needs.reference(joseph.id, seq)}
+      {:ok, again} = Reactions.choose(Sessions.get_session(joseph.id), seq, "📎", again)
 
       assert again.session_id == next.id
       assert String.ends_with?(again.body, "📎 20 MB")
@@ -1156,7 +1161,8 @@ defmodule Joseph.NeedsTest do
 
       assert [%{seq: ^seq, settled: nil}] = Needs.list()
 
-      {:ok, second} = Reactions.choose(joseph, seq, "📎")
+      again = %{decision: Needs.reference(joseph.id, seq)}
+      {:ok, second} = Reactions.choose(joseph, seq, "📎", again)
 
       assert second.seq != first.seq
       assert second.state == "queued"
@@ -1677,9 +1683,11 @@ defmodule Joseph.NeedsTest do
   end
 
   defp send_row([row | _] = rows, action, text, opts \\ []) do
+    decision = %{action: action, refs: Enum.map(rows, & &1.decision)}
+
     attrs = %{
       idempotency_key: opts[:key] || "test:#{System.unique_integer()}",
-      decision: %{action: action, refs: Enum.map(rows, & &1.decision)}
+      decision: if(opts[:whole], do: Map.put(decision, :whole, true), else: decision)
     }
 
     case row do
@@ -1695,12 +1703,18 @@ defmodule Joseph.NeedsTest do
     end
   end
 
-  # Moves every decision made from a row back in time.
+  # Moves every decision made from a row back in time, and its arrival, if
+  # it has arrived.
   defp age_decisions(minutes) do
-    Repo.update_all("needs_decisions",
-      set: [inserted_at: DateTime.add(DateTime.utc_now(), -minutes, :minute)]
+    at = DateTime.add(DateTime.utc_now(), -minutes, :minute)
+    Repo.update_all("needs_decisions", set: [inserted_at: at])
+
+    Repo.update_all(from(d in "needs_decisions", where: not is_nil(d.delivered_at)),
+      set: [delivered_at: at]
     )
   end
+
+  defp later_on(minutes), do: DateTime.add(DateTime.utc_now(), minutes, :minute)
 
   defp open_pull(joseph, opts \\ []) do
     task_with_pr(joseph, opts[:name] || "song-import")
@@ -1859,7 +1873,7 @@ defmodule Joseph.NeedsTest do
       age_decisions(61)
       :ok = check(DateTime.utc_now())
       assert_received {:needs_changed, []}
-      assert [%{requested: %{action: "merge", lost: false}} = back] = Needs.list()
+      assert [%{requested: %{action: "merge", lost: nil}} = back] = Needs.list()
       assert back.decision != row.decision
       assert {:ok, again} = Needs.request("merge", [back])
       assert again == text <> " I asked for this before and it is still open."
@@ -1962,18 +1976,21 @@ defmodule Joseph.NeedsTest do
 
     test "is over at once when the checks fail or Joseph never had it", %{joseph: joseph} do
       row = open_pull(joseph)
-      # At work, so the message waits in the queue.
-      :ok = Sessions.signal(joseph.id, "turn_started")
-      assert {:ok, input} = press("merge", [row])
+      assert {:ok, _} = press("merge", [row])
       assert Needs.list() == []
 
       github(%{@pr => {:open, "failed"}})
-      assert [%{state: "failed", requested: %{action: "merge"}}] = Needs.list()
+      assert [%{state: "failed", requested: %{action: "merge"}} = failed] = Needs.list()
 
+      # At work, so the message waits in the queue. Joseph will read it, so
+      # nothing else is asked for meanwhile, whatever GitHub says.
+      :ok = Sessions.signal(joseph.id, "turn_started")
+      assert {:ok, input} = press("fix", [failed])
+      assert Needs.list() == []
       github(%{@pr => {:open, "passed"}})
       assert Needs.list() == []
       {:ok, _} = Sessions.cancel_input(joseph.id, input.seq)
-      assert [%{requested: %{lost: true}} = back] = Needs.list()
+      assert [%{requested: %{action: "fix", lost: %DateTime{}}} = back] = Needs.list()
       # Joseph never had it, so it is asked as if for the first time.
       assert {:ok, text} = Needs.request("merge", [back])
       refute text =~ "before"
@@ -1998,7 +2015,7 @@ defmodule Joseph.NeedsTest do
       {_a, _b, chain} = paused_pair(joseph)
       [row] = Needs.list()
       ids = Enum.map_join(row.chain.tasks, " and ", & &1.id)
-      about = "the paused messages between tasks #{ids} (chain c_#{chain.id})"
+      about = "the paused messages between tasks #{ids} (chain c_#{chain.id}, pause 1)"
       assert Needs.request("end", [row]) == {:ok, "End #{about}."}
       assert :error = Needs.request("merge", [row])
 
@@ -2025,16 +2042,271 @@ defmodule Joseph.NeedsTest do
       assert {:ok, _} = press("end", [again])
     end
 
-    test "in the user's own words says what it is about", %{joseph: joseph} do
+    # Second review, finding 6: "Do not merge this" and a later "Merge it"
+    # were both queued.
+    test "in the user's own words says what it is about, and is the decision", %{
+      joseph: joseph
+    } do
       row = open_pull(joseph)
 
       assert Needs.remark([row], "Wait for Monday.") ==
                "About pull request #{@pr} at commit #{@head}:\n\nWait for Monday."
 
-      # It decides nothing, so the row stays and takes another.
-      assert {:ok, _} = send_row([row], "remark", "Wait for Monday.")
-      assert Needs.list() == [row]
-      assert {:ok, _} = send_row([row], "remark", "Or Tuesday.")
+      assert {:ok, _} = send_row([row], "remark", "Do not merge this.")
+      assert Needs.list() == []
+      assert {:error, :decision_changed} = press("merge", [row])
+      assert length(queued(joseph)) == 1
+
+      # The row is back when nothing came of it, and says so.
+      age_decisions(11)
+      assert [%{requested: %{action: "remark"}} = back] = Needs.list()
+      assert {:ok, _} = press("merge", [back])
+    end
+
+    test "in the user's own words about paused messages is the decision", %{joseph: joseph} do
+      paused_pair(joseph)
+      [row] = Needs.list()
+      assert {:ok, _} = send_row([row], "remark", "Leave them for now.")
+      assert Needs.list() == []
+      assert {:error, :decision_changed} = press("resume", [row])
+      assert length(queued(joseph)) == 1
+    end
+
+    # Second review, finding 7.
+    test "of all that passed is refused when the server has another", %{joseph: joseph} do
+      other = "https://github.com/example/songs/pull/13"
+      third = "https://github.com/example/songs/pull/14"
+      for {name, url} <- [a: @pr, b: other, c: third], do: task_with_pr(joseph, "#{name}", url)
+      github(%{@pr => {:open, "passed"}, other => {:open, "passed"}, third => {:open, "failed"}})
+      rows = Enum.filter(Needs.list(), &(&1.state == "passed"))
+      assert length(rows) == 2
+
+      # The page has not heard yet that the third has passed too.
+      github(%{@pr => {:open, "passed"}, other => {:open, "passed"}, third => {:open, "passed"}})
+      assert {:error, :decision_changed} = press("merge", rows, whole: true)
+      assert queued(joseph) == []
+      assert {:ok, _} = press("merge", Needs.list(), whole: true)
+      assert Needs.list() == []
+    end
+  end
+
+  describe "a decision on its way" do
+    # Second review, finding 2: a claim older than ten minutes let the
+    # question back into the list with its first answer still queued.
+    test "keeps its question closed for as long as it takes", %{joseph: joseph} do
+      task = waiting_task(joseph, "limits")
+      seq = relay(joseph, "Which limit?", %{title: "Limit?"}, [task.id])
+      [row] = Needs.list()
+      :ok = Sessions.signal(joseph.id, "turn_started")
+      {:ok, input} = send_row([row], "answer", "Neither.")
+
+      age_decisions(180)
+      :ok = check(DateTime.utc_now())
+      assert Needs.list() == []
+      assert {:error, _} = Reactions.choose(joseph, seq, "📦")
+      assert length(queued(joseph)) == 1
+
+      # From the moment Joseph has it, it has ten minutes.
+      :ok = Sessions.signal(joseph.id, "turn_ended")
+      assert %{state: "delivered"} = input(joseph, input.seq)
+      assert Needs.list() == []
+      assert [%{kind: :task}] = Needs.list(later_on(11))
+    end
+
+    test "keeps the row of a task, a pull request and a paused exchange away", %{joseph: joseph} do
+      open_pull(joseph)
+      paused_pair(joseph)
+      :ok = Sessions.signal(joseph.id, "turn_started")
+
+      inputs =
+        for row <- Needs.list() do
+          {:ok, input} = press(if(row.kind == :task, do: "end", else: "merge"), [row])
+          input
+        end
+
+      age_decisions(600)
+      assert Needs.list() == []
+
+      for input <- inputs, do: {:ok, _} = Sessions.cancel_input(joseph.id, input.seq)
+      assert [_, _] = back = Needs.list()
+      assert Enum.all?(back, &match?(%{lost: %DateTime{}}, &1.requested))
+    end
+
+    # Second review, finding 5.
+    test "that was lost makes the old reference of a question void", %{joseph: joseph} do
+      seq = ask(joseph, "Which limit?", %{title: "Limit?"})
+      [old] = Needs.list()
+      :ok = Sessions.signal(joseph.id, "turn_started")
+      {:ok, input} = Reactions.choose(joseph, seq, "📦", %{decision: old.decision})
+      {:ok, _} = Sessions.cancel_input(joseph.id, input.seq)
+
+      assert [%{unsent: %{text: "32 MB for both", outdated: false}} = new] = Needs.list()
+      assert new.decision != old.decision
+      assert Needs.reference(joseph.id, seq) == new.decision
+
+      # A page that still shows it as it was, with a button, with words,
+      # and one from before buttons had references.
+      stale = %{decision: old.decision}
+      assert {:error, :decision_changed} = Reactions.choose(joseph, seq, "📎", stale)
+      assert {:error, :decision_changed} = send_row([old], "answer", "Neither.")
+      assert {:error, :decision_changed} = Reactions.choose(joseph, seq, "📎")
+      assert length(queued(joseph)) == 1
+
+      assert {:ok, _} = Reactions.choose(joseph, seq, "📎", %{decision: new.decision})
+      assert Needs.list() == []
+    end
+
+    test "does not open a question again that is over by the time it is lost", %{joseph: joseph} do
+      task = waiting_task(joseph, "limits")
+      relayed = relay(joseph, "Which limit?", %{}, [task.id])
+      asked = ask(joseph, "Which blue?")
+      :ok = Sessions.signal(joseph.id, "turn_started")
+
+      inputs =
+        for seq <- [relayed, asked] do
+          {:ok, input} = Reactions.choose(joseph, seq, "📦")
+          input
+        end
+
+      # Joseph takes one back, and the other's task goes on without it.
+      {:ok, _} = Tasks.notify_user(joseph, "Blue is settled.", nil, nil, nil, %{replaces: asked})
+      {:ok, _} = Sessions.send_input(task.id, %{body: "20 MB", sender: "session/#{joseph.id}"})
+      for input <- inputs, do: {:ok, _} = Sessions.cancel_input(joseph.id, input.seq)
+
+      assert Needs.list() == []
+      assert %{settled: %{settled_how: "withdrawn"}} = Needs.get(joseph.id, asked)
+      assert %{settled: %{settled_how: "task"}} = Needs.get(joseph.id, relayed)
+    end
+
+    # Second review, finding 1.
+    test "is not given to a task that has asked something else since", %{joseph: joseph} do
+      task = working_task(joseph, "limits")
+      {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Keep the old files?")
+      assert [%{text: "Keep the old files?"} = row] = Needs.list()
+      # Someone is typing in the task's terminal, so the answer waits.
+      Fake.hold_send(:draft)
+      {:ok, input} = send_row([row], "reply", "Yes, keep them.")
+      assert input.state == "queued"
+
+      {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Delete the new files?")
+      Fake.hold_send(nil)
+      :ok = Sessions.signal(task.id, "turn_ended")
+
+      assert %{state: "cancelled"} = input(task, input.seq)
+      assert %{status: "waiting_input"} = Sessions.get_session(task.id)
+      assert Sessions.open_question(Sessions.get_session(task.id))
+
+      assert [%{text: "Delete the new files?"} = row] = Needs.list()
+      assert %{text: "Yes, keep them.", outdated: true} = row.unsent
+      assert {:ok, _} = send_row([row], "reply", "No.")
+      assert %{status: "running"} = Sessions.get_session(task.id)
+    end
+
+    test "to a task survives a restart, and is checked again after it", %{joseph: joseph} do
+      task = working_task(joseph, "limits")
+      {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Keep the old files?")
+      [row] = Needs.list()
+      Fake.hold_send(:draft)
+      {:ok, input} = send_row([row], "reply", "Yes, keep them.")
+
+      [{pid, _}] = Registry.lookup(Joseph.Sessions.Registry, task.id)
+      _ = :sys.get_state(pid)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, _, _, _}
+      assert eventually(fn -> Registry.lookup(Joseph.Sessions.Registry, task.id) != [] end)
+
+      {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Delete the new files?")
+      Fake.hold_send(nil)
+      :ok = Sessions.signal(task.id, "turn_ended")
+
+      assert eventually(fn ->
+               match?(%{state: "cancelled"}, input(task, input.seq))
+             end)
+
+      assert [%{text: "Delete the new files?", unsent: %{outdated: true}}] = Needs.list()
+    end
+  end
+
+  describe "a question that stands for a pull request" do
+    # Second review, finding 3.
+    test "is over when the pull request has another commit", %{joseph: joseph} do
+      open_pull(joseph)
+      seq = ask(joseph, "Merge it?", %{title: "Merge?", stands_for: [@pr]})
+      [question] = Needs.list()
+      assert titles() == ["Merge?"]
+
+      pushed = String.duplicate("b", 40)
+      Needs.subscribe()
+      github(%{@pr => {:open, "passed", pushed}})
+
+      conversation = joseph.id
+      assert_received {:needs_changed, [{^conversation, ^seq}]}
+      assert [%{kind: :pull_request, head: ^pushed}] = Needs.list()
+      assert %{settled: %{settled_how: "changed"}} = Needs.get(joseph.id, seq)
+      assert {:error, :decision_changed} = send_row([question], "answer", "Yes.")
+      assert {:error, :changed} = Reactions.choose(joseph, seq, "📦")
+      assert queued(joseph) == []
+      assert [text] = told(joseph.id)
+      assert text =~ "has changed since you asked" and text =~ "Merge?"
+    end
+
+    test "is over when its checks fail, or it is merged or closed", %{joseph: joseph} do
+      for answer <- [{:open, "failed"}, :merged, :closed] do
+        open_pull(joseph)
+        seq = ask(joseph, "Merge it?", %{title: "Merge?", stands_for: [@pr]})
+        github(%{@pr => answer})
+        assert %{settled: %{settled_how: "changed"}} = Needs.get(joseph.id, seq)
+        refute "Merge?" in titles()
+        assert {:error, :changed} = Reactions.choose(joseph, seq, "📦")
+      end
+
+      assert queued(joseph) == []
+    end
+
+    # A commit can be pushed while the answer waits for Joseph's turn to end,
+    # or before the task that merges it starts.
+    test "has the commit it was asked about in every answer Joseph gets", %{joseph: joseph} do
+      open_pull(joseph)
+      [%{head: head}] = Needs.list()
+      about = "pull request #{@pr} at commit #{head}"
+
+      seq = ask(joseph, "Merge it?", %{title: "Merge?", stands_for: [@pr]})
+      {:ok, input} = Reactions.choose(joseph, seq, "📦")
+      assert %{"message_id" => ^seq, "decides" => [^about]} = Jason.decode!(input.body)
+
+      seq = ask(joseph, "Merge it now?", %{title: "Now?", stands_for: [@pr]})
+      {:ok, input} = Joseph.Coordinator.send_message("Yes.", %{reply_to: seq})
+      line = ~s(<joseph-reply-to message_id="#{seq}" decides="#{about}">)
+      assert String.starts_with?(input.body, line)
+      assert List.last(queued(joseph)).payload["text"] == "Yes."
+
+      seq = ask(joseph, "Tea?", %{title: "Tea?"})
+      {:ok, input} = Reactions.choose(joseph, seq, "📦")
+      refute Map.has_key?(Jason.decode!(input.body), "decides")
+    end
+
+    test "has the number of the pause in the answer about an exchange", %{joseph: joseph} do
+      {_a, _b, chain} = paused_pair(joseph)
+      ref = "c_#{chain.id}"
+      seq = ask(joseph, "Let them go on?", %{title: "Go on?", stands_for: [ref]})
+      {:ok, input} = Reactions.choose(joseph, seq, "📦")
+      assert %{"decides" => ["chain " <> rest]} = Jason.decode!(input.body)
+      assert rest == "#{ref}, pause 1"
+    end
+
+    test "stays while the checks it was asked over go on to pass", %{joseph: joseph} do
+      task_with_pr(joseph, "song-import")
+      github(%{@pr => {:open, "pending"}})
+      seq = ask(joseph, "Merge it when it passes?", %{title: "Merge?", stands_for: [@pr]})
+      github(%{@pr => {:open, "passed"}})
+      assert titles() == ["Merge?"]
+      assert {:ok, _} = Reactions.choose(joseph, seq, "📦")
+      assert Needs.list() == []
+
+      # Joseph has the answer, and the pull request is another one now.
+      github(%{@pr => {:open, "passed", String.duplicate("b", 40)}})
+      assert [%{kind: :pull_request}] = Needs.list()
     end
   end
 
