@@ -182,10 +182,12 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
 
     test "claims only a folder that is not there or is empty", context do
       File.mkdir_p!(Path.join(Copy.root(), "somebody's"))
+      # A file in the folder says nothing about whose it is.
+      File.write!(Path.join(Copy.root(), ".joseph"), "")
       refute Copy.claimed?()
       assert {:error, {:copies_root, root} = error} = own("task-one")
       assert Workspaces.explain(error) =~ root
-      assert File.ls!(root) == ["somebody's"]
+      assert Enum.sort(File.ls!(root)) == [".joseph", "somebody's"]
 
       File.rm_rf!(root)
       elsewhere = Path.join(context.base, "elsewhere")

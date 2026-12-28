@@ -99,6 +99,9 @@ defmodule Joseph.Policy do
             across_repositories: false,
             # Which tasks run in a sandbox (`sandboxed?/3`).
             sandbox: %{default: :off, workspaces: %{}, repos: %{}, folders: %{}, no_push: []},
+            # What is wrong with that section, where a server with no
+            # sandbox left it out (`load/0`).
+            sandbox_problem: nil,
 
             # Each `%{server: name, label: text, read: [tool]}`.
             connectors: [],
@@ -130,11 +133,20 @@ defmodule Joseph.Policy do
 
   def path, do: Path.join(Paths.get(:config), "AGENTS.md")
 
-  @doc "Reads the policy. Returns `{:ok, policy}` or `{:error, {:invalid_policy, problems}}`."
+  @doc """
+  Reads the policy. Returns `{:ok, policy}` or `{:error, {:invalid_policy, problems}}`.
+
+  On a server with no sandbox a mistake in the `sandbox` section stops
+  nothing, since the section could sandbox nothing there. The section is
+  then left out and `sandbox_problem` says what is wrong with it, which
+  the log and the answer to `start_task` pass on. A section without a
+  mistake counts there too: a task it puts in the sandbox is refused
+  (`Joseph.Sandbox.able/4`).
+  """
   def load do
     case File.read(path()) do
       {:ok, text} ->
-        parse(text)
+        read(text, &unset_empty/1, Joseph.Sandbox.command() != nil)
 
       {:error, :enoent} ->
         parse(File.read!(template()))
@@ -262,7 +274,9 @@ defmodule Joseph.Policy do
   defp filled(value), do: value
 
   # `prepare` is given what the front matter says before it is checked.
-  defp read(text, prepare) do
+  # With `strict?` false a mistake in the `sandbox` section is put in
+  # `sandbox_problem`, and the section is left out.
+  defp read(text, prepare, strict? \\ true) do
     # A text with no front matter is all guidance.
     {yaml, body} = with :none <- split(text), do: {"", text}
 
@@ -275,6 +289,12 @@ defmodule Joseph.Policy do
       links = section(data, "links")
       sandbox = section(data, "sandbox")
       defaults = %__MODULE__{}
+
+      {sandbox, sandbox_problem} =
+        case sandbox(data, sandbox) do
+          {:error, problem} when not strict? -> {{:ok, defaults.sandbox}, problem}
+          read -> {read, nil}
+        end
 
       default_harness = string(delegation, "delegation.default_harness", defaults.default_harness)
 
@@ -297,7 +317,8 @@ defmodule Joseph.Policy do
         limits: limits(limits),
         across_repositories:
           one_of(links, "links.across_repositories", [true, false], defaults.across_repositories),
-        sandbox: sandbox(data, sandbox),
+        sandbox: sandbox,
+        sandbox_problem: {:ok, sandbox_problem},
         connectors: connectors(data["connectors"]),
         # `connectors: []` says that there are none. A file that leaves the
         # key out, or that lost its front matter, says nothing about them.

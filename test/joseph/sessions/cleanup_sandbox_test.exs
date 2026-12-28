@@ -4,6 +4,7 @@ defmodule Joseph.Sessions.CleanupSandboxTest do
   # are.
   use Joseph.DataCase
 
+  import Ecto.Query
   import ExUnit.CaptureLog
   import Joseph.SessionHelpers
 
@@ -31,8 +32,13 @@ defmodule Joseph.Sessions.CleanupSandboxTest do
   defp types(session), do: session.id |> Sessions.list_events() |> Enum.map(& &1.type)
 
   # The folders a sandboxed start leaves for the session, with a file in
-  # the home.
+  # the home, and the mark on its row that a start sets before them.
   defp sandbox(session) do
+    Repo.update_all(from(s in Session, where: s.id == ^session.id), set: [sandbox: true])
+    folders(session)
+  end
+
+  defp folders(session) do
     folder = Path.dirname(Sandbox.home(session.id))
     File.mkdir_p!(Path.join(folder, "tmp"))
     File.mkdir_p!(Path.join(folder, "home/.cache"))
@@ -160,5 +166,26 @@ defmodule Joseph.Sessions.CleanupSandboxTest do
     File.rm_rf!(Workspaces.private_dir(task.id))
     archived = finish_and_archive(coordinator, task)
     assert %Session{files_removed_at: %DateTime{}, cleaned_up_at: %DateTime{}} = archived
+  end
+
+  test "what is at that path for a session that had no sandbox is left alone",
+       %{coordinator: coordinator} do
+    # A scratch area, whose files go at the end of the grace period.
+    {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+    workspace = Workspaces.get(task.workspace_id)
+    folder = folders(task)
+    finish_and_archive(coordinator, task)
+    assert Cleanup.sweep(days_later(8)) == [task.id]
+    refute File.exists?(workspace.path)
+    assert File.exists?(Path.join(folder, "home/.cache/notes"))
+    assert %Session{files_removed_at: %DateTime{}} = Sessions.get_session(task.id)
+
+    # A task with nothing of its own, whose archive looks for files left.
+    {:ok, task} = Tasks.start_task(coordinator, %{brief: "b", workspace: %{type: "none"}})
+    File.rm_rf!(Workspaces.private_dir(task.id))
+    folder = folders(task)
+    archived = finish_and_archive(coordinator, task)
+    assert %Session{files_removed_at: %DateTime{}} = archived
+    assert File.exists?(Path.join(folder, "home/.cache/notes"))
   end
 end

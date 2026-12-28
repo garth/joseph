@@ -42,21 +42,24 @@ defmodule Joseph.Workspaces.Copy do
   require Logger
 
   alias Joseph.Paths
+  alias Joseph.Preferences.Preference
+  alias Joseph.Repo
   alias Joseph.Workspaces.Git
   alias Joseph.Workspaces.Git.{Call, Hosts}
 
   @start "refs/joseph/start"
 
-  @claim ".joseph"
+  # The key in `preferences` under which the claimed folder is kept.
+  @claim "workspaces.copies_root"
 
   @doc "The folder that holds every sandboxed task's repository, and nothing else."
   def root, do: Path.join(Paths.get(:workspaces), ".sandboxed")
 
   @doc """
-  Makes `root/0` the server's own, with a file in it that says so. Only a
-  folder that is not there or is empty can be claimed: one that holds
-  anything, or is a link, is somebody else's, and the answer is `{:error,
-  {:copies_root, root}}`.
+  Makes `root/0` the server's own, which its database then says and
+  nothing in the folder does. Only a folder that is not there or is empty
+  can be claimed: one that holds anything, or is a link, is somebody
+  else's, and the answer is `{:error, {:copies_root, root}}`.
   """
   def claim do
     root = root()
@@ -66,13 +69,12 @@ defmodule Joseph.Workspaces.Copy do
            :ok <- made(root),
            {:ok, %File.Stat{type: :directory}} <- File.lstat(root),
            {:ok, []} <- File.ls(root),
-           :ok <- File.chmod(root, 0o700),
-           :ok <-
-             File.write(
-               Path.join(root, @claim),
-               "Repositories of Joseph's sandboxed tasks. The server hides this folder from git.\n",
-               [:exclusive]
-             ) do
+           :ok <- File.chmod(root, 0o700) do
+        Repo.insert!(%Preference{key: @claim, value: root},
+          on_conflict: {:replace, [:value, :updated_at]},
+          conflict_target: :key
+        )
+
         :ok
       else
         true -> :ok
@@ -92,7 +94,7 @@ defmodule Joseph.Workspaces.Copy do
     root = root()
 
     match?({:ok, %File.Stat{type: :directory}}, File.lstat(root)) and
-      match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join(root, @claim)))
+      match?(%Preference{value: ^root}, Repo.get(Preference, @claim))
   end
 
   @doc "Whether `path` is where the server puts a task's repository: `<root>/<repo>/<name>`."

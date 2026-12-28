@@ -193,8 +193,14 @@ defmodule Joseph.Sessions.Cleanup do
 
   defp no_sandbox?(session) do
     folder = Path.dirname(Joseph.Sandbox.home(session.id))
-    match?({:error, :enoent}, File.lstat(folder))
+    not sandboxed?(session) or match?({:error, :enoent}, File.lstat(folder))
   end
+
+  # Whether the session ever had a sandbox, by its row, which says so
+  # before the sandbox's folders are made and is never set back. What is
+  # at their path for any other session is not the server's to remove.
+  defp sandboxed?(%Session{id: id}),
+    do: Repo.exists?(from s in Session, where: s.id == ^id and s.sandbox)
 
   @doc """
   Run after a session is archived, with the session as the archive left
@@ -652,11 +658,11 @@ defmodule Joseph.Sessions.Cleanup do
 
   # Marks the files gone, for the archive the removal is for, with a
   # `files_removed` event when something was there to remove. The folders
-  # of the session's sandbox, if it had one, go with its files. While
-  # something of them is left the files are not marked gone, so the
-  # clean-up keeps the session and the next sweep tries again.
+  # of the session's sandbox go with its files. While something of them
+  # is left the files are not marked gone, so the clean-up keeps the
+  # session and the next sweep tries again.
   defp files_removed(session, event?) do
-    case Joseph.Sandbox.remove(session.id) do
+    case if(sandboxed?(session), do: Joseph.Sandbox.remove(session.id), else: :ok) do
       :ok ->
         if Sessions.files_removed(session.id, session.archived_at, event?) and event? do
           Logger.info("Removed the files of archived session #{session.id}")

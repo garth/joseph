@@ -743,6 +743,8 @@ defmodule Joseph.Workspaces.Git.CallTest do
 
     # As above, and looks for a sandboxed task's repository.
     test "does not have the sandboxed tasks' repositories in view of a fetch", context do
+      # What the server has claimed is in its database.
+      Joseph.DataCase.setup_sandbox(context)
       root = Joseph.Workspaces.Copy.root()
       assert :ok = Joseph.Workspaces.Copy.claim()
       File.mkdir_p!(Path.join(root, "app/task"))
@@ -763,9 +765,9 @@ defmodule Joseph.Workspaces.Git.CallTest do
       refute File.read!(seen) =~ "app"
 
       # A folder of that name that the server never claimed is the user's,
-      # and git sees it as it always did.
-      File.rm_rf!(root)
-      File.mkdir_p!(Path.join(root, "app/mirror"))
+      # whatever it holds, and git sees it as it always did.
+      Joseph.Repo.delete_all(Joseph.Preferences.Preference)
+      File.write!(Path.join(root, ".joseph"), "")
       assert {:error, {:git, _}} = Git.fetch(context.main, "origin")
       assert File.read!(seen) =~ "app"
     end

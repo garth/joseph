@@ -4,6 +4,7 @@ defmodule Joseph.SandboxStartTest do
   # sandboxed cannot be, and the setting that decided kept for the card.
   use Joseph.DataCase
 
+  import ExUnit.CaptureLog
   import Joseph.SandboxHelpers
   import Joseph.SessionHelpers
 
@@ -57,6 +58,53 @@ defmodule Joseph.SandboxStartTest do
         # The setting that decided is kept where a sandbox is set up.
         assert settled(task).sandbox_rule == if(set_up?, do: "sandbox.default=off")
       end
+    end
+  end
+
+  describe "a mistake in the sandbox section" do
+    @mistake "sandbox:\n  workspace:\n    scratch: on\n"
+
+    test "stops no task on a server with no sandbox, and Joseph and the log are told", %{
+      joseph: joseph
+    } do
+      write_policy(@mistake <> "delegation:\n  max_concurrent: 3\n")
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{task: task, sandbox_ignored: told}} =
+                   Tasks.delegate(joseph, %{brief: "the brief"})
+
+          id = task.id
+          assert_receive {:harness, :start, ^id, _brief}
+          refute settled(task).sandbox
+          assert told =~ "workspace"
+          assert told =~ "runs outside one"
+          send(self(), {:told, told})
+        end)
+
+      assert_received {:told, told}
+      assert log =~ told
+
+      # The rest of the file counts as it did.
+      assert {:ok, %Joseph.Policy{max_concurrent: 3}} = Joseph.Policy.load()
+
+      # The tool passes it on.
+      assert {:ok, %{sandbox_ignored: ^told}} =
+               Joseph.MCP.Tools.call(joseph, "start_task", %{"brief" => "another"})
+
+      # Without the mistake nothing is said.
+      write_policy("sandbox:\n  default: off\n")
+      assert {:ok, result} = Tasks.delegate(joseph, %{brief: "a third"})
+      refute Map.has_key?(result, :sandbox_ignored)
+    end
+
+    test "still stops every task on a server with one", %{joseph: joseph} do
+      set_up()
+      Fake.sandbox(true)
+      write_policy(@mistake)
+
+      assert {:error, {:invalid_policy, [_ | _]}} = Tasks.start_task(joseph, %{brief: "b"})
+      assert {:error, {:policy_unreadable, [_ | _]}} = Sandbox.wanted("scratch", nil)
     end
   end
 

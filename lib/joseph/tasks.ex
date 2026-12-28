@@ -87,7 +87,7 @@ defmodule Joseph.Tasks do
   # clean-up, or relabelled by another request, before the task is created
   # in it (`create_in/2`). The next try looks again.
   defp delegate(caller, attrs, tries) do
-    case delegate_once(caller, attrs) do
+    case caller |> delegate_once(attrs) |> sandbox_ignored() do
       {:error, reason} when reason in [:workspace_removed, :workspace_changed] and tries > 1 ->
         delegate(caller, attrs, tries - 1)
 
@@ -234,6 +234,20 @@ defmodule Joseph.Tasks do
       _none -> spec
     end
   end
+
+  # A section of the policy that was left out for a mistake in it
+  # (`Joseph.Policy.load/0`) is no secret: Joseph is told with the task.
+  defp sandbox_ignored({:ok, %{decision: decision} = result}) when decision != "ask" do
+    case Policy.load() do
+      {:ok, %Policy{sandbox_problem: problem}} when is_binary(problem) ->
+        {:ok, Map.put(result, :sandbox_ignored, Joseph.Sandbox.ignored(problem))}
+
+      _ ->
+        {:ok, result}
+    end
+  end
+
+  defp sandbox_ignored(result), do: result
 
   # A refusal of the peers `start_task` named says so, so that Joseph is
   # told which peer and which rule, and that no task was started.

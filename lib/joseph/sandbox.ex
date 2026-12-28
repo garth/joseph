@@ -154,6 +154,7 @@ defmodule Joseph.Sandbox do
   def wanted(type, repo) do
     case if(command(), do: Policy.load_own(), else: Policy.load()) do
       {:ok, policy} ->
+        if policy.sandbox_problem, do: warn(ignored(policy.sandbox_problem))
         {mode, rule} = Policy.sandboxed?(policy, type, repo)
         {:ok, mode, rule}
 
@@ -162,6 +163,15 @@ defmodule Joseph.Sandbox do
           do: {:error, {:policy_unreadable, problems}},
           else: {:ok, :off, "no sandbox is set up"}
     end
+  end
+
+  @doc """
+  What to say of a `sandbox` section that a server with no sandbox left
+  out for a mistake in it (`sandbox_problem` of `Joseph.Policy`).
+  """
+  def ignored(problem) do
+    "The sandbox section of AGENTS.md has a mistake (#{problem}). This server has no " <>
+      "sandbox, so the section was left out and the task runs outside one."
   end
 
   defp type(%Workspace{type: type}), do: type
@@ -861,6 +871,11 @@ defmodule Joseph.Sandbox do
   defp log(what, reason) do
     require Logger
     Logger.error("Sandbox: #{what}: #{Joseph.Failure.name(reason)}")
+  end
+
+  defp warn(message) do
+    require Logger
+    Logger.warning(message)
   end
 
   defp config, do: Application.get_env(:joseph, __MODULE__, [])

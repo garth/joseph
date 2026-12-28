@@ -88,7 +88,9 @@ defmodule Joseph.MCP.Tools do
           "waits, queued, and starts by itself once the limit has reset; the result's " <>
           "task then has wait_until. Use it when the user asks for work to start when " <>
           "a harness is back. A brief that joins a task already open is sent to it at " <>
-          "once, and the result says so in after_reset_ignored.",
+          "once, and the result says so in after_reset_ignored. " <>
+          "A sandbox_ignored in the result says that AGENTS.md has a mistake in its " <>
+          "sandbox section and the task runs without one; tell the user.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -1463,6 +1465,9 @@ defmodule Joseph.MCP.Tools do
 
     # A brief that asked to wait for a reset and joined an open task.
     result = Map.merge(result, Map.take(delegated, [:after_reset_ignored]))
+
+    # A task started outside a sandbox the policy may have meant for it.
+    result = Map.merge(result, Map.take(delegated, [:sandbox_ignored]))
 
     case delegated do
       %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
