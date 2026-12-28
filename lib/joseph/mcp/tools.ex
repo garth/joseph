@@ -493,6 +493,17 @@ defmodule Joseph.MCP.Tools do
                 "words, and when the reason for a question has gone, and say in the " <>
                 "message why."
           },
+          stands_for: %{
+            type: "array",
+            items: @string,
+            description:
+              "For a message with reactions that asks for a decision the user would " <>
+                "otherwise make from another row: the task_id of a task that waits for " <>
+                "an answer or stopped, the address of a pull request, or the reference " <>
+                "of a paused chain, such as c_12. Your question then takes the place of " <>
+                "that row. Name only what an answer to this question decides. Without it " <>
+                "both rows are shown, whatever the message and about mention."
+          },
           later: %{
             type: "object",
             properties: %{at: @string, task: @string, pr: @string, when: @string},
@@ -1154,7 +1165,10 @@ defmodule Joseph.MCP.Tools do
       args["about"],
       args["reactions"],
       topic_names(args["topics"]),
-      Map.new(~w(title replaces later default), &{String.to_existing_atom(&1), args[&1]})
+      Map.new(
+        ~w(title replaces later default stands_for),
+        &{String.to_existing_atom(&1), args[&1]}
+      )
     )
   end
 

@@ -694,6 +694,11 @@ defmodule Joseph.Sessions.Server do
       not changeset.valid? ->
         reply({:error, changeset}, state)
 
+      # Asked here first, so that an answer that comes too late leaves the
+      # task's wait as it is, and again in the transaction that queues it.
+      refused = refused(session, sender, attrs) ->
+        reply(refused, state)
+
       true ->
         # Whoever sends a waiting task a message has chosen what it does
         # next, so it is not also told to carry on. One that has not
@@ -1388,6 +1393,10 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  defp refused(session, sender, attrs) do
+    with :ok <- Joseph.Needs.admit(session, sender, attrs), do: nil
+  end
+
   # An answer of the user's to a question that is settled is refused here,
   # in the transaction that would settle it, so that one question is
   # answered once (`Joseph.Needs.admit/3`).
@@ -1425,6 +1434,7 @@ defmodule Joseph.Sessions.Server do
           |> Joseph.Attachments.payload(attrs)
           |> Joseph.Topics.payload(attrs)
           |> Joseph.Replies.payload(attrs)
+          |> Joseph.Needs.payload(attrs)
       })
 
     # A peer's message names the input it became, which is how it is told

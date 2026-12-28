@@ -68,7 +68,7 @@ Joseph is one agent that delegates all work to worker sessions, tracks them and 
 - **Workspaces** (`repo` worktree, `scratch`, `named`, `none`) are separate from sessions and are created, mounted and cleaned up by the server.
 - **Terminal**: belongs to the task. A process per session drives tmux in control mode; clients multi-attach with an optional take-control lock. The browser side is ghostty-web over a Phoenix Channel, coded against the xterm.js-compatible API.
 
-Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `session_links`, `message_chains`, `messages`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `task_endings`, `needs`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, `subscription_states`, `subscription_held`, `subscription_sent`, `subscription_seen`, `subscription_starts`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. Memory has no table: it is files in the vault.
+Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `session_links`, `message_chains`, `messages`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `task_endings`, `needs`, `needs_decisions`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, `subscription_states`, `subscription_held`, `subscription_sent`, `subscription_seen`, `subscription_starts`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. Memory has no table: it is files in the vault.
 
 ## Invariants to preserve
 

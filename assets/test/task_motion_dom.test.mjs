@@ -390,6 +390,37 @@ test("the task list's motion in a browser", {skip}, async t => {
     assert.match(await said(), /nothing was sent/)
   })
 
+  // Review of PR #284, finding 3: the checks change under the finger.
+  await t.test("a tap on a button that has become another one is held back", async () => {
+    await guarding(["a", "b"])
+    const becomes = (id, action, decision) => page.evaluate(([id, action, decision]) => {
+      const button = document.querySelector("#b-button, #b-fix, #b-merge")
+      button.id = id
+      button.setAttribute("phx-click", "need_action")
+      button.setAttribute("phx-value-do", action)
+      button.setAttribute("phx-value-decision", decision)
+      button.dataset.needSend = ""
+    }, [id, action, decision])
+    await becomes("b-fix", "fix", "b@1;1;failed")
+    await patch(["a", "b"])
+    await page.waitForTimeout(1_050)
+    await becomes("b-merge", "merge", "b@1;1;passed")
+    await patch(["a", "b"])
+    await tap("b-merge")
+    assert.deepEqual(await sent(), [])
+    assert.match(await said(), /nothing was sent/)
+
+    // The same button, about another commit.
+    await page.waitForTimeout(1_050)
+    await becomes("b-merge", "merge", "b@2;1;passed")
+    await patch(["a", "b"])
+    await tap("b-merge")
+    assert.deepEqual(await sent(), [])
+    await page.waitForTimeout(1_050)
+    await tap("b-merge")
+    assert.deepEqual(await sent(), ["b-merge"])
+  })
+
   await t.test("the second begins when the row goes, however long after the answer", async () => {
     await guarding(["a", "b"])
     await tap("a-button")

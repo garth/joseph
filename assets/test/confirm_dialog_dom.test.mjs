@@ -58,6 +58,8 @@ const PAGE = `<!doctype html>
     data-confirm-action="Reset" data-confirm-tone="danger"><span id="reset-icon">↻</span> Reset</button>
   <button id="move" type="button" phx-click="set_zone" data-confirm="Move it?">Move</button>
   <button id="plain" type="button" phx-click="plain">Plain</button>
+  <button id="merge" type="button" phx-click="need_action" phx-value-decision="p@1;1"
+    data-confirm="Merge them?" data-confirm-detail="songs #1">Merge</button>
   <section id="overlay" phx-click-away="close_overlay">
     <form id="password-form">
       <input name="password" value="secret">
@@ -67,6 +69,7 @@ const PAGE = `<!doctype html>
     </form>
   </section>
 </main>
+<div id="copy-toast" role="status"></div>
 <dialog id="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-dialog-title" data-tone="default">
   <h2 id="confirm-dialog-title" data-confirm-dialog-title>Are you sure?</h2>
   <p id="confirm-dialog-detail" data-confirm-dialog-detail hidden></p>
@@ -86,7 +89,8 @@ const PAGE = `<!doctype html>
     const away = document.getElementById("overlay")
     if (!away.contains(e.target)) pushed.push("close_overlay")
     const target = e.target.closest && e.target.closest("[phx-click]")
-    if (target) pushed.push(target.getAttribute("phx-click"))
+    const decision = target?.getAttribute("phx-value-decision")
+    if (target) pushed.push(target.getAttribute("phx-click") + (decision ? ":" + decision : ""))
   })
   window.addEventListener("keydown", e => { if (e.key === "Escape") pushed.push("window_escape") })
   document.getElementById("password-form").addEventListener("submit", e => {
@@ -246,6 +250,29 @@ test("the confirmation dialog in a browser", {skip}, async t => {
     assert.equal(now.open, false)
     assert.deepEqual(now.pushed, ["close_overlay", "plain"])
     await clear()
+  })
+
+  // Review of PR #284, finding 2.
+  await t.test("the click stands for what the dialog listed, whatever the page has now", async () => {
+    await page.click("#merge")
+    await page.evaluate(() => {
+      const button = document.getElementById("merge")
+      button.setAttribute("phx-value-decision", "p@2;1")
+      button.setAttribute("data-confirm-detail", "songs #2")
+    })
+    assert.equal((await state()).detail, "songs #1")
+    await page.click("#confirm-dialog-confirm")
+    assert.deepEqual((await state()).pushed, ["close_overlay", "need_action:p@1;1"])
+    assert.equal(await page.getAttribute("#merge", "phx-value-decision"), "p@2;1")
+    await clear()
+  })
+
+  await t.test("a button that went meanwhile sends nothing, and the page says so", async () => {
+    await page.click("#merge")
+    await page.evaluate(() => document.getElementById("merge").remove())
+    await page.click("#confirm-dialog-confirm")
+    assert.deepEqual((await state()).pushed, [])
+    assert.match(await page.textContent("#copy-toast"), /^Not sent: the row changed/)
   })
 
   await t.test("the browser's own box never showed", () => {

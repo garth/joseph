@@ -12,7 +12,8 @@ defmodule Joseph.Needs.Need do
     field :kind, :string, default: "question"
     # The message: the conversation it is in and the number of its event.
     # A row of kind `pull_request` has the task and 0 here, the address as
-    # its title and GitHub's last word in `state`.
+    # its title, and GitHub's last word in `state` with the hash of the
+    # commit it was about in `head`.
     field :session_id, :binary_id
     field :seq, :integer
     field :title, :string
@@ -42,6 +43,7 @@ defmodule Joseph.Needs.Need do
     field :until_task, :binary_id
     field :until_pr, :binary_id
     field :state, :string
+    field :head, :string
     field :until_words, :string
     field :default, :string
     # When it came back from Later, which its age is counted from.

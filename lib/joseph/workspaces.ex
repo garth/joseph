@@ -460,33 +460,37 @@ defmodule Joseph.Workspaces do
 
   @doc """
   What GitHub says of the pull request at `url`, for the "Needs you"
-  list: `:merged`, `:closed`, or `{:open, word}`, where the word is
+  list: `:merged`, `:closed`, or `{:open, word, head}`, where the word is
   `draft`, `pending` (a check is still running), `failed` (a check
   failed), `passed` or `open` (it has no checks, or only ones that wait
-  for an approval). `:unknown` when no answer comes, as for
-  `pull_request_state/1`, for an address `github_pull_request/1` refuses,
-  and for an answer that cannot be read, which is logged.
+  for an approval), and `head` the full hash of the commit it is about.
+  `:unknown` when no answer comes, as for `pull_request_state/1`, for an
+  address `github_pull_request/1` refuses, and for an answer that cannot
+  be read, which is logged. An answer without the head is `:unknown` too,
+  because nobody could say which commits they agreed to.
 
   `gh` is given the repository with `github.com` before its name, so that
   it asks there and not the host `GH_HOST` names.
   """
   def pull_request_review(url) do
     with {repo, number} <- github_pull(url),
-         {output, 0} <- gh_pr_view(repo, number, ["--json", "state,isDraft,statusCheckRollup"]),
+         {output, 0} <-
+           gh_pr_view(repo, number, ["--json", "state,isDraft,statusCheckRollup,headRefOid"]),
          # The answer is the line of JSON; gh can put a hint before or after it.
          line = output |> String.split("\n") |> Enum.find("", &String.starts_with?(&1, "{")),
          {:ok, %{"state" => state} = pull} <- Jason.decode(line) do
       checks = pull["statusCheckRollup"] |> List.wrap() |> Enum.map(&check/1)
+      head = pull["headRefOid"]
 
       cond do
         state == "MERGED" -> :merged
         state == "CLOSED" -> :closed
-        state != "OPEN" -> :unknown
-        pull["isDraft"] == true -> {:open, "draft"}
-        :running in checks -> {:open, "pending"}
-        :failed in checks -> {:open, "failed"}
-        :passed in checks -> {:open, "passed"}
-        true -> {:open, "open"}
+        state != "OPEN" or not commit?(head) -> :unknown
+        pull["isDraft"] == true -> {:open, "draft", head}
+        :running in checks -> {:open, "pending", head}
+        :failed in checks -> {:open, "failed", head}
+        :passed in checks -> {:open, "passed", head}
+        true -> {:open, "open", head}
       end
     else
       _ -> :unknown
@@ -500,6 +504,9 @@ defmodule Joseph.Workspaces do
 
       :unknown
   end
+
+  defp commit?(head),
+    do: is_binary(head) and head =~ ~r/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/
 
   # A check run has a status and then a conclusion; a commit status has
   # only a state. A run that waits for an approval, of a deployment say,

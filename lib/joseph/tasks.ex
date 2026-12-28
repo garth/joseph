@@ -721,7 +721,9 @@ defmodule Joseph.Tasks do
   of an earlier message of this conversation whose question this message
   replaces or withdraws. The event holds them as `title` and `replaces`.
   With reactions it may also hold `:later` or `:default`, which put the
-  question in Later (`Joseph.Needs.later/4`), as `later` in the event.
+  question in Later (`Joseph.Needs.later/4`), as `later` in the event, and
+  `:stands_for`, the tasks, pull requests and chains whose decision the
+  question asks for (`Joseph.Needs.stands_for/1`), as `stands_for`.
   """
   def notify_user(
         %Session{kind: "coordinator"} = caller,
@@ -736,11 +738,12 @@ defmodule Joseph.Tasks do
          {:ok, title} <- Joseph.Needs.title(opts[:title]),
          {:ok, replaces} <- replaced(caller, opts[:replaces]),
          {:ok, later} <- later(caller, options, opts[:later], opts[:default]),
+         {:ok, stands_for} <- stands_for(options, opts[:stands_for]),
          %{projects: projects, tasks: tasks} = Projects.tags(caller, about),
          :ok <-
            if(options == [] or later,
              do: :ok,
-             else: Joseph.Needs.room(caller, if(about, do: tasks, else: []), replaces)
+             else: Joseph.Needs.room(caller, stands_for, replaces)
            ),
          {:ok, topics, answers, source} <- Joseph.Topics.for_notify(caller, topics, tasks) do
       payload = %{
@@ -757,6 +760,9 @@ defmodule Joseph.Tasks do
       payload = if title, do: Map.put(payload, :title, title), else: payload
       payload = if replaces, do: Map.put(payload, :replaces, replaces), else: payload
       payload = if later, do: Map.put(payload, :later, later), else: payload
+
+      payload =
+        if stands_for == [], do: payload, else: Map.put(payload, :stands_for, stands_for)
 
       Sessions.append_event(caller.id, %{
         type: "user_notified",
@@ -777,6 +783,12 @@ defmodule Joseph.Tasks do
     with {:error, message} <- Joseph.Needs.later(later, default, caller),
          do: {:error, message <> " Nothing was sent."}
   end
+
+  # Only a message with buttons can ask for a decision.
+  defp stands_for([], given) when given not in [nil, []],
+    do: {:error, "stands_for is for a question: give reactions too. Nothing was sent."}
+
+  defp stands_for(_options, given), do: Joseph.Needs.stands_for(given)
 
   # The earlier message a new one replaces: the number `notify_user` gave
   # for it, as a number or as text.

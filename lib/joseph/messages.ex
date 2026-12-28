@@ -1897,28 +1897,27 @@ defmodule Joseph.Messages do
   end
 
   @doc """
-  The paused chain over an open link of the task `session_id`, for its row
-  in the "Needs you" list, or `nil`: the chain's reference, the limit that
-  paused it and when, what the link is for, both tasks as sessions, and
-  how many messages wait for the chain to go on. The oldest comes first
-  when there are several.
+  Every paused chain over an open link, for the rows of the "Needs you"
+  list, oldest first: the chain's reference, the limit that paused it and
+  when, how many times it has paused, what the link is for, both tasks as
+  sessions, and how many messages wait for the chain to go on. A chain
+  whose tasks are both archived is left out.
   """
-  def paused(session_id) do
-    query =
-      from c in Chain,
-        join: l in Link,
-        on: l.id == c.link_id,
-        where: c.status == "paused" and is_nil(l.ended_at),
-        where: l.a_id == ^session_id or l.b_id == ^session_id,
-        order_by: [asc: c.paused_at, asc: c.id],
-        limit: 1,
-        select: {c, l}
-
-    with {chain, link} <- Repo.one(query) do
+  def paused do
+    from(c in Chain,
+      join: l in Link,
+      on: l.id == c.link_id,
+      where: c.status == "paused" and is_nil(l.ended_at),
+      order_by: [asc: c.paused_at, asc: c.id],
+      select: {c, l}
+    )
+    |> Repo.all()
+    |> Enum.map(fn {chain, link} ->
       %{
         chain: Chain.ref(chain),
         reason: chain.paused_reason,
         at: chain.paused_at || chain.updated_at,
+        pauses: chain.pauses,
         purpose: link.purpose,
         tasks: Enum.map([link.a_id, link.b_id], &Sessions.get_session/1),
         held:
@@ -1930,7 +1929,8 @@ defmodule Joseph.Messages do
               select: count()
           )
       }
-    end
+    end)
+    |> Enum.reject(fn paused -> Enum.all?(paused.tasks, &(&1.status == "archived")) end)
   end
 
   @doc """

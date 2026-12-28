@@ -22,11 +22,16 @@ defmodule JosephWeb.NeedsComponents do
 
   An unfolded row has what is needed to deal with it there: what to read,
   the buttons, and a box to type a reply in. `JosephWeb.NeedsActions` sends
-  what is pressed and typed. What takes a query to show, such as a task's
-  last words, is read for the unfolded rows only (`:needs_details`), and
-  `:needs_notes` has what came of the last press in each row. A prompt in a
-  terminal is the one thing that is answered elsewhere: its row says so,
-  and its button goes to the terminal, which takes the focus.
+  what is pressed and typed. Every button and box carries the decision
+  reference of the row it was drawn from (`Joseph.Needs.Decision`), and
+  the button for several pull requests those of each it lists, so that
+  nothing is sent about a row that has changed.
+
+  What takes a query to show, such as a task's last words, is read for the
+  unfolded rows only (`:needs_details`), and `:needs_notes` has what came
+  of the last press in each row. A prompt in a terminal is the one thing
+  that is answered elsewhere: its row says so, and its button goes to the
+  terminal, which takes the focus.
   """
 
   use Phoenix.Component
@@ -39,7 +44,6 @@ defmodule JosephWeb.NeedsComponents do
       attention_label: 1,
       clock: 1,
       elapsed: 1,
-      pr_label: 1,
       pr_link: 1,
       unconfirmed_message: 1,
       waiting_message: 1
@@ -86,7 +90,7 @@ defmodule JosephWeb.NeedsComponents do
   end
 
   # The boxes that the rows of the page have, folded or not.
-  defp forms(rows), do: for(row <- rows, answerable?(row), do: form_id(row))
+  defp forms(rows), do: for(row <- rows, answerable?(row), do: form_id(row.id))
 
   # A row that leaves takes its box along, so the page is told which boxes
   # there are as they change, and as it connects. It puts what was typed in
@@ -149,16 +153,32 @@ defmodule JosephWeb.NeedsComponents do
   def answerable?(_row), do: true
 
   @doc """
-  The DOM ID of the box in `row`. A task that asks something else has
-  another box, so that an answer to one question is never sent to the next.
+  The DOM ID of the box in the row `id`. It is the row's for good. What
+  the row asks can change under it, and the words in it keep the decision
+  they were begun on (assets/js/row_reply.js).
   """
-  def form_id(%{kind: :task, asked: seq} = row) when is_integer(seq),
-    do: "need-#{row.id}-form-#{seq}"
-
-  def form_id(row), do: "need-#{row.id}-form"
+  def form_id(id), do: "need-#{id}-form"
 
   @doc "The pull requests of a shared row that passed their checks."
   def passed(%{rows: rows}), do: Enum.filter(rows, &(&1.state == "passed"))
+
+  @doc """
+  What `row` is about, for the line above the words that move to the
+  message box when it leaves (`Joseph.Needs.about/1`).
+  """
+  def about(%{rows: rows}), do: Enum.map_join(rows, ", ", &Needs.about/1)
+  def about(row), do: Needs.about(row)
+
+  @doc "The first characters of a commit's hash, as GitHub shows it."
+  def short(hash), do: String.slice(hash, 0, 7)
+
+  # The reference of a decision about each of `rows`.
+  defp decision(rows), do: rows |> Enum.map(& &1.decision) |> Enum.sort() |> Enum.join(" ")
+
+  defp pull_name(pull), do: "#{pull.repo} ##{pull.number}"
+
+  # The confirmation lists what exactly will be asked for.
+  defp each(rows), do: Enum.map_join(rows, "\n", &"#{pull_name(&1)} at #{short(&1.head)}")
 
   # More than two pull requests are one row, as old as the oldest.
   defp shared(rows) do
@@ -173,6 +193,7 @@ defmodule JosephWeb.NeedsComponents do
           project: if(projects != [], do: Enum.join(projects, ", ")),
           at: pulls |> Enum.map(& &1.at) |> Enum.min(DateTime),
           rows: pulls,
+          decision: decision(pulls),
           text: nil,
           later: nil
         }
@@ -287,6 +308,9 @@ defmodule JosephWeb.NeedsComponents do
     assigns = assign(assigns, :unfolded, opened(%{needs_open: assigns.open}))
 
     ~H"""
+    <%!-- Looks after what is typed in a row when the row or the connection
+    goes (assets/js/row_reply.js). --%>
+    <div id="needs-drafts" phx-hook="RowDrafts" hidden></div>
     <div
       id="needs"
       phx-hook="TaskMotion"
@@ -460,7 +484,9 @@ defmodule JosephWeb.NeedsComponents do
           id={"#{@id}-merge"}
           row={@row}
           asks="merge"
+          decision={decision(passed(@row))}
           class="mt-3"
+          data-confirm-detail={each(passed(@row))}
           data-confirm={"Ask Joseph to merge the #{length(passed(@row))} pull requests that passed their checks?"}
           data-confirm-action="Merge them"
         >
@@ -474,6 +500,14 @@ defmodule JosephWeb.NeedsComponents do
           options={@row.options}
           labelled
         />
+        <p
+          :if={@row.kind == :task and @row.chain == nil and asked_before(@row.requested)}
+          id={"#{@id}-sent-before"}
+          class="mt-2 text-xs text-ink-muted"
+        >
+          You sent the task a message at <.clock id={"#{@id}-requested"} at={@row.requested.at} />,
+          and it is still waiting.
+        </p>
         <.reply_form :if={answerable?(@row)} row={@row} />
         <%!-- Read out by the page's status line, which stays when the row
         goes. --%>
@@ -530,10 +564,10 @@ defmodule JosephWeb.NeedsComponents do
         </span>
         Joseph has been told, and you can decide first.
       </p>
-      <p :if={asked_before(@row.chain.requested)} class="text-xs text-ink-muted">
-        You asked Joseph {if @row.chain.requested.action == "resume",
+      <p :if={asked_before(@row.requested)} class="text-xs text-ink-muted">
+        You asked Joseph {if @row.requested.action == "resume",
           do: "to let them carry on",
-          else: "to end it"} at <.clock id={"#{@id}-requested"} at={@row.chain.requested.at} />,
+          else: "to end it"} at <.clock id={"#{@id}-requested"} at={@row.requested.at} />,
         and it is still paused.
       </p>
       <div class="flex flex-wrap gap-2">
@@ -596,7 +630,7 @@ defmodule JosephWeb.NeedsComponents do
         Its last note: {@details.note}
       </p>
       <.ask
-        :if={@row.task.attention == "turn_failed"}
+        :if={Needs.allowed?(@row, "carry_on")}
         id={"#{@id}-carry-on"}
         row={@row}
         asks="carry_on"
@@ -640,25 +674,32 @@ defmodule JosephWeb.NeedsComponents do
       <span :if={@shared?} class="basis-full font-medium break-words">
         {@pull.title || "Untitled task"}
       </span>
-      <.pr_link id={"#{@id}-link"} url={@pull.url} class="pointer-coarse:min-h-11" />
-      <span class="text-xs text-ink-muted">{checks(@pull.state)}</span>
+      <.pr_link
+        id={"#{@id}-link"}
+        url={@pull.url}
+        label={pull_name(@pull)}
+        class="pointer-coarse:min-h-11"
+      />
+      <span id={"#{@id}-head"} class="text-xs text-ink-muted" title={@pull.head}>
+        at <span class="font-mono">{short(@pull.head)}</span>, {checks(@pull.state)}
+      </span>
       <.ask
-        :if={Needs.mergeable?(@pull)}
+        :if={Needs.allowed?(@pull, "merge")}
         id={"#{@id}-merge"}
         row={@pull}
         asks="merge"
         class="ml-auto"
-        aria-label={"Merge it: #{pr_label(@pull.url)}, #{@pull.title}"}
+        aria-label={"Merge it: #{pull_name(@pull)} at #{short(@pull.head)}, #{@pull.title}"}
       >
         Merge it
       </.ask>
       <.ask
-        :if={@pull.state == "failed" and !@pull.later}
+        :if={Needs.allowed?(@pull, "fix")}
         id={"#{@id}-fix"}
         row={@pull}
         asks="fix"
         class="ml-auto"
-        aria-label={"Have it fixed: #{pr_label(@pull.url)}, #{@pull.title}"}
+        aria-label={"Have it fixed: #{pull_name(@pull)}, #{@pull.title}"}
       >
         Have it fixed
       </.ask>
@@ -711,11 +752,14 @@ defmodule JosephWeb.NeedsComponents do
     """
   end
 
-  # A button that asks for something in the user's name. `data-need-send`
-  # has the list hold back a tap just after the rows moved.
+  # A button that asks for something in the user's name. It submits the
+  # decision it was drawn for, which the server compares with the row as it
+  # stands. `data-need-send` has the list hold back a tap just after the
+  # rows moved or the button changed.
   attr :id, :string, required: true
   attr :row, :map, required: true
   attr :asks, :string, required: true
+  attr :decision, :string, default: nil, doc: "for a part of what the row is about"
   attr :class, :any, default: nil
   attr :rest, :global
   slot :inner_block, required: true
@@ -728,6 +772,7 @@ defmodule JosephWeb.NeedsComponents do
       phx-click="need_action"
       phx-value-need={@row.id}
       phx-value-do={@asks}
+      phx-value-decision={@decision || @row.decision}
       data-need-send
       class={["min-h-8 px-3 text-xs pointer-coarse:min-h-11", @class]}
       {@rest}
@@ -738,17 +783,26 @@ defmodule JosephWeb.NeedsComponents do
   end
 
   # The box for a reply in words. The hook keeps what is typed, so nothing
-  # the server draws again takes it away.
+  # the server draws again takes it away. It keeps the decision that the
+  # words were begun on too, from `data-decision`, and submits that one.
   attr :row, :map, required: true
 
   defp reply_form(assigns) do
-    assigns = assign(assigns, id: form_id(assigns.row), label: reply_label(assigns.row))
+    assigns = assign(assigns, id: form_id(assigns.row.id), label: reply_label(assigns.row))
 
     ~H"""
-    <form id={@id} phx-hook="RowReply" phx-submit="need_reply" class="mt-3 flex items-end gap-2">
+    <form
+      id={@id}
+      phx-hook="RowReply"
+      phx-submit="need_reply"
+      data-decision={@row.decision}
+      data-about={about(@row)}
+      class="mt-3 flex items-end gap-2"
+    >
       <input type="hidden" name="need" value={@row.id} />
       <div id={"#{@id}-box"} phx-update="ignore" class="min-w-0 flex-1">
         <input type="hidden" name="key" data-message-key />
+        <input type="hidden" name="decision" data-message-decision />
         <label for={"#{@id}-body"} class="sr-only">{@label}</label>
         <textarea
           id={"#{@id}-body"}
@@ -907,9 +961,9 @@ defmodule JosephWeb.NeedsComponents do
 
   # A draft, and one whose checks run, says so in what it waits for.
   defp why(%{kind: :pull_request, later: %{github: words}} = row) when is_binary(words),
-    do: pr_label(row.url)
+    do: pull_name(row)
 
-  defp why(%{kind: :pull_request} = row), do: "#{pr_label(row.url)}, #{checks(row.state)}"
+  defp why(%{kind: :pull_request} = row), do: "#{pull_name(row)}, #{checks(row.state)}"
 
   defp why(%{kind: :pull_requests, rows: rows}) do
     case rows |> Enum.frequencies_by(& &1.state) |> Enum.sort_by(&elem(&1, 1), :desc) do
@@ -918,12 +972,12 @@ defmodule JosephWeb.NeedsComponents do
     end
   end
 
-  # What GitHub last said of a pull request, in the row's words.
-  defp checks("passed"), do: "checks passed"
-  defp checks("failed"), do: "checks failed"
-  defp checks("pending"), do: "checks running"
-  defp checks("draft"), do: "draft"
-  defp checks(_open), do: "no checks"
+  @doc "What GitHub last said of a pull request (`state` of its row), in words."
+  def checks("passed"), do: "checks passed"
+  def checks("failed"), do: "checks failed"
+  def checks("pending"), do: "checks running"
+  def checks("draft"), do: "draft"
+  def checks(_open), do: "no checks"
 
   # The same after a number, for a row that several share.
   defp share(state) when state in ["passed", "failed"], do: state

@@ -219,11 +219,13 @@ defmodule Joseph.Coordinator do
   is a map with `:session`, `:message` and, for a button, `:chosen`. The
   message is then refused with `{:error, :question_settled}` when the
   question is no longer open, so that one question is answered once.
+  `:decision` says which row of that list the message was sent from
+  (`Joseph.Needs.admit/3`).
   """
   def send_message(body, meta \\ %{}) when is_binary(body) do
     with {:ok, session} <- ensure_started(),
          {:ok, reply} <- reply_to(session, meta[:reply_to]) do
-      Sessions.send_input(session.id, %{
+      attrs = %{
         body: body,
         sender: "user",
         device: meta[:device],
@@ -231,7 +233,10 @@ defmodule Joseph.Coordinator do
         attachments: meta[:attachments],
         topic: meta[:topic],
         reply_to: reply
-      })
+      }
+
+      attrs = if meta[:decision], do: Map.put(attrs, :decision, meta[:decision]), else: attrs
+      Sessions.send_input(session.id, attrs)
     end
   end
 
@@ -370,10 +375,10 @@ defmodule Joseph.Coordinator do
     title, the question in a few words such as Merge pull request 31?, and name the task \
     it is about in about. Without a title the row shows how the message begins. The server \
     takes the row off when the user answers and when the task in about is archived. A \
-    question you ask while the task in about waits for an answer to a question of its own \
-    stands for the task's question: the row also goes when the task carries on or asks \
-    something else, and when you ask again while it still waits. No other question is \
-    taken off for you, so two questions about one task both stay. \
+    question that passes on what a waiting task asked has that task's task_id in \
+    stands_for: its row also goes when the task carries on or asks something else, and \
+    when you ask again with the task in stands_for. No other question is taken off for \
+    you, so two questions about one task both stay. \
     The rest is yours to keep true, since the user works from this list. When you ask a \
     question again in other words, give the new message replaces with the seq of the \
     earlier one, and it takes that row's place. When a question no longer needs an answer, \
@@ -422,31 +427,38 @@ defmodule Joseph.Coordinator do
     request is open. A pull request that several tasks worked on is one row. The one case \
     the server does not cover is a task that it failed itself, as when the task's agent \
     could not be started: if such a task's notes say it opened a pull request and get_task \
-    shows no pr_url, tell the user about the pull request. While a question of yours about \
-    the task, or with the pull request's address in it, is in the list, the user sees your \
-    question and not a second row. Put the pull request's address in a question about \
-    merging it: once the user puts a question off to Later, it stands for the pull request \
-    only with the address in it, and without it the pull request has its row again. A \
-    draft and a pull request whose checks still run wait under \
-    Later until GitHub says otherwise. needs_you lists the pull requests with your \
-    questions, under ids that begin p-. When one cannot be decided yet, for example while \
+    shows no pr_url, tell the user about the pull request. When you ask the user whether \
+    to merge one, put its address in stands_for: your question then takes the place of its \
+    row. A question that only mentions it leaves the row beside yours. A draft and a pull \
+    request whose checks still run wait under Later until GitHub says otherwise. needs_you \
+    lists the pull requests with your questions, under ids that begin p-. When one cannot be decided yet, for example while \
     a review task runs, move its row to Later: needs_you with its id and later, with task \
     set to the review task. To hold a question until a pull request is merged or closed, \
     give later pr, the task_id of the task that opened it. Settle a pull request's row \
     only when the user says they will not decide on it.
 
     The user can act on a row without leaving it, and what they press or type there reaches \
-    you as a message of theirs. "Merge pull request #12" with its address is their yes to \
-    merging that pull request as it stands, so have it merged and do not ask again. When it \
-    has changed since, or cannot be merged, say so and ask. "The checks failed. Have this \
-    fixed" asks for a task to mend it, best the one that opened it, and is no yes to a merge. \
-    The row hides for an hour after either and comes back if the pull request is still open, \
-    so tell the user when it takes longer. A task's own question and a task that stopped can \
-    be answered from the row too: the task then has the answer and carries on.
+    you as a message of theirs. "Merge pull request <address> at commit <hash>." is their \
+    yes to merging that commit and no other. Do not ask again, and put the full hash in \
+    the brief as a condition of the merge: whoever merges it has GitHub check the hash, as \
+    gh pr merge --match-head-commit <hash> does, and merges nothing when the pull request \
+    has another head. When it has, or cannot be merged, say so and ask. Bringing the branch \
+    up to date makes a new commit too, so ask about that one, unless the user has told you \
+    to merge after an update. "The checks failed. Have this fixed" asks for a task to mend \
+    it, best the one that opened it, and is no yes to a merge. The row hides for an hour \
+    after either and comes back if the pull request is still open, so tell the user when it \
+    takes longer. "I asked for this before and it is still open" means that an hour went by \
+    and nothing came of it: look at what became of the first request before you start \
+    another task. A task's own question and a task that stopped can be answered from the \
+    row too: the task then has the answer and carries on.
 
-    When you ask the user something that a task waits for, or that decides what a stopped \
-    task does next, name every such task in about. The user then has your question alone to \
-    answer. Without it the task keeps a row of its own beside yours.
+    A task that waits for an answer, a task that stopped and a paused chain each have a row \
+    of their own. When your question passes on what a task asked, or decides what a stopped \
+    task does next or what becomes of a chain, put every such task_id, or the chain, in \
+    stands_for as well as the tasks in about. The user then has your question alone to \
+    answer, and it takes the place of any earlier one of yours that waits for the same \
+    task. Name there only what an answer to the question decides: about hides nothing, and \
+    without stands_for the user has both rows.
 
     The list holds twelve of your questions at most, without those in Later and those a \
     task waits for. A thirteenth is refused, with the twelve listed: settle what is over, \
@@ -670,17 +682,17 @@ defmodule Joseph.Coordinator do
     and recent quotes the start of the last messages. The tasks carry on with what they can \
     do alone. When the exchange is plainly doing what the link is for, let it go on with \
     resume_chain. When it is not, or the tasks are only answering each other, end it with \
-    end_chain and a reason both tasks read. The user can say which from their list: a \
-    message that names the two tasks and the chain is their decision, so do it. If you \
-    cannot tell whether it is useful, ask \
-    the user with notify_user and act on their answer. When loop is true (the same message \
-    sent again and again), always tell the user and resume only when they say so: a loop \
-    usually means one agent misread the other. A chain_still_paused report means a chain \
-    has waited an hour for that decision. A peer_no_reply report means a task sent its \
-    peer a question and has waited the time given for an answer: look at the peer with \
-    get_task, and nudge it with send_to_task or tell the user. A message_limit report \
-    means a task has sent as many messages in a day as the policy allows, and its next ones \
-    are refused: look at what it is doing. A task_long_running report means a task has \
+    end_chain and a reason both tasks read. The user can say which from their list: \
+    "Let the paused messages between tasks <id> and <id> (chain c_12) go on." or "End" the \
+    same is their decision, so do it. If you cannot tell whether it is useful, ask the user \
+    with notify_user, with the chain in stands_for, and act on their answer. When loop is \
+    true (the same message sent again and again), always tell the user and resume only when \
+    they say so: a loop usually means one agent misread the other. A chain_still_paused \
+    report means a chain has waited an hour for that decision. A peer_no_reply report means \
+    a task sent its peer a question and has waited the time given for an answer: look at \
+    the peer with get_task, and nudge it with send_to_task or tell the user. A message_limit \
+    report means a task has sent as many messages in a day as the policy allows, and its \
+    next ones are refused: look at what it is doing. A task_long_running report means a task has \
     run longer than limits.task_wall_time: tell the user once, in a line, and leave it \
     running unless they say otherwise.
 

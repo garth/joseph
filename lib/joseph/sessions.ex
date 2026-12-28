@@ -1069,7 +1069,10 @@ defmodule Joseph.Sessions do
   `text`, when the two differ, and the attachments. A message from the
   user may carry `:topic` (`Joseph.Topics.prepare/1`) and `:reply_to`, the
   message of Joseph's it replies to (`Joseph.Replies.prepare/1`), which
-  each add a line of the server's to the body.
+  each add a line of the server's to the body. One sent from a row of the
+  "Needs you" list carries `:decision`, and is refused with
+  `{:error, :decision_changed}` when the row is no longer what the user
+  decided on (`Joseph.Needs.admit/3`).
 
   Returns the input as it stands once the session has done what it can
   with it. Its `state` is `delivered` if the session was `idle` or
@@ -1127,6 +1130,18 @@ defmodule Joseph.Sessions do
     error in [Exqlite.Error, DBConnection.ConnectionError] ->
       Logger.warning("An input could not be looked up: #{Joseph.Failure.name(error)}")
       nil
+  end
+
+  @doc "Which of `keys` a session has an input from `sender` with, in any state."
+  def inputs_with_keys(_sender, []), do: []
+
+  def inputs_with_keys(sender, keys) do
+    Repo.all(
+      from i in Input,
+        where: i.sender == ^sender and i.idempotency_key in ^keys,
+        distinct: true,
+        select: i.idempotency_key
+    )
   end
 
   @doc """

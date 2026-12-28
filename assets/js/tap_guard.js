@@ -2,34 +2,49 @@
 //
 // When a row leaves the list, the rows under it move up, and when one
 // comes they move down. A finger already on its way to a button then lands
-// on another question's. So for a second after the rows have changed on
-// this page, a tap on a button that sends something is held back, and the
-// toast says so, for a reader who meant it to tap again. It makes no
-// difference why the rows changed, or how long the news of it took to
-// arrive: the second begins when this page moves.
+// on another question's. The buttons of a row change too: "Merge it" takes
+// the place of "Have it fixed" once the checks pass, and "Merge it" is
+// about another commit after a push. So for a second after the rows, their
+// buttons or what those stand for have changed on this page, a tap on a
+// button that sends something is held back, and the toast says so, for a
+// reader who meant it to tap again. It makes no difference why the rows
+// changed, or how long the news of it took to arrive: the second begins
+// when this page moves.
 //
 // An answer by keyboard goes to the button that has the focus, wherever
 // that is on the screen, so it is always sent. So is one just after the
-// reader has folded or unfolded a group: those rows moved because the
+// reader has folded or unfolded a group or a row: things moved because the
 // reader asked them to.
 
 import {showToast} from "./toast.js"
 
 export const HOLD_MS = 1000
-export const IGNORED = "The list moved just before that tap, so nothing was sent. Tap again to send."
+export const IGNORED = "The list changed just before that tap, so nothing was sent. Look again, then tap to send."
 
 // The buttons of a question, and what sends anything else from a row.
 const ANSWER = "[phx-click='react'], [data-need-send]"
 
-// What stands where: the ids of the rows, and of the lines in the one that
-// several pull requests share, in order.
-const places = list =>
-  Array.from(list.querySelectorAll(":scope > [id]:not([data-ghost]), li[id]"), el => el.id).join(" ")
+// What a button sends: all that its press gives the server.
+const sends = el =>
+  Array.from(el.attributes)
+    .filter(({name}) => name.startsWith("phx-value-"))
+    .map(({name, value}) => `${name}=${value}`)
+    .sort()
+    .join("&")
 
-// Which groups are unfolded, by the id of the button that folds them.
+// What stands where: the ids of the rows, of the lines in the one that
+// several pull requests share, and of the buttons with what each sends, in
+// order. A row on its way out (data-ghost) counts for nothing.
+const places = list =>
+  Array.from(list.querySelectorAll(`:scope > [id], li[id], ${ANSWER}`))
+    .filter(el => !el.closest("[data-ghost]"))
+    .map(el => (el.matches(ANSWER) ? `${el.id}?${sends(el)}` : el.id))
+    .join("\n")
+
+// What is unfolded, by the id of the button that folds it.
 const groups = list =>
   new Map(
-    Array.from(list.querySelectorAll(":scope > h3 > button[aria-expanded]"), el => [
+    Array.from(list.querySelectorAll("button[aria-expanded]"), el => [
       el.id,
       el.getAttribute("aria-expanded"),
     ]),

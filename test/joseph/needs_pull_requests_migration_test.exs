@@ -4,6 +4,8 @@ defmodule Joseph.NeedsPullRequestsMigrationTest do
   # before it left one.
   use ExUnit.Case, async: false
 
+  import Ecto.Query, only: [from: 2]
+
   alias Joseph.Repo
 
   @before 20_270_125_090_000
@@ -96,8 +98,9 @@ defmodule Joseph.NeedsPullRequestsMigrationTest do
     assert Enum.all?(rows, &match?([_, _, "pull_request", 0, 0, nil, nil, _], &1))
     # Since the task last changed.
     assert ["done", _, _, _, _, _, _, "2027-01-04T09:00:00.000000Z"] = hd(rows)
-    # The schema reads them.
-    assert length(Repo.all(Joseph.Needs.Need)) == 5
+    # The schema reads them. It has columns that came later.
+    then_there = [:id, :session_id, :title, :state, :settled_at, :inserted_at]
+    assert length(Repo.all(from n in Joseph.Needs.Need, select: ^then_there)) == 5
 
     assert migrate(repo, :down, to: @pull_requests) == [@pull_requests]
     assert Repo.query!("SELECT count(*) FROM needs").rows == [[0]]

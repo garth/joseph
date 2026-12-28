@@ -4,7 +4,6 @@ defmodule JosephWeb.DashboardNeedsTest do
   # yellow number.
   use JosephWeb.ConnCase
 
-  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
   alias Joseph.Coordinator
@@ -15,6 +14,7 @@ defmodule JosephWeb.DashboardNeedsTest do
   alias Joseph.Sessions.Event
   alias Joseph.Tasks
 
+  @head String.duplicate("a1b2c3d4", 5)
   @options [%{"emoji" => "📦", "label" => "32 MB for both"}, %{"emoji" => "📎", "label" => "20 MB"}]
 
   setup do
@@ -680,7 +680,10 @@ defmodule JosephWeb.DashboardNeedsTest do
 
     github = fn states ->
       answers = Map.new(Enum.zip(urls, states))
-      Needs.pull_requests(DateTime.utc_now(), [], &answers[&1])
+
+      Needs.pull_requests(DateTime.utc_now(), [], fn url ->
+        with {:open, state} <- answers[url], do: {:open, state, @head}
+      end)
     end
 
     {:ok, view, _html} = live(conn, ~p"/")
@@ -693,9 +696,10 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "#needs-count", "2")
     assert has_element?(view, "#tasks-open #tasks-attention", "2")
     assert has_element?(view, "#{one}[data-need=pull_request] #{one}-title", "import-1")
-    assert has_element?(view, one, "Pull request #1, checks passed")
+    assert has_element?(view, one, "example/songs #1, checks passed")
     view |> element("#{one}-toggle") |> render_click()
-    assert has_element?(view, "#{one}-link[href='#{first}'][target=_blank]")
+    assert has_element?(view, "#{one}-link[href='#{first}'][target=_blank]", "example/songs #1")
+    assert has_element?(view, "#{one}-head[title='#{@head}']", "a1b2c3d")
     assert has_element?(view, "a#{one}-task", "Open task")
 
     # The draft has no date, so the Later line names no next time.
@@ -730,15 +734,36 @@ defmodule JosephWeb.DashboardNeedsTest do
     if attention, do: mark(task, attention), else: Sessions.get_session(task.id)
   end
 
-  defp type(view, row, body, key \\ @key) do
+  # Sends `body` from the row's box, on the decision the form has now or
+  # the one given, as the hook does.
+  defp type(view, row, body, opts \\ []) do
     form = "#{row}-body form[phx-submit=need_reply]"
+    drawn = view |> element(form) |> render() |> LazyHTML.from_fragment()
+    [id] = LazyHTML.attribute(drawn, "id")
+    [decision] = LazyHTML.attribute(drawn, "data-decision")
 
-    [id] =
-      view |> element(form) |> render() |> LazyHTML.from_fragment() |> LazyHTML.attribute("id")
+    view
+    |> element(form)
+    |> render_submit(%{
+      "body" => body,
+      "key" => opts[:key] || @key,
+      "decision" => opts[:decision] || decision
+    })
 
-    view |> element(form) |> render_submit(%{"body" => body, "key" => key})
     id
   end
+
+  # A press as a page that has not heard of a change would send it.
+  defp press(view, row, action, decision) do
+    render_hook(view, "need_action", %{
+      "need" => String.trim_leading(row, "#need-"),
+      "do" => action,
+      "decision" => decision
+    })
+  end
+
+  defp status(view), do: view |> element("#tasks-action-status") |> render()
+  defp decision(row), do: Enum.find(Needs.list(), &("#need-" <> &1.id == row)).decision
 
   # Opens the page with the row folded out.
   defp open(conn, row) do
@@ -760,9 +785,20 @@ defmodule JosephWeb.DashboardNeedsTest do
         url
       end
 
-    answers = Map.new(Enum.zip(urls, states))
-    Needs.pull_requests(DateTime.utc_now(), [], &{:open, answers[&1]})
+    says(urls, states)
     urls
+  end
+
+  # What GitHub says of `urls`: a state, or a state and a commit.
+  defp says(urls, states) do
+    answers = Map.new(Enum.zip(urls, states))
+
+    Needs.pull_requests(DateTime.utc_now(), [], fn url ->
+      case answers[url] do
+        {state, head} -> {:open, state, head}
+        state -> {:open, state, @head}
+      end
+    end)
   end
 
   test "a reply typed in a question's row answers its message, once", %{
@@ -772,6 +808,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     seq = ask(session, "Which should stay?", "Which upload limit?")
     row = row("Which upload limit?")
     view = open(conn, row)
+    decision = decision(row)
 
     assert has_element?(view, "#{row}-form label", "Reply in your own words")
     assert has_element?(view, "#{row}-form-send[aria-label='Send: Reply in your own words']")
@@ -779,7 +816,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert inputs(session) == []
 
     form = type(view, row, "Neither: 50 MB")
-    assert_push_event(view, "needs:sent", %{form: ^form})
+    assert_push_event(view, "needs:sent", %{form: ^form, key: @key})
     assert_push_event(view, "needs:forms", %{forms: []})
     assert [%{payload: payload}] = inputs(session)
     assert %{"text" => "Neither: 50 MB", "reply_to" => %{"message" => ^seq}} = payload
@@ -790,11 +827,12 @@ defmodule JosephWeb.DashboardNeedsTest do
     render_hook(view, "need_reply", %{
       "need" => String.trim_leading(row, "#need-"),
       "body" => "Neither: 50 MB",
-      "key" => @key
+      "key" => @key,
+      "decision" => decision
     })
 
     assert [_] = inputs(session)
-    assert has_element?(view, "#tasks-action-status", "no longer waits")
+    assert has_element?(view, "#tasks-action-status", "This was sent already.")
   end
 
   test "a reply to a question that was answered elsewhere is not sent and says so", %{
@@ -824,6 +862,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     ask(session, "Which should stay?", "Which upload limit?")
     row = row("Which upload limit?")
     view = open(conn, row)
+    decision = decision(row)
     pid = GenServer.whereis(Sessions.Server.via(session.id))
     :sys.get_state(pid)
     before = Application.get_env(:joseph, Sessions, [])
@@ -843,7 +882,8 @@ defmodule JosephWeb.DashboardNeedsTest do
     render_hook(view, "need_reply", %{
       "need" => String.trim_leading(row, "#need-"),
       "body" => "Neither",
-      "key" => @key
+      "key" => @key,
+      "decision" => decision
     })
 
     assert [_] = inputs(session)
@@ -858,10 +898,8 @@ defmodule JosephWeb.DashboardNeedsTest do
     :ok = Sessions.signal(task.id, "turn_ended")
     row = "#need-t-#{task.id}"
     view = open(conn, row)
-    asked = Sessions.open_question(Sessions.get_session(task.id)).seq
 
-    # The box is for this question alone.
-    assert has_element?(view, "#{row}-form-#{asked} label", "Answer the task")
+    assert has_element?(view, "#{row}-form label", "Answer the task")
     refute has_element?(view, "#{row}-trouble")
     type(view, row, "main")
 
@@ -875,15 +913,9 @@ defmodule JosephWeb.DashboardNeedsTest do
     conn: conn,
     session: session
   } do
-    task = named_task(session, "upload-limits", "turn_failed")
-
-    Repo.insert!(%Event{
-      session_id: task.id,
-      seq: 1000,
-      type: "turn_failed",
-      payload: %{"error" => "overloaded"},
-      inserted_at: DateTime.utc_now()
-    })
+    task = named_task(session, "upload-limits")
+    failed = %{"error" => "server_error", "last_assistant_message" => "API Error: overloaded"}
+    :ok = Sessions.signal(task.id, "turn_failed", failed)
 
     row = "#need-t-#{task.id}"
     view = open(conn, row)
@@ -893,10 +925,8 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "#{row}-carry-on[data-need-send]", "Ask it to carry on")
     refute has_element?(view, "#{row}-terminal")
 
-    # The log above was written behind the session's back.
-    Repo.delete_all(from e in Event, where: e.session_id == ^task.id and e.seq == 1000)
     view |> element("#{row}-carry-on") |> render_click()
-    assert [%{payload: %{"body" => "Please carry on."}}] = inputs(task)
+    assert [%{payload: %{"body" => "Please carry on from where you stopped."}}] = inputs(task)
     assert has_element?(view, "#tasks-action-status", "Asked the task upload-limits to carry on.")
   end
 
@@ -959,27 +989,25 @@ defmodule JosephWeb.DashboardNeedsTest do
     row = row("import-1")
     view = open(conn, row)
     assert has_element?(view, "#{row}-merge[data-need-send][phx-click=need_action]", "Merge it")
-    assert has_element?(view, "#{row}-merge[aria-label^='Merge it: Pull request #1']")
+    assert has_element?(view, "#{row}-merge[aria-label^='Merge it: example/songs #1 at a1b2c3d']")
     refute has_element?(view, "#{row}-fix")
 
     type(view, row, "Is it safe?")
-    assert [%{payload: %{"body" => "About pull request #1, " <> about}}] = inputs(session)
+    assert [%{payload: %{"body" => "About pull request " <> about}}] = inputs(session)
     assert about =~ url and about =~ "\n\nIs it safe?"
     assert has_element?(view, "#{row}-note", "Sent to Joseph.")
 
+    decision = decision(row)
     view |> element("#{row}-merge") |> render_click()
     refute has_element?(view, row)
     refute has_element?(view, "#tasks-attention")
     assert has_element?(view, "#tasks-action-status", "Sent to Joseph. The row comes back")
-    assert [_, %{payload: %{"body" => "Merge pull request #1, " <> _}}] = inputs(session)
+    assert [_, %{payload: %{"body" => "Merge pull request " <> _}}] = inputs(session)
 
-    # A forged press for a row that has gone does nothing.
-    render_hook(view, "need_action", %{
-      "need" => String.trim_leading(row, "#need-"),
-      "do" => "merge"
-    })
-
+    # A press from another device, for a row that has gone, does nothing.
+    press(view, row, "merge", decision)
     assert [_, _] = inputs(session)
+    assert status(view) =~ "Not sent: this was decided a moment ago, here or on another device."
   end
 
   test "a pull request whose checks failed can be mended, not merged", %{
@@ -991,11 +1019,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     view = open(conn, row)
     refute has_element?(view, "#{row}-merge")
 
-    render_hook(view, "need_action", %{
-      "need" => String.trim_leading(row, "#need-"),
-      "do" => "merge"
-    })
-
+    press(view, row, "merge", decision(row))
     assert inputs(session) == []
     assert has_element?(view, "#{row}-note", "Not sent")
 
@@ -1023,9 +1047,141 @@ defmodule JosephWeb.DashboardNeedsTest do
 
     view |> element("#need-p-all-merge") |> render_click()
     assert [_, %{payload: %{"body" => "Merge these 2 pull requests:" <> list}}] = inputs(session)
-    assert list =~ "import-2" and list =~ "import-4"
-    refute list =~ "import-1" or list =~ "import-3"
+    assert list =~ "/pull/2 at commit #{@head}" and list =~ "/pull/4 at commit #{@head}"
+    refute list =~ "/pull/1" or list =~ "/pull/3"
     assert [%{title: "import-3"}] = Needs.list()
+  end
+
+  # Review of PR #284, finding 2.
+  test "the confirmation lists what it is about, and stands for nothing else", %{
+    conn: conn,
+    session: session
+  } do
+    urls = pulls(session, ["passed", "passed", "failed"])
+    view = open(conn, "#need-p-all")
+    merge = "#need-p-all-merge"
+
+    [detail] = drawn(view, merge, "data-confirm-detail")
+    [decision] = drawn(view, merge, "phx-value-decision")
+    lines = String.split(detail, "\n")
+    assert Enum.sort(lines) == ["example/songs #1 at a1b2c3d", "example/songs #2 at a1b2c3d"]
+
+    # The third passes while the dialog is open.
+    says(urls, ["passed", "passed", "passed"])
+    assert has_element?(view, merge, "Merge the 3")
+    press(view, "#need-p-all", "merge", decision)
+    assert inputs(session) == []
+    assert status(view) =~ "New: example/songs #3."
+    assert has_element?(view, "#need-p-all-note", "Not sent")
+    assert_push_event(view, "needs:noted", %{row: "need-p-all"})
+
+    # Another commit comes to one that stays.
+    says(urls, ["passed", {"passed", String.duplicate("f", 40)}, "failed"])
+    press(view, "#need-p-all", "merge", decision)
+    assert inputs(session) == []
+
+    assert status(view) =~
+             "example/songs #2 has new commits: it was at a1b2c3d and is now at fffffff."
+
+    # What the list has now is sent.
+    view |> element(merge) |> render_click()
+    assert [%{payload: %{"body" => body}}] = inputs(session)
+    assert body =~ "/pull/2 at commit #{String.duplicate("f", 40)}"
+  end
+
+  test "words typed about pull requests stay in the box when those change", %{
+    conn: conn,
+    session: session
+  } do
+    urls = pulls(session, ["passed", "passed", "passed"])
+    row = "#need-p-all"
+    view = open(conn, row)
+    [decision] = drawn(view, "#{row}-form", "data-decision")
+    says(urls, ["passed", "passed", {"passed", String.duplicate("f", 40)}])
+
+    form = type(view, row, "All but the second.", decision: decision)
+    assert inputs(session) == []
+    refute_push_event(view, "needs:sent", %{form: ^form}, 50)
+    [now] = drawn(view, "#{row}-form", "data-decision")
+    assert now != decision
+
+    # The words now belong to what the reader has just been told.
+    assert_push_event(view, "needs:refused", %{form: ^form, key: @key, decision: ^now})
+    assert status(view) =~ "Your words are still in the box."
+    type(view, row, "All but the second.", decision: now)
+    assert [%{payload: %{"body" => "About these 3 pull requests:" <> _}}] = inputs(session)
+    assert_push_event(view, "needs:sent", %{form: ^form, key: @key})
+  end
+
+  # Finding 5.
+  test "an answer to a task's question does not answer its next one", %{
+    conn: conn,
+    session: session
+  } do
+    task = named_task(session, "upload-limits")
+    {:ok, _} = Tasks.request_input(task, "Which branch?")
+    :ok = Sessions.signal(task.id, "turn_ended")
+    row = "#need-t-#{task.id}"
+    view = open(conn, row)
+    [decision] = drawn(view, "#{row}-form", "data-decision")
+
+    {:ok, _} = Sessions.send_input(task.id, %{body: "main", sender: "session/#{session.id}"})
+    :ok = Sessions.signal(task.id, "turn_started")
+    {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Delete the old one?")
+    :ok = Sessions.signal(task.id, "turn_ended")
+
+    form = type(view, row, "Yes, that one", decision: decision)
+    assert inputs(task) == []
+    assert status(view) =~ "Not sent: the task now asks something else."
+    assert_push_event(view, "needs:refused", %{form: ^form})
+    assert has_element?(view, row, "Delete the old one?")
+    assert Sessions.get_session(task.id).status == "waiting_input"
+  end
+
+  # Finding 10: the page asks as it connects again.
+  test "a task that did not act on a message says when it was sent", %{
+    conn: conn,
+    session: session
+  } do
+    task = named_task(session, "upload-limits")
+    {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Which limit?")
+    asked = Sessions.open_question(Sessions.get_session(task.id))
+    row = "#need-t-#{task.id}"
+    refute conn |> open(row) |> has_element?("#{row}-sent-before")
+
+    Joseph.Repo.insert!(%Needs.Decision{
+      subject: "task:#{task.id}",
+      version: to_string(asked.seq),
+      attempt: 0,
+      action: "reply",
+      session_id: task.id,
+      input_seq: 1,
+      inserted_at: DateTime.add(DateTime.utc_now(), -11, :minute)
+    })
+
+    assert conn |> open(row) |> element("#{row}-sent-before") |> render() =~ "still waiting"
+  end
+
+  test "the page can ask which of its words were sent", %{conn: conn, session: session} do
+    ask(session, "Which should stay?", "Which upload limit?")
+    row = row("Which upload limit?")
+    view = open(conn, row)
+    assert has_element?(view, "#needs-drafts[phx-hook=RowDrafts]")
+    type(view, row, "Neither")
+
+    other = String.duplicate("cd", 16)
+    render_hook(view, "need_drafts", %{"keys" => [other, @key, "x", 7]})
+    assert_reply(view, %{taken: [@key]})
+    render_hook(view, "need_drafts", %{"keys" => "x"})
+    assert_reply(view, %{taken: []})
+  end
+
+  defp drawn(view, selector, attribute) do
+    view
+    |> element(selector)
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.attribute(attribute)
   end
 
   test "two tasks whose messages are paused are decided about in one row", %{
@@ -1062,7 +1218,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "a#{row}-chain-task-1")
     view |> element("#{row}-end", "End the exchange") |> render_click()
     assert [%{payload: %{"body" => body}}] = inputs(session)
-    assert body =~ "(chain c_#{chain.id}): End the exchange."
+    assert body == "End the paused messages between tasks #{x} and #{y} (chain c_#{chain.id})."
     refute has_element?(view, row)
   end
 

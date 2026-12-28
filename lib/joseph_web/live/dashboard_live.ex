@@ -2071,6 +2071,10 @@ defmodule JosephWeb.DashboardLive do
     do:
       {:noreply, socket |> NeedsActions.act(params) |> NeedsComponents.load() |> count_waiting()}
 
+  # Which of the drafts a page kept for its rows were sent after all.
+  def handle_event("need_drafts", params, socket),
+    do: {:reply, %{taken: NeedsActions.sent(params["keys"])}, socket}
+
   # The condition of a row in Later has come about, the user says.
   def handle_event("need_now", %{"id" => id}, socket) do
     case NeedsComponents.now(socket, id) do

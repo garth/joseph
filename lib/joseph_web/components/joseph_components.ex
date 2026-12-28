@@ -397,7 +397,7 @@ defmodule JosephWeb.JosephComponents do
             id={"#{@id}-detail"}
             data-confirm-dialog-detail
             hidden
-            class="mt-1.5 text-sm leading-5 text-ink-muted [overflow-wrap:anywhere]"
+            class="mt-1.5 text-sm leading-5 whitespace-pre-line text-ink-muted [overflow-wrap:anywhere]"
           >
           </p>
         </div>
@@ -781,6 +781,7 @@ defmodule JosephWeb.JosephComponents do
   attr :url, :string, required: true
   attr :id, :string, required: true
   attr :class, :any, default: nil
+  attr :label, :string, default: nil, doc: "in place of the label made from the address"
 
   def pr_link(assigns) do
     ~H"""
@@ -797,7 +798,7 @@ defmodule JosephWeb.JosephComponents do
       ]}
     >
       <.icon name="hero-arrow-top-right-on-square-mini" class="size-3.5 shrink-0" />
-      <span class="truncate">{pr_label(@url)}</span>
+      <span class="truncate">{@label || pr_label(@url)}</span>
     </a>
     """
   end

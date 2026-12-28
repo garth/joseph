@@ -7,11 +7,12 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 28 December 2026: deal with every row of Needs you where it is
 
 - An unfolded row in **Needs you** now has all it takes to deal with it: what to read, the buttons and a box to type in. A reply to Joseph's question is a reply to that message, and an answer typed in a task's row goes to the task. [Using Joseph](using.md) has a table of what each kind of row offers.
-- A pull request has **Merge it**, or **Have it fixed** when its checks failed. The server still merges nothing: the button sends Joseph a message in your name, and Joseph acts on it. The row goes for up to an hour and comes back if the pull request is still open.
+- A pull request has **Merge it**, or **Have it fixed** when its checks failed. The server still merges nothing: the button sends Joseph a message in your name, and Joseph acts on it. The row shows the repository and the newest commit, and your yes is to that commit alone: Joseph asks again when something was pushed since. The row goes for up to an hour and comes back if the pull request is still open.
 - A prompt in a terminal still has to be answered there. The row shows the end of the screen, and its button opens the task's page with the terminal in view, ready to type.
-- One decision is one row. A task that waits or has stopped no longer has a row beside Joseph's question about it, and two tasks whose messages are paused share one.
+- A press or a reply is taken once, and only for what the row said when you made it. If the row changed in the meantime nothing is sent, the row says what is different, and what you typed stays.
+- Two tasks whose messages are paused share one row. Joseph now has to say when its question takes the place of another row, be it that of a task that waits for your answer, a task that stopped, a paused exchange or a pull request. Until its agent has the new instructions you can see both rows. Deal with either one.
 - On a phone the list begins with a line for each permission request, which takes you to its card.
-- The update needs no step, and the Android app needs no new version. Joseph's instructions say what the new buttons mean, and its agent has them the next time it is started, by **Reset conversation** or by the server. The buttons work before that too, since what they send is an ordinary message.
+- The update adds a table for what was decided from the list, and needs no step. Where two of Joseph's questions waited for the same task's answer, the older leaves the list. Pull requests are back in the list once the server has asked GitHub about them again, which takes about a minute. The Android app needs no new version. Joseph's instructions say what the new buttons mean, and its agent has them the next time it is started, by **Reset conversation** or by the server. The buttons work before that too, since what they send is an ordinary message.
 
 ## 28 December 2026: a device not used for 30 days is logged out
 
