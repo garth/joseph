@@ -67,6 +67,15 @@ defmodule JosephWeb.UnusedDeviceTest do
     assert id != device.id
   end
 
+  # A page that lost its connection comes back without a request, and may
+  # be gone again before its first look at the device.
+  test "a page that connects is use of the device", %{conn: conn, device: device} do
+    page = get(conn, "/")
+    almost_unused(device)
+    {:ok, _view, _html} = live(page)
+    assert just_used?(device)
+  end
+
   test "a page that stays open is use of the device", %{conn: conn, device: device} do
     recheck_every(30)
     {:ok, view, _html} = live(conn, "/")
@@ -92,6 +101,8 @@ defmodule JosephWeb.UnusedDeviceTest do
     Joseph.EditorUpstream.start()
     JosephWeb.Endpoint.subscribe(Auth.live_socket_id(device.id))
     unused(device)
+    "/login/link/" <> token = URI.parse(Auth.create_login_link().url).path
+    {:ok, _device, _token} = Auth.redeem_login_link(token, "Another")
 
     capture_log(fn -> assert Auth.revoke_unused() == 1 end)
     assert_received %Phoenix.Socket.Broadcast{event: "disconnect"}

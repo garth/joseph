@@ -85,6 +85,9 @@ defmodule JosephWeb.Router do
     pipe_through [:browser, :require_device]
 
     delete "/logout", LoginController, :delete
+    # Asked for by a page that stays open (assets/js/keep_login.js).
+    # :browser is what renews the cookie.
+    get "/login/renew", LoginController, :renew
     get "/files/:session_id/*path", FilesController, :show
     get "/uploads/:id/:name", UploadsController, :show
     # Pages that became overlays: each old address opens its overlay over

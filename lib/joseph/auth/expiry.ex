@@ -8,9 +8,11 @@ defmodule Joseph.Auth.Expiry do
   is restarted, so that a terminal the device left there does not go on
   running, and what waited for its app is deleted.
 
-  It looks a moment after the server starts and then every
-  `config :joseph, :device_expiry` milliseconds (an hour; `nil`, as in
-  tests, leaves the process out).
+  It looks every `config :joseph, :device_expiry` milliseconds (an hour;
+  `nil`, as in tests, leaves the process out). The first look is that long
+  after the server starts, since a machine that has just booted can have
+  the wrong time until it hears the right one, and a device revoked by
+  mistake has to log in again.
   """
 
   use GenServer
@@ -21,7 +23,7 @@ defmodule Joseph.Auth.Expiry do
 
   @impl true
   def init(every) do
-    Process.send_after(self(), :check, min(every, 1_000))
+    Process.send_after(self(), :check, every)
     {:ok, every}
   end
 

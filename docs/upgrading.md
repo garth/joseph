@@ -7,10 +7,10 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 27 December 2026: a device not used for 30 days is logged out
 
 - A browser or app that is not used for 30 days is now logged out by the server and has to log in again. Until now only the browser forgot its login, after 60 days. Opening a page is use, and so is a tab left open or the Android app staying connected, so a device you use stays logged in however long ago it logged in. A phone or browser that only receives notifications and is never opened is logged out too, and gets no more. See [Logging out](using.md#logging-out).
-- For the devices already logged in, the update takes the newest sign of use the server has: a request, a time zone the page reported, or the app connecting or losing its connection. One with none in the last 30 days is logged out when the server starts. Log in again with `joseph login`.
-- Logging out an unused device restarts the editor, as any logout does, which closes the terminals open in it. The server looks for such devices when it starts and then every hour.
-- The session cookie now lasts 400 days in the browser and is renewed as you use the app. It no longer decides how long you stay logged in.
-- While the editor is shut after a logout, the server keeps that in a second file as well, beside the database (`joseph.db-editor-hold`), and tries again when it could not write one of the two. If you ever delete the hold file by hand, as the [install guide](setup.md#running-the-editor) describes, stop the server and delete both.
+- The update logs nobody out. Every device that is logged in gets 30 days from the update, because the server did not record an open tab or a connected app as use before and cannot tell which devices were in use. For the same reason Settings shows the time of the update as each device's last use, until the device is used again.
+- Logging out an unused device restarts the editor, as any logout does, which closes the terminals open in it. The server looks for such devices every hour, so from 30 days after the update the editor can restart when a device you no longer use reaches its limit. To choose the time yourself, log out the devices you no longer use in Settings.
+- The session cookie now lasts 400 days in the browser and is renewed as you use the app, by a tab that stays open too. It no longer decides how long you stay logged in.
+- The fact that a logout still has to restart the editor is now kept in the database as well as in the hold file. Deleting that file by hand no longer opens the editor: see the [install guide](setup.md#running-the-editor).
 - The update needs no step. The Android app needs no new version.
 
 ## 27 December 2026: keys for the terminal on a phone

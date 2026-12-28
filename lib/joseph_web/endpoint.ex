@@ -12,10 +12,9 @@ defmodule JosephWeb.Endpoint do
     # How long a browser keeps the cookie, which is not how long it stays
     # logged in: the server logs a device out once it has gone unused for
     # 30 days (`Joseph.Auth`), whatever the cookie says. The browser counts
-    # from when the cookie was last set, and a tab that stays connected
-    # sets none, so the cookie has to last longer than that. This is the
-    # longest browsers allow, and a page renews it
-    # (`JosephWeb.Auth.renew_cookie/2`).
+    # from when the cookie was last set, which a page does again when it is
+    # a week old (`JosephWeb.Auth.renew_cookie/2`). This is the longest
+    # browsers allow.
     max_age: 400 * 24 * 60 * 60
   ]
 

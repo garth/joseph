@@ -80,6 +80,7 @@ defmodule JosephWeb.EditorProxy.Socket do
     # between the proxy's own checks and here is seen one way or the other.
     :ok = JosephWeb.Endpoint.subscribe(Joseph.Auth.live_socket_id(device))
     :ok = Joseph.Editor.Guard.subscribe()
+    Joseph.Auth.check_in(device)
 
     if close = shut(device) do
       {:stop, :normal, close, %{mint: nil}}

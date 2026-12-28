@@ -82,10 +82,7 @@ defmodule Joseph.EditorUpstream do
   @doc "Points `config :joseph, :editor` at `socket` (or nowhere, for `nil`) until the test ends."
   def configure(socket, more \\ []) do
     before = Application.get_env(:joseph, :editor)
-    # The hold's copy would otherwise be beside the test database.
-    copy = Path.join(System.tmp_dir!(), "ed-hold-copy")
-    settings = Keyword.put_new([socket: socket] ++ more, :hold_copy, copy)
-    Application.put_env(:joseph, :editor, settings)
+    Application.put_env(:joseph, :editor, [socket: socket] ++ more)
 
     ExUnit.Callbacks.on_exit(fn ->
       # A test that logged a device out left the editor held shut.

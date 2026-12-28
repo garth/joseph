@@ -193,6 +193,27 @@ defmodule JosephWeb.SecureCookieTest do
     assert set_cookie(again) == nil
   end
 
+  # Asked for by a page that stays open, which asks for nothing else.
+  @tag :logged_out
+  test "an open page can have the cookie renewed, and a browser that is logged out cannot" do
+    conn = log_in_by_link()
+    renew = fn conn -> conn |> recycle() |> get("/login/renew") end
+    assert conn |> renew.() |> set_cookie() == nil
+
+    week_old = fn conn ->
+      conn
+      |> recycle()
+      |> Plug.Test.init_test_session(%{renewed: System.os_time(:second) - 8 * 86_400})
+    end
+
+    renewed = conn |> week_old.() |> get("/login/renew")
+    assert response(renewed, 204) == ""
+    assert set_cookie(renewed) =~ "max-age=#{400 * 86_400}"
+
+    refused = get(build_conn(), "/login/renew")
+    assert redirected_to(refused) == "/login"
+  end
+
   # A bookmark can name a folder that is no longer a workspace's, and the
   # editor can be restarting when it is opened. Such a browser may never
   # ask for another page.

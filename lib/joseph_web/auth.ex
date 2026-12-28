@@ -56,9 +56,10 @@ defmodule JosephWeb.Auth do
   last set more than a week ago. A browser counts the cookie's lifetime
   (`JosephWeb.Endpoint`) from when it was set, and it is otherwise set
   only when the session changes, so a browser in daily use would forget
-  its login that long after it logged in. How long a device stays logged
-  in is not decided here but in `Joseph.Auth`. For pages only, as
-  `secure_cookie/2` is.
+  its login that long after it logged in. A page that stays open asks for
+  this once a day (`/login/renew`, `assets/js/keep_login.js`). How long a
+  device stays logged in is not decided here but in `Joseph.Auth`. For
+  pages only, as `secure_cookie/2` is.
   """
   def renew_cookie(conn, _opts) do
     now = System.os_time(:second)
@@ -120,10 +121,11 @@ defmodule JosephWeb.Auth do
   part of the conversation: LiveDashboard draws no flash to show a login
   in, and the next page of the app's own that the device opens shows it.
 
-  With both, a page that stays open looks its device up again every
-  minute. That notes that the device is in use, since an open page may
-  make no request for weeks, and sends the page to log in once the device
-  is logged out, should it not have heard.
+  With both, a page that connects notes that its device is in use, since
+  a page that lost its connection comes back without a request. One that
+  stays open looks its device up again every minute, which notes the same
+  and sends the page to log in once the device is logged out, should it
+  not have heard.
   """
   def on_mount(:device_only, _params, session, socket) do
     case Auth.get_device_by_token(session[@session_key]) do
@@ -152,6 +154,8 @@ defmodule JosephWeb.Auth do
   defp check_in(socket) do
     if Phoenix.LiveView.connected?(socket) do
       id = socket.assigns.current_device.id
+      # A device logged out since it was looked up is seen at the next check.
+      Auth.check_in(id)
       check_later()
 
       Phoenix.LiveView.attach_hook(socket, :check_device, :handle_info, fn

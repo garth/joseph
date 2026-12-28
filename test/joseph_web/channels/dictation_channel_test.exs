@@ -94,7 +94,9 @@ defmodule JosephWeb.DictationChannelTest do
     channel = JosephWeb.DictationChannel
     Application.put_env(:joseph, channel, recheck: 30)
     on_exit(fn -> Application.delete_env(:joseph, channel) end)
+    Joseph.DeviceHelpers.almost_unused(device)
     {:ok, _reply, dictation} = start(socket, device)
+    assert Joseph.DeviceHelpers.just_used?(device)
     Process.unlink(dictation.channel_pid)
     ref = Process.monitor(dictation.channel_pid)
 

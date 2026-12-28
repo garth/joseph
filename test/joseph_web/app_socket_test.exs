@@ -442,6 +442,16 @@ defmodule JosephWeb.AppSocketTest do
     assert {{:close, 4001, "logged out"}, _client} = frame(client)
   end
 
+  test "a connection that ends at once is use of the phone", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    almost_unused(device)
+    {%{"type" => "ready"}, _client} = port |> join(pair) |> message()
+    assert just_used?(device)
+  end
+
   test "being connected is use of the phone, and does not bring back one that is logged out", %{
     port: port,
     phone: device,

@@ -278,6 +278,16 @@ defmodule JosephWeb.EditorProxy.SocketTest do
     assert {:refused, 401} = open(port, "/vscode/oss-dev", [@origin, cookie])
   end
 
+  test "opening a websocket is use of its device", %{port: port, socket: socket} do
+    {cookie, device} = another_browser()
+    EditorUpstream.configure(socket, recheck: 60_000)
+    almost_unused(device)
+
+    {:ok, client} = open(port, "/vscode/oss-dev", [@origin, cookie])
+    {{:text, _account}, _client} = frame(client)
+    assert just_used?(device)
+  end
+
   test "a frame from a device whose logout was never heard is not passed on", %{
     port: port,
     cookie: cookie,

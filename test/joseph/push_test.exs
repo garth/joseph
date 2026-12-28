@@ -1212,6 +1212,25 @@ defmodule Joseph.PushTest do
       assert phone.id not in Enum.map(Auth.unalerted_logins(), & &1.id)
     end
 
+    # The hourly look may not have come to it yet, so nothing says it is
+    # logged out but the time it was last used.
+    test "a browser that was not used for 30 days is not told of a login" do
+      expired = subscribed("expired")
+      laptop = subscribed("laptop")
+      Joseph.DeviceHelpers.unused(expired)
+      Joseph.DeviceHelpers.almost_unused(laptop)
+      expired = Joseph.Repo.reload!(expired)
+      laptop = Joseph.Repo.reload!(laptop)
+      phone = device("Phone")
+
+      refute Auth.there_for?(expired, phone)
+      assert Auth.there_for?(laptop, phone)
+      assert [%{id: id}] = Auth.there_for([phone], [expired.id, laptop.id])
+      assert id == laptop.id
+      refute phone.id in Enum.map(Auth.unalerted_logins([expired.id]), & &1.id)
+      assert phone.id in Enum.map(Auth.unalerted_logins([laptop.id]), & &1.id)
+    end
+
     # Marked, it would never be told of again. The next session shows it
     # (`Joseph.Auth.unseen_logins/1`).
     test "a login with nobody to tell is not marked as told of" do

@@ -1,5 +1,5 @@
 defmodule Joseph.DevicesLastUseMigrationTest do
-  # The migration that works out when each device was last used, run on a
+  # The migration that starts every device's 30 days at the update, run on a
   # database of its own as the release before it left one.
   use ExUnit.Case, async: false
 
@@ -10,7 +10,7 @@ defmodule Joseph.DevicesLastUseMigrationTest do
   alias Joseph.Phone.Key
   alias Joseph.Repo
 
-  @last_use 20_270_127_090_000
+  @last_use 20_270_126_100_000
   @day 24 * 60 * 60
 
   setup do
@@ -46,44 +46,44 @@ defmodule Joseph.DevicesLastUseMigrationTest do
 
   defp ago(days), do: DateTime.add(DateTime.utc_now(), -days * @day)
 
+  # Only the fields named, since the schema has one the table does not yet.
   defp device(name, fields) do
-    Repo.insert!(
-      struct!(%Device{name: name, token_hash: name, method: "link", inserted_at: ago(90)}, fields)
-    )
+    row = %{id: Ecto.UUID.generate(), name: name, token_hash: name, method: "link"}
+    row = Map.merge(row, %{inserted_at: ago(90), updated_at: ago(90)})
+    {1, _} = Repo.insert_all(Device, [Enum.into(fields, row)])
+    struct!(Device, Enum.into(fields, row))
   end
 
-  test "takes the newest sign of use there is, and leaves a revoked device as it was", %{
+  test "gives every device that is logged in 30 days from the update, whatever was recorded", %{
     repo: repo
   } do
-    [seen, app, zone, never, revoked] = [
-      device("seen", last_seen_at: ago(3)),
-      device("app", last_seen_at: ago(40)),
-      device("zone", last_seen_at: ago(50), time_zone_at: ago(6)),
-      device("never", inserted_at: ago(20)),
-      device("revoked", last_seen_at: ago(40), time_zone_at: ago(1), revoked_at: ago(1))
-    ]
+    # A tab that has been open for weeks looks as one closed then does.
+    device("tab", last_seen_at: ago(31), time_zone_at: ago(31))
+    device("never", [])
+    device("recent", last_seen_at: ago(3))
+    revoked = device("revoked", last_seen_at: ago(40), revoked_at: ago(1))
 
-    unused = device("unused", last_seen_at: ago(31), time_zone_at: ago(60))
-
-    # Its app has held a connection for weeks, with no request.
-    key =
-      Repo.insert!(%Key{
-        device_id: app.id,
-        public_key: "key",
-        connected_at: ago(9),
-        disconnected_at: ago(12)
-      })
+    phone = device("phone", last_seen_at: ago(40))
+    Repo.insert!(%Key{device_id: phone.id, public_key: "key", connected_at: ago(40)})
 
     assert migrate(repo, all: true) |> hd() == @last_use
 
-    assert last_used(seen) == seen.last_seen_at
-    assert last_used(app) == key.connected_at
-    assert last_used(zone) == zone.time_zone_at
-    assert last_used(never) == never.inserted_at
-    assert last_used(unused) == unused.last_seen_at
+    assert Enum.map(Auth.list_devices(), & &1.name) |> Enum.sort() == ~w(never phone recent tab)
+
+    for device <- Auth.list_devices() do
+      assert DateTime.diff(DateTime.utc_now(), device.last_seen_at) in 0..60
+      refute device.editor_restart_owed
+    end
+
     assert last_used(revoked) == revoked.last_seen_at
 
-    # Only the one with no sign of use in 30 days is logged out.
-    assert Enum.map(Auth.list_devices(), & &1.name) |> Enum.sort() == ~w(app never seen zone)
+    # The text is what the adapter writes, or the two would not compare.
+    %{rows: rows} =
+      Repo.query!("SELECT last_seen_at FROM devices WHERE revoked_at IS NULL")
+
+    for [text] <- rows do
+      {:ok, at, 0} = DateTime.from_iso8601(text)
+      assert {:ok, ^text} = Ecto.Type.adapter_dump(Repo.__adapter__(), :utc_datetime_usec, at)
+    end
   end
 end

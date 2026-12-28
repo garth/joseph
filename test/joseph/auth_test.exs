@@ -398,7 +398,6 @@ defmodule Joseph.AuthTest do
     test "is not brought back by a use that comes too late", %{device: device} do
       then = unused(device)
       Auth.touch(Repo.get!(Device, device.id))
-      Auth.note_use(device.id)
       refute Auth.check_in(device.id)
       assert last_used(device) == then
     end
@@ -440,7 +439,47 @@ defmodule Joseph.AuthTest do
       assert Auth.revoke_unused() == 0
     end
 
+    test "is logged out when that happened between the look and the write", %{device: device} do
+      last_used(device, 6 * 60)
+
+      after_query(~r/\ASELECT .* FROM "devices"/, fn ->
+        Repo.update_all(Device, set: [revoked_at: DateTime.utc_now()])
+      end)
+
+      refute Auth.check_in(device.id)
+    end
+
+    test "is left alone when it checked in after the server had listed it", %{device: device} do
+      Joseph.EditorUpstream.start()
+      another()
+      unused(device)
+      JosephWeb.Endpoint.subscribe(Auth.live_socket_id(device.id))
+
+      # A write that a check-in began in time and that lands late.
+      after_query(~r/\ASELECT .* FROM "devices" .*<=/, fn -> last_used(device, 0) end)
+
+      assert Auth.revoke_unused() == 0
+      assert Auth.active_device?(device.id)
+      refute_received %Phoenix.Socket.Broadcast{event: "disconnect"}
+      refute Joseph.Editor.Guard.held?()
+    end
+
+    # As a machine that boots with a clock that is weeks ahead has it.
+    test "is not revoked while every device looks unused", %{device: device} do
+      other = another()
+      ahead = DateTime.add(DateTime.utc_now(), 40, :day)
+
+      assert Auth.revoke_unused(ahead) == 0
+      assert Auth.active_device?(device.id)
+      assert Auth.active_device?(other.id)
+
+      # Once one of them is in use again, the other is.
+      unused(device)
+      assert Auth.revoke_unused() == 1
+    end
+
     test "is revoked by the server's own look", %{device: device} do
+      another()
       unused(device)
       start_supervised!({Joseph.Auth.Expiry, 20})
       wait_until(fn -> Repo.get!(Device, device.id).revoked_at end)
@@ -451,6 +490,33 @@ defmodule Joseph.AuthTest do
       Application.put_env(:joseph, :device_expiry, 1_000)
       on_exit(fn -> Application.put_env(:joseph, :device_expiry, nil) end)
       assert {Joseph.Auth.Expiry, 1_000} in Joseph.Application.timed()
+    end
+
+    defp another do
+      {:ok, device, _token} = Auth.create_login_link() |> token() |> Auth.redeem_login_link("Mac")
+      device
+    end
+
+    # Runs `fun` once, in this process, as the first query like `like` is
+    # done and before what comes after it.
+    defp after_query(like, fun) do
+      test = self()
+      name = "auth-test-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        name,
+        [:joseph, :repo, :query],
+        fn _event, _measurements, %{query: query}, _config ->
+          if self() == test and query =~ like do
+            :telemetry.detach(name)
+            fun.()
+            send(test, {:ran, name})
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(name) end)
     end
 
     defp wait_until(check, tries \\ 200) do

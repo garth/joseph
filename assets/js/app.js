@@ -59,6 +59,7 @@ import {installConfirmDialog} from "./confirm_dialog"
 import {onReload, takeReloaded} from "./stale_page"
 import {installCopyCommand} from "./copy_command"
 import {installLoginScan} from "./login_scan"
+import {keepLogin} from "./keep_login"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 // An old link to one schedule (/schedules#schedule-<id>) opens it in the
@@ -167,6 +168,7 @@ checkOrigin({app: inApp()})
 // Keeps the screen on, where this device has that switched on.
 pageAwake()
 ignoreStirs(onApp)
+keepLogin()
 installDropZone()
 
 // The service worker shows notifications and makes Joseph installable.

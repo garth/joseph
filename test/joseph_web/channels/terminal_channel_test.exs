@@ -109,7 +109,9 @@ defmodule JosephWeb.TerminalChannelTest do
        %{id: id, socket: socket, device: device} do
     Application.put_env(:joseph, TerminalChannel, recheck: 30)
     on_exit(fn -> Application.delete_env(:joseph, TerminalChannel) end)
+    almost_unused(device)
     {:ok, _, channel} = attach(socket, id)
+    assert just_used?(device)
     Process.unlink(channel.channel_pid)
     ref = Process.monitor(channel.channel_pid)
 
