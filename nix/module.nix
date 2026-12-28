@@ -1046,11 +1046,11 @@ in
         description = ''
           The Claude Code package. It is added to the PATH of the server
           and its agents and is the command the harness runs. The flake's
-          module sets it to the flake's `claude-code`, which is pinned to
-          a version Joseph needs (`nix/harnesses/default.nix`). `null`
-          looks for `claude` on the PATH, the user's own profile
-          included. Claude Code must be logged in (`claude`, then
-          `/login`) as the user the server runs as.
+          module sets it to the flake's `claude-code`, whose version is
+          pinned (`nix/harnesses/default.nix`). `null` looks for
+          `claude` on the PATH, the user's own profile included. Claude
+          Code must be logged in (`claude`, then `/login`) as the user
+          the server runs as.
         '';
       };
 
@@ -1119,9 +1119,9 @@ in
         description = ''
           The Codex package. It is added to the PATH of the server and its
           agents and is the command the harness runs. The flake's module
-          sets it to the flake's `codex`, which is pinned to a newer
-          release than nixpkgs has (`nix/harnesses/default.nix`). `null`
-          looks for `codex` on the PATH.
+          sets it to the flake's `codex`, whose version is pinned
+          (`nix/harnesses/default.nix`). `null` looks for `codex` on the
+          PATH.
         '';
       };
 
@@ -1222,7 +1222,8 @@ in
           its agents and is the command the harness runs. Left unset,
           `copilot` is looked for on the PATH. The flake has one to set it
           to, `joseph.packages.''${system}.github-copilot-cli`, whose
-          licence is not free but which the flake allows.
+          version is pinned and whose licence, not a free one, the flake
+          allows.
         '';
       };
 
@@ -1316,7 +1317,7 @@ in
           The OpenCode package. It is added to the PATH of the server and its
           agents and is the command the harness runs. Left unset, `opencode`
           is looked for on the PATH. The flake has one to set it to,
-          `joseph.packages.''${system}.opencode`.
+          `joseph.packages.''${system}.opencode`, whose version is pinned.
         '';
       };
 
