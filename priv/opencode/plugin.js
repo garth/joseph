@@ -3,6 +3,7 @@
 // or passes on the agent's permission questions. It also keeps every request
 // of the session, and of its subagents, on the one model it was given.
 import { spawn } from "node:child_process"
+import { realpathSync } from "node:fs"
 import { resolve } from "node:path"
 
 const JOSEPH = __JOSEPH__
@@ -259,6 +260,127 @@ async function watchShell(ctx) {
   try {
     await ctx.shell?.hook("create.before", hold)
   } catch {}
+}
+
+// The user's personal Claude Code files (`JOSEPH.personal`, files and
+// folders), which no request may hold. OpenCode is told not to read them, but
+// a setting or a link can still lead it to one. A link can change while the
+// session runs, so each is followed again at every look, and what it led to
+// before is remembered.
+const personal = new Set(JOSEPH.personal ?? [])
+
+function real(path) {
+  try {
+    return realpathSync(path)
+  } catch {
+    return null
+  }
+}
+
+const inside = (path, dir) => path === dir || path.startsWith(dir === "/" ? dir : dir + "/")
+
+function isPersonal(path) {
+  for (const own of JOSEPH.personal ?? []) {
+    const now = real(own)
+    if (now) personal.add(now)
+  }
+  const names = [resolve(path), real(path)].filter(Boolean)
+  return names.some((name) => [...personal].some((own) => inside(name, own)))
+}
+
+const LEFT_OUT = "(The Joseph server left out one of the user's personal files here.)"
+
+// OpenCode puts the name of the file before each file's instructions, and
+// this takes out what follows the name of a personal one: up to the next name,
+// or to the end of the text. A change to a file is told as a diff in a block.
+const SECTION =
+  /(?<=^|\n\n|\n?New instructions apply from:\n|\n?The instructions changed:\n)(?=Instructions from: \/|The instructions from \/|New instructions apply from:\n|The instructions changed:\n)/
+
+function without(text) {
+  if (typeof text !== "string" || !/nstructions from:? \//.test(text)) return text
+  return text
+    .split(SECTION)
+    .map((section) => {
+      const file = section.match(/^Instructions from: (\/[^\n]*)/)
+      if (file) {
+        if (!isPersonal(file[1])) return section
+        return LEFT_OUT + (section.endsWith("\n\n") ? "\n\n" : "")
+      }
+
+      const diff = section.match(/^The instructions from (\/[^\n]*) changed\. Here's the diff:\n```diff\n/)
+      if (!diff || !isPersonal(diff[1])) return section
+      const end = section.slice(diff[0].length).match(/(?:^|\n)```(?=\n|$)/)
+      return LEFT_OUT + (end ? section.slice(diff[0].length + end.index + end[0].length) : "")
+    })
+    .join("")
+}
+
+// Takes the personal files out of a request, as the last thing before
+// OpenCode sends it. The instructions are one text made of several, which
+// OpenCode also gives one by one: cutting those first leaves alone the ones
+// that come after.
+function screen(event) {
+  const cuts = []
+  for (const part of event.system ?? []) {
+    for (const { text } of part.metadata?.experimental?.instructions ?? []) {
+      const kept = without(text)
+      if (kept !== text) cuts.push([text, kept])
+    }
+  }
+
+  const clean = (text) => without(cuts.reduce((rest, [cut, kept]) => rest.split(cut).join(kept), text))
+  const cleaned = (part) => (typeof part?.text === "string" ? { ...part, text: clean(part.text) } : part)
+
+  event.system = (event.system ?? []).map(cleaned)
+  // What the agent itself read or wrote is not touched, only what OpenCode
+  // added: news of changed instructions, and a subfolder's AGENTS.md.
+  event.messages = (event.messages ?? []).map((message) => {
+    if (message.role !== "system" && !message.metadata?.instruction) return message
+    if (typeof message.content === "string") return { ...message, content: clean(message.content) }
+    return { ...message, content: message.content.map(cleaned) }
+  })
+  // A provider that takes the instructions apart from the messages may have
+  // its own copy of them here.
+  for (const [name, value] of Object.entries(event.options ?? {})) {
+    if (typeof value === "string") event.options[name] = clean(value)
+  }
+}
+
+// Whether a skill is a personal one, or one of the project's that is a link
+// out of the project.
+function kept(skill) {
+  if (typeof skill.path !== "string" || !skill.path.startsWith("/")) return true
+  if (isPersonal(skill.path)) return false
+  const project = JOSEPH.project
+  if (!project || !inside(resolve(skill.path), project)) return true
+  const path = real(skill.path)
+  return path !== null && inside(path, project)
+}
+
+function screenSkills(skills) {
+  for (const skill of [...skills.list()]) {
+    let keep = false
+    try {
+      keep = kept(skill)
+    } catch {}
+    if (!keep) skills.remove(skill.id)
+  }
+}
+
+async function keepPersonal(ctx) {
+  for (const name of ["context", "compaction", "generate", "title"]) await ctx.session?.hook(name, screen)
+
+  // OpenCode adds its skills in the order its plugins asked to, and its own
+  // come after this one. They are all there before a message's hook runs, and
+  // that runs before the skills are read, so asking again at each message
+  // keeps this the last.
+  let last = null
+  await ctx.session?.hook("prompt", async () => {
+    const next = await ctx.skill?.transform(screenSkills)
+    const before = last
+    last = next
+    await before?.dispose?.()
+  })
 }
 
 async function evaluate(event) {
@@ -550,6 +672,7 @@ export default {
     await ctx.session.hook("experimental.model.resolve", guard.resolve)
 
     folder = ctx.location?.directory ?? null
+    await keepPersonal(ctx)
     if (JOSEPH.relay) await watchShell(ctx)
 
     signal("ready", { session_id: JOSEPH.session })

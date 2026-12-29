@@ -16,8 +16,10 @@
 //   refuses  what OpenCode says to a prompt sent to it
 //   reload   whether OpenCode loads the plugin a second time
 // `prompts` are the sessions a message is submitted to, and `resolves` the
-// models OpenCode is about to use. What the plugin does about them is noted
-// in `calls` as well.
+// models OpenCode is about to use. `skills` are those OpenCode has found by
+// the time the messages have come, and `requests` the requests it is about to
+// send, each with the `kind` its hook is named after. What the plugin does
+// about them, and what it leaves of them, is noted in `calls` as well.
 import { appendFileSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
@@ -28,6 +30,8 @@ const {
   shells = [],
   prompts = [],
   resolves = [],
+  skills = [],
+  requests = [],
   opencode = {},
   directory,
 } = JSON.parse(readFileSync(script, "utf8"))
@@ -42,6 +46,18 @@ const sessions = opencode.sessions ?? {}
 const queue = []
 let waiting = null
 const hooks = {}
+const transforms = new Set()
+
+// Every hook registered under a name runs, in the order they came.
+function sessionHook(name, fn) {
+  const earlier = hooks[name]
+  hooks[name] = earlier
+    ? async (event) => {
+        await earlier(event)
+        await fn(event)
+      }
+    : fn
+}
 
 const ctx = {
   event: {
@@ -59,7 +75,7 @@ const ctx = {
   shell: { hook: (name, fn) => (hooks[name] = fn) },
   location: directory && { directory },
   session: {
-    hook: (name, fn) => (hooks[name] = fn),
+    hook: sessionHook,
     get: async ({ sessionID }) => {
       if (!sessions[sessionID]) throw new Error("Session not found")
       return { ...sessions[sessionID] }
@@ -76,6 +92,13 @@ const ctx = {
       if (opencode.refuses) throw new Error(opencode.refuses)
       await hooks.prompt({ sessionID })
       note("prompt", { sessionID, text, model: sessions[sessionID].model })
+    },
+  },
+  skill: {
+    transform: async (change) => {
+      const entry = { change }
+      transforms.add(entry)
+      return { dispose: async () => transforms.delete(entry) }
     },
   },
   model: {
@@ -119,6 +142,18 @@ for (const sessionID of prompts) {
 for (const event of resolves) {
   await hooks["experimental.model.resolve"](event)
   note("resolved", event)
+}
+
+if (skills.length) {
+  const offered = new Map(skills.map((skill) => [skill.id, skill]))
+  const editor = { list: () => [...offered.values()], remove: (id) => offered.delete(id) }
+  for (const { change } of transforms) change(editor)
+  note("offered", [...offered.keys()])
+}
+
+for (const request of requests) {
+  await hooks[request.kind](request)
+  note("sent", request)
 }
 
 for (const event of events) {

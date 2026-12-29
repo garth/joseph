@@ -159,6 +159,69 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
     assert [%{"model" => "standin/other"}] = signals(log, "turn_started")
   end
 
+  test "a brief, its title, its subagent and a later message go to the chosen model without the user's personal files",
+       %{dir: dir, session: session, context: context} do
+    for name <- ~w(home/.claude/skills/mine project/.claude/skills/ours), do: mkdir(dir, name)
+    skill = &"---\nname: #{&1}\ndescription: #{&2}\n---\n#{&2}\n"
+    write(dir, "home/.claude/CLAUDE.md", "PERSONAL-RULES")
+    write(dir, "home/.claude/skills/mine/SKILL.md", skill.("mine", "PERSONAL-SKILL"))
+    write(dir, "project/.claude/skills/ours/SKILL.md", skill.("ours", "PROJECT-SKILL"))
+    write(dir, "project/AGENTS.md", "PROJECT-RULES")
+
+    # Turning Claude Code's files off does not cover settings that name them.
+    settings = %{
+      instructions: [Path.join(dir, "home/.claude/CLAUDE.md")],
+      skills: ["~/.claude/skills"]
+    }
+
+    write(dir, "project/opencode.json", Jason.encode!(settings))
+    context = %{context | env: %{"HOME" => Path.join(dir, "home")}}
+    session = %{session | model: "standin/m"}
+    assert {:ok, native_id} = OpenCode.start(session, "DELEGATE this.", context)
+
+    log =
+      log_until(dir, session, fn log ->
+        outside(log) != [] or
+          (signals(log, "turn_ended") != [] and sent?(log, "The subagent's work.") and
+             sent?(log, "first message"))
+      end)
+
+    assert outside(log) == []
+    assert models(log) == ["standin/m"]
+    assert_without_personal(log, ["DELEGATE this.", "The subagent's work."])
+
+    :ok = OpenCode.stop(session)
+    File.rm!(Path.join(dir, "log"))
+
+    # The plugin sends this message itself, and by now a skill is a link.
+    File.ln_s!(
+      Path.join(dir, "home/.claude/skills/mine"),
+      Path.join(dir, "project/.claude/skills/theirs")
+    )
+
+    session = %{session | model: "standin/other", native_session_id: native_id}
+    assert :ok = OpenCode.resume(session, "And more.", context)
+    log = log_until(dir, session, &(outside(&1) != [] or signals(&1, "turn_ended") != []))
+
+    assert outside(log) == []
+    assert models(log) == ["standin/other"]
+    assert_without_personal(log, ["And more."])
+  end
+
+  # No request holds a personal file, and those that end in one of `texts`
+  # say that one was left out and still have the project's own.
+  defp assert_without_personal(log, texts) do
+    for %{"request" => request} <- log, do: refute(request =~ ~r/PERSONAL-(RULES|SKILL)/)
+
+    for text <- texts do
+      assert %{"request" => request} = Enum.find(log, &(&1["model"] && &1["last"] =~ text))
+      assert request =~ "left out one of the user's personal files"
+      assert request =~ "PROJECT-RULES"
+      # The subagent has no `skill` tool, so it is told of no skills.
+      if text != "The subagent's work.", do: assert(request =~ "PROJECT-SKILL")
+    end
+  end
+
   test "with no model named, a brief goes to a provider the user set up",
        %{dir: dir, session: session, context: context} do
     assert {:ok, _} = OpenCode.start(session, "Hello.", context)

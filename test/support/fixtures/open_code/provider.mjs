@@ -1,6 +1,6 @@
 // Stands in for two model providers, `standin` and `second`, on port 4100,
 // and for the internet on port 4101: a proxy that refuses whatever it is
-// asked for. Each request is noted, one to a line, in the file named first.
+// asked for. Each request is noted, whole, one to a line, in the file named first.
 // It runs in a network of its own (see chosen_model_test.exs), so the ports
 // are free.
 //
@@ -15,7 +15,7 @@ createServer(async (req, res) => {
   for await (const chunk of req) text += chunk
   const { model, messages = [], tools = [] } = JSON.parse(text || "{}")
   const last = JSON.stringify(messages.at(-1)?.content ?? "")
-  note({ model: `${req.url.split("/")[1]}/${model}`, last })
+  note({ model: `${req.url.split("/")[1]}/${model}`, last, request: text })
 
   const delegate = tools.length && last.includes("DELEGATE")
   const input = { agent: "explore", description: "Look", prompt: "The subagent's work." }

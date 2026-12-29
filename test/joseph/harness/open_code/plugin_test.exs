@@ -751,6 +751,43 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       assert noted(calls, "submitted") == [%{"sessionID" => "ses_1", "model" => @m}]
     end
 
+    # Both parts of the plugin have a hook for a message.
+    test "a message is put on its model and the user's personal files are left out as well",
+         %{dir: dir, cli: cli} do
+      personal = Path.join(dir, "home/.claude")
+      rules = "Instructions from: #{personal}/CLAUDE.md\nMine."
+
+      script = %{
+        prompts: ["ses_1", "ses_1"],
+        resolves: [%{sessionID: "ses_1", kind: "title", model: @free}],
+        skills: [
+          %{id: "mine", path: Path.join(personal, "skills/mine/SKILL.md")},
+          %{id: "ours", path: Path.join(dir, "project/skills/ours/SKILL.md")}
+        ],
+        requests:
+          for(
+            kind <- ~w(context title),
+            do: %{kind: kind, system: [%{type: "text", text: rules}], messages: []}
+          ),
+        opencode: %{
+          lists: [%{models: [@free]}, %{after: 400, models: [@free, @mine]}],
+          sessions: %{ses_1: %{model: @free}}
+        }
+      }
+
+      personal = [Path.join(personal, "CLAUDE.md"), Path.join(personal, "skills")]
+      {[], calls} = run(dir, constants(cli, %{personal: personal}), script)
+
+      assert noted(calls, "switched") == [%{"sessionID" => "ses_1", "model" => @m}]
+      assert [%{"model" => @m}] = noted(calls, "resolved")
+      assert noted(calls, "offered") == [["ours"]]
+
+      left_out = "(The Joseph server left out one of the user's personal files here.)"
+      assert [context, title] = noted(calls, "sent")
+      assert [%{"text" => ^left_out}] = context["system"]
+      assert [%{"text" => ^left_out}] = title["system"]
+    end
+
     test "the title agent is given the chosen model", %{dir: dir, cli: cli} do
       opencode = %{lists: [%{models: [@mine]}], sessions: %{ses_1: %{model: @m}}}
       script = %{prompts: ["ses_1", "ses_1"], opencode: opencode}
