@@ -4,21 +4,16 @@
 // decision is also noted, after the calls the stand-in records, in `calls`
 // beside the plugin. `shells` are the shell commands about to run, each
 // with the `session` that OpenCode names once every plugin has seen it and
-// the `change` a later plugin made to it. `requests` are the requests about
-// to be sent, each with the `kind` its hook is named after, and `skills` the
-// ones OpenCode has found when a second message comes: what the plugin leaves
-// of both is written to `screened`, beside the plugin.
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+// the `change` a later plugin made to it.
+import { appendFileSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 const [plugin, script] = process.argv.slice(2)
-const { events, questions, shells = [], requests = [], skills = [], directory } = JSON.parse(readFileSync(script, "utf8"))
+const { events, questions, shells = [], directory } = JSON.parse(readFileSync(script, "utf8"))
 
 const queue = []
 let waiting = null
 const hooks = {}
-const session = {}
-const transforms = new Set()
 
 const ctx = {
   event: {
@@ -34,14 +29,6 @@ const ctx = {
   },
   permission: { hook: (name, fn) => (hooks[name] = fn) },
   shell: { hook: (name, fn) => (hooks[name] = fn) },
-  session: { hook: async (name, fn) => (session[name] = fn) },
-  skill: {
-    transform: async (fn) => {
-      const entry = { fn }
-      transforms.add(entry)
-      return { dispose: async () => transforms.delete(entry) }
-    },
-  },
   location: directory && { directory },
 }
 
@@ -75,17 +62,6 @@ for (const question of questions) {
   appendFileSync(join(dirname(plugin), "calls"), `decided ${event.action}\n`)
   decided.push({ effect: event.effect, message: event.message ?? null })
 }
-
-for (const request of requests) await session[request.kind](request)
-const offered = new Map(skills.map((skill) => [skill.id, skill]))
-if (skills.length) {
-  await session.prompt({})
-  await session.prompt({})
-  const editor = { list: () => [...offered.values()], remove: (id) => offered.delete(id) }
-  for (const { fn } of transforms) fn(editor)
-}
-const left = { requests, skills: [...offered.keys()], transforms: transforms.size }
-writeFileSync(join(dirname(plugin), "screened"), JSON.stringify(left))
 
 // Let the signals in flight finish.
 await new Promise((r) => setTimeout(r, 1500))

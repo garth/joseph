@@ -261,45 +261,6 @@ async function watchShell(ctx) {
   } catch {}
 }
 
-async function evaluate(event) {
-  await delivered()
-
-  if (JOSEPH.role === "coordinator") {
-    if (!JOSEPH.tools.includes(event.action)) {
-      event.effect = "deny"
-      event.message = "Joseph has only the joseph tools."
-    }
-    return
-  }
-
-  // Taken whatever the answer will be, so that a command that needs no
-  // question is not kept.
-  const final = event.action === "shell" ? take(event) : null
-  const refusal = await forcePush(event)
-
-  if (refusal) {
-    event.effect = "deny"
-    event.message = refusal
-    return
-  }
-
-  if (JOSEPH.relay && event.effect === "ask") {
-    const { code, out } = await run(JOSEPH.cli, ["permission"], request(event, final))
-    let decision = null
-
-    try {
-      decision = JSON.parse(out).hookSpecificOutput.decision
-    } catch {}
-
-    if (code === 0 && decision && decision.behavior === "allow") {
-      event.effect = "allow"
-    } else {
-      event.effect = "deny"
-      event.message = (decision && decision.message) || "Nobody allowed this."
-    }
-  }
-}
-
 // The user's personal Claude Code files (`JOSEPH.personal`, files and
 // folders), which no request may hold. OpenCode is told not to read them, but
 // a setting or a link can still lead it to one. A link can change while the
@@ -419,6 +380,45 @@ async function keepPersonal(ctx) {
     last = next
     await before?.dispose?.()
   })
+}
+
+async function evaluate(event) {
+  await delivered()
+
+  if (JOSEPH.role === "coordinator") {
+    if (!JOSEPH.tools.includes(event.action)) {
+      event.effect = "deny"
+      event.message = "Joseph has only the joseph tools."
+    }
+    return
+  }
+
+  // Taken whatever the answer will be, so that a command that needs no
+  // question is not kept.
+  const final = event.action === "shell" ? take(event) : null
+  const refusal = await forcePush(event)
+
+  if (refusal) {
+    event.effect = "deny"
+    event.message = refusal
+    return
+  }
+
+  if (JOSEPH.relay && event.effect === "ask") {
+    const { code, out } = await run(JOSEPH.cli, ["permission"], request(event, final))
+    let decision = null
+
+    try {
+      decision = JSON.parse(out).hookSpecificOutput.decision
+    } catch {}
+
+    if (code === 0 && decision && decision.behavior === "allow") {
+      event.effect = "allow"
+    } else {
+      event.effect = "deny"
+      event.message = (decision && decision.message) || "Nobody allowed this."
+    }
+  }
 }
 
 export default {

@@ -593,12 +593,12 @@ defmodule Joseph.Harness.OpenCode do
     project = ProjectFiles.root(context.cwd)
 
     constants = %{
-      project: project,
-      personal: ProjectFiles.personal(project, context.env),
       cli: context.cli,
       session: native_id(session),
       role: Atom.to_string(role || :worker),
       relay: role != :coordinator and permissions(config) == "ask",
+      project: project,
+      personal: ProjectFiles.personal(project, context.env),
       force_push_script: force_push_script,
       tools: tool_names(role)
     }
