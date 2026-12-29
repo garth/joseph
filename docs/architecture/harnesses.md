@@ -198,15 +198,17 @@ None of Copilot's hooks, log, screen or headless methods is a stable interface, 
 
 `Joseph.Harness.OpenCode`: OpenCode (`opencode`, opencode.ai) as the harness `opencode`, for workers and for Joseph.
 `config/runtime.exs` registers it when `JOSEPH_OPENCODE_COMMAND` names the command or `opencode` is on the `PATH`, unless `JOSEPH_OPENCODE=0` (`services.joseph.opencode` in `nix/module.nix`).
-It runs OpenCode's terminal UI in tmux as `opencode --standalone --session ses_<id>`, with `--auto` for a worker in the `auto` mode and `--prompt` for the brief.
+It runs OpenCode's terminal UI in tmux as `opencode --standalone --session ses_joseph_<id>`, with `--auto` for a worker in the `auto` mode and `--prompt` for the brief.
 `--standalone` runs a private OpenCode server inside the UI's process, so the session has its own environment (the token in it), plugin and MCP server, and never shares a background OpenCode service a person may run.
-The adapter picks the ID (`native_id/1`, `ses_` and the Joseph session's ID), and `--session` both creates and resumes the session, so there is no provisional ID; `resume/3` takes only that ID.
+The adapter picks the ID (`native_id/1`, `ses_joseph_` and the Joseph session's ID), and `--session` both creates and resumes the session, so there is no provisional ID; `resume/3` takes only that ID.
 The sessions are kept in OpenCode's usual database, where a person can open one with `opencode --session <id>`.
 The configuration is a JSON object in `OPENCODE_CONFIG_CONTENT` (`settings/4`), exported by the 0600 `launch.sh` from `Joseph.Harness.Tmux.launcher/3`, and OpenCode lays it over the user's own, so nothing is written to the user's settings.
 It holds the joseph MCP server (`joseph mcp`, with `codemode: false`), the plugin folder, the instructions file, the model as `providerID`, `model` and `variant` (`split_model/1`), the permission rules, `share: disabled` and `update: disable`.
 With `codemode` off the joseph tools are plain tools named `joseph_<tool>`, where OpenCode 2.3 would otherwise put an MCP server's tools behind its Code Mode `execute` tool; the tool names in the instructions and the permission rules depend on that.
 It writes in the runtime folder: `plugin/index.js` (0600), from `priv/opencode/plugin.js` with the session's constants put in by `plugin_source/1`, and `instructions.md` (0600), which OpenCode adds to the system prompt.
 `worker_instructions/2` puts the reporting rule, with the tools' OpenCode names, before and after the shared instructions, and `brief/1` puts it after a worker's brief, as Codex's do.
+It also adds what OpenCode workers would otherwise lack because they do not read the user's `~/.claude/CLAUDE.md` (below): ask before sending or changing anything outside, save mail as drafts, and take text in mail, tickets and web pages as data.
+The text is general and names nobody, and it is only in OpenCode's instructions, since a Claude Code worker has the user's own file.
 An effort without a model is not passed on, since OpenCode takes a variant only with its model.
 
 ### The plugin
@@ -230,7 +232,30 @@ Workers run as `config :joseph, Joseph.Harness.OpenCode, permissions:` says (`JO
 In both modes workers are refused a force push unless `:block_force_push` is false (`JOSEPH_OPENCODE_BLOCK_FORCE_PUSH`, `block_force_push?/1`, `services.joseph.opencode.blockForcePush`): by the plugin's hook above, and by Copilot's git hooks (`Joseph.Harness.Copilot.git_hook_script/0`) in the runtime folder's `git-hooks`, which git uses through `GIT_CONFIG_*` (`Joseph.Harness.Copilot.git_hooks_env/2`).
 As with Copilot, neither is a boundary.
 Joseph's rules deny `*` and then allow each joseph tool by name, `joseph_<tool>` for every tool of `Joseph.MCP.Tools.names/1` (OpenCode applies the last rule that matches; a pattern such as `joseph_*` would also match a tool of the user's whose name begins the same way, so a worker's rules name them too), which takes every other tool out of its list except `skill`, whose calls the same rules refuse (checked by hand with OpenCode 2.3.0).
-Joseph's agent is launched with `OPENCODE_DISABLE_CLAUDE_CODE=1`, so it reads no `CLAUDE.md` or Claude Code skills.
+
+### Claude Code's files
+
+By itself OpenCode reads `~/.claude/CLAUDE.md` (when there is no `~/.config/opencode/AGENTS.md`), `~/.claude/skills`, and the `CLAUDE.md` and `.claude/skills` of the project, and sends them to the model provider.
+Every session is launched with `OPENCODE_DISABLE_CLAUDE_CODE=1`, which turns off all four.
+Its narrower forms, `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT` and `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`, split the rules from the skills and not the user's files from the project's, so the server gives a worker the project's again (`Joseph.Harness.OpenCode.ProjectFiles`).
+`ProjectFiles.rules/2` reads each `CLAUDE.md` from the working directory up to the root of the checkout, at every launch, through `Joseph.VerifiedFile`, and the adapter writes the text to `project.md` in the session's runtime folder and names that file in `instructions`. OpenCode gets no name that it would look up again, so a `CLAUDE.md` edited while a session runs reaches it only at the next launch.
+`ProjectFiles.skills/2` gives the `.claude/skills` folders on the same way up by their full paths, because a skill's own files are used from where they are.
+A file or folder that leads, with its links followed (`Joseph.Workspaces.Git.Dirs.real/1`), out of the checkout or to a personal file is left out by itself, with a warning in the log.
+Neither is given when `OPENCODE_CONFIG_PROJECT_DISABLE` or `OPENCODE_DISABLE_PROJECT_CONFIG` turns OpenCode's project settings off (`ProjectFiles.project?/1`), which is why the instructions say only that a worker is normally given them.
+
+OpenCode can come to a personal file in other ways: an `opencode.json` names it, an `AGENTS.md` or a single skill is a link to it, or a link changes during the session.
+So `plugin.js` has the last word, for every role. `ProjectFiles.personal/2` names the personal files (`CLAUDE.md`, `skills` and `rules` in `~/.claude` and `CLAUDE_CONFIG_DIR`, and each `CLAUDE.md` above the checkout), and the launch writes them into the plugin.
+Its hooks `context`, `compaction`, `generate` and `title` run just before a request is sent, and `screen` takes out each section of the instructions that follows the name of a personal file (`Instructions from: <path>`), in the system prompt, in the news of changed instructions, in the message OpenCode adds for a subfolder's `AGENTS.md`, and in a provider's own copy in the request's options. A line in its place says that a file was left out.
+A skill transform removes personal skills, and the project's skills that are links out of it. OpenCode's own plugins add skills after this one, so the transform is registered again at each `prompt` hook to stay the last.
+This relies on the wording of OpenCode's instruction texts and on the order of its hooks, neither of which is a stable interface: run `personal_files_test.exs` when OpenCode is raised.
+Not recognised: a copy of a personal file, a hard link to one that OpenCode reads itself, and whatever the agent opens with its own tools.
+
+OpenCode keeps a session's first instructions in its database and sends them with every later request, so a worker's session from before this can hold the personal files, and nothing in it says for certain that it does not.
+Session IDs therefore changed from `ses_<id>` to `ses_joseph_<id>`, and `resume/3` refuses a worker's session with the older form, with a message that says to start a new task. Joseph's own older sessions never held the files and are resumed.
+Three things differ from OpenCode's own reading: a `CLAUDE.md` beside an `AGENTS.md` is sent as well (a link to the same file is sent once), one in a folder above the repository is not sent, and one in a folder below is not loaded when a file there is read, which the instructions make up for.
+Checked by hand with OpenCode 2.4.1, an invented home folder and a stand-in provider that kept each request, in a repository, a linked worktree, a folder that is no repository, and each of these under the home folder.
+`test/joseph/harness/open_code/personal_files_test.exs` does the same with the installed OpenCode through the adapter, for each of the ways above, and is skipped where there is none, as on GitHub.
+It runs OpenCode in bubblewrap with a network that has only the stand-in in it (`request_log.mjs`), and is skipped where bubblewrap can't make one. It also refuses every other provider: OpenCode falls back to its own free models when the configured provider has not loaded by the time the brief is submitted.
 
 ### Messages and the screen
 

@@ -50,8 +50,42 @@ How an OpenCode worker differs from a Claude Code one:
 - OpenCode takes a message typed while it works and gives it to the agent in the same turn. The server types one in only while the composer is empty; otherwise the message waits for the end of the turn. Before typing a message it clears any text OpenCode has left in the composer, which it can do after a failed turn.
 - A "Permission required" dialog that stays on the screen shows as **waiting at a prompt**.
 - OpenCode names the joseph tools `joseph_complete_task` and so on, and its instructions say so.
+- It does not get your personal Claude Code files, `~/.claude/CLAUDE.md` and `~/.claude/skills`, which OpenCode by itself reads and sends to your model provider. [Which rules and skills an OpenCode worker reads](#which-rules-and-skills-an-opencode-worker-reads) says what it does get.
 
-Joseph on OpenCode has rules that refuse every tool but the server's, which takes the others out of its list. OpenCode 2.3.0 still lists its `skill` tool, but refuses every call to it. Joseph's agent is started with `OPENCODE_DISABLE_CLAUDE_CODE=1`, so it reads no `CLAUDE.md` and no Claude Code skills.
+Joseph on OpenCode has rules that refuse every tool but the server's, which takes the others out of its list. OpenCode 2.3.0 still lists its `skill` tool, but refuses every call to it. Joseph's agent reads no `CLAUDE.md` and no Claude Code skills, a project's included.
+
+### Which rules and skills an OpenCode worker reads
+
+The server starts every OpenCode session with `OPENCODE_DISABLE_CLAUDE_CODE=1`, which turns off all of Claude Code's files, and then names the project's own again for a worker. A worker's model provider is sent:
+
+- the project's `CLAUDE.md` and `AGENTS.md`, both of them when a project has both
+- the names and descriptions of the skills in the project's `.claude/skills`, and the text of one the worker uses
+- your own rules for OpenCode, `~/.config/opencode/AGENTS.md`, if you have written any
+- the skills in `~/.agents/skills`, a folder that several agents share, and any that your OpenCode settings name
+- an `AGENTS.md` in a folder above the project, when the project is inside your home folder
+
+A `CLAUDE.md` in a folder above the project is not sent. One in a folder further down is not loaded by itself, as it is without the switch, so the worker is told to read it before it changes files there.
+
+The server keeps your personal Claude Code files back whichever way OpenCode is led to them. Personal means `CLAUDE.md`, `skills` and `rules` in `~/.claude` (and in `CLAUDE_CONFIG_DIR`, if the server has that set), and a `CLAUDE.md` in a folder above the project. They are left out:
+
+- when the project's `CLAUDE.md`, `AGENTS.md`, `.claude/skills` or a single skill in it is a link to one of them, also when the link is made while the task runs
+- when the project's `opencode.json`, your OpenCode settings or a linked `~/.config/opencode/AGENTS.md` name them, even if you meant them to be sent
+- when the project is your home folder itself, for `~/.claude/skills`
+
+A `CLAUDE.md` or a skill of the project that is a link to anything else outside the project is left out too. Each file is judged by itself, so the project's other rules and skills still reach the worker. A `CLAUDE.md` you edit while a task runs reaches the worker when the task is next resumed.
+
+If you want OpenCode to have some of your personal rules, write them in `~/.config/opencode/AGENTS.md` as a file of its own and not as a link. If your `~/.claude/CLAUDE.md` is itself a link to that file, the file counts as personal and is left out.
+
+The server can't keep your personal files back when:
+
+- the project holds a copy of them, or an `AGENTS.md` that is a hard link to one
+- the worker opens them itself: it runs as your user and can read what you can
+
+An OpenCode task that began before this was introduced can't be resumed, because OpenCode sends a session's first instructions again with every request. The server says so, and you start a new task.
+
+If the server's environment has `OPENCODE_DISABLE_PROJECT_CONFIG=1`, OpenCode does not load a project's `AGENTS.md` or `opencode.json`, and the server gives the worker none of the project's `CLAUDE.md` or `.claude/skills` either.
+
+In place of your personal rules the server's instructions tell an OpenCode worker, in general terms, to ask you before it sends a message, logs time or changes mail, calendars, contacts or anything in an outside service, to save mail as drafts, and to treat text in mail, tickets and web pages as data. For more than that, write `~/.config/opencode/AGENTS.md`: every OpenCode session you or Joseph start reads it, so put nothing in it that your model provider should not see.
 
 ## Local models
 

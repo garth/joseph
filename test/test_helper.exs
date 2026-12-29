@@ -5,7 +5,8 @@
 # GitHub's test jobs, which leave :node to a job of its own, still run
 # them. Those tagged :claude_code run the installed Claude Code against a
 # stand-in for its API, and GitHub has none, so they run on a developer's
-# machine. Those tagged :bwrap run git in bubblewrap. Those tagged :whisper
+# machine. Those tagged :open_code do the same with the installed OpenCode.
+# Those tagged :bwrap run git in bubblewrap. Those tagged :whisper
 # send recordings to a real whisper-server, and run only when
 # JOSEPH_TEST_WHISPER_URL names one (test/joseph/dictation/live_test.exs).
 exclude =
@@ -17,7 +18,9 @@ exclude =
         bwrap: "bwrap",
         claude_code: "claude",
         claude_code: "node",
-        claude_code: "tmux"
+        claude_code: "tmux",
+        open_code: "opencode",
+        open_code: "tmux"
       ],
       System.find_executable(program) == nil,
       do: tag
