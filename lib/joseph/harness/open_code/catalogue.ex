@@ -2,23 +2,27 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
   @moduledoc """
   The models OpenCode offers, and the variants (effort levels) each takes.
 
-  They come from OpenCode itself: `opencode api GET /api/model
-  --standalone`, which answers with `data`, a list of models, each with
-  its `providerID`, its `id`, a `status` (`active`, `beta`, `deprecated`
-  and the like), `enabled` and `variants`, a list of `{"id": ...}`.
-  OpenCode lists the models of the providers it is signed in to, and the
-  free models of its own `opencode` provider. A model that is not enabled
-  or is deprecated is left out. A model is named `<providerID>/<id>`, as
-  OpenCode's own `--model` takes it.
+  They come from OpenCode itself, from `/api/model` of a private server
+  (`Joseph.Harness.OpenCode.Server`), which answers with `data`, a list of
+  models, each with its `providerID`, its `id`, a `status` (`active`,
+  `beta`, `deprecated` and the like), `enabled` and `variants`, a list of
+  `{"id": ...}`. OpenCode lists the models of the providers it is signed
+  in to, and the free models of its own `opencode` provider. A model that
+  is not enabled or is deprecated is left out. A model is named
+  `<providerID>/<id>`, as OpenCode's own `--model` takes it.
 
   The answer also holds each provider's settings, keys among them, so
   only the fields above are read and nothing of it is logged.
 
   The list is kept for `@fresh_for` and then fetched again in the
   background, the old one standing in the meantime; the first call waits
-  for it. When OpenCode does not answer, or its answer has no list of
-  models, the list is empty and is asked for again after `@retry_after`.
+  for it. When OpenCode cannot be read, or gives no model at all, a
+  warning is logged, the last list stands (empty when there is none) and
+  it is asked for again after `@retry_after`. A call that then has no
+  list to give waits for that.
   """
+
+  alias Joseph.Harness.OpenCode.Server
 
   require Logger
 
@@ -31,7 +35,7 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
 
   @doc """
   The models: each a map with `:id` (`provider/model`), `:name` and
-  `:efforts`, in OpenCode's order. Empty when nothing could be read.
+  `:efforts`, in OpenCode's order. Empty when nothing has ever been read.
   """
   def models do
     key = {__MODULE__, :models}
@@ -41,12 +45,15 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
       {at, models, ttl} when now - at < ttl ->
         models
 
+      {at, [], _ttl} ->
+        fetch_once(key, at)
+
       {at, models, _ttl} ->
         Task.start(fn -> refresh(key, at) end)
         models
 
       nil ->
-        fetch_once(key)
+        fetch_once(key, nil)
     end
   end
 
@@ -59,13 +66,15 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
     Enum.filter(@order, &(&1 in known)) ++ Enum.reject(known, &(&1 in @order))
   end
 
-  defp fetch_once(key) do
+  # `seen` is when the caller's empty list was stored, so that callers who
+  # waited for another's fetch do not fetch again.
+  defp fetch_once(key, seen) do
     :global.trans(
       {{__MODULE__, :fetch}, self()},
       fn ->
         case :persistent_term.get(key, nil) do
-          {_at, models, _ttl} -> models
-          nil -> store(key, fetch())
+          {at, models, _ttl} when at != seen -> models
+          _none_or_seen -> store(key, fetch())
         end
       end,
       [node()]
@@ -96,8 +105,14 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
   end
 
   defp store(key, :error) do
-    :persistent_term.put(key, {System.monotonic_time(:millisecond), [], @retry_after})
-    []
+    last =
+      case :persistent_term.get(key, nil) do
+        {_at, models, _ttl} -> models
+        nil -> []
+      end
+
+    :persistent_term.put(key, {System.monotonic_time(:millisecond), last, @retry_after})
+    last
   end
 
   defp fetch do
@@ -105,43 +120,26 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
     command = Keyword.get(config, :command, "opencode")
 
     case Joseph.Harness.OpenCode.command_dir() do
-      {:ok, dir} -> run(command, dir)
-      {:error, _reason} -> :error
-    end
-  end
-
-  defp run(command, dir) do
-    case Joseph.Command.run(command, ["api", "GET", "/api/model", "--standalone"],
-           timeout: 30_000,
-           cd: dir
-         ) do
-      {output, 0} ->
-        case Jason.decode(output) do
-          {:ok, %{"data" => models} = answer} when is_list(models) ->
-            {:ok, parse(answer)}
-
-          {:ok, _answer} ->
-            Logger.warning("OpenCode's model list could not be read (no list of models)")
-            :error
-
-          {:error, _} ->
-            Logger.warning("OpenCode's model list could not be read (not JSON)")
-            :error
+      {:ok, dir} ->
+        case Server.models(command, dir, &listed/1) do
+          {:ok, [_ | _] = models} -> {:ok, models}
+          {:ok, []} -> unread("the list was empty")
+          {:error, reason} -> unread(reason)
         end
 
-      {_output, status} when is_integer(status) ->
-        Logger.warning("OpenCode's model list could not be read (exited with #{status})")
-        :error
-
-      :timeout ->
-        Logger.warning("OpenCode's model list could not be read (it took too long)")
+      # `command_dir/0` has logged why.
+      {:error, _reason} ->
         :error
     end
-  rescue
-    exception ->
-      Logger.warning("OpenCode's model list could not be read (#{inspect(exception.__struct__)})")
-      :error
   end
+
+  defp unread(reason) do
+    Logger.warning("OpenCode's model list could not be read (#{reason})")
+    :error
+  end
+
+  defp listed(%{"data" => models} = answer) when is_list(models), do: parse(answer)
+  defp listed(_answer), do: :error
 
   @doc "The models in an answer from `/api/model`."
   def parse(%{"data" => models}) when is_list(models) do
