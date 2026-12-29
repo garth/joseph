@@ -197,7 +197,13 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert File.ls!(elsewhere) == []
       File.rm!(root)
 
+      # A name that is not valid UTF-8 is a name too.
       File.mkdir_p!(root)
+      odd = root <> <<"/notes-", 0xFF>>
+      :ok = :file.write_file(odd, "x")
+      assert {:error, {:copies_root, _}} = own("task-one")
+      :ok = :file.delete(odd)
+
       assert {:ok, _} = own("task-one")
       assert Copy.claimed?()
       assert {:ok, _} = own("task-two")
@@ -408,6 +414,34 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert {:removed, _} = Workspaces.discard(mine, shown)
     end
 
+    test "one with read-only folders goes, and so does what an unfinished deletion left" do
+      sealed = fn mine ->
+        dir = Path.join(mine.path, "cache/sealed")
+        File.mkdir_p!(dir)
+        File.write!(Path.join(dir, "x.txt"), "x\n")
+        File.mkdir_p!(Path.join(mine.path, ".git/info"))
+        File.write!(Path.join(mine.path, ".git/info/exclude"), "/cache/\n")
+        File.chmod!(dir, 0o555)
+        on_exit(fn -> File.chmod(dir, 0o755) end)
+      end
+
+      assert {:ok, mine} = own("task-one")
+      sealed.(mine)
+      assert {:ok, shown} = Workspaces.would_lose(mine)
+      assert {:removed, _} = Workspaces.discard(mine, shown, unknown: true)
+      refute File.exists?(mine.path)
+
+      # What is left when a deletion stops after the git folder.
+      assert {:ok, mine} = own("task-two")
+      sealed.(mine)
+      File.rm_rf!(Path.join(mine.path, ".git"))
+      assert {:kept, _} = Workspaces.release(mine)
+      assert {:ok, %{unread: [_ | _]} = shown} = Workspaces.would_lose(mine)
+      assert {:removed, _} = Workspaces.discard(mine, shown, unknown: true)
+      refute File.exists?(mine.path)
+      assert {:ok, _} = own("task-two")
+    end
+
     test "a repository that cannot be found is gone only when the folder of them all is there" do
       assert {:ok, mine} = own("task-one")
       root = Copy.root()
@@ -438,6 +472,18 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       File.rename!(mine.path, aside)
       assert {:ok, %{lost: []}} = Workspaces.would_lose(mine)
       assert File.dir?(mine.path)
+
+      # The same, with the folder it was in gone and no way to make it.
+      for end_of <- ["", ".given"], do: File.rename!(mine.path <> end_of, aside <> end_of)
+      File.rmdir!(Path.dirname(mine.path))
+      File.chmod!(Copy.root(), 0o500)
+      released = Workspaces.release(mine)
+      File.chmod!(Copy.root(), 0o700)
+      assert {:kept, {:git, reason}} = released
+      assert reason =~ "could not be put back"
+      assert Workspaces.get(mine.id).removed_at == nil
+      assert {:removed, _} = Workspaces.release(mine)
+      refute File.exists?(aside)
     end
 
     test "leaves a repository that a task uses, and any other workspace", context do

@@ -1176,6 +1176,7 @@ defmodule Joseph.Workspaces do
     # The folder of all of them is asked for first: without it, as on a disk
     # that is not there, a repository that cannot be found is not gone.
     with :ok <- placed(workspace),
+         :ok <- Copy.put_back(path),
          true <- there?(workspace),
          {:ok, source} <- source(workspace.repo),
          :ok <- Copy.delete(path, &settled.(source, &1)) do

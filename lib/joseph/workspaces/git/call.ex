@@ -648,13 +648,15 @@ defmodule Joseph.Workspaces.Git.Call do
             # The one commit, to the one branch, and with no `+`: the
             # remote refuses a push that would take commits away. The
             # commit is named by its id, so what is sent is what the
-            # caller checked, wherever a branch has moved since. No tag
-            # goes with it, whatever `push.followTags` says.
+            # caller checked, wherever a branch has moved since. The
+            # `^{commit}` has git read it as an id even where a branch or
+            # a tag has that name. No tag goes with it, whatever
+            # `push.followTags` says.
             [commit, branch] = rest
 
             ["push", "--receive-pack=git-receive-pack", "--recurse-submodules=no"] ++
               ["--no-verify", "--no-follow-tags", "--porcelain", "--", remote] ++
-              ["#{commit}:refs/heads/#{branch}"]
+              ["#{commit}^{commit}:refs/heads/#{branch}"]
         end
 
       links =
@@ -665,7 +667,9 @@ defmodule Joseph.Workspaces.Git.Call do
             name == "packed-refs" or exists?(path),
             do: {name, path}
 
-      variables = remote_environment(theirs, address)
+      # Git rewrites the remote's own address by the server's rules.
+      used = if address, do: url, else: config |> rewrites() |> rewritten(url)
+      variables = remote_environment(theirs, address, used)
 
       with {:ok, variables, files} <- connection(url, theirs, variables),
            do: run_remote(jail(), text, links, files, args, variables, timeout)
@@ -1061,7 +1065,7 @@ defmodule Joseph.Workspaces.Git.Call do
   # The user's own credential helpers, which are in the global
   # configuration, given to git as the server's settings: git reads no
   # global configuration here, so nothing else in that file counts.
-  defp remote_environment(theirs, address) do
+  defp remote_environment(theirs, address, url) do
     users =
       for {"global", "credential." <> _ = key, value} <- theirs,
           String.ends_with?(key, ~w(.helper .username .usehttppath)),
@@ -1078,12 +1082,23 @@ defmodule Joseph.Workspaces.Git.Call do
         # `Git.fetch_or_refused/2` reads what went wrong in English.
         {"LC_ALL", "C.UTF-8"},
         {"LANGUAGE", nil},
-        {"GIT_ALLOW_PROTOCOL", variable("GIT_ALLOW_PROTOCOL") || @protocols},
+        {"GIT_ALLOW_PROTOCOL", protocols(url)},
         {"GIT_SSH_COMMAND", ssh_command(theirs)},
         # Set and empty, these two mean that there is no such program.
         {"GIT_ASKPASS", variable("GIT_ASKPASS") || last(theirs, "core.askpass") || ""},
         {"GIT_PROXY_COMMAND", variable("GIT_PROXY_COMMAND") || ""}
       ]
+  end
+
+  # Git follows a redirect to any protocol it may use. From an `https://`
+  # address that must not be `http`, where nothing proves which server
+  # answers. A remote whose own address is `http://` is still reached.
+  defp protocols(url) do
+    allowed = variable("GIT_ALLOW_PROTOCOL") || @protocols
+
+    if url =~ ~r/\Ahttps:/i,
+      do: allowed |> String.split(":") |> List.delete("http") |> Enum.join(":"),
+      else: allowed
   end
 
   # In a sandbox that sees the whole machine, as the user's login and SSH

@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 29 December 2026: small fixes to the sandbox and to fetches
+
+- When the server fetches or pushes over HTTPS and the remote redirects it to a plain `http://` address, it now stops and says so. Redirects to another `https://` address still work, and so do fetches from a remote whose own address is `http://`. If a repository stops fetching after the update, give its remote the address the redirect led to.
+- On a server with no sandbox, a key written twice in the `sandbox` section of `AGENTS.md`, or a repository there that is not listed, now gets the same warning as a misspelt key: the section is left out, tasks start, and Joseph tells you.
+- A sandboxed task's repository with read-only folders in it can now be deleted.
+- The update needs no step.
+
 ## 29 December 2026: OpenCode tasks use only the model they are given
 
 - An OpenCode task could start on a model nobody chose. OpenCode took the first model it had loaded when the chosen one was not ready, and that was usually one of its own free models, so the brief went to opencode.ai. It happened at new launches, whether or not a model was named, and to Joseph itself when it runs on OpenCode. A task that started that way stayed on the wrong model when it was resumed.

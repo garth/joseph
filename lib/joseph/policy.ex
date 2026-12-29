@@ -137,7 +137,8 @@ defmodule Joseph.Policy do
   Reads the policy. Returns `{:ok, policy}` or `{:error, {:invalid_policy, problems}}`.
 
   On a server with no sandbox a mistake in the `sandbox` section stops
-  nothing, since the section could sandbox nothing there. The section is
+  nothing, since the section could sandbox nothing there. A key written
+  twice is one, and so is a repository that is not listed. The section is
   then left out and `sandbox_problem` says what is wrong with it, which
   the log and the answer to `start_task` pass on. A section without a
   mistake counts there too: a task it puts in the sandbox is refused
@@ -146,7 +147,9 @@ defmodule Joseph.Policy do
   def load do
     case File.read(path()) do
       {:ok, text} ->
-        read(text, &unset_empty/1, Joseph.Sandbox.command() != nil)
+        if Joseph.Sandbox.command(),
+          do: read(text, &unset_empty/1),
+          else: text |> read(&unset_empty/1, false) |> meant(text)
 
       {:error, :enoent} ->
         parse(File.read!(template()))
@@ -155,6 +158,29 @@ defmodule Joseph.Policy do
         {:error, {:invalid_policy, ["#{path()}: #{:file.format_error(reason)}"]}}
     end
   end
+
+  # Leaves out a `sandbox` section that is there twice, has a key twice or
+  # names a repository that is not listed, as `read/3` does for one with
+  # any other mistake.
+  defp meant({:ok, %__MODULE__{sandbox_problem: nil} = policy}, text) do
+    with {yaml, _body} <- split(text),
+         {:ok, documents} = YamlElixir.read_all_from_string(yaml, maps_as_keywords: true),
+         nil <- repeated(for {"sandbox", _} = pair <- List.last(documents) || [], do: pair),
+         :ok <- listed(policy) do
+      {:ok, policy}
+    else
+      :none -> {:ok, policy}
+      {:error, {:invalid_policy, problems}} -> without_sandbox(policy, Enum.join(problems, "; "))
+      key -> without_sandbox(policy, twice(key))
+    end
+  end
+
+  defp meant(read, _text), do: read
+
+  defp without_sandbox(policy, problem),
+    do: {:ok, %{policy | sandbox: %__MODULE__{}.sandbox, sandbox_problem: problem}}
+
+  defp twice(key), do: "the key #{inspect(key)} is there twice in one section"
 
   @doc """
   Reads the policy for a decision that protects something: whether a
@@ -218,7 +244,7 @@ defmodule Joseph.Policy do
     else
       {:ok, _documents} -> invalid("the front matter holds more than one document")
       {:error, error} -> invalid("front matter: " <> Exception.message(error))
-      key -> invalid("the key #{inspect(key)} is there twice in one section")
+      key -> invalid(twice(key))
     end
   end
 
