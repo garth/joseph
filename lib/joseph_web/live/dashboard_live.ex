@@ -1533,6 +1533,7 @@ defmodule JosephWeb.DashboardLive do
           <.icon name="hero-cpu-chip-mini" class="mt-px size-3.5 shrink-0" />
           <span class="min-w-0 break-words">{short_settings_label(@task.session)}</span>
         </p>
+        <.sandbox_mark id={"#{@id}-sandbox"} session={@task.session} class="mt-1" />
         <.reset_wait
           id={"#{@id}-reset-wait"}
           session={@task.session}

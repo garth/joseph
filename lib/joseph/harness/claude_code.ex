@@ -101,7 +101,7 @@ defmodule Joseph.Harness.ClaudeCode do
 
   import Kernel, except: [send: 2]
 
-  alias Joseph.Harness.ClaudeCode.{Managed, Screen, Transcript, Trust}
+  alias Joseph.Harness.ClaudeCode.{Login, Managed, Screen, Transcript, Trust}
   alias Joseph.Harness.Tmux
   alias Joseph.Paths
   alias Joseph.Sessions.Session
@@ -176,7 +176,92 @@ defmodule Joseph.Harness.ClaudeCode do
 
   @impl true
   def capabilities,
-    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
+    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
+
+  @user_files ~w(CLAUDE.md rules skills commands agents settings.json)
+
+  @doc """
+  What an agent needs of the user's inside the sandbox
+  (`c:Joseph.Harness.sandbox_needs/0`): the sign-in, and the user's own
+  instructions, skills and settings.
+
+  The sign-in is the folder Claude Code keeps it in when that is a
+  folder of its own (`login_dir/0`), to write to, since Claude Code
+  renews the sign-in there. The folder is given only when it passes
+  `Joseph.Harness.ClaudeCode.Login.check/1`: a private folder apart from
+  everything else, with a usable sign-in in it. One that fails is
+  `{:error, :no_claude_login}`, with the cause in the log, and the token
+  is not tried in its place. With no folder set, the sign-in is a token
+  from `:claude_token_file` under `config :joseph, Joseph.Sandbox`,
+  which `launch_env/1` puts in the agent's environment. With neither the
+  answer is `{:error, :no_claude_login}`.
+
+  The instructions (`CLAUDE.md` and `rules`), the skills, commands and
+  agents, and `settings.json` are those in the user's `~/.claude`, each
+  mounted to read at its own path, so the user's standing rules hold in
+  the sandbox and nothing in it can change them. A hook the settings name
+  runs inside the sandbox, as the agent does.
+  """
+  @impl true
+  def sandbox_needs do
+    with {:ok, login} <- sandbox_login() do
+      folder = Path.join(Joseph.Sandbox.user_home(), ".claude")
+
+      files =
+        for name <- @user_files, path = Path.join(folder, name), File.exists?(path), do: path
+
+      case login do
+        {:folder, dir} -> {:ok, %{read: files, write: [dir]}}
+        {:token, _token} -> {:ok, %{read: files}}
+      end
+    end
+  end
+
+  @doc """
+  The folder Claude Code keeps its sign-in in, when the server is told
+  of one (`config :joseph, :claude_login_dir`, from
+  `JOSEPH_CLAUDE_LOGIN_DIR`), or `nil`: the sign-in is then in Claude
+  Code's own folder, among its conversations.
+
+  With it, every agent the server starts is told to keep its sign-in
+  there (`CLAUDE_SECURESTORAGE_CONFIG_DIR`), in the sandbox or not, so
+  that all of them renew the one sign-in in the one place.
+  """
+  def login_dir do
+    case Application.get_env(:joseph, :claude_login_dir) do
+      dir when is_binary(dir) and dir != "" -> dir
+      _ -> nil
+    end
+  end
+
+  defp sandbox_login do
+    case login_dir() do
+      nil ->
+        with {:ok, token} <- sandbox_token(), do: {:ok, {:token, token}}
+
+      # Every sandboxed task writes to this folder, so it is given only
+      # when it is a private folder of the sign-in's own with a usable
+      # sign-in in it (`Joseph.Harness.ClaudeCode.Login`).
+      dir ->
+        with {:ok, path} <- Login.check(dir), do: {:ok, {:folder, path}}
+    end
+  end
+
+  # The token `claude setup-token` makes: one line, with nothing in it
+  # that a token does not have.
+  defp sandbox_token do
+    file = Application.get_env(:joseph, Joseph.Sandbox, [])[:claude_token_file]
+
+    with true <- is_binary(file) and file != "",
+         {:ok, %File.Stat{type: :regular, size: size}} when size in 1..4096 <- File.stat(file),
+         {:ok, text} <- File.read(file),
+         token = String.trim(text),
+         true <- token =~ ~r/\A[\x21-\x7e]+\z/ do
+      {:ok, token}
+    else
+      _ -> {:error, :no_claude_login}
+    end
+  end
 
   @impl true
   def transcript(session, opts), do: Transcript.read(session, opts)
@@ -220,7 +305,7 @@ defmodule Joseph.Harness.ClaudeCode do
 
   @impl true
   def in_use(session, data) do
-    reply = last_reply(transcript_path(session, data))
+    reply = last_reply(session, data)
     hook_effort = is_map(data["effort"]) && data["effort"]["level"]
 
     for {key, value} <- [
@@ -239,8 +324,13 @@ defmodule Joseph.Harness.ClaudeCode do
   # that has closed, whose hooks anyone holding its token can send.
   defp transcript_path(session, data) do
     case Transcript.path(session) do
-      {:ok, path} -> path
-      _ -> unless Session.closed?(session), do: data["transcript_path"]
+      {:ok, path} ->
+        path
+
+      # The path a sandboxed agent gives is one in its own view.
+      _ ->
+        unless Session.closed?(session) or Map.get(session, :sandbox, false),
+          do: data["transcript_path"]
     end
   end
 
@@ -296,6 +386,18 @@ defmodule Joseph.Harness.ClaudeCode do
 
   # How much of the end of a transcript is searched for the last reply.
   @tail 256 * 1024
+
+  # The model and effort of the last reply in the session's transcript.
+  # An agent in the sandbox can change what is at its transcript's path,
+  # so the end of it is read from the file `Transcript.tail/2` opens.
+  defp last_reply(%Session{sandbox: true} = session, _data) do
+    case Transcript.tail(session, @tail) do
+      {:ok, tail} -> last_reply_in(tail)
+      _ -> %{}
+    end
+  end
+
+  defp last_reply(session, data), do: last_reply(transcript_path(session, data))
 
   # The model and effort of the last reply in a Claude Code transcript.
   defp last_reply(path) when is_binary(path) do
@@ -381,12 +483,37 @@ defmodule Joseph.Harness.ClaudeCode do
         Keyword.get(config, :args, []) ++
         if(prompt, do: ["--", prompt], else: [])
 
-    with :ok <- trust(config, context) do
-      Tmux.start(
-        session,
-        Tmux.launcher(context.runtime_dir, argv, launch_env(context), context),
-        context.cwd
-      )
+    with {:ok, env} <- launch_env(context),
+         :ok <- trust(config, context) do
+      Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
+    end
+  end
+
+  # An agent in the sandbox (`Joseph.Sandbox`) has a home of its own with
+  # no sign-in in it. It uses the sign-in's own folder, which is mounted
+  # there, or failing that a token from its environment, which the server
+  # reads from a file at each start. Its home holds no memory worth
+  # keeping, so Claude Code's auto memory is off there. With no sign-in
+  # there is no agent: it would sit at a login screen.
+  defp launch_env(%{sandbox: %Joseph.Sandbox{}} = context) do
+    case sandbox_login() do
+      # The folder is named as it was checked and mounted.
+      {:ok, {:folder, dir}} ->
+        {:ok,
+         Map.merge(context.env, %{
+           "CLAUDE_SECURESTORAGE_CONFIG_DIR" => dir,
+           "CLAUDE_CODE_DISABLE_AUTO_MEMORY" => "1"
+         })}
+
+      {:ok, {:token, token}} ->
+        {:ok,
+         Map.merge(context.env, %{
+           "CLAUDE_CODE_OAUTH_TOKEN" => token,
+           "CLAUDE_CODE_DISABLE_AUTO_MEMORY" => "1"
+         })}
+
+      {:error, reason} ->
+        {:error, {:sandbox, reason}}
     end
   end
 
@@ -395,9 +522,22 @@ defmodule Joseph.Harness.ClaudeCode do
   # server's. The variable wins over any settings file. Workers keep
   # Claude Code's memory as it is.
   defp launch_env(%{role: :coordinator, memory: true} = context),
-    do: Map.put(context.env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+    do: {:ok, context.env |> login_env() |> Map.put("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")}
 
-  defp launch_env(context), do: context.env
+  defp launch_env(context), do: {:ok, login_env(context.env)}
+
+  defp login_env(env) do
+    case login_dir() do
+      nil -> env
+      dir -> Map.put(env, "CLAUDE_SECURESTORAGE_CONFIG_DIR", dir)
+    end
+  end
+
+  # The state file of an agent in the sandbox is the one in its own home.
+  defp trust(_config, %{sandbox: %Joseph.Sandbox{home: home}} = context) do
+    with {:error, _reason} <- Trust.seed(context.trust_dir, Path.join(home, ".claude.json")),
+         do: {:error, {:sandbox, {:home, :claude_config}}}
+  end
 
   defp trust(config, context) do
     if Keyword.get(config, :trust, true) do
@@ -506,6 +646,10 @@ defmodule Joseph.Harness.ClaudeCode do
   # nothing. It takes the place of the user's own status line for these
   # agents. Without jq there is none, and the usage panel and
   # `get_usage` say so (`Joseph.Usage.current/1`).
+  # An agent in the sandbox has none: the command writes into the
+  # session's runtime folder, which the agent may only read there.
+  defp status_line(settings, %{sandbox: %Joseph.Sandbox{}}), do: settings
+
   defp status_line(settings, context) do
     command =
       if Joseph.Usage.enabled?(),

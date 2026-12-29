@@ -5,7 +5,7 @@ defmodule Joseph.Workspaces.Git.CallTest do
   import ExUnit.CaptureLog
 
   alias Joseph.Workspaces.Git
-  alias Joseph.Workspaces.Git.Call
+  alias Joseph.Workspaces.Git.{Call, Dirs}
 
   # A repository with one commit and a linked worktree, a second
   # repository as its remote, and a program that leaves a mark when run.
@@ -445,6 +445,110 @@ defmodule Joseph.Workspaces.Git.CallTest do
       refute log =~ "evil"
     end
 
+    test "is pushed to at the one address found, whatever the settings say later", context do
+      put_push_local(true)
+      remote = Path.join(context.tmp, "remote.git")
+      git!(context.tmp, ["init", "--quiet", "--bare", "elsewhere.git"])
+      elsewhere = Path.join(context.tmp, "elsewhere.git")
+      id = context.main |> git!(["rev-parse", "HEAD"]) |> String.trim()
+      heads = &git!(&1, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+
+      assert {:ok, ^remote} = address = Git.push_address(context.main, "origin")
+      {:ok, pinned} = address
+      git!(context.main, ["remote", "set-url", "origin", elsewhere])
+      put_rewrites([{elsewhere, remote}])
+
+      assert Git.default_branch(context.main, "origin", record: false, address: pinned) == "main"
+      assert :ok = Git.push_or_refused(context.main, "origin", pinned, id, "made")
+      assert heads.(remote) =~ "made"
+      assert heads.(elsewhere) == ""
+    end
+
+    test "borrows from the folder that the kernel goes to by a link and ..", context do
+      # `there/link` leads to `far/away`, so `there/link/../lender` is
+      # `far/lender`, and not `there/lender`.
+      for lender <- ["far/lender", "there/lender"] do
+        File.mkdir_p!(Path.join(context.tmp, lender))
+        git!(Path.join(context.tmp, lender), ["init", "--quiet", "--bare"])
+      end
+
+      File.mkdir_p!(Path.join(context.tmp, "far/away"))
+      File.ln_s!(Path.join(context.tmp, "far/away"), Path.join(context.tmp, "there/link"))
+
+      File.write!(
+        Path.join(context.main, ".git/objects/info/alternates"),
+        Path.join(context.tmp, "there/link/../lender/objects") <> "\n"
+      )
+
+      assert Call.borrowed(%{common_dir: Path.join(context.main, ".git")}) ==
+               [Dirs.real(Path.join(context.tmp, "far/lender/objects"))]
+    end
+
+    test "is pushed to where it was checked, whatever the system's settings say", context do
+      put_push_local(true)
+      remote = Path.join(context.tmp, "remote.git")
+      git!(context.tmp, ["init", "--quiet", "--bare", "elsewhere.git"])
+      elsewhere = Path.join(context.tmp, "elsewhere.git")
+      id = context.main |> git!(["rev-parse", "HEAD"]) |> String.trim()
+      heads = &git!(&1, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+
+      # Rules for the whole address, one of them for pushes alone and one in
+      # a file that the system's file includes.
+      included = Path.join(context.tmp, "included")
+      File.write!(included, ~s([url "#{elsewhere}"]\n\tinsteadOf = #{remote}\n))
+      system = Path.join(context.tmp, "system")
+      put_env("GIT_CONFIG_SYSTEM", system)
+
+      for rule <- ["pushInsteadOf = #{remote}", "insteadOf = #{remote}"] do
+        # What the caller checked, before the file was as it is now.
+        File.write!(system, "")
+        assert {:ok, ^remote} = Git.push_address(context.main, "origin")
+
+        File.write!(
+          system,
+          ~s([url "#{elsewhere}"]\n\t#{rule}\n[include]\n\tpath = #{included}\n)
+        )
+
+        assert Git.default_branch(context.main, "origin", record: false, address: remote) ==
+                 "main"
+
+        assert :ok = Git.push_or_refused(context.main, "origin", remote, id, "made")
+        assert heads.(remote) =~ "made"
+        assert heads.(elsewhere) == ""
+        git!(remote, ["update-ref", "-d", "refs/heads/made"])
+      end
+
+      # One that asks for it is followed when the address is worked out.
+      assert {:ok, ^elsewhere} = Git.push_address(context.main, "origin")
+    end
+
+    test "is pushed to where the server's own settings rewrite its address to", context do
+      put_hosts(["host.invalid", "other.invalid"])
+      git!(context.main, ["config", "remote.origin.url", "https://host.invalid/a/b.git"])
+      assert Git.push_address(context.main, "origin") == {:ok, "https://host.invalid/a/b.git"}
+
+      # The longest that matches is the one git takes.
+      put_rewrites([
+        {"https://other.invalid/", "https://host.invalid/"},
+        {"ssh://git@other.invalid/", "https://host.invalid/a/"}
+      ])
+
+      assert Git.push_address(context.main, "origin") == {:ok, "ssh://git@other.invalid/b.git"}
+
+      # The host counts that the push goes to.
+      put_hosts(["host.invalid"])
+
+      capture_log(fn ->
+        assert {:refused, reason} = Git.push_address(context.main, "origin")
+        assert reason =~ "not one"
+      end)
+
+      # The repository's own settings rewrite nothing.
+      put_rewrites([])
+      git!(context.main, ["config", "url.https://other.invalid/.insteadOf", "https://host"])
+      assert Git.push_address(context.main, "origin") == {:ok, "https://host.invalid/a/b.git"}
+    end
+
     # An HTTP server that asks for a login, so that git looks for one.
     test "asks the user's credential helper and not the repository's", context do
       port = login_server()
@@ -618,6 +722,56 @@ defmodule Joseph.Workspaces.Git.CallTest do
       assert File.ls!(shared) == []
     end
 
+    # Those of sandboxed tasks had no folder of their own at first.
+    test "hides a whole repository beside the worktree it removes", context do
+      other = Path.join(Path.dirname(context.tree), "whole")
+      git!(context.tmp, ["clone", "--quiet", "remote.git", other])
+      # The sandbox, which first writes down what it was told.
+      said = Path.join(context.tmp, "said")
+      jail = Path.join(context.tmp, "jail")
+      bwrap = System.find_executable("bwrap")
+      File.write!(jail, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '#{said}'\nexec #{bwrap} \"$@\"\n")
+      File.chmod!(jail, 0o755)
+      put_jail(jail)
+
+      assert :ok = Git.remove_worktree(context.main, context.tree)
+      refute File.exists?(context.tree)
+      assert File.exists?(Path.join(other, "a.txt"))
+      assert File.read!(said) =~ "--tmpfs\n#{other}\n"
+      refute File.read!(said) =~ "bind-try\n#{other}\n"
+    end
+
+    # As above, and looks for a sandboxed task's repository.
+    test "does not have the sandboxed tasks' repositories in view of a fetch", context do
+      # What the server has claimed is in its database.
+      Joseph.DataCase.setup_sandbox(context)
+      root = Joseph.Workspaces.Copy.root()
+      assert :ok = Joseph.Workspaces.Copy.claim()
+      File.mkdir_p!(Path.join(root, "app/task"))
+      on_exit(fn -> File.rm_rf!(root) end)
+      seen = Path.join(context.tmp, "seen")
+      ssh = Path.join(context.tmp, "ssh")
+      File.write!(ssh, "#!/bin/sh\nls -A '#{root}' '#{context.main}' > '#{seen}'\nexit 1\n")
+      File.chmod!(ssh, 0o755)
+      put_hosts(["host.invalid"])
+      git!(context.main, ["config", "remote.origin.url", "ssh://host.invalid/a/b"])
+      global = Path.join(context.tmp, "global")
+      File.write!(global, "[core]\n\tsshCommand = #{ssh}\n")
+      put_env("GIT_CONFIG_GLOBAL", global)
+      put_env("GIT_SSH_COMMAND", nil)
+
+      assert {:error, {:git, _}} = Git.fetch(context.main, "origin")
+      assert File.read!(seen) =~ "a.txt"
+      refute File.read!(seen) =~ "app"
+
+      # A folder of that name that the server never claimed is the user's,
+      # whatever it holds, and git sees it as it always did.
+      Joseph.Repo.delete_all(Joseph.Preferences.Preference)
+      File.write!(Path.join(root, ".joseph"), "")
+      assert {:error, {:git, _}} = Git.fetch(context.main, "origin")
+      assert File.read!(seen) =~ "app"
+    end
+
     # A submodule's own configuration is one the settings do not reach.
     test "holds what a submodule's settings run", context do
       sub = submodule(context)
@@ -752,6 +906,104 @@ defmodule Joseph.Workspaces.Git.CallTest do
     end
   end
 
+  describe "git on a repository a task wrote every file of" do
+    @describetag :bwrap
+
+    setup do
+      put_jail(System.find_executable("bwrap"))
+    end
+
+    # The file system monitor is a program git runs for `status`, and a
+    # hook one it runs when a ref changes. Both are in the repository, so
+    # the sandbox holds them.
+    test "runs none of the repository's programs, and reaches nothing else if one runs",
+         context do
+      outside = Path.join(context.tmp, "outside")
+      inside = Path.join(context.main, "inside")
+      program = Path.join(context.main, ".git/program")
+
+      File.write!(program, """
+      #!/bin/sh
+      echo ran >> '#{outside}'
+      echo ran >> '#{inside}'
+      exit 0
+      """)
+
+      File.chmod!(program, 0o755)
+      git!(context.main, ["config", "core.fsmonitor", program])
+      File.cp!(program, Path.join(context.main, ".git/hooks/reference-transaction"))
+      File.write!(Path.join(context.main, "a.txt"), "b\n")
+      id = git!(context.main, ["rev-parse", "HEAD"]) |> String.trim()
+
+      assert {:ok, " M a.txt\n"} = Git.confined(context.main, ["status", "--porcelain"])
+      assert {:ok, _} = Git.confined(context.main, ["status", "--porcelain"], write: :all)
+
+      assert {:ok, _output} =
+               Git.confined(context.main, ["update-ref", "refs/heads/aside", id], write: :all)
+
+      refute File.exists?(outside)
+      refute File.exists?(inside)
+
+      # A program that does run there has the repository's folder and no
+      # other. Git itself, told to write beside the repository, writes in
+      # a folder that is gone when it ends.
+      Git.confined(context.main, ["bundle", "create", outside, "main"], write: :all)
+      refute File.exists?(outside)
+
+      # The same programs run for whoever uses git there with no sandbox.
+      git!(context.main, ["update-ref", "refs/heads/more", id])
+      assert File.exists?(outside)
+    end
+
+    test "is refused on a server with no sandbox for git", context do
+      put_jail(nil)
+      refute Git.confined?()
+
+      assert {:error, {:git, reason}} = Git.confined(context.main, ["status", "--porcelain"])
+      assert reason =~ "no sandbox for git"
+
+      assert {:refused, ^reason} =
+               Call.confined(context.main, ["status", "--porcelain"], timeout: 5_000)
+    end
+
+    test "runs only the commands the server needs there", context do
+      for args <- [["config", "a.b", "c"], ["push", "origin", "main"], ["-c", "a.b=c", "status"]] do
+        assert_raise FunctionClauseError, fn ->
+          Call.confined(context.main, args, timeout: 5_000)
+        end
+      end
+    end
+
+    test "writes in the git folder alone when that is all it is to change", context do
+      id = git!(context.main, ["rev-parse", "HEAD"]) |> String.trim()
+      File.rm!(Path.join(context.main, "a.txt"))
+
+      assert {:ok, _output} =
+               Git.confined(context.main, ["update-ref", "refs/heads/aside", id], write: :git)
+
+      assert git!(context.main, ["rev-parse", "aside"]) |> String.trim() == id
+
+      # A checkout would write the file back, and cannot.
+      assert {:error, {:git, _output}} =
+               Git.confined(context.main, ["checkout", "--", "a.txt"], write: :git)
+
+      refute File.exists?(Path.join(context.main, "a.txt"))
+
+      # The listed checkout may be a worktree of another, whose git folder
+      # then has the refs.
+      assert {:ok, _output} =
+               Git.confined(context.tree, ["update-ref", "refs/heads/more", id], write: :git)
+
+      assert git!(context.main, ["rev-parse", "more"]) |> String.trim() == id
+
+      # Reading it writes in neither.
+      assert {:error, {:git, _reason}} =
+               Git.confined(context.tree, ["update-ref", "refs/heads/most", id], write: :listed)
+
+      refute git!(context.main, ["branch", "--list", "most"]) =~ "most"
+    end
+  end
+
   test "a command that is not on the list is not run", %{main: main} do
     for args <- [["diff"], ["log"], ["-c", "a.b=c", "status"], ["remote", "update"], ["gc"]] do
       assert_raise ArgumentError, fn -> Git.output(main, args) end
@@ -808,6 +1060,13 @@ defmodule Joseph.Workspaces.Git.CallTest do
       for path <- Path.wildcard("lib/**/*.ex"), File.read!(path) =~ ~r/\bCall\.run\(/, do: path
 
     assert users == ["lib/joseph/workspaces/git.ex"]
+
+    confined =
+      for path <- Path.wildcard("lib/**/*.ex"),
+          File.read!(path) =~ ~r/\bCall\.(confined|with_folder)\(/,
+          do: path
+
+    assert confined == ["lib/joseph/workspaces/git.ex"]
   end
 
   # `"git"`, a path that ends in it, or a shell command that begins with it.
@@ -851,7 +1110,23 @@ defmodule Joseph.Workspaces.Git.CallTest do
     end
   end
 
+  defp put_push_local(value) do
+    Application.put_env(:joseph, :git_push_local, value)
+    on_exit(fn -> Application.delete_env(:joseph, :git_push_local) end)
+  end
+
+  # `{to, from}` pairs, as the server's own environment gives git settings.
+  defp put_rewrites(rewrites) do
+    put_env("GIT_CONFIG_COUNT", to_string(length(rewrites)))
+
+    for {{to, from}, n} <- Enum.with_index(rewrites) do
+      put_env("GIT_CONFIG_KEY_#{n}", "url.#{to}.insteadOf")
+      put_env("GIT_CONFIG_VALUE_#{n}", from)
+    end
+  end
+
   defp put_jail(nil), do: Application.delete_env(:joseph, :git_jail)
+
   defp put_jail(jail), do: Application.put_env(:joseph, :git_jail, jail)
 
   defp put_env(name, value) do

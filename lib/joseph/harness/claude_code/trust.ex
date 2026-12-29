@@ -38,6 +38,42 @@ defmodule Joseph.Harness.ClaudeCode.Trust do
     end
   end
 
+  @doc """
+  Makes `file` the state file of a home that is new and belongs to one
+  agent (`Joseph.Sandbox`): `dir` is trusted, as with `ensure/2`, and
+  Claude Code's first-run screens, which ask for a theme and a login,
+  are marked as done, since nobody is there to answer them and the
+  agent's login comes from its environment.
+
+  The agent can write to that home, so the file there is read only when
+  it is a plain file with one name, at that very place
+  (`Joseph.VerifiedFile`): a link is never followed. Anything else that
+  is there, and a file that is no JSON object, is replaced by a new
+  state file and not read.
+  """
+  def seed(dir, file) do
+    dir = Path.expand(dir)
+    config = own(file)
+
+    if trusted?(config, dir) and config["hasCompletedOnboarding"] == true,
+      do: :ok,
+      else: write(file, config |> trust(dir) |> put_in(["hasCompletedOnboarding"], true))
+  end
+
+  # The most that is read of an agent's own state file.
+  @own_limit 16 * 1024 * 1024
+
+  defp own(file) do
+    read = Joseph.VerifiedFile.read_whole(Path.dirname(file), [Path.basename(file)], @own_limit)
+
+    with {:ok, content} <- read,
+         {:ok, %OrderedObject{} = config} <- Jason.decode(content, objects: :ordered_objects) do
+      config
+    else
+      _ -> OrderedObject.new([])
+    end
+  end
+
   # Key order is kept, so the only change to the file is the new entry.
   defp read(file) do
     with {:ok, content} <- File.read(file),

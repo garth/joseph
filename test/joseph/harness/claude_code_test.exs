@@ -12,7 +12,7 @@ defmodule Joseph.Harness.ClaudeCodeTest do
   @stand_in """
   #!/bin/sh
   printf '%s\\n' "$@" > "$OUT/args.part" && mv "$OUT/args.part" "$OUT/args"
-  env | grep '^JOSEPH_\\|^CLAUDE_CODE_' > "$OUT/env.part" && mv "$OUT/env.part" "$OUT/env"
+  env | grep '^JOSEPH_\\|^CLAUDE_' > "$OUT/env.part" && mv "$OUT/env.part" "$OUT/env"
   [ -f "$OUT/screen" ] && cat "$OUT/screen"
   exec cat > "$OUT/input"
   """
@@ -317,6 +317,23 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     off = context |> Map.put(:role, :coordinator) |> Map.put(:memory, false)
     assert {:ok, _} = ClaudeCode.start(session, nil, off)
     refute read(dir, "env") =~ "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+  end
+
+  test "with a folder for the sign-in, every session is told where it is",
+       %{dir: dir, session: session, context: context} do
+    # A session outside the sandbox too: one that kept its sign-in
+    # elsewhere would renew it there, and sign the others out.
+    login = Path.join(dir, "login")
+    Application.put_env(:joseph, :claude_login_dir, login)
+    on_exit(fn -> Application.delete_env(:joseph, :claude_login_dir) end)
+
+    assert {:ok, _} = ClaudeCode.start(session, "Fix it.", context)
+    assert read(dir, "env") =~ "CLAUDE_SECURESTORAGE_CONFIG_DIR=#{login}\n"
+    Tmux.kill(session)
+    File.rm(Path.join(dir, "env"))
+
+    assert {:ok, _} = ClaudeCode.start(session, nil, Map.put(context, :role, :coordinator))
+    assert read(dir, "env") =~ "CLAUDE_SECURESTORAGE_CONFIG_DIR=#{login}\n"
   end
 
   test "a worker is launched without the tools that put up a dialog, and a call to one is refused",

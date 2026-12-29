@@ -1,0 +1,332 @@
+defmodule Joseph.Harness.ClaudeCode.LoginTest do
+  # The folder of Claude Code's sign-in is given to every sandboxed task
+  # to write to, so these say which folders and which files are taken.
+  # Every sign-in here is invented, and every folder is the test's own,
+  # the user's home included. Not async: the folders are application
+  # config.
+  use ExUnit.Case
+
+  import ExUnit.CaptureLog
+
+  alias Joseph.Harness.ClaudeCode
+  alias Joseph.Harness.ClaudeCode.Login
+
+  @token "invented-access-token-NEVER-IN-THE-LOG"
+  @sign_in Jason.encode!(%{"claudeAiOauth" => %{"accessToken" => @token}})
+
+  setup do
+    dir = Path.join(System.tmp_dir!(), "joseph-login-#{System.unique_integer([:positive])}")
+    home = Path.join(dir, "home")
+    login = Path.join(dir, "login")
+    File.mkdir_p!(Path.join(home, ".claude"))
+    private!(login)
+    File.write!(Login.file(login), @sign_in)
+
+    Application.put_env(:joseph, Joseph.Sandbox, user_home: home)
+    Application.put_env(:joseph, :claude_login_dir, login)
+
+    on_exit(fn ->
+      Application.delete_env(:joseph, Joseph.Sandbox)
+      Application.delete_env(:joseph, :claude_login_dir)
+      File.rm_rf!(dir)
+    end)
+
+    %{dir: dir, home: home, login: login}
+  end
+
+  # A folder for the user alone, whatever the umask is.
+  defp private!(folder) do
+    File.mkdir_p!(folder)
+    File.chmod!(folder, 0o700)
+    folder
+  end
+
+  # What a sandboxed start is told of the folder now set, with what the
+  # log said.
+  defp needs do
+    {result, log} = with_log(fn -> ClaudeCode.sandbox_needs() end)
+    refute log =~ @token
+    {result, log}
+  end
+
+  defp use_folder(folder), do: Application.put_env(:joseph, :claude_login_dir, folder)
+
+  describe "the folder" do
+    test "that is private and holds a sign-in is given to write to", %{login: login} do
+      assert {{:ok, %{write: [^login]}}, ""} = needs()
+      assert Login.check(login) == {:ok, login}
+    end
+
+    test "that its group or others can reach is refused", %{login: login} do
+      for mode <- [0o755, 0o750, 0o701, 0o770, 0o707] do
+        File.chmod!(login, mode)
+        assert Login.folder(login) == {:error, :open_to_others}
+        assert {{:error, :no_claude_login}, log} = needs()
+        assert log =~ "closed to them (mode 0700)"
+      end
+
+      File.chmod!(login, 0o700)
+      assert {{:ok, _needs}, ""} = needs()
+    end
+
+    test "that is Claude Code's own, or the user's home, is refused", %{dir: dir, home: home} do
+      claude = Path.join(home, ".claude")
+      File.chmod!(claude, 0o700)
+      File.write!(Login.file(claude), @sign_in)
+      File.write!(Login.file(private!(Path.join(claude, "login"))), @sign_in)
+
+      for folder <- [claude, Path.join(claude, "login")] do
+        assert Login.folder(folder) == {:error, :claude_folder}
+        use_folder(folder)
+        assert {{:error, :no_claude_login}, log} = needs()
+        assert log =~ "Claude Code's own folder"
+      end
+
+      # The home itself, and a folder the home is in.
+      for folder <- [home, dir] do
+        File.chmod!(folder, 0o700)
+        File.write!(Login.file(folder), @sign_in)
+        assert Login.folder(folder) == {:error, :home}
+        use_folder(folder)
+        assert {{:error, :no_claude_login}, _log} = needs()
+      end
+    end
+
+    test "that Claude Code is told to keep everything in is refused", %{dir: dir} do
+      config = private!(Path.join(dir, "claude-config"))
+      File.write!(Login.file(config), @sign_in)
+      assert {:ok, ^config} = Login.folder(config)
+
+      Application.put_env(:joseph, :claude_config_dir, config)
+      on_exit(fn -> Application.delete_env(:joseph, :claude_config_dir) end)
+      assert Login.folder(config) == {:error, :claude_folder}
+    end
+
+    test "that is a link, or is not given whole, is refused", %{dir: dir, login: login} do
+      link = Path.join(dir, "link")
+      File.ln_s!(login, link)
+      assert Login.folder(link) == {:error, :link}
+      assert Login.folder(link <> "/") == {:error, :link}
+
+      use_folder(link)
+      assert {{:error, :no_claude_login}, log} = needs()
+      assert log =~ "symbolic link"
+
+      for path <- ["login", "./login", Path.join(dir, "home/../login"), Path.join(dir, "./login")] do
+        assert Login.folder(path) == {:error, :not_absolute}
+      end
+
+      assert Login.folder(Path.join(dir, "none")) == {:error, :no_folder}
+      assert Login.folder(Login.file(login)) == {:error, :not_a_folder}
+
+      # Reached through a link higher up, it is still judged by where it is.
+      File.ln_s!(Path.join(dir, "home"), Path.join(dir, "elsewhere"))
+      inside = private!(Path.join(dir, "home/.claude/login"))
+      assert Login.folder(inside) == {:error, :claude_folder}
+      assert Login.folder(Path.join(dir, "elsewhere/.claude/login")) == {:error, :claude_folder}
+    end
+
+    test "that somebody else could put another folder in place of is refused", %{dir: dir} do
+      above = Path.join(dir, "above")
+      login = private!(Path.join(above, "login"))
+      File.write!(Login.file(login), @sign_in)
+
+      for mode <- [0o770, 0o707, 0o722] do
+        File.chmod!(above, mode)
+        assert Login.folder(login) == {:error, :replaceable}
+      end
+
+      use_folder(login)
+      assert {{:error, :no_claude_login}, log} = needs()
+      assert log =~ "somebody else could put another folder in its place"
+
+      # The same behind a link: the folder the link is in counts, and so
+      # does the one it leads to.
+      File.ln_s!(above, Path.join(dir, "way"))
+      assert Login.folder(Path.join(dir, "way/login")) == {:error, :replaceable}
+
+      # With the sticky bit nobody else can rename what is the user's.
+      for mode <- ~w(1777 0755 0700) do
+        {_, 0} = System.cmd("chmod", [mode, above])
+        assert Login.folder(login) == {:ok, login}
+      end
+
+      # What is used from here on is the folder that was checked, by the
+      # path it really has.
+      assert Login.folder(Path.join(dir, "way/login")) ==
+               {:ok, Joseph.Workspaces.Git.Dirs.real(login)}
+    end
+
+    test "that is one of the server's own, or inside one or around one, is refused" do
+      for key <- [:runtime, :files, :uploads, :config, :vault, :sandboxes, :workspaces, :scratch] do
+        root = Joseph.Paths.get(key)
+        made? = not File.exists?(root)
+        inside = private!(Path.join(root, "login-#{System.unique_integer([:positive])}"))
+
+        on_exit(fn ->
+          File.rm_rf!(inside)
+          if made?, do: File.rm_rf!(root)
+        end)
+
+        assert Login.folder(inside) == {:error, {:server_folder, key}}
+
+        use_folder(inside)
+        File.write!(Login.file(inside), @sign_in)
+        assert {{:error, :no_claude_login}, log} = needs()
+        assert log =~ "inside the server's"
+      end
+
+      # A folder that holds the server's folders: the one the tests keep
+      # them in.
+      around = Path.join(System.tmp_dir!(), "joseph-test")
+      mode = File.stat!(around).mode
+      File.chmod!(around, 0o700)
+      on_exit(fn -> File.chmod!(around, mode) end)
+      assert {:error, {:server_folder, _key}} = Login.folder(around)
+    end
+
+    test "may be inside the database's folder, and may not be it or hold it",
+         %{dir: dir, login: login} do
+      repo = Application.get_env(:joseph, Joseph.Repo)
+      on_exit(fn -> Application.put_env(:joseph, Joseph.Repo, repo) end)
+      File.chmod!(dir, 0o700)
+      data = private!(Path.join(dir, "data"))
+
+      # The database is beside the folder, as when one folder holds both.
+      database = Keyword.put(repo, :database, Path.join(dir, "joseph.db"))
+      Application.put_env(:joseph, Joseph.Repo, database)
+      assert {:ok, ^login} = Login.folder(login)
+
+      database = Keyword.put(repo, :database, Path.join(data, "joseph.db"))
+      Application.put_env(:joseph, Joseph.Repo, database)
+      assert Login.folder(data) == {:error, {:server_folder, :database}}
+
+      database = Keyword.put(repo, :database, Path.join(login, "data/joseph.db"))
+      Application.put_env(:joseph, Joseph.Repo, database)
+      assert Login.folder(login) == {:error, {:server_folder, :database}}
+      assert {{:error, :no_claude_login}, log} = needs()
+      assert log =~ "the database's folder"
+    end
+  end
+
+  describe "the sign-in in the folder" do
+    test "has to be one Claude Code can use", %{login: login} do
+      file = Login.file(login)
+
+      for {text, reason, words} <- [
+            {"{}", :no_sign_in, "holds no sign-in"},
+            {~s({"claudeAiOauth":{}}), :no_sign_in, "holds no sign-in"},
+            {~s({"claudeAiOauth":{"accessToken":""}}), :no_sign_in, "holds no sign-in"},
+            {~s({"claudeAiOauth":{"accessToken":7}}), :no_sign_in, "holds no sign-in"},
+            {~s(["claudeAiOauth"]), :no_sign_in, "holds no sign-in"},
+            {"", :not_json, "is not JSON"},
+            {~s({"claudeAiOauth": ), :not_json, "is not JSON"}
+          ] do
+        File.write!(file, text)
+        assert Login.sign_in(login) == {:error, reason}
+        assert {{:error, :no_claude_login}, log} = needs()
+        assert log =~ words
+      end
+
+      File.rm!(file)
+      assert Login.sign_in(login) == {:error, :no_file}
+      assert {{:error, :no_claude_login}, log} = needs()
+      assert log =~ ".credentials.json is not in it"
+    end
+
+    test "is taken as Claude Code leaves it when it renews it", %{login: login} do
+      # A new file, renamed over the old one, that others may read.
+      new = Login.file(login) <> ".new"
+      File.write!(new, @sign_in)
+      File.chmod!(new, 0o644)
+      File.rename!(new, Login.file(login))
+
+      assert {{:ok, %{write: [^login]}}, ""} = needs()
+    end
+
+    test "is refused when its group or others can write it", %{login: login} do
+      for mode <- [0o660, 0o606, 0o666] do
+        File.chmod!(Login.file(login), mode)
+        assert Login.sign_in(login) == {:error, :file_open_to_writing}
+        assert {{:error, :no_claude_login}, log} = needs()
+        assert log =~ "can be written by its group or by other users"
+      end
+    end
+
+    test "is refused when it holds more than a mebibyte", %{login: login} do
+      padding = String.duplicate("A", 1_048_577)
+      sign_in = %{"claudeAiOauth" => %{"accessToken" => @token}, "padding" => padding}
+      File.write!(Login.file(login), Jason.encode!(sign_in))
+
+      assert Login.sign_in(login) == {:error, :too_large}
+      assert {{:error, :no_claude_login}, log} = needs()
+      assert log =~ "holds more than 1048576 bytes"
+    end
+
+    test "is not read through a link, a second name or a FIFO", %{dir: dir, login: login} do
+      file = Login.file(login)
+      elsewhere = Path.join(dir, "elsewhere.json")
+      File.rename!(file, elsewhere)
+
+      File.ln_s!(elsewhere, file)
+      assert Login.read(login) == {:error, :refused}
+      assert {{:error, :no_claude_login}, log} = needs()
+      assert log =~ "a link is not followed"
+
+      # Another name for a file somewhere else looks like any other file.
+      File.rm!(file)
+      File.ln!(elsewhere, file)
+      assert Login.read(login) == {:error, :refused}
+      assert {{:error, :no_claude_login}, _log} = needs()
+
+      # A read of a FIFO with no writer would wait for ever.
+      File.rm!(file)
+      {_, 0} = System.cmd("mkfifo", [file])
+      task = Task.async(fn -> Login.read(login) end)
+      assert Task.await(task, 2_000) == {:error, :refused}
+      assert {{:error, :no_claude_login}, _log} = needs()
+    end
+
+    test "put there between the look and the read is not read", %{dir: dir, login: login} do
+      # What a task could leave in the file's place once the server has
+      # looked at it: a link to a file of the user's.
+      elsewhere = Path.join(dir, "elsewhere.json")
+      File.write!(elsewhere, @sign_in)
+
+      Process.put({Login, :before_open}, fn path ->
+        File.rm!(path)
+        File.ln_s!(elsewhere, path)
+      end)
+
+      assert Login.read(login) == {:error, :refused}
+      assert File.read_link!(Login.file(login)) == elsewhere
+
+      File.rm!(Login.file(login))
+      File.write!(Login.file(login), @sign_in)
+      assert {{:error, :no_claude_login}, log} = needs()
+      assert log =~ "a link is not followed"
+    end
+  end
+
+  describe "with no folder for the sign-in" do
+    setup %{dir: dir} do
+      Application.delete_env(:joseph, :claude_login_dir)
+      token_file = Path.join(dir, "claude-token")
+      File.write!(token_file, "invented-token\n")
+      settings = Application.get_env(:joseph, Joseph.Sandbox)
+      Application.put_env(:joseph, Joseph.Sandbox, [claude_token_file: token_file] ++ settings)
+      :ok
+    end
+
+    test "the token from the file is the sign-in, and no folder is given" do
+      assert {{:ok, given}, ""} = needs()
+      refute Map.has_key?(given, :write)
+    end
+
+    test "a folder that is refused is not passed over for the token", %{login: login} do
+      File.chmod!(login, 0o755)
+      use_folder(login)
+      assert {{:error, :no_claude_login}, _log} = needs()
+    end
+  end
+end

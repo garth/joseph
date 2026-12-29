@@ -527,12 +527,14 @@ defmodule Joseph.Coordinator do
     nothing is lost. reason says why: terminal_timeout, the terminal gives no answer; \
     unreadable, its screen cannot be read; not_started, it is not known whether the agent \
     started; draft, a message to be sent again waits for the terminal's input box to be \
-    empty; dialog, the terminal shows a prompt or a screen the server does not know; policy, \
-    the task's agent has to be started again and the policy in AGENTS.md cannot be read. Tell \
-    the user which task it is and why it waits. For a draft or a dialog, say that they can \
-    clear it in the terminal on the task's page. For a draft, tell them not to press Enter \
-    there, even if the text is the message: the server types the message in once the box is \
-    empty. The page also has a button to drop the message, which only the user can do.
+    empty; dialog, the terminal shows a prompt or a screen the server does not know; \
+    first_message, OpenCode has not taken the message it was started with, perhaps because it \
+    did not load the server's plugin; policy, the task's agent has to be started again and the \
+    policy in AGENTS.md cannot be read. Tell the user which task it is and why it waits. For a \
+    draft or a dialog, say that they can clear it in the terminal on the task's page. For a \
+    draft, tell them not to press Enter there, even if the text is the message: the server \
+    types the message in once the box is empty. The page also has a button to drop the \
+    message, which only the user can do.
 
     A stopped_without_report report means a task's turn ended and it neither asked for input \
     nor finished, even after the server reminded it once to use its tools. The task is idle \

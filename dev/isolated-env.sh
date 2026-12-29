@@ -50,6 +50,7 @@ export JOSEPH_WORKSPACES_DIR=$R/data/workspaces
 export JOSEPH_FILES_DIR=$R/data/files
 export JOSEPH_UPLOADS_DIR=$R/data/uploads
 export JOSEPH_VAULT_DIR=$R/data/vault
+export JOSEPH_SANDBOXES_DIR=$R/data/sandboxes
 export JOSEPH_CONFIG_DIR=$R/config
 # The development config names the tmux server joseph-dev. TMUX_TMPDIR
 # keeps it apart from any other development server's.

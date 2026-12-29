@@ -1,0 +1,369 @@
+# The sandbox for tasks
+
+Build notes for `Joseph.Sandbox`: how a task's agent is started in a view of the machine made for that task alone, and the repository such a task works in. This file describes what is built; the moduledoc of `Joseph.Sandbox` lists the settings.
+
+## What decides
+
+Two things have to be true before a task runs in the sandbox, and neither is on by default.
+
+- The server has bubblewrap's path (`config :joseph, Joseph.Sandbox, command:`, from `JOSEPH_TASK_SANDBOX`, which `services.joseph.sandbox.enable` sets). `Joseph.Sandbox.command/0` reads it.
+- The policy's `sandbox` section says so for the task. `Joseph.Policy.sandboxed?/3` takes the workspace's type and, for a `repo` workspace, the repository's name, and answers `:off` or `:on` with the setting that decided, such as `sandbox.repos.app=on`: a repository's entry comes before the workspace type's, which comes before `default`.
+
+`Joseph.Tasks` settles it when the task is made, before its workspace is (`Joseph.Sandbox.wanted/2` for what the policy says, `Joseph.Sandbox.able/4` for whether this server and this harness can).
+The session is created with `sandbox` true and the setting that decided in `sandbox_rule`, and a sandboxed task on a repository is given a repository of its own in place of a worktree ([below](#a-tasks-own-repository)).
+A task that must be sandboxed and cannot be is refused by `start_task` itself, with `{:error, {:sandbox, reason}}`, and nothing is made or changed for it: no session, no workspace, and no fetch or move of the listed checkout.
+`Joseph.Sandbox.decide/1` gives the same answer for a session that was made some other way (`sandbox_mode/1` in `Joseph.Sessions.Server`, before the workspace is prepared and the first start), and records the rule for a task that runs outside on a server that has a sandbox set up.
+The column is never set back.
+A resume, a restart of the server and a hand-over all read that column and not the policy, so an agent is always resumed the way it was started.
+Joseph's own agent (`kind: "coordinator"`) is never sandboxed.
+
+The mark on the task's card and page (`sandbox_mark/1` in `JosephWeb.JosephComponents`) shows the rule and one of three states, in `data-sandbox`: `required` ("Sandbox required") for a session that must be sandboxed and has no `native_session_id` yet, `inside` ("In the sandbox") once it has one, and `outside`.
+The server records `native_session_id` only after a start that the sandbox confirmed from inside, so the mark never says "In the sandbox" for a start that failed.
+A session with no rule, as on a server with no sandbox, has no mark.
+
+On a server with a sandbox set up, the policy has to be the file itself and whole.
+`Joseph.Policy.load_own/0` reads it for every decision that protects something: whether a task is sandboxed, which folders it is given and whether the server pushes for it.
+Where `Joseph.Policy.load/0` reads the starter in place of a missing file, `load_own/0` gives an error, and so it does for a file that is empty, has no front matter that opens and closes, or has front matter that sets nothing.
+The starter and an empty policy sandbox nothing, so a file that was lost, emptied or cut short would otherwise turn the sandbox off.
+It gives an error too for whatever the reader could take in another way than it was meant: a `sandbox` section, or a key in it, with nothing under it, a top-level key the server does not know, a key written twice (YAML keeps one of them), a second document in the front matter, and a name under `sandbox.repos`, `sandbox.folders` or `sandbox.no_push` that is no listed repository.
+Nothing starts while that lasts (`{:policy_unreadable, problems}`, whose text names each problem), and `push_branch` is refused.
+A server with no sandbox set up reads the policy as it always has, and `parse/1` takes such an empty section or key for one that is not there.
+A server with a sandbox set up refuses a name or a value that the `sandbox` section does not know.
+On one with none, a mistake in that section stops nothing: `load/0` leaves the whole section out and puts what is wrong in `sandbox_problem`.
+Each task started meanwhile logs a warning with it, and the answer to `start_task` has it as `sandbox_ignored`, so that Joseph tells the user (`Joseph.Sandbox.ignored/1`).
+A section with no mistake counts on such a server too, so a task it puts in the sandbox is refused there (`:not_set_up`).
+
+## Failing closed
+
+`Joseph.Harness.launch_context/3` is the one place both adapter calls go through (`launch/1` and the `:exited` branch of `hand_over/2`). For a session with `sandbox: true` it calls `Joseph.Sandbox.check/2`, the adapter's `sandbox_needs/0` and `Joseph.Sandbox.plan/3`, and puts the `%Joseph.Sandbox{}` in the context; any error comes back as `{:error, {:sandbox, why}}` and the adapter is not called. `harness_failed/2` turns that into the `harness_error` event and the failure report with `Joseph.Sandbox.explain/1`, which writes one sentence a person can act on and ends "Nothing was started."
+
+The reasons: `:not_set_up`, `:unusable` (bubblewrap ran a probe and failed, usually because user namespaces are off), `{:harness, name}` (the adapter's `capabilities/0` has no `sandbox: true`), `:direct_lane`, `:no_git_jail` (a task on a repository needs the sandbox for git, `config :joseph, :git_jail`), `:shared_worktree` (the workspace is a worktree made before the task was sandboxed), `:no_socket`, `:no_stat` (the program that compares the folders is not on the system's paths), `:folders_changed` (a folder could not be looked at, or changed while it was checked), `{:unrecorded, name}` (a task of an earlier version runs with no record of what it may write to), `{:needs_through, path}`, `:no_claude_login`, `{:folder, path}` (a folder of the policy's that is missing or may not be given), `{:folder_through, path}`, `:sandboxes_shared`, `{:home, reason}`, `:not_entered` and `{:policy_unreadable, problems}`. Add a clause to `why/1` for a new one, and keep the words free of paths the user did not set.
+
+An adapter says it can run sandboxed with `sandbox: true` in `capabilities/0`, and may export `sandbox_needs/0` for what it needs of the user's inside: `{:ok, %{read: paths, write: paths}}`, or an error that stops the start (Claude Code gives its sign-in's folder and the user's instructions, and refuses with nothing to sign in with). Only `Joseph.Harness.ClaudeCode` does so far. An adapter that takes a context with `:sandbox` must start its agent through `Joseph.Harness.Tmux.launcher/4` with that context as the note, which is what puts the agent inside.
+
+## The view
+
+`Joseph.Sandbox.plan/3` makes the task's folders and builds the mount list with `Joseph.Sandbox.Mounts.args/1`. The list is an allow-list: nothing is mounted whole and then hidden.
+
+| Inside | From | Access |
+| --- | --- | --- |
+| The server user's home path | `<sandboxes>/<session id>/home` | write |
+| `/tmp` | `<sandboxes>/<session id>/tmp` | write |
+| The task's working directory | the same path | write |
+| The task's own repository, when it works on one | the same path, which is the working directory | write |
+| The task's files area | the same path | write |
+| The attachments' root | `<sandboxes>/<session id>/attachments` | read |
+| The session's runtime folder | the same path | read |
+| The folder of the tasks' socket | the same path | read |
+| `.gitconfig` in the home, with a few of the user's git settings | `<sandboxes>/<session id>/gitconfig`, which the server writes | read |
+| The user's `ignore` and `attributes` in `.config/git` | the same paths | read |
+| The folders the policy gives the workspace (`sandbox.folders`) | the path the policy names, with the real folder behind it | read, or write where the policy says so |
+| What the adapter needs (`sandbox_needs/0`) | the same paths | as the adapter says |
+| The folder of the Nix daemon's socket, when Nix does not trust the server's user | the same path | read |
+| `/nix/store`, `/bin`, `/usr`, `/lib`, `/lib64` | the same paths | read |
+| A fixed list of names in `/etc` | the same paths | read |
+| `/proc`, `/dev`, `/run` | new, empty but for `/run/current-system` | |
+
+`<sandboxes>` is `Joseph.Paths.get(:sandboxes)`. The namespaces are new for users, processes, IPC, the host name and cgroups; the network is the machine's own in this phase. The agent keeps the server user's number, so files it writes belong to that user.
+
+Binds are sorted by depth, with a writable one after a read-only one at the same path, so a deeper mount is never hidden by a shallower one. Folders are bound, never single files that a program replaces by renaming, with the one exception of the few `/etc` files, which the task cannot write.
+
+A task on a repository has a repository of its own for a workspace ([below](#a-tasks-own-repository)), so nothing of git's is mounted but that one folder.
+The listed checkout, its git folder, its settings and hooks, and the other tasks' worktrees are not in the view.
+`plan/3` refuses a `repo` workspace that is a worktree (`:shared_worktree`), since a worktree is nothing without the listed checkout's git folder.
+The settings the server's own environment gives git (`GIT_CONFIG_COUNT` and its numbered pairs) are passed on only where the name is on the list below, so a header or a helper an operator set for the server's git does not reach a task.
+
+The user's own git settings files are not in the view, because a settings file can hold a token: in an address, a header, a helper's command or a file it includes. `git_settings/1` reads the user's two files (`.config/git/config`, then `.gitconfig`) with `Joseph.Workspaces.Git.file_settings/1`, keeps the settings on a short list (`@git_settings`: the name and address for commits, and plain choices such as `pull.rebase`), and writes them to a file beside the task's home at every start. That file is mounted read-only at `.gitconfig`, so the task cannot change it, and a value with a control character or of more than 1024 bytes is left out. With none of those settings there is no file, and the task may keep a `.gitconfig` of its own. `ignore` and `attributes` are bound as they are, each only where it is a plain file, and never the folder: git keeps stored credentials in `.config/git` too. To give tasks another setting, add its name to the list; one that names a program, an address or a file does not belong there.
+
+The policy's folders (`Joseph.Policy.sandbox_folders/2`: those under `all`, then those under the repository's name) are checked by `granted/5` at every start, each by where it really is, with the links in its path followed (`grantable?/2`). The start stops with `{:folder, path}` for a folder that is missing, or that is or holds the user's home or one of the server's own folders: the runtime folder, the files, the attachments, the configuration, the vault, the sandboxes, the workspaces, the scratch folders, the database's folder, and what the adapter mounts to write (Claude Code's sign-in). It stops too for a folder inside the runtime folder, the files, the attachments, the configuration, the vault, the sandboxes or the adapter's folder. A folder inside the user's home, the workspaces, the scratch folders or the database's folder is the policy's to give: a project's checkout is usually in one of them, and on many machines the database is in the folder that holds everything else.
+
+`granted/5` gives each folder as the real folder that was checked (`Joseph.Workspaces.Git.Dirs.real/1`) and the path the policy names, and `Joseph.Sandbox.Mounts.args/1` mounts the first at the second (`:read_at`, `:write_at`), so a link changed after the check changes nothing.
+Bubblewrap opens the folders by their paths a moment later, so the check has to hold until then.
+`pins/3` takes each folder's device and inode while the check is made, for the folders of the policy and for those the task writes to, and [the launch](#the-launch) compares them with what is mounted.
+What the adapter needs (`sandbox_needs/0`) is judged in the same way: a path of its that leads through a folder tasks can write to stops the start (`steady/2`, `{:needs_through, path}`).
+The start stops with `{:folder_through, path}` for a folder that is reached through one tasks can write to: a folder the policy gives to write to, in any section, the workspace of a task that is not on the direct lane, the files areas, the sandboxes, what the adapter mounts to write, or a folder an earlier launch was given.
+The last are kept by `Joseph.Sandbox.Grants`, because a task that is running keeps its mounts when the policy changes. Each launch adds the real folders it may write to to the file `written` in the session's folder under the sandboxes, which no task sees. They count until the session is archived and its terminal has gone. A file there that cannot be read stops the start. `Grants.locked/1` lets one launch at a time read the policy, judge its folders and record them.
+Every launch leaves a record, an empty one too.
+A session with a folder there, a terminal and no record was therefore started by a version that kept none, and no other sandboxed task starts until it has ended.
+What the adapter mounts to write is mounted by its path, so `plan/3` stops with `{:needs_through, path}` when that path is reached through one of these folders.
+A read-only folder inside a folder the policy gives to write to is refused for the same reason.
+`plan/3` stops with `:sandboxes_shared` when a folder the task would write to is inside the folder of the sandboxes' homes, or holds it.
+
+The Nix daemon's socket goes in only when `nix_socket/0` finds that the daemon does not trust the server's user.
+It asks the daemon behind that socket by name, with `nix store info --json --store unix:///nix/var/nix/daemon-socket/socket`, so the server's own settings for Nix cannot send the question to another store.
+The socket goes in only when Nix exits with 0 and the answer has `trusted` false and a `url` of `daemon` or that socket.
+Any other answer, an error or no answer within the time limit leaves the socket out.
+A user Nix trusts can have the daemon build with any setting, which amounts to running anything on the machine as the daemon, so for such a user the socket stays out.
+With the socket in, the task's `NIX_REMOTE` is `daemon` and a Nix shell builds and fetches as it does outside.
+The daemon's builds do not run in the task's sandbox.
+They run in Nix's own.
+
+The home is made once and kept, so what a task changes in its home is there after a resume.
+`Joseph.Sandbox.remove/1` deletes the home, `/tmp` and attachments view when the task's files are removed.
+`files_removed/2` in `Joseph.Sessions.Cleanup` marks a task's files gone only when that succeeded, and each sweep tries again until it does.
+A task whose workspace is already removed, or that had none, is cleaned up only when the folder of its sandbox is gone too.
+
+## Attachments
+
+The server keeps each attachment in a folder of its own under one root, for every task.
+A sandboxed task gets a view of that root with its own attachments only: `Joseph.Sandbox.attach/2` hard-links each plain file, or copies it when linking fails, into `<sandboxes>/<session id>/attachments/<attachment folder>`, and that folder is mounted read-only at the root's path.
+The paths the server names in a message are therefore the same inside.
+
+`plan/3` calls it at a start or a resume for the message the agent is launched with, before any agent runs.
+For a running agent, `publish_attachments/1` in `Joseph.Sessions.Server` calls it once the message is `sent` or `delivered`, so a message that is held, or cancelled while it waits, gives its files to nobody.
+It is called again after a restart of the server, for one that stopped between the delivery and the files.
+A message that may not have arrived (`unconfirmed`) gives its files when the agent's own hook confirms it.
+A file that has gone since is passed over, as there is nothing to give; any other failure to put the files there fails the task with a plain sentence, and the server's log has the reason.
+Before a start or a resume, `reconcile_attachments/1` in `Joseph.Sessions.Server` removes from the view every folder but those of the messages the agent has had (`Joseph.Attachments.folders_for/2`), so a message cancelled after a launch that timed out leaves nothing there.
+
+## The launch
+
+`Joseph.Harness.Tmux.launcher/4` writes a different launcher for a sandboxed context. It exports nothing. The mount options and every variable the agent is to have, its tokens among them, go into `sandbox.args` in the session's runtime folder (mode 0600, each option ended by a zero byte). The launcher opens that file as descriptor 9, removes it, checks it is gone, and runs bubblewrap with `--clearenv`, a `--setenv` for each allowed name the tmux server's environment has, and `--args 9`. So the token is on no command line and in no file once the agent runs, and the agent's environment holds only what was named: `Joseph.Sandbox.pass/0`, the sandbox's own (`HOME` and git's settings) and the session's. A name that is not a shell identifier, or a zero byte in any option, raises before anything is written. `remove_launcher/1` discards a `sandbox.args` that a start left behind.
+
+Bubblewrap does not run the agent's command itself.
+`launcher/4` also writes an empty private file, `sandbox.inside`, in the runtime folder, and the launcher opens it as descriptor 8.
+Bubblewrap runs `/bin/sh`, which first compares the device and inode of each of the task's folders with its pin, using the `stat` that `plan/3` found on the system's paths, and ends when one is another folder.
+The mounts can no longer change by then, so the folders that pass are the ones the agent has.
+The shell then checks that the agent's command is in the sandbox, leaves a process beside itself to watch it, closes descriptor 8 and becomes the agent.
+The watcher looks at the shell's command line in `/proc` every 20 ms and writes to descriptor 8 once it has changed, which happens only when the `exec` has worked. A shell that reads a byte at a time can get just the beginning of the line when the process ends or changes meanwhile, so a changed line counts once it can be read a second time. An `exec` can fail although the command is there, for one when the interpreter a script names is missing; the shell then ends, the watcher with it, and nothing is written. The watcher ends once it has written.
+`Joseph.Harness.Tmux.start/3` takes a sandboxed agent to have started only once that file holds something, or once bubblewrap has said that what it ran ended with status 0.
+Bubblewrap writes that to `sandbox.status` in the runtime folder (`--json-status-fd 7`).
+An agent can be over before the watcher looks, and a shell that did not become the agent never ends with 0.
+A start that does not get there is ended, its `launch.sh` and `sandbox.args` are discarded, and it returns `{:error, {:sandbox, :not_entered}}`, which fails the task through `Joseph.Sandbox.explain/1` with the brief not delivered.
+`Joseph.Harness.Tmux.last_launch/1` uses the same file after a restart of the server: a launcher that ran with nothing written is `:none` when its terminal has gone and `{:error, :sandbox_not_entered}` while it is still there.
+The agent has no way to the file by its name, since the runtime folder is mounted read-only, and descriptor 8 is closed in the shell that becomes the agent.
+
+## The tasks' socket
+
+A process that can open the main MCP socket with no token is taken for the server's own user (`joseph login`, `joseph phone`).
+A sandboxed task must not be able to, so it gets another socket: `Joseph.MCP.tasks_socket_path/0`, in a folder of its own beside the main one, which is the only part of the server's runtime folder mounted inside.
+`launch_context/3` points the agent's `JOSEPH_MCP_SOCKET` at it.
+
+The tasks' socket exists only on a server that has a sandbox set up, which is when `Joseph.Sandbox.command/0` gives a path.
+A server without one listens on its main socket alone and makes no folder for a second.
+
+With a sandbox set up, `Joseph.MCP.Server` starts a second `Joseph.MCP.Listener` at `tasks/mcp.sock` beside the main socket (`Joseph.MCP.TasksSocket.beside/1`).
+The folder is what a sandbox has mounted, so `Joseph.MCP.TasksSocket.prepare/1` checks it before the server listens: it must be a real folder and not a symbolic link, it must belong to the server's user, and its mode is set to 0700.
+`Joseph.MCP.TasksSocket.ready/1` makes the same check when the application starts, before any session's process does, so that a task started again at boot finds its socket.
+
+If the folder is refused or the socket cannot be opened, the listener logs an error that says why and does not start.
+The main socket carries on, `Joseph.MCP.tasks_socket_path/0` is `nil`, and a task that has to run in the sandbox fails with `:no_socket` (`Joseph.Sandbox.plan/3`).
+The server has to be started again once the fault is put right.
+
+`admit/2` in `Joseph.MCP.Connection` decides who the tasks' socket serves from the session's row, before anything is recorded in the session's name.
+It admits a session with `sandbox: true` that is not Joseph's own, whether the session is open or has ended, so the late hook of a sandboxed agent is still answered.
+It refuses a caller with no token, a session that is not sandboxed and Joseph's own session, open or ended.
+A caller that is refused leaves no `bridge_reconnected` event and changes nothing in the session.
+
+## Claude Code inside
+
+- It signs in from the folder the server keeps Claude Code's sign-in in (`login_dir/0`, from `JOSEPH_CLAUDE_LOGIN_DIR`). The folder holds `.credentials.json` and nothing else of Claude Code's, and is mounted to write to, because Claude Code renews the sign-in by writing the file again. `CLAUDE_SECURESTORAGE_CONFIG_DIR` names it, and `launch_env/1` sets that for every Claude Code session the server starts, sandboxed or not: a session that kept the sign-in somewhere else would renew its own copy, and the copies would sign each other out. The variable is Claude Code's own and is not in its documentation, so check it when Claude Code is updated (`sandbox_inside_test.exs` runs a stand-in, not Claude Code).
+  The folder is given to a sandboxed task only when `Joseph.Harness.ClaudeCode.Login.check/1` passes it, at `sandbox_needs/0` and again in `launch_env/1`.
+  It has to be given as an absolute path with no `.` or `..`, be a folder itself and not a link, belong to the user the server runs as and be closed to its group and to others (mode 0700).
+  Every folder on the way to it, the ones links lead through included, has to belong to root or that user and be closed to writing by its group and by others, or have the sticky bit with the next name on the way belonging to one of the two (`Joseph.Workspaces.Git.Dirs.passed/1` lists the names). Nobody else can then put another folder in its place between the check and the mount.
+  By its real path it may not be the user's home or hold it, may not be Claude Code's own folder (`~/.claude`, or `CLAUDE_CONFIG_DIR`) or be inside it or hold it, and may be neither inside nor around the server's runtime folder, files, attachments, configuration, vault, sandboxes, workspaces or scratch folders.
+  It may be inside the database's folder, since on many machines that folder holds everything else, but may not be that folder or hold it.
+  `.credentials.json` in it has to be a plain file with one name, owned by the server's user, not writable by its group or by others, of at most 1 MiB, that holds a sign-in.
+  A folder or file that fails is the reason `:no_claude_login`, the cause goes to the log in the server's own words with nothing from the file, and the token file is not tried in its place.
+- With no such folder it signs in with a token from `claude_token_file`, given as `CLAUDE_CODE_OAUTH_TOKEN`. The file is read at each start (`sandbox_token/0`). Such a token does not reach the connectors of the user's claude.ai account. With neither, the reason is `:no_claude_login` and nothing starts.
+- Of the user's `~/.claude` it has, to read: `CLAUDE.md`, `rules`, `skills`, `commands`, `agents` and `settings.json`, each where it exists (`sandbox_needs/0`). So the user's own rules for agents hold inside. `settings.json` is there because a task behaves by it: the rules the `auto` permission mode judges by, whether commits carry an attribution line, and how the terminal is drawn. It is shown whole, so keep no secret in it. A hook that the settings name runs inside the sandbox, like everything else the agent starts. Plugins, conversations and the rest of the folder are not there.
+- `Joseph.Harness.ClaudeCode.Trust.seed/2` writes the home's `.claude.json` with the workspace trusted and onboarding done, so the agent does not stop at a first-run screen. The user's own file is not touched. The task can write to its home, so the file there is read through `Joseph.VerifiedFile` and only when it is a plain file with one name at that very place; anything else is not read, and a new file is renamed into its place.
+- `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`: the repository memory the server gives is the one memory.
+- The transcript is in the task's home, so `Joseph.Harness.ClaudeCode.Transcript.projects_dir/1` looks there, and a hook's own `transcript_path` is ignored for a sandboxed session. `path/1` takes only a plain file that really is inside that home, with the links in its path followed.
+- There is no status line, so no usage figures come from a sandboxed task.
+- The agent's instructions gain `sandbox_rules/1` and, for a repository, `sandbox_finish/1` (`Joseph.Harness`): what is inside and what is missing in plain words, to carry on with the rest and list what was missed, and to commit and call `push_branch`, or for a repository under `sandbox.no_push` to commit and leave the work on the machine.
+
+### The shared sign-in
+
+The sign-in's folder is the one thing of the user's that a sandboxed Claude Code task can write, and every such task has the same one. What follows from that is accepted, and an operator should know it:
+
+- A task can read the sign-in. The network is the machine's own in this phase, so a task that was led astray by text it read could use the sign-in as the account, or send it elsewhere. The file also holds the sign-ins of connectors added from Claude Code.
+- A task can change or remove the file. Every Claude Code session on the server, Joseph's own included, then signs in again or stops at the sign-in screen until the user runs `/login` once. Claude Code does the same by itself when the provider refuses a sign-in: it empties the two tokens in the file and keeps the rest. That was seen with Claude Code 2.1.357 and an invented sign-in.
+- A sign-in that was copied stays good until the user signs out of that session on claude.ai, so a new `/login` on the machine does not by itself end a copy's use.
+
+The token file is the other choice ([setup.md](../setup.md#claude-codes-sign-in)): a task then has a token that lasts a year and no part in the user's own sign-in, and no claude.ai connectors. The server reads `.credentials.json` in the shared folder for the usage figures (`Joseph.Usage.ClaudeApi`) only as a plain file there, never through a link.
+
+## What the server reads in a task's folders
+
+A sandboxed task can write its workspace, which for a repository is the whole of its own repository with its git folder and settings, its home, its `/tmp`, its files area and, for Claude Code, the sign-in's folder.
+It cannot write `<sandboxes>/<session id>` itself, its view of the attachments or the session's runtime folder, and it has nothing of the listed checkout.
+Where the server reads or writes in one of the folders the task can write, it takes nothing on trust from the path.
+A task can put anything in the place of a file between the server's look and its read, so the server opens each such file once through `Joseph.VerifiedFile` and checks and reads the open file, never the path again.
+A link, a FIFO, a device or a file with a second name is refused, and an open that waits is given up after `:open_timeout`.
+
+- The files area and artefacts are read through `Joseph.Files.open/2` and `Joseph.VerifiedFile` ([files.md](files.md)).
+- The home's `.claude.json` is read as described under [Claude Code inside](#claude-code-inside).
+- The sign-in's file is read by `Joseph.Harness.ClaudeCode.Login.read/2`, for the sandboxed start and for `Joseph.Usage.ClaudeApi`, which takes the file's size, owner, mode and time from the open file.
+- A sandboxed session's transcript is read by `Joseph.Harness.ClaudeCode.Transcript`: `path/1` only says which project folder to ask for, the file is opened below `Joseph.Sandbox.home/1`, and `read/2` takes its lines and `tail/2` its end from that one handle. A transcript of more than 256 MiB is `{:error, :too_large}`, and a line of more than 64 MiB is skipped and counted. The path a hook gives is never read for a sandboxed session. Sessions that are not sandboxed are read by path, as before.
+- Git runs on the task's repository only inside the sandbox for git, held to that one folder ([below](#a-tasks-own-repository)). Whatever reaches a remote, or `gh`, runs in the listed checkout or away from any repository.
+- The mount points that `plan/3` makes in the home are made by bubblewrap, which refuses a destination that is a link and makes nothing outside the home when a folder on the way is one. Such a task does not start.
+- `Joseph.Sandbox.remove/1` deletes with `File.rm_rf/1`, which removes a link and never what it points to.
+
+## A task's own repository
+
+A worktree shares the listed checkout's git folder: its objects, its branches, its settings and hooks, and the other worktrees.
+A sandbox that holds a worktree therefore has to hold that folder too, and git that the server later runs there with its own reach reads what a task wrote.
+So a sandboxed task on a repository does not get a worktree.
+It gets a repository of its own (`Joseph.Workspaces.Copy`): a full repository, with git storage and settings of its own and nothing borrowed from another, at `<workspaces>/.sandboxed/<repo>/<branch>-<id>`.
+`Joseph.Workspaces.create/2` makes one when it is given `sandbox: true`, and marks the row with `copy` (a column of `workspaces`).
+Tasks outside the sandbox get a worktree exactly as before, and none of what follows runs for them.
+
+`Copy.root/0` gives the folder that holds the sandboxed tasks' repositories and nothing else.
+The first such task makes it the server's (`Copy.claim/0`), and the claim is a row in the server's database: `workspaces.copies_root` in `preferences`, with the path as its value.
+Nothing in the folder says so, since a file there could be anybody's.
+Only a folder that is missing or empty can be claimed: one that holds anything else, or is a link, stops the start (`{:copies_root, root}`).
+Git with the server's reach sees an empty folder in its place once it is claimed (`Copy.claimed?/0`), and before that it is a folder like any other, so nothing changes for a server that never ran a sandboxed task and has something of its own there.
+A row whose path is not `<root>/<repo>/<name>`, as after a change of `paths.workspaces`, is neither used, pushed from nor deleted (`Copy.placed?/1`, `{:copy_outside, path}`).
+
+Two rules hold throughout.
+
+Git never has a task's repository and the listed checkout in one view:
+
+- Git runs on a task's repository only through `Joseph.Workspaces.Git.confined/3` (`confined/3` in `Joseph.Workspaces.Git.Call`): a few commands, wholly inside the sandbox for git, which holds that one folder and has no network, no home and none of the user's settings. Nothing is read from the repository before that sandbox is up, so no setting, link or hook in it is acted on with the server's reach. Without a sandbox for git (`config :joseph, :git_jail`) the call is refused, and a sandboxed task on a repository does not start (`:no_git_jail`).
+- Git with the server's reach, to fetch, to push and to ask the remote, runs only in the listed checkout (`Joseph.Workspaces.repo_path/1`), which no sandboxed task can write. No worktree is made under `Copy.root/0`, and a task is refused when a listed repository, its git folder, a repository it borrows objects from (`Git.Call.borrowed/1`) or a remote on this machine is inside that folder or holds it (`{:copies_overlap, repo, root}`).
+- Commits pass between the two as a file in a folder of the server's own (`Joseph.Workspaces.Git.with_folder/1`), which each side sees in turn.
+
+What the server knows of a remote is what it saw there itself:
+
+- `Git.look/2` fetches into names of the server's own, `refs/joseph/remote/<remote>/` in the listed checkout (`Joseph.Workspaces.Git.Call.seen/1`): the remote's branches under `heads/` and its tags under `tags/`, with those the remote has dropped taken away.
+- After a look that worked it leaves a mark under `refs/joseph/observed/`, named after the remote and a hash of its address (`Git.observed?/2`). So a remote with nothing in it differs from one nobody has reached, and a remote that got another address has to be reached again.
+- The checkout's own tags and its `refs/remotes/` are never read for a task, as they can name commits that were never published. There is nothing to fall back on: a task whose remote was never reached is refused (`{:never_seen, repo, reason}`). A machine that is offline later starts tasks from the last look.
+
+What each step does:
+
+- `Copy.create/4` makes the repository with `git init`, brings the remote's branches and tags from those names, and checks the task's branch out. It names the remote in it with its address only when that is of a plain form (`Joseph.Workspaces.Git.Hosts.plain/1`): `ssh://` or the short `user@host:path`, with no password, `https://host/path` with nothing else in it, or a folder on this machine written in full. Any other address is left out, `http://` and `git://` among them, since nothing on the way proves which server answers, and the task's repository then has no remote. The branch starts at the checkout's own branch of that name when it has one, or else at the remote's default branch. With a remote whose default branch the server has not seen there is no start that is known to be published, and the task is refused (`{:no_base, repo, branch, reason}`). A branch that is checked out in the listed checkout or in a worktree of it is refused (`{:branch_checked_out, repo, branch}`), since two places would then hold it.
+- Every ref the server gives the repository is written down first, name and commit, in the file `<path>.given` beside it, where the task cannot reach. The list only grows.
+- `Copy.refresh/2` brings what the listed checkout has since learnt of the remote. The task cannot fetch, having no sign-in, so it asks with the tool `fetch_remote` (`Joseph.Workspaces.Push.fetch/1`): the server looks at the remote again, at most once in `config :joseph, :fetch_gap` milliseconds for a repository (15 seconds by default) and one at a time, and then refreshes the task's repository. A fetch that failed counts for that time too, and its reason is given again. A branch the remote has dropped goes from the task's repository as well. A tag the task made stays, and one of the remote's with the same name is left out.
+- `Copy.snapshot/3` takes the task's branch as it stands into the listed checkout and gives the commit's id. The whole branch first goes into an empty repository of the server's own, which takes it only when nothing is missing, so every commit and file the id stands for came from the task's repository and was checked on the way. The id is read once, at the start. Git carries a branch and not an id, so when the branch that arrives is at another commit nothing is taken and the answer is an error. The listed checkout then takes what it lacks from there, under `refs/joseph/taken/<folder>/<commit>` (`Copy.taken/2`). The commit is in the name, so that ref never moves, and the server never deletes it: a later snapshot of the same task gets one of its own. No branch of the checkout moves.
+- `Copy.record/4` moves the checkout's branch of the same name on to that commit, given by its id, and makes the branch when there is none. It only moves it forward. When the branch has commits the task's lacks, or is checked out somewhere, it stays where it is and the answer says so.
+
+### Removal
+
+The server deletes a task's repository only when it knows that nothing in it would be lost, and keeps it in every other case, an error among them.
+`Copy.look/3` compares the repository with a short list of what may be there, and everything else is a reason to keep it:
+
+- the task's branch is checked out, and `Copy.snapshot/3` has just taken its commit;
+- every other ref is in `<path>.given`, with the same name at the same commit;
+- `git fsck` finds no object that those refs do not lead to, whatever its kind: a commit from before an amend or a rebase, a stash that was dropped, or a file that was staged and then changed or taken back;
+- no file is changed or untracked (`Copy.uncommitted/1`), whatever `.git/info/exclude`, `assume-unchanged` or `skip-worktree` say, and no submodule is filled. A link on the way to a submodule's folder is not followed, and counts as a filled one;
+- every file in the git folder, however deep, is one that git or an agent's program makes, and holds what such a file holds (`known?/4`). A file of ids is read line by line (`@lines`), a pack needs its index, and the message in `COMMIT_EDITMSG` has to be a commit's. A file with no known purpose keeps the repository, and so does a link, a merge half done, a second worktree or a hook. These files are read with `Joseph.VerifiedFile`, which follows no link in any part of the name;
+- the settings are those the server and git write, by name and value. A setting such as `core.fileMode=false` that could hide a change is a reason to keep it. `core.hooksPath` may have any value, since a project's own setup names a folder there, and what is in that folder is looked at like any other file;
+- there is no folder in it that the server cannot open.
+
+Each of these is looked at whatever became of the others, so a branch that could not be taken, as when the task renamed or deleted it, does not leave the other refs and the loose commits off the list.
+The answer has two lists.
+`lost` has each kind of thing that would go, with the names of all of them, up to 1000 of a kind.
+`unread` says what the server could not read, and how many names there were beyond the 1000.
+
+Files that a `.gitignore` names go with the folder, as they do with a worktree, and so does a repository inside a folder that a `.gitignore` names.
+They are not looked for.
+
+Every deletion goes through `Copy.delete/2`, which is given the check that has to say yes and asks it twice:
+
+1. No program on this machine has the folder open (`Copy.open?/1`), and the check says yes. A program counts when it has the folder mounted, as everything in the task's sandbox does, works in it or has a file in it open. The server reads that in `/proc`, and keeps the repository where there is none.
+2. The folder and its `.given` file are moved to `<root>/.removing/<repo>/<name>`, where nothing else looks for it.
+3. The same two questions are asked again, of the folder in its new place, and only then is it deleted.
+
+So what is deleted is what was checked, with nothing left that could write to it in between.
+When the second answer is no, the folder goes back.
+`Copy.put_back/1` does that too after a server that stopped halfway, the next time anything takes the workspace's lock.
+
+`Joseph.Workspaces.release/1` gives it a check made of `Copy.settled/3`, and `Copy.record/4` to move the checkout's branch on. A branch that could not move keeps the repository.
+A kept one is tried again at every sweep, like a worktree with unsaved work.
+An ordinary finished task, whose work is committed and whose agent has ended, passes all of this and its repository goes by itself, after `git gc` as well.
+A task that amends or rebases its commits, or stages a file and changes it before the commit, leaves the old ones behind, so its repository stays until the user removes it.
+
+A repository that is not at its path counts as gone only while the folder that holds them all is there.
+Without that folder, as when its disk is not mounted, the row stays as it is.
+
+The user removes a kept repository with the button **Remove…** on its row in the workspaces overlay ([workspaces.md](workspaces.md#the-workspaces-overlay-and-the-shared-overlay-shell)).
+`Workspaces.would_lose/1` gives what `look/3` found, the `taken` ref that holds the branch's last commit, and a digest of the whole folder (`Copy.state/1`), taken before the server looks.
+The digest tells a changed file apart where the list reads the same: it covers every path in the folder, git's and ignored ones too, with its size and the times the system keeps, and reads no file.
+The server reads those times in whole seconds, so a folder that changed in the last second is waited for.
+`Workspaces.discard/3` is given that answer back, and its check for `Copy.delete/2` is that the answer is still the same: `{:changed, loss}` otherwise.
+An answer with anything in `unread` does not say all that goes, so it is refused (`{:kept, :unknown}`) unless the caller passes `unknown: true`.
+The box passes that only after a step of its own, which comes under the list of what the server does not know.
+A damaged repository can be removed that way.
+One whose folder is gone already is only marked removed.
+
+A workspace of the other form on the same branch is released first when it holds nothing unsaved, and otherwise the new task is refused (`{:workspace_form, repo, branch, copy?}`).
+A task's repository is never given to a task outside the sandbox, nor a worktree to one inside.
+The direct lane works in the listed checkout itself, so a sandboxed task cannot use it (`:direct_lane`), and that is settled before the checkout is fetched for or moved.
+
+What it costs, measured on a copy of this repository (about 370 refs, 18 MB of git storage):
+
+| | A worktree | A task's own repository |
+| --- | --- | --- |
+| Time to make | 0.1 s | 0.9 s |
+| Git storage of its own | next to nothing | 21 MB |
+| Checked-out files | 20 MB | 20 MB |
+| A refresh with nothing new | | 0.1 s |
+| A snapshot of a branch with new commits | | 0.8 s |
+| The checks before removal | | 0.4 s |
+
+A snapshot of a branch that has not moved, or that a remote already has, takes about 0.1 s.
+The storage goes with the folder when the task's files are removed.
+The server keeps no copy of the remote besides the listed checkout.
+
+What a task inside notices: `git fetch`, `git pull` and `git push` fail for want of a sign-in, and `fetch_remote` and `push_branch` take their place; it sees the remote's branches and its own, and not the branches of other tasks that are not pushed; its commits reach the listed checkout at a push and when its folder is removed, and not before.
+The agent's instructions say so (`sandbox_rules/1` and `sandbox_finish/1` in `Joseph.Harness`).
+
+## The push
+
+A sandboxed task has no key or login for a remote, so the server pushes for it.
+`push_branch` and `fetch_remote` are tools only a session with `sandbox: true` and a branch is given (`available?/3` in `Joseph.MCP.Tools`), and `Joseph.Workspaces.Push.run/3` does the push:
+
+- From the first check to the last note the push holds the workspace's lock (`Workspaces.occupy/2`), and reads the row again once it has it. So one push of a workspace runs at a time, and nothing removes the repository or gives it to another task meanwhile.
+- The branch is the one the task was given when it was made, which the session keeps (`sessions.branch`). The workspace's row and the task's repository must both still be on it, the workspace must be a task's own repository, and the task names nothing.
+- A repository under the policy's `sandbox.no_push` is refused (`Joseph.Policy.push?/2`), and so is every push while the policy cannot be read (`Joseph.Policy.load_own/0`).
+- Which remote, its address, its default branch and the repository's name on GitHub are read in the listed checkout, never in the task's repository.
+- `Git.push_address/2` works the address out once, with the rewrite rules of the server's settings applied and the host checked. Every later step is given that address and does not work it out again: git then reads no settings file of the system's, and gets those settings without the rules that rewrite addresses and without includes. So a setting changed in the middle of a push cannot split it over two repositories.
+- Only an address of a plain form (`Hosts.plain/1`) is pushed to: `ssh://`, the short SSH form, or `https://`. Any other is refused, as it may hold a password or a token, or name a server that nothing proves. A folder on this machine is a plain form too and has a refusal of its own, below.
+- `Copy.snapshot/3` takes the branch into the listed checkout and gives the commit's id.
+- The remote at that address is then asked for its default branch (`Git.default_branch/3` with `record: false`), which has to be known and to be another branch. It is asked after the snapshot so that the answer is as new as it can be. A default branch that is changed on the remote between that answer and the push is not noticed; only a rule on the remote that protects the branch covers that moment.
+- `Joseph.Workspaces.Git.push_or_refused/5` pushes that commit, by its id, to the branch of the same name, through `Joseph.Workspaces.Git.Call`. It takes no option from the caller and is never forced. Tags do not go with it (`--no-follow-tags`), whatever the user's settings say. It runs like a fetch: in the server's own git folder, with none of the repository's settings, hooks or helpers, to an allowed host only. A remote with a separate address for pushes (`pushurl`) is refused, so a push goes where a fetch comes from. A branch's name has to be one git takes, with no character that means something in a refspec. A remote that is a path on this machine is refused, because the repository that takes such a push runs its own hooks as the server's user.
+- `Copy.record/4` then moves the checkout's branch on, `Copy.seen/4` notes that the remote has the commit, and `Copy.refresh/2` tells the task's repository. The branch is on the remote by then, so when one of these fails the push still counts, and a note to the task says which.
+- With `repo_finish` at `pull-request`, `Joseph.Workspaces.open_pull_request_of/4` looks for an open pull request from exactly this branch of the repository pushed to, against the base, and `open_pull_request/6` opens one with `gh pr create` otherwise, away from any repository a task can write, with the task's title and text as the values of `--title=` and `--body=`. The base is the default branch of the repository `gh` opens it in, which for a fork is the parent's. `gh` is always told the host with the repository's name, since a bare name is one on whichever host its own settings say, and an address that comes back counts only when it is a pull request on that host, whatever its port. A GitHub Enterprise server whose web pages have another host name than its git address therefore gets its pull request opened and not recorded (`:unknown_address`), and the task is told so. The address is recorded on the session as `complete_task` records one.
+
+Every refusal is one of the server's own sentences.
+A push that fails after the branch went up is not undone, and a pull request that could not be opened comes back as a note beside `pushed: true`.
+
+## Tests
+
+- `test/joseph/sandbox/mounts_test.exs`: the option list, with no bubblewrap needed.
+- `test/joseph/sandbox/launcher_test.exs`: the launcher and the options file, one real run, and real runs that fail (no sandbox, a folder that is not the one that was checked, no such command, a command whose interpreter is missing, that one also many times over with a watcher that never waits), which leave `sandbox.inside` empty.
+- `test/joseph/sandbox_test.exs`: `decide/1`, `check/2`, `explain/1`, `plan/3`, the policy's folders (through links, beside the server's own, and reached through a folder tasks write or a running task was given), the git settings file and the settings from the server's environment, the Nix socket, attachments, removal.
+- `test/joseph/sandbox_start_test.exs`: a task's start through `Joseph.Tasks` with the fake harness (`Joseph.Harness.Fake.sandbox/1` gives it the capability, and it sends `{:harness, :sandboxed, id, sandbox}` to the observer), a task that cannot be sandboxed, and a policy that is missing, empty, cut short or not understood, on a server with a sandbox and on one without.
+- `test/joseph/sandbox_attachments_test.exs`: when a message's files reach the task's view (delivered, held, cancelled, taken in the middle of a turn, unconfirmed), a failure to put them there, a restart, and the clearing before a start or a resume.
+- `test/joseph/mcp/tasks_socket_test.exs`: who the tasks' socket serves, its folder, and that a server with no sandbox has none.
+- `test/joseph/sandbox_inside_test.exs`, tagged `:tmux`: the Claude Code adapter starts a stand-in `claude` in a real sandbox, and the stand-in reports what it could see, read, write and run, the sign-in's folder and the user's instructions among it. A setting the stand-in makes in its repository stays there. A repository is kept while the stand-in runs in it, and goes once it has ended. A sandbox that bubblewrap cannot make is not a start. Every secret and sign-in in it is invented, and so is the home (`user_home:` in `Joseph.SandboxHelpers.set_up/1`).
+- `test/joseph/workspaces/copy_test.exs`: a task's own repository made, refreshed and taken a snapshot of, with programs, links and borrowed storage planted in it, tags and branches that are only the checkout's, and work left anywhere but on the task's branch. It has the git folder's files one by one, what an ordinary task leaves (after `git gc` and with a project's hooks too), and `delete/2`: a program that has the folder open, a change between the two checks, and the way back.
+- `test/joseph/workspaces/own_repository_test.exs`: which form of workspace a task gets, the two forms meeting on one branch, removal and what it keeps, one the server could not read all of, a stop in the middle of a removal, a folder of repositories that is not there, the folder that is claimed, repositories that share a place with the tasks', and the refusals that come before anything is made.
+- `test/joseph_web/live/workspaces_removal_test.exs`: the Remove button, the whole list, the extra step for a repository that could not be read, one that changed after the user looked, and rows that have no button.
+- `test/joseph/workspaces/git/hosts_test.exs`: the forms of address that are written into a task's repository and pushed to.
+- `test/joseph/workspaces/git/call_test.exs`: the confined commands, and that nothing else in the server reaches them.
+- `test/joseph/workspaces/push_test.exs`: the push against a remote in the temporary folder (`config :joseph, :git_push_local` lets a test push to a path), what is pushed when the task changes its repository after the snapshot, the branch the session keeps, tags, a separate push address, the addresses that are refused, a rewrite rule added in the middle of a push, the pull request with a stand-in `gh`, and a task that pushed and is archived, whose repository goes by itself.
+- `test/joseph/harness/claude_code/trust_test.exs`: `seed/2` with a link, a second name and a broken file in place of the state file.
+- `test/joseph/sessions/cleanup_sandbox_test.exs`: an archived task's clean-up while its sandbox's folders are still there, and a session that never had a sandbox, for which nothing at that path is touched.
+- `test/joseph_web/live/sandbox_mark_test.exs`: the mark's three states on the card and the page.
+
+`Joseph.SandboxHelpers` (`test/support/sandbox_helpers.ex`) sets a sandbox up for a test and writes a policy.
+A test that sets a sandbox up has to write a policy too, since the starter is not read there.
+Tests that make a real sandbox are skipped, saying why, where bubblewrap is missing or cannot make one.
+`set_up/1` leaves the Nix socket out unless a test gives `nix:`.
+A stand-in program for such a test must be in a folder that is mounted inside (one the test's policy gives under `sandbox.folders`, or the working directory): the sandbox has a `/tmp` of its own, so a script under the tests' temporary folder is not there.
+A test puts something in a file's place just before the server opens it with a function under `{Login, :before_open}` or `{Transcript, :before_open}` in the reading process's dictionary.
+
+## What was checked by hand
+
+On NixOS with bubblewrap 0.13 and Claude Code 2.1: the release's `joseph mcp` and `claude --version` run inside; a Unix socket in a folder bound read-only can still be connected to, which is why the tasks' socket has a folder of its own. `claude auth status` in a sandbox with no network, an empty home and an invented `.credentials.json` in another folder reports a sign-in when `CLAUDE_SECURESTORAGE_CONFIG_DIR` names that folder and none without it.
+
+A whole start was tried too, on an isolated development server with the sandbox on for every task, the real Claude Code and an invented sign-in in the folder: the task started in the sandbox, its hooks reported to the server, Claude Code listed Joseph's tools as connected through the tasks' socket, and the turn failed at the sign-in, as it should with an invented one. A renewal of a real sign-in inside a sandbox has not been tried.
+
+With bubblewrap 0.13.1, Nix 2.35.6 and invented folders: `nix store info --json --store daemon` follows `NIX_DAEMON_SOCKET_PATH`, and the socket's own address does not.
+
+With bubblewrap 0.13.1 and invented folders: a mount whose destination is a symbolic link is refused ("Can't mount on symlink destination"), and one whose destination has a link for a parent fails at making the parents, with an absolute target, a relative one and one under the old root alike. In each case nothing was made in the folder the link named.
+
+A development server's own `bin/joseph` runs `mix` in the checkout, which is not in a sandboxed task's view, so such a server needs `JOSEPH_CLI` set to a built release's command (`nix build .#joseph`, then `result/bin/joseph`) before a sandboxed task's hooks and tools work.
+
+A whole run was tried on an isolated server from a built release, with local remotes and stand-ins for Claude Code and `gh`: with no `sandbox` section a task got an ordinary worktree and none of the sandbox's tools, and `.sandboxed` was not made; an empty `sandbox:` stopped the start and was named; a sandboxed task pushed, fetched what had come on the remote, pushed again and completed, and the archive deleted its repository; one that left a stash was kept, and the button removed it after saying so.

@@ -22,16 +22,18 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `origins` | `[ ]` | Further origins that may open the app's sockets, for when it is reached by more than one address, for example behind a reverse proxy and at `http://localhost:4000` on the machine itself. An origin is matched exactly, scheme, host and port: one written without a scheme or a port (`//10.0.0.5`) takes those of `url`. |
 | `paths.database` | `/var/lib/joseph/joseph.db` | The SQLite database. |
 | `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
-| `paths.workspaces` | `/var/lib/joseph/workspaces` | Where task worktrees are made, each at `<paths.workspaces>/<repo>/worktrees/<branch>-<id>`. A good place for each listed checkout too, at `<paths.workspaces>/<repo>/repo`, so that one folder holds a repository and its worktrees; the server does not require it. |
+| `paths.workspaces` | `/var/lib/joseph/workspaces` | Where task worktrees are made, each at `<paths.workspaces>/<repo>/worktrees/<branch>-<id>`. The repositories of sandboxed tasks are at `<paths.workspaces>/.sandboxed/<repo>/<branch>-<id>`, a folder that may hold nothing else. A good place for each listed checkout too, at `<paths.workspaces>/<repo>/repo`, so that one folder holds a repository and its worktrees; the server does not require it. |
 | `paths.files` | `/var/lib/joseph/files` | Where each task's files area is made. The web app serves it at `/files`. |
 | `paths.uploads` | `/var/lib/joseph/uploads` | Where the files you attach to messages are kept. The web app serves them at `/uploads`. Keep it outside `paths.workspaces`, `paths.scratch` and every repository. See [Attaching files](using.md#attaching-files). |
 | `paths.vault` | `/var/lib/joseph/vault` | The vault: what is worth keeping, each kind in a folder of its own. Point a sync or backup tool at it. |
 | `paths.config` | `/var/lib/joseph/config` | The folder that holds Joseph's `AGENTS.md`. |
+| `paths.sandboxes` | `/var/lib/joseph/sandboxes` | Where the home folder of each task that runs in the sandbox is made, with its own `/tmp` beside it. Keep it outside the vault, the workspaces and every repository. |
 | `repos` | `{ }` | The repositories tasks may work on, by name. Each is the path of a checkout the user can write to, or a set with that `path` and a `mode`: `branch`, `direct` or `mixed`. Under `direct` and `mixed`, tasks on the direct lane work in that checkout itself. See [Git modes](#git-modes). |
 | `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
 | `pushContact` | `null` | A `mailto:` or `https:` address sent with notifications, so a push service can reach whoever runs the server. Some services refuse a made-up one. |
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
 | `claude.autoCompactWindow` | `233000` | The auto-compact window in tokens for Claude Code sessions, passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Claude Code compacts 33000 tokens below the window (20000 kept for the reply, a 13000 margin), so 233000 compacts at about 200000. Claude Code 2.1.331 sends no window for Opus 5.5 and Haiku 5.5, so without this they use the whole 1M window and compact at 967000. The least Claude Code accepts is 100000. The variable overrides `autoCompactWindow` in any settings file, `/autocompact` and `--autocompact`. `null` sets nothing. See [Compaction of Claude Code sessions](#compaction-of-claude-code-sessions). |
+| `claude.loginDir` | `null` | A folder that holds Claude Code's sign-in and nothing else. The server tells every Claude Code session it starts to keep the sign-in there, and a sandboxed one is given that folder and no other part of Claude Code's own. Sets `JOSEPH_CLAUDE_LOGIN_DIR`. The folder has to be made and filled by hand, and a sandboxed Claude Code task does not start while it fails the server's check: see [Claude Code's sign-in](setup.md#claude-codes-sign-in). |
 | `claude.guardRefusals` | `false` | Load Claude Code's guard for mods (`sec-default@builtin`) through a file in `/etc/claude-code/managed-settings.d`, so that a connector call you refuse stays refused when a mod would allow it. Turn it on when the policy has [`connectors`](#connectors-that-ask-first). Managed settings hold for every user of the machine, and the guard passes over some hooks of the mods they install, such as those on the system prompt. |
 | `codex.enable` | `true` | Offer OpenAI's Codex CLI as the harness `codex` when it is found. `false` never offers it. See [Codex](harnesses.md#codex). |
 | `codex.package` | the flake's `codex` | The Codex package, added to the `PATH` and run as the harness's command. The flake pins its version: see [Harness versions](setup.md#harness-versions). `null` looks for `codex` on the `PATH`, and is the default when `nix/module.nix` is imported without the flake. |
@@ -57,6 +59,9 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `speech.threads` | `4` | CPU threads used while speech is made. |
 | `sshDestination` | `null` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host`. Unset, it is `user` at `host`. See [Opening a workspace in a terminal](using.md#opening-a-workspace-in-a-terminal). |
 | `gitHosts` | `[ ]` | Hosts the server's own git may fetch from, besides github.com, gitlab.com, codeberg.org and bitbucket.org, such as `[ "git.example.com" ]`. A repository whose remote is on another host needs it here. Sets `JOSEPH_GIT_HOSTS`. See [How the server uses git](setup.md#how-the-server-uses-git). |
+| `sandbox.enable` | `false` | Whether tasks can be run in a sandbox. By itself it changes nothing: the `sandbox` section of `AGENTS.md` says which tasks are. See [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox). |
+| `sandbox.package` | `pkgs.bubblewrap` | The bubblewrap that makes the sandbox. |
+| `sandbox.claudeTokenFile` | `null` | A file holding a token that a sandboxed Claude Code signs in with (`claude setup-token` makes one) when there is no `claude.loginDir`. Such a token does not reach the connectors of your claude.ai account. Sets `JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE`. |
 | `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](setup.md#running-the-editor). |
 | `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
 | `editor.dataDir` | `/var/lib/joseph/editor` | Where the extensions you install are kept, and in `preferences` your settings, shortcuts, tasks and snippets for every browser. |
@@ -100,6 +105,10 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_SSH_DESTINATION` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host` or a host alone. The NixOS module sets it from `sshDestination`. Unset, the command names the app's host (`PHX_HOST`, or the host of `JOSEPH_URL`) and SSH logs in as the user's own name. |
 | `JOSEPH_GIT_JAIL` | The path of bubblewrap (`bwrap`), in which the server runs its own git commands on local files. The NixOS module sets it. Unset or empty, they run without a sandbox, still with the repository's hooks and filters turned off, and the server logs a warning at start. See [How the server uses git](setup.md#how-the-server-uses-git). |
 | `JOSEPH_GIT_HOSTS` | The hosts, separated by commas, that the server's own git may fetch from besides github.com, gitlab.com, codeberg.org and bitbucket.org. The NixOS module sets it from `gitHosts`. |
+| `JOSEPH_TASK_SANDBOX` | The path of bubblewrap (`bwrap`) for the sandbox that tasks can run in. Unset or empty, there is none, and a task that the policy says must be sandboxed does not start. See [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox). |
+| `JOSEPH_SANDBOXES_DIR` | Where the home folder of each sandboxed task is made. |
+| `JOSEPH_CLAUDE_LOGIN_DIR` | The folder that holds Claude Code's sign-in. Set, every Claude Code session the server starts gets `CLAUDE_SECURESTORAGE_CONFIG_DIR` with this value. See [Claude Code's sign-in](setup.md#claude-codes-sign-in). |
+| `JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE` | The file with the token a sandboxed Claude Code signs in with when there is no sign-in folder. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_FILES_URL` | Not one you set: the server gives each agent the address of its own files area under this name, made from `JOSEPH_URL` (or `PHX_HOST` and `PORT`). Behind a proxy, a wrong `JOSEPH_URL` gives agents addresses that browsers cannot open. |
 | `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
@@ -329,6 +338,43 @@ A name for a named workspace is one or more parts joined by `/`. Each part begin
 
 If a task's scratch area turns out to be worth keeping, ask Joseph to keep it. Once the task has finished, and while its area is still there, Joseph can move the area into the vault as a named workspace (`promote_workspace`). That includes an archived task whose area has not been removed yet.
 
+### The sandbox for tasks
+
+Where the server has a sandbox ([Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox)), the `sandbox` section of the front matter says which tasks run in it. Without the section none does. On such a server the file itself has to be there, with its front matter whole: while it is missing, empty or cut short, or its front matter sets nothing, the server starts no task and pushes for none, where a server without a sandbox would carry on with the starter.
+
+Such a server also stops at anything in the front matter that it does not fully understand, so that a slip never turns the sandbox off without a word: a `sandbox:`, or a key in it, with nothing under it, a top-level section it does not know, a key written twice, a second YAML document, or a name in the `sandbox` section that is not a listed repository. The refusal names what is wrong. Tasks start again once the file is put right. A server without a sandbox reads an empty `sandbox:` or key as one that is not there. A mistake in the section does not stop its tasks: it leaves the whole section out, writes a warning to its log at each start, and Joseph tells you with the task. A section with no mistake counts there too, so a task it puts in the sandbox is refused, and never runs outside it without a word. Take the section out, or set the sandbox up, to have such tasks run.
+
+```yaml
+sandbox:
+  default: off             # off | on
+  workspaces:              # by kind of workspace: repo, scratch, named, none
+    scratch: on
+  repos:                   # by repository, which comes before the kind
+    app: on
+    legacy: off
+  folders:                 # more folders for a sandboxed task
+    all:                   # for every sandboxed task
+      - /srv/reference
+    app:                   # for tasks on the repository app
+      - /srv/fixtures
+      - path: /srv/cache/app
+        write: true
+  no_push:                 # repositories the server pushes nothing for
+    - legacy
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `sandbox.default` | Whether a task runs in the sandbox when nothing below says: `off` (the default) or `on`. |
+| `sandbox.workspaces.<kind>` | The same for one kind of workspace: `repo`, `scratch`, `named` or `none`. |
+| `sandbox.repos.<name>` | The same for one listed repository. It comes before the kind's setting. |
+| `sandbox.folders.<name>`, `sandbox.folders.all` | Folders a sandboxed task on that repository, or every sandboxed task, sees besides its own. Each is an absolute path, read-only, or a mapping with `path` and `write: true`. Each is judged by where it really is, with links followed, and that folder is what the task sees at the path you wrote. A folder reached through one that tasks can write to, such as another folder given with `write: true` or a task's workspace, stops the task too. A folder you no longer give with `write: true` still counts until the tasks that were given it are archived. A folder that is missing, that is or holds the home of the server's user or one of the server's own folders (`paths.*`, the database's folder, Claude Code's sign-in), or that is inside the server's runtime folder, files, attachments, configuration, vault, `paths.sandboxes` or the sign-in's folder stops the task from starting. A folder that is replaced by another while the task starts stops it too. |
+| `sandbox.no_push` | Repositories whose sandboxed tasks may not have their branch pushed by the server. Such a task commits and leaves its work on the machine. |
+
+The setting is read when a task is made, and the task keeps the answer: a change applies to tasks started after it. A task that must be sandboxed and cannot be is refused before anything is made for it, and the refusal says why. It never runs outside the sandbox in that case. Joseph's own agent is not sandboxed, as it has no tools but Joseph's.
+
+Everything under `sandbox.folders` is given to the tasks, to read or to change as it says, so name nothing there that holds a key or a login.
+
 ## Work on a repository
 
 Two settings govern work on a repository, and they answer different questions:
@@ -418,7 +464,7 @@ With `none`, say in the text of AGENTS.md, or in the conversation, what you want
 
 The values of `repo_finish` are named for the branch lane. On the direct lane, `pull-request` and `push` both mean commit and push to the default branch, and `none` switches the rule and the check off there as well.
 
-Agents open pull requests with `gh`, so it has to be installed and logged in (`gh auth login`, or a `GH_TOKEN` in the service's environment) for the user the service runs as, and that user has to be able to push to `origin`.
+Agents open pull requests with `gh`, so it has to be installed and logged in (`gh auth login`, or a `GH_TOKEN` in the service's environment) for the user the service runs as, and that user has to be able to push to `origin`. For a sandboxed task the server opens the pull request, and records it only when its address is on the host in the remote's address. On a GitHub Enterprise server whose web pages have another host name, the pull request is opened, the task is told that it was not recorded, and you have to look it up yourself.
 
 ## Pages
 

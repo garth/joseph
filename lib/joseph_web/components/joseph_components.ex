@@ -774,6 +774,60 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  Whether a task runs inside the sandbox (`Joseph.Sandbox`) or outside it,
+  with the rule of the policy that decided, which is why. Nothing is
+  drawn for a session with no rule: one started on a server that has no
+  sandbox, or before it had one, and Joseph's own.
+
+  A task that must be sandboxed is said to be in the sandbox only once
+  its agent has started there, which is when the session has the
+  harness's ID for it: the server records that with a start the sandbox
+  confirmed from inside (`Joseph.Harness.Tmux.start/3`). Until then, and
+  for a task whose start failed, the mark says that the sandbox is
+  required.
+  """
+  attr :session, :map, required: true
+  attr :id, :string, required: true
+  attr :rule, :boolean, default: false, doc: "whether the rule is written out, not only a title"
+  attr :class, :any, default: nil
+
+  def sandbox_mark(assigns) do
+    assigns = assign(assigns, :state, sandbox_state(assigns.session))
+
+    ~H"""
+    <p
+      :if={@session.sandbox_rule}
+      id={@id}
+      data-sandbox={@state}
+      title={"The policy decided: #{@session.sandbox_rule}"}
+      class={["flex items-center gap-1.5 text-xs text-ink-muted", @class]}
+    >
+      <.icon
+        name={
+          if @state == "inside", do: "hero-shield-check-mini", else: "hero-shield-exclamation-mini"
+        }
+        class={
+          if @state == "outside", do: "size-3.5 shrink-0 text-warning", else: "size-3.5 shrink-0"
+        }
+      />
+      <span class="min-w-0 break-words">
+        {sandbox_label(@state)}
+        <span :if={@rule}>({@session.sandbox_rule})</span>
+        <span :if={!@rule} class="sr-only">({@session.sandbox_rule})</span>
+      </span>
+    </p>
+    """
+  end
+
+  defp sandbox_state(%{sandbox: true, native_session_id: id}) when is_binary(id), do: "inside"
+  defp sandbox_state(%{sandbox: true}), do: "required"
+  defp sandbox_state(_session), do: "outside"
+
+  defp sandbox_label("inside"), do: "In the sandbox"
+  defp sandbox_label("required"), do: "Sandbox required"
+  defp sandbox_label("outside"), do: "Outside the sandbox"
+
+  @doc """
   A link to a task's pull request, which opens in a new tab. Only an
   `http` or `https` address is made into a link.
   """
@@ -1411,6 +1465,13 @@ defmodule JosephWeb.JosephComponents do
   def waiting_reason("dialog"),
     do:
       "The terminal shows a prompt, or a screen the server does not know. Answer or close it there."
+
+  def waiting_reason("first_message"),
+    do:
+      "OpenCode has not yet taken the message it was started with, and later ones wait for " <>
+        "that. If it stays so, OpenCode may not have loaded the server's plugin, which sends " <>
+        "that message and keeps the task to its model. Don't type in the terminal then: cancel " <>
+        "the task and start a new one."
 
   def waiting_reason("policy"),
     do:

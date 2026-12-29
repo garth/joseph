@@ -39,6 +39,13 @@ defmodule Joseph.Policy do
     * `workspaces.git_mode`: the git mode of a repository that names none
       in the server's configuration: `branch`, `direct` or `mixed` (the
       default). See `Joseph.Workspaces`.
+    * `sandbox`: which tasks run in the sandbox (`sandboxed?/3`), by
+      `default`, by workspace type under `workspaces` and by repository
+      under `repos`, each `off` or `on`. `sandbox.folders` gives the
+      tasks of a repository, or with `all` every sandboxed task, more
+      folders (`sandbox_folders/2`), and `sandbox.no_push` names the
+      repositories whose sandboxed tasks the server pushes nothing for
+      (`push?/2`)
     * `limits`: the limits on messages between linked tasks
       (`Joseph.Messages`), each a whole number or, for a time, a duration
       such as `4h`. `0` turns one off. `peers_per_task` (4),
@@ -90,6 +97,12 @@ defmodule Joseph.Policy do
             git_mode: "mixed",
             limits: %{},
             across_repositories: false,
+            # Which tasks run in a sandbox (`sandboxed?/3`).
+            sandbox: %{default: :off, workspaces: %{}, repos: %{}, folders: %{}, no_push: []},
+            # What is wrong with that section, where a server with no
+            # sandbox left it out (`load/0`).
+            sandbox_problem: nil,
+
             # Each `%{server: name, label: text, read: [tool]}`.
             connectors: [],
             connectors_given?: false,
@@ -120,11 +133,20 @@ defmodule Joseph.Policy do
 
   def path, do: Path.join(Paths.get(:config), "AGENTS.md")
 
-  @doc "Reads the policy. Returns `{:ok, policy}` or `{:error, {:invalid_policy, problems}}`."
+  @doc """
+  Reads the policy. Returns `{:ok, policy}` or `{:error, {:invalid_policy, problems}}`.
+
+  On a server with no sandbox a mistake in the `sandbox` section stops
+  nothing, since the section could sandbox nothing there. The section is
+  then left out and `sandbox_problem` says what is wrong with it, which
+  the log and the answer to `start_task` pass on. A section without a
+  mistake counts there too: a task it puts in the sandbox is refused
+  (`Joseph.Sandbox.able/4`).
+  """
   def load do
     case File.read(path()) do
       {:ok, text} ->
-        parse(text)
+        read(text, &unset_empty/1, Joseph.Sandbox.command() != nil)
 
       {:error, :enoent} ->
         parse(File.read!(template()))
@@ -134,19 +156,145 @@ defmodule Joseph.Policy do
     end
   end
 
+  @doc """
+  Reads the policy for a decision that protects something: whether a
+  task runs in the sandbox, and whether the server pushes for one. The
+  file itself has to be there, with front matter that opens, closes and
+  sets something. `load/0` reads the starter in place of a missing file,
+  and gives every setting its default for a file that is empty or was cut
+  short. The defaults sandbox nothing and allow every push, so here each
+  of those is `{:error, {:invalid_policy, problems}}`.
+
+  So is anything this reader could understand in another way than it was
+  meant: a key written twice, of which YAML keeps one, a second document,
+  which would be read in place of the first, a name in the `sandbox`
+  section that is no listed repository, and that section, or a key in it,
+  with nothing under it, which `parse/1` reads as one that is not there.
+  """
+  def load_own do
+    with {:ok, text} <- File.read(path()),
+         {yaml, _body} <- split(text),
+         {:ok, data} when data != %{} <- read_yaml(yaml),
+         :ok <- one_reading(yaml),
+         :ok <- known(data),
+         {:ok, policy} <- read(text, & &1),
+         :ok <- listed(policy) do
+      {:ok, policy}
+    else
+      {:ok, _nothing} ->
+        {:error, {:invalid_policy, ["#{path()}: the front matter sets nothing"]}}
+
+      :none ->
+        {:error, {:invalid_policy, ["#{path()}: no front matter that opens and closes"]}}
+
+      {:error, {:invalid_policy, _problems}} = error ->
+        error
+
+      {:error, reason} ->
+        {:error, {:invalid_policy, ["#{path()}: #{:file.format_error(reason)}"]}}
+    end
+  end
+
+  @sections ~w(delegation workspaces coordinator limits links sandbox connectors)
+
+  # A slip in the name of a section would leave the section out, and one
+  # in `sandbox` would turn the sandbox off.
+  defp known(data) do
+    case Map.keys(data) -- @sections do
+      [] ->
+        :ok
+
+      keys ->
+        {:error,
+         {:invalid_policy,
+          for(key <- keys, do: "#{inspect(key)} is not a section the server knows")}}
+    end
+  end
+
+  defp one_reading(yaml) do
+    with {:ok, [document]} <- YamlElixir.read_all_from_string(yaml, maps_as_keywords: true),
+         nil <- repeated(document) do
+      :ok
+    else
+      {:ok, _documents} -> invalid("the front matter holds more than one document")
+      {:error, error} -> invalid("front matter: " <> Exception.message(error))
+      key -> invalid("the key #{inspect(key)} is there twice in one section")
+    end
+  end
+
+  # The first key that is twice in one mapping, read as a list of pairs.
+  defp repeated([{_key, _value} | _] = pairs) do
+    keys = for {key, _value} <- pairs, do: key
+
+    List.first(keys -- Enum.uniq(keys)) ||
+      Enum.find_value(pairs, fn {_key, value} -> repeated(value) end)
+  end
+
+  defp repeated(list) when is_list(list), do: Enum.find_value(list, &repeated/1)
+  defp repeated(_value), do: nil
+
+  # A slip in a repository's name would leave the one that was meant out
+  # of the sandbox, or let its work be pushed.
+  defp listed(%__MODULE__{sandbox: sandbox}) do
+    listed = Map.keys(Application.get_env(:joseph, :repos, %{}))
+
+    named =
+      for {key, names} <- [
+            repos: Map.keys(sandbox.repos),
+            folders: Map.keys(sandbox.folders) -- ["all"],
+            no_push: sandbox.no_push
+          ],
+          name <- names,
+          name not in listed,
+          do: "sandbox.#{key} names #{inspect(name)}, which is not a listed repository"
+
+    if named == [], do: :ok, else: {:error, {:invalid_policy, named}}
+  end
+
+  defp invalid(problem), do: {:error, {:invalid_policy, [problem]}}
+
   @doc "The starter AGENTS.md that ships with Joseph."
   def template, do: Application.app_dir(:joseph, "priv/templates/AGENTS.md")
 
-  @doc "Reads a policy from the text of an AGENTS.md."
-  def parse(text) when is_binary(text) do
-    with {:ok, yaml, body} <- split(text),
-         {:ok, data} <- read_yaml(yaml) do
+  @doc """
+  Reads a policy from the text of an AGENTS.md. A `sandbox` section with
+  nothing under it, or a key in it with nothing, sets nothing, as in any
+  other section.
+  """
+  def parse(text) when is_binary(text), do: read(text, &unset_empty/1)
+
+  defp unset_empty(%{"sandbox" => section} = data),
+    do: %{data | "sandbox" => filled(section || %{})}
+
+  defp unset_empty(data), do: data
+
+  defp filled(%{} = map),
+    do: for({key, value} <- map, value != nil, into: %{}, do: {key, filled(value)})
+
+  defp filled(value), do: value
+
+  # `prepare` is given what the front matter says before it is checked.
+  # With `strict?` false a mistake in the `sandbox` section is put in
+  # `sandbox_problem`, and the section is left out.
+  defp read(text, prepare, strict? \\ true) do
+    # A text with no front matter is all guidance.
+    {yaml, body} = with :none <- split(text), do: {"", text}
+
+    with {:ok, data} <- read_yaml(yaml) do
+      data = prepare.(data)
       delegation = section(data, "delegation")
       workspaces = section(data, "workspaces")
       coordinator = section(data, "coordinator")
       limits = section(data, "limits")
       links = section(data, "links")
+      sandbox = section(data, "sandbox")
       defaults = %__MODULE__{}
+
+      {sandbox, sandbox_problem} =
+        case sandbox(data, sandbox) do
+          {:error, problem} when not strict? -> {{:ok, defaults.sandbox}, problem}
+          read -> {read, nil}
+        end
 
       default_harness = string(delegation, "delegation.default_harness", defaults.default_harness)
 
@@ -169,6 +317,8 @@ defmodule Joseph.Policy do
         limits: limits(limits),
         across_repositories:
           one_of(links, "links.across_repositories", [true, false], defaults.across_repositories),
+        sandbox: sandbox,
+        sandbox_problem: {:ok, sandbox_problem},
         connectors: connectors(data["connectors"]),
         # `connectors: []` says that there are none. A file that leaves the
         # key out, or that lost its front matter, says nothing about them.
@@ -244,6 +394,153 @@ defmodule Joseph.Policy do
       _ -> "branch"
     end
   end
+
+  @workspace_types ~w(repo scratch named none)
+
+  @doc """
+  How a task with a workspace of `type` (`"repo"`, `"scratch"`, `"named"`
+  or `"none"`), in the repository `repo` if it has one, is to run, and
+  the setting that says so: `{:off | :on, rule}`. `:on` is in the sandbox
+  (`Joseph.Sandbox`) or not at all, and `:off` is as it does without one.
+
+  The repository's own entry under `sandbox.repos` decides first, then
+  the workspace type's under `sandbox.workspaces`, then `sandbox.default`,
+  which is off unless the policy says otherwise.
+  """
+  def sandboxed?(%__MODULE__{sandbox: sandbox}, type, repo) do
+    type = if type in @workspace_types, do: type, else: "none"
+
+    cond do
+      type == "repo" and is_binary(repo) and sandbox.repos[repo] != nil ->
+        {sandbox.repos[repo], "sandbox.repos.#{repo}=#{sandbox.repos[repo]}"}
+
+      sandbox.workspaces[type] != nil ->
+        {sandbox.workspaces[type], "sandbox.workspaces.#{type}=#{sandbox.workspaces[type]}"}
+
+      true ->
+        {sandbox.default, "sandbox.default=#{sandbox.default}"}
+    end
+  end
+
+  @doc """
+  The folders the policy gives a sandboxed task in the repository `repo`
+  (`nil` for a task in none) beyond its own: `{path, :read | :write}` for
+  each entry under `sandbox.folders.all` and under the repository's name.
+  An entry is a path, which the task may read, or a mapping with `path`
+  and `write: true`.
+  """
+  def sandbox_folders(%__MODULE__{sandbox: %{folders: folders}}, repo) do
+    Map.get(folders, "all", []) ++ if(is_binary(repo), do: Map.get(folders, repo, []), else: [])
+  end
+
+  @doc """
+  Whether the server pushes the branch of a sandboxed task in `repo`:
+  not for a repository under `sandbox.no_push`.
+  """
+  def push?(%__MODULE__{sandbox: %{no_push: no_push}}, repo), do: repo not in no_push
+
+  # The `sandbox` section. A section that is there and is not a mapping is
+  # a mistake, and so is a name or a value it does not know: a slip there
+  # must not read as off. One with nothing in it gets here only from
+  # `load_own/0`, for a server that has a sandbox.
+  defp sandbox(data, section) do
+    with :ok <- mapping(data, "sandbox"),
+         :ok <- known(section, "sandbox", ~w(default workspaces repos folders no_push)),
+         {:ok, default} <- mode(Map.get(section, "default", "off"), "sandbox.default"),
+         {:ok, workspaces} <- switches(section, "sandbox.workspaces"),
+         :ok <- known(workspaces, "sandbox.workspaces", @workspace_types),
+         {:ok, repos} <- switches(section, "sandbox.repos"),
+         {:ok, folders} <- folders(Map.get(section, "folders", %{})),
+         {:ok, no_push} <- names(Map.get(section, "no_push", []), "sandbox.no_push") do
+      {:ok,
+       %{
+         default: default,
+         workspaces: workspaces,
+         repos: repos,
+         folders: folders,
+         no_push: no_push
+       }}
+    end
+  end
+
+  defp folders(%{} = map) do
+    Enum.reduce_while(map, {:ok, %{}}, fn {name, entries}, {:ok, done} ->
+      with true <- is_binary(name) and is_list(entries),
+           folders = Enum.map(entries, &folder/1),
+           false <- :error in folders do
+        {:cont, {:ok, Map.put(done, name, folders)}}
+      else
+        _ ->
+          {:halt,
+           {:error,
+            "sandbox.folders.#{name} must be a list of absolute paths, each a string or a " <>
+              "mapping with path and write"}}
+      end
+    end)
+  end
+
+  defp folders(other), do: {:error, "sandbox.folders must be a mapping, not #{inspect(other)}"}
+
+  defp folder("/" <> _ = path), do: if(".." in Path.split(path), do: :error, else: {path, :read})
+
+  defp folder(%{"path" => path} = entry) when is_binary(path) do
+    case {folder(path), Map.get(entry, "write", false), Map.keys(entry) -- ~w(path write)} do
+      {{path, :read}, true, []} -> {path, :write}
+      {{path, :read}, false, []} -> {path, :read}
+      _ -> :error
+    end
+  end
+
+  defp folder(_other), do: :error
+
+  defp names(list, name) do
+    if is_list(list) and Enum.all?(list, &is_binary/1),
+      do: {:ok, list},
+      else: {:error, "#{name} must be a list of names, not #{inspect(list)}"}
+  end
+
+  defp mapping(data, name) do
+    case Map.get(data, name, %{}) do
+      %{} -> :ok
+      other -> {:error, "#{name} must be a mapping, not #{inspect(other)}"}
+    end
+  end
+
+  defp known(map, name, allowed) do
+    case Enum.reject(Map.keys(map), &(&1 in allowed)) do
+      [] -> :ok
+      unknown -> {:error, "#{name} does not take #{Enum.map_join(unknown, ", ", &inspect/1)}"}
+    end
+  end
+
+  defp switches(section, name) do
+    case Map.get(section, key(name), %{}) do
+      %{} = map ->
+        Enum.reduce_while(map, {:ok, %{}}, fn {entry, value}, {:ok, done} ->
+          case mode(value, "#{name}.#{entry}") do
+            {:ok, mode} when is_binary(entry) ->
+              {:cont, {:ok, Map.put(done, entry, mode)}}
+
+            {:ok, _} ->
+              {:halt, {:error, "#{name} has a name that is not text: #{inspect(entry)}"}}
+
+            error ->
+              {:halt, error}
+          end
+        end)
+
+      other ->
+        {:error, "#{name} must be a mapping, not #{inspect(other)}"}
+    end
+  end
+
+  # YAML reads a bare `on` or `off` as text and `true` or `false` as a
+  # boolean, and people write both.
+  defp mode(true, _name), do: {:ok, :on}
+  defp mode(false, _name), do: {:ok, :off}
+  defp mode("on", _name), do: {:ok, :on}
+  defp mode("off", _name), do: {:ok, :off}
+  defp mode(other, name), do: {:error, "#{name} must be on or off, not #{inspect(other)}"}
 
   @doc """
   What the policy says of the tool `name`, as a harness names it
@@ -373,9 +670,9 @@ defmodule Joseph.Policy do
 
   defp split(text) do
     case Regex.run(~r/\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?\z/s, text) do
-      [_, yaml] -> {:ok, yaml, ""}
-      [_, yaml, body] -> {:ok, yaml, body}
-      nil -> {:ok, "", text}
+      [_, yaml] -> {yaml, ""}
+      [_, yaml, body] -> {yaml, body}
+      nil -> :none
     end
   end
 

@@ -99,6 +99,13 @@ defmodule Joseph.Sessions.Session do
     # both back to `nil` unless the files are gone; unarchiving leaves them.
     field :cleaned_up_at, :utc_datetime_usec
     field :files_removed_at, :utc_datetime_usec
+    # Whether the session's agent runs in the sandbox (`Joseph.Sandbox`).
+    # Set before its first start, from the policy as it is then, and never
+    # taken back: an agent is resumed the way it was started.
+    field :sandbox, :boolean, default: false
+    # The setting that decided it, in or out, on a server that has a
+    # sandbox, for the mark on the task's card.
+    field :sandbox_rule, :string
     # The number of a conversation of Joseph's (kind `coordinator`), from
     # 1, given when it is created (`Joseph.Sessions.create_session/1`), so
     # that the order of the conversations never depends on the clock.
@@ -163,7 +170,9 @@ defmodule Joseph.Sessions.Session do
       :config_version,
       :progress,
       :wait_for,
-      :wait_until
+      :wait_until,
+      :sandbox,
+      :sandbox_rule
     ])
     |> validate_required([:kind, :origin])
     |> validate_inclusion(:kind, @kinds)

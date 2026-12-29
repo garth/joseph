@@ -14,6 +14,13 @@ defmodule Joseph.MCP.Connection do
   way a call it is in the middle of is finished and answered before the
   socket closes.
 
+  A connection to the tasks' socket (`Joseph.MCP.tasks_socket_path/0`,
+  started with `{:tasks, socket}`) serves a session that runs in the
+  sandbox and nobody else: a caller with no token, a session that is not
+  sandboxed and Joseph's own are refused, whatever they ask and whether
+  the session is open or has ended. A caller that is refused leaves
+  nothing in the session's log.
+
   Its state and the messages it is sent hold the token and the text of
   requests, so nothing here may crash with them in hand: a request that
   fails is answered with an error (`Joseph.MCP.Protocol`), and
@@ -33,16 +40,25 @@ defmodule Joseph.MCP.Connection do
   # A single message larger than this closes the connection.
   @max_line 8 * 1024 * 1024
 
+  # The kinds of session that can run in the sandbox. Joseph's own never
+  # does (`Joseph.Sandbox.decide/1`).
+  @sandboxed_kinds ["worker", "long-running"]
+
   def start_link(socket), do: GenServer.start_link(__MODULE__, socket)
+
+  @impl true
+  def init({:tasks, socket}) do
+    Process.flag(:trap_exit, true)
+    {:ok, %{socket: socket, buffer: "", phase: :token, caller: nil, tasks: true}}
+  end
+
+  def init(socket) do
+    Process.flag(:trap_exit, true)
+    {:ok, %{socket: socket, buffer: "", phase: :token, caller: nil, tasks: false}}
+  end
 
   @doc "Called by the listener once it has handed the socket to this process."
   def activate(pid), do: GenServer.cast(pid, :activate)
-
-  @impl true
-  def init(socket) do
-    Process.flag(:trap_exit, true)
-    {:ok, %{socket: socket, buffer: "", phase: :token, caller: nil}}
-  end
 
   @impl true
   def handle_cast(:activate, state), do: listen(state)
@@ -86,10 +102,10 @@ defmodule Joseph.MCP.Connection do
   defp handle_line("", state), do: state
 
   defp handle_line(line, %{phase: :token} = state),
-    do: %{state | phase: :rpc, caller: check(line)}
+    do: %{state | phase: :rpc, caller: check(line, state.tasks)}
 
   defp handle_line(line, %{caller: {:unchecked, hello}} = state) do
-    caller = check(hello)
+    caller = check(hello, state.tasks)
     Protocol.serve(line, with({:unchecked, _hello} <- caller, do: :unchecked), &reply(state, &1))
     %{state | caller: caller}
   end
@@ -106,8 +122,28 @@ defmodule Joseph.MCP.Connection do
   # before it could be is answered that nothing was done. Closing the
   # connection would leave a hook, which has sent its one request by then,
   # with no word of what became of it.
-  defp check(hello) do
-    caller(hello)
+  #
+  # Whether this socket serves the session is settled first, from the
+  # session's row alone, and only then is anything done in its name. A
+  # caller that is refused has changed nothing.
+  defp check(hello, tasks?) do
+    case Jason.decode(hello) do
+      # `joseph login` and `joseph phone` have no session to act as, and
+      # the tasks' socket serves sessions only.
+      {:ok, %{"token" => ""}} ->
+        if tasks?, do: :refused, else: nil
+
+      {:ok, %{"token" => token} = message} ->
+        with {:ok, session} <- MCP.session(token),
+             true <- admit(session, tasks?) do
+          caller(session, message["reconnect"] == true)
+        else
+          _ -> :refused
+        end
+
+      _ ->
+        :refused
+    end
   catch
     kind, reason ->
       Logger.warning(
@@ -118,30 +154,29 @@ defmodule Joseph.MCP.Connection do
       {:unchecked, hello}
   end
 
-  defp caller(line) do
-    case Jason.decode(line) do
-      # `joseph login` and `joseph phone` have no session to act as.
-      {:ok, %{"token" => ""}} ->
-        nil
+  # The tasks' socket is the one a sandboxed task can reach, so it takes
+  # the session of an agent that runs in the sandbox and no other: not
+  # Joseph's own, and not a task that runs outside one. That holds for a
+  # session that has ended too, which the row still says of it, so the
+  # late hook of a sandboxed agent is answered and nobody else's is. The
+  # main socket takes any session.
+  defp admit(%Session{}, false), do: true
 
-      {:ok, %{"token" => token} = hello} ->
-        case MCP.authenticate(token) do
-          {:ok, session} ->
-            if hello["reconnect"] == true, do: note_reconnect(session)
-            session
+  defp admit(%Session{sandbox: sandbox, kind: kind}, true),
+    do: sandbox == true and kind in @sandboxed_kinds
 
-          {:error, {:ended, id}} ->
-            {:ended, id}
+  # What the connection acts as, for a session this socket serves.
+  defp caller(session, reconnect?) do
+    case MCP.standing(session) do
+      {:ok, session} ->
+        if reconnect?, do: note_reconnect(session)
+        session
 
-          {:error, :ended} ->
-            :ended
+      {:error, {:ended, id}} ->
+        {:ended, id}
 
-          {:error, :unauthorised} ->
-            :refused
-        end
-
-      _ ->
-        :refused
+      {:error, :ended} ->
+        :ended
     end
   end
 

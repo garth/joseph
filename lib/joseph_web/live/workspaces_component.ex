@@ -1,7 +1,7 @@
 defmodule JosephWeb.WorkspacesComponent do
   @moduledoc """
   The workspaces button in the header and the overlay it opens: a
-  read-only list of every workspace the server knows about
+  list of every workspace the server knows about
   (`Joseph.Workspaces.Overview`), each with its type, its size on disk,
   and for a git workspace the repository's git mode, its lane and its
   branch, with a link to the task that used it last.
@@ -47,6 +47,16 @@ defmodule JosephWeb.WorkspacesComponent do
   with "at least" until all are, and sorting by size uses it. A row whose
   figure is on its way says so.
 
+  The list changes nothing, with one exception: a repository of a
+  sandboxed task that the server kept after its task (`:kept`) has a
+  Remove button (`#workspace-<id>-remove`). It opens a box under the row,
+  `#workspace-<id>-removal`, that says what would be lost, which git is
+  asked at that moment and away from the page, and the button in it
+  deletes the folder. It deletes only what the box said: when that has
+  changed meanwhile, the box says the new and asks again
+  (`Joseph.Workspaces.discard/3`). What came of it is said in
+  `#workspaces-status`.
+
   `on_mount/4`, in the `:device` live_session, passes the figures on to
   the component and opens the overlay when the address has
   `workspaces=1`.
@@ -54,6 +64,7 @@ defmodule JosephWeb.WorkspacesComponent do
 
   use JosephWeb, :live_component
 
+  alias Joseph.Workspaces
   alias Joseph.Workspaces.{Overview, Sizes}
 
   import JosephWeb.JosephComponents,
@@ -131,7 +142,9 @@ defmodule JosephWeb.WorkspacesComponent do
       sizes: %{},
       measuring: MapSet.new(),
       expanded: MapSet.new(),
-      pages: %{}
+      pages: %{},
+      removal: nil,
+      said: nil
     ]
   end
 
@@ -200,7 +213,84 @@ defmodule JosephWeb.WorkspacesComponent do
       else: {:noreply, socket}
   end
 
+  # What would be lost is looked up first, and shown, and only the button
+  # beside it deletes.
+  def handle_event("removal", %{"id" => id}, socket) when is_binary(id) do
+    case kept(socket, id) do
+      nil ->
+        {:noreply, socket}
+
+      workspace ->
+        {:noreply,
+         socket
+         |> assign(
+           removal: %{id: id, loss: nil, changed: false, unknown: false, busy: true},
+           said: nil
+         )
+         |> start_async(:removal, fn -> {id, Workspaces.would_lose(workspace)} end)}
+    end
+  end
+
+  def handle_event("keep", _params, socket), do: {:noreply, assign(socket, :removal, nil)}
+
+  # The step for a repository that the server could not read all of: the
+  # user goes on although the list is not complete.
+  def handle_event("unknown", %{"id" => id}, socket) do
+    case socket.assigns.removal do
+      %{id: ^id, loss: %{}, busy: false} = removal ->
+        {:noreply, assign(socket, :removal, %{removal | unknown: true})}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("remove", %{"id" => id}, socket) do
+    with %{id: ^id, loss: %{} = loss, busy: false} = removal <- socket.assigns.removal,
+         %{} = workspace <- kept(socket, id) do
+      {:noreply,
+       socket
+       |> assign(:removal, %{removal | busy: true})
+       |> start_async(:removal, fn ->
+         {id, Workspaces.discard(workspace, loss, unknown: removal.unknown)}
+       end)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
   @impl true
+  def handle_async(:removal, {:ok, {id, answer}}, socket) do
+    case {socket.assigns.removal, answer} do
+      {_removal, {:removed, workspace}} ->
+        {:noreply,
+         socket
+         |> assign(removal: nil, said: "The repository of #{workspace.branch} was removed.")
+         |> reload()}
+
+      {%{id: ^id} = removal, {:ok, loss}} ->
+        {:noreply, assign(socket, :removal, %{removal | loss: loss, busy: false})}
+
+      {%{id: ^id} = removal, {:changed, loss}} ->
+        removal = %{removal | loss: loss, changed: true, unknown: false, busy: false}
+        {:noreply, assign(socket, :removal, removal)}
+
+      {%{id: ^id}, {:kept, reason}} ->
+        {:noreply,
+         socket
+         |> assign(removal: nil, said: "Nothing was removed: #{why(reason)}.")
+         |> reload()}
+
+      _closed ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async(:removal, {:exit, _reason}, socket) do
+    {:noreply,
+     assign(socket, removal: nil, said: "The server could not finish. Look at the list again.")}
+  end
+
   def handle_async(:overview, {:ok, entries}, socket) do
     if socket.assigns.open do
       ids = MapSet.new(entries, & &1.id)
@@ -235,6 +325,19 @@ defmodule JosephWeb.WorkspacesComponent do
       {:noreply, socket}
     end
   end
+
+  defp reload(socket), do: if(socket.assigns.open, do: load(socket), else: socket)
+
+  defp kept(socket, "ws-" <> workspace_id = id) do
+    entries = Enum.flat_map(socket.assigns.entries, &[&1 | &1.children])
+
+    if Enum.any?(entries, &(&1.id == id and &1.kept)), do: Workspaces.get(workspace_id)
+  end
+
+  defp kept(_socket, _id), do: nil
+
+  defp why({:git, output}), do: output
+  defp why(reason), do: Workspaces.explain(reason) || "the server could not remove it"
 
   defp group(socket, id),
     do: Enum.find(socket.assigns.entries, &(&1.id == id and &1.children != []))
@@ -444,6 +547,9 @@ defmodule JosephWeb.WorkspacesComponent do
           </div>
         </:head>
 
+        <p id="workspaces-status" role="status" class="mb-2 text-sm text-ink-muted empty:hidden">
+          {@said}
+        </p>
         <p
           :if={@loading}
           id="workspaces-loading"
@@ -474,6 +580,7 @@ defmodule JosephWeb.WorkspacesComponent do
             measuring={@measuring}
             expanded={MapSet.member?(@expanded, entry.id)}
             page={page(assigns, entry.id)}
+            removal={@removal}
             target={@myself}
           />
         </ul>
@@ -493,6 +600,7 @@ defmodule JosephWeb.WorkspacesComponent do
   attr :target, :any, default: nil
   attr :page, :integer, default: 0, doc: "for a group, the page of children on show (from 0)"
   attr :nested, :boolean, default: false, doc: "a child, under its repository or group"
+  attr :removal, :map, default: nil, doc: "the removal that is asked about, of whichever row"
 
   # One workspace, in a grid of two lines: its name, its kind and its git
   # facts with its size and the VS Code and terminal buttons on the right, and under
@@ -614,6 +722,18 @@ defmodule JosephWeb.WorkspacesComponent do
           <span :if={@path} id={"workspace-#{@entry.id}-path"} class="workspaces-path" title={@path}>
             <span dir="ltr">{@path}</span>
           </span>
+          <button
+            :if={@entry.kept}
+            type="button"
+            id={"workspace-#{@entry.id}-remove"}
+            aria-label={"Remove #{@entry.name}"}
+            title="The task is over and the server kept its repository"
+            aria-expanded={to_string(@removal != nil and @removal.id == @entry.id)}
+            phx-click={JS.push("removal", value: %{id: @entry.id}, target: @target)}
+            class="glass-btn glass-btn-quiet workspaces-disclosure"
+          >
+            <.icon name="hero-trash" class="size-3.5" /><span>Remove…</span>
+          </button>
         </div>
         <div :if={@code || @terminal} class="workspaces-code">
           <.code_link id={"workspace-#{@entry.id}-code"} href={@code} name={@entry.name} icon_only />
@@ -624,6 +744,12 @@ defmodule JosephWeb.WorkspacesComponent do
           />
         </div>
       </div>
+      <.removal
+        :if={@entry.kept and @removal != nil and @removal.id == @entry.id}
+        entry={@entry}
+        removal={@removal}
+        target={@target}
+      />
       <ul
         :if={@group? and @expanded}
         id={"workspace-#{@entry.id}-children"}
@@ -636,11 +762,99 @@ defmodule JosephWeb.WorkspacesComponent do
           editor={@editor}
           sizes={@sizes}
           measuring={@measuring}
+          removal={@removal}
+          target={@target}
           nested
         />
       </ul>
       <.pager :if={@group? and @expanded} entry={@entry} page={@page} target={@target} />
     </li>
+    """
+  end
+
+  attr :entry, :map, required: true
+  attr :removal, :map, required: true
+  attr :target, :any, required: true
+
+  # What goes with a repository that the server kept, and the button that
+  # deletes it.
+  defp removal(assigns) do
+    ~H"""
+    <div
+      id={"workspace-#{@entry.id}-removal"}
+      role="group"
+      aria-label={"Remove #{@entry.name}"}
+      aria-live="polite"
+      class="workspaces-removal glass-solid"
+    >
+      <p :if={@removal.loss == nil}>Looking at what would be lost…</p>
+      <div
+        :if={@removal.loss != nil}
+        id={"workspace-#{@entry.id}-loss"}
+        class="grid gap-1.5 wrap-anywhere"
+      >
+        <p :if={@removal.changed} class="font-medium">
+          The repository has changed since you looked. Nothing was removed.
+        </p>
+        <p :if={@removal.loss.lost == [] and @removal.loss.unread == []}>
+          The server found nothing in it that would be lost, apart from files that a
+          .gitignore names.
+        </p>
+        <p :if={@removal.loss.lost != []} class="font-medium">This would be lost for good:</p>
+        <ul :if={@removal.loss.lost != []} class="list-disc pl-5">
+          <li :for={{what, names} <- @removal.loss.lost}>
+            {what}{if names != [], do: " (#{length(names)})"}
+            <ul :if={names != []} class="max-h-48 list-[circle] overflow-y-auto pl-5" tabindex="0">
+              <li :for={name <- names}>{name}</li>
+            </ul>
+          </li>
+          <li>files that a .gitignore names</li>
+        </ul>
+        <div :if={@removal.loss.unread != []} id={"workspace-#{@entry.id}-unread"}>
+          <p class="font-medium">
+            The server could not read all of the repository, so more could be lost than it can say:
+          </p>
+          <ul class="list-disc pl-5">
+            <li :for={what <- @removal.loss.unread}>{what}</li>
+          </ul>
+        </div>
+        <p :if={@removal.loss.ref} class="text-ink-muted">
+          The commits on its branch stay in the listed checkout, under {@removal.loss.ref}.
+        </p>
+        <p :if={!@removal.loss.ref} class="text-ink-muted">
+          The server cannot say that the commits on its branch are anywhere else.
+        </p>
+      </div>
+      <div class="mt-2 flex flex-wrap justify-end gap-2">
+        <button
+          type="button"
+          id={"workspace-#{@entry.id}-keep"}
+          phx-click={JS.push("keep", target: @target)}
+          class="glass-btn glass-btn-quiet"
+        >
+          Keep it
+        </button>
+        <button
+          :if={@removal.loss != nil and @removal.loss.unread != [] and not @removal.unknown}
+          type="button"
+          id={"workspace-#{@entry.id}-unknown"}
+          phx-click={JS.push("unknown", value: %{id: @entry.id}, target: @target)}
+          class="glass-btn glass-btn-quiet"
+        >
+          Go on without knowing
+        </button>
+        <button
+          :if={@removal.loss != nil and (@removal.loss.unread == [] or @removal.unknown)}
+          type="button"
+          id={"workspace-#{@entry.id}-discard"}
+          disabled={@removal.busy}
+          phx-click={JS.push("remove", value: %{id: @entry.id}, target: @target)}
+          class="glass-btn glass-btn-danger"
+        >
+          Remove for good
+        </button>
+      </div>
+    </div>
     """
   end
 
