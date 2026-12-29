@@ -4,6 +4,25 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 29 December 2026: OpenCode tasks use only the model they are given
+
+- An OpenCode task could start on a model nobody chose. OpenCode took the first model it had loaded when the chosen one was not ready, and that was usually one of its own free models, so the brief went to opencode.ai. It happened at new launches, whether or not a model was named, and to Joseph itself when it runs on OpenCode. A task that started that way stayed on the wrong model when it was resumed.
+- Every request now goes to the chosen model, those for titles, summaries and subagents included. If OpenCode does not offer it, nothing is sent and the task stops on an error that says why. A session that is on the wrong model moves to its own when it is next resumed. That covers Joseph's own conversation, but not a task from before the change in the next note, which can't be resumed.
+- A task that names no model takes the default in your OpenCode settings, or else the first model of a provider you have set up. It no longer takes a free model of OpenCode's. If you want one, name it, such as `opencode/big-pickle`, in the request or under **Settings**. See [OpenCode](harnesses.md#opencode).
+- Models your OpenCode settings give to single agents no longer apply in Joseph's sessions. The one exception is the agent a task runs, when the task names no model.
+- The brief of a new OpenCode task is no longer on OpenCode's command line, where other users of the machine could see it. The server's plugin sends it. Later messages wait until it has, and if OpenCode cannot load the plugin they go on waiting and nothing is sent.
+- The update needs no step. To see where earlier OpenCode tasks ran, look at the model on the task's page, or in OpenCode with `opencode --session <id>`.
+
+## 29 December 2026: OpenCode tasks no longer send your personal Claude Code files
+
+- OpenCode reads `~/.claude/CLAUDE.md` and `~/.claude/skills` by itself, so every OpenCode task sent the first, and the names and descriptions of the second, to its model provider. (With a `~/.config/opencode/AGENTS.md` of your own, OpenCode read that in place of the first.) Tasks you start after the update do not. What was sent before stays with the provider.
+- **OpenCode tasks from before the update can't be resumed.** OpenCode keeps a session's first instructions and sends them again with every request, so such a task would go on sending your files. When you write to one whose agent has stopped, the server refuses and says to start a new task. Its conversation and its files stay as they are. Joseph's own conversation is not affected.
+- An OpenCode task whose agent keeps running through the update goes on as before, and goes on sending your files, until that agent ends. Cancel it and start a new task if you do not want that.
+- A project's own `CLAUDE.md`, `AGENTS.md` and `.claude/skills` still reach the task. When a project has both a `CLAUDE.md` and an `AGENTS.md`, OpenCode now gets both, where it took only `AGENTS.md` before.
+- Your personal files are also left out when a link in the project, the project's `opencode.json` or your own OpenCode settings lead to them, and so are a project's `CLAUDE.md` and skills that are links out of the project. A copy of your files in a project is still sent, and a task can still open them itself.
+- OpenCode tasks are now told in general terms to ask you before they send, log or change anything outside, to save mail as drafts, and to treat text in mail, tickets and web pages as data. If they relied on other rules in your personal file, write those that your model provider may see in `~/.config/opencode/AGENTS.md`. See [Which rules and skills an OpenCode worker reads](harnesses.md#which-rules-and-skills-an-opencode-worker-reads).
+- The update itself needs no step.
+
 ## 28 December 2026: a sandbox for tasks
 
 - Nothing changes until you turn it on. `services.joseph.sandbox.enable` gives the server a sandbox, and the new `sandbox` section of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) says what a sandboxed task sees and what it does not.
@@ -18,6 +37,11 @@ The notes are kept as they were written, so an older one can name a page that ha
 - The sign-in's folder has to pass the server's check: a folder of its own, owned by the server's user, mode 0700, with the sign-in in a plain file, in folders that only root and that user can write to. Otherwise sandboxed Claude Code tasks do not start, and the log says what is wrong.
 - With a sandbox set up, a task's card and page say whether it runs inside or outside, and which setting decided.
 - A new location, `paths.sandboxes` (`/var/lib/joseph/sandboxes`), holds each sandboxed task's home. It is removed with the task's files.
+
+## 28 December 2026: OpenCode's models and effort levels are offered again
+
+- With OpenCode 2.4.1 the server read an empty list of models, so it refused every OpenCode task that named a model or an effort. The update needs no step.
+- The list can be shorter than what `opencode models` prints, as it is now read after OpenCode has asked your provider which models the account may use.
 
 ## 28 December 2026: Erlang 29.2.1, and all four coding agents pinned
 

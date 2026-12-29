@@ -1460,6 +1460,13 @@ defmodule JosephWeb.JosephComponents do
     do:
       "The terminal shows a prompt, or a screen the server does not know. Answer or close it there."
 
+  def waiting_reason("first_message"),
+    do:
+      "OpenCode has not yet taken the message it was started with, and later ones wait for " <>
+        "that. If it stays so, OpenCode may not have loaded the server's plugin, which sends " <>
+        "that message and keeps the task to its model. Don't type in the terminal then: cancel " <>
+        "the task and start a new one."
+
   def waiting_reason("policy"),
     do:
       "The agent has to be started again, and the policy in AGENTS.md cannot be read, so " <>

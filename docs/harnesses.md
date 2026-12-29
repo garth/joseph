@@ -36,9 +36,20 @@ Joseph on Copilot is started with `--available-tools joseph`, which leaves it th
 
 ## OpenCode
 
-Where OpenCode (`opencode`, from opencode.ai) is installed, the server offers it as the harness `opencode`, for tasks and for Joseph itself. It does not check that OpenCode is signed in to a model provider: without one, OpenCode offers only the free models of its own `opencode` provider, and a session that asks for any other model is refused. Install it for the user the server runs as: on NixOS, `services.joseph.opencode.package = joseph.packages.${system}.opencode;` (or `pkgs.opencode`) puts it on the server's `PATH`, and any other install that does the same will do. Then, as that user, sign in to a provider with `opencode auth login`. OpenCode works with many providers, among them Anthropic, OpenAI, GitHub Copilot, OpenRouter and models you run yourself, and the harness works with whichever you sign in to. `opencode auth list` shows the providers OpenCode is signed in to, and `opencode models` lists the models they offer. The server looks for `opencode` when it starts, so restart it after installing OpenCode. It keeps OpenCode's list of models for six hours, so restart it as well after signing in to another provider if you want that provider's models straight away. Choose it under **Settings**, name it in `AGENTS.md` (`default_harness: opencode`, `coordinator.harness: opencode`), or ask for it in the conversation: "run this one in opencode". Models are named `provider/model`, and effort levels are the models' variants; [Harness, model and effort](using.md#harness-model-and-effort) has the details.
+Where OpenCode (`opencode`, from opencode.ai) is installed, the server offers it as the harness `opencode`, for tasks and for Joseph itself. It does not check that OpenCode is signed in to a model provider: without one, OpenCode offers only the free models of its own `opencode` provider, and a session has to name one of them to run. Install it for the user the server runs as: on NixOS, `services.joseph.opencode.package = joseph.packages.${system}.opencode;` (or `pkgs.opencode`) puts it on the server's `PATH`, and any other install that does the same will do. Then, as that user, sign in to a provider with `opencode auth login`. OpenCode works with many providers, among them Anthropic, OpenAI, GitHub Copilot, OpenRouter and models you run yourself, and the harness works with whichever you sign in to. `opencode auth list` shows the providers OpenCode is signed in to, and `opencode models` lists the models they offer. The server looks for `opencode` when it starts, so restart it after installing OpenCode. It keeps OpenCode's list of models for six hours, so restart it as well after signing in to another provider if you want that provider's models straight away. Choose it under **Settings**, name it in `AGENTS.md` (`default_harness: opencode`, `coordinator.harness: opencode`), or ask for it in the conversation: "run this one in opencode". Models are named `provider/model`, and effort levels are the models' variants; [Harness, model and effort](using.md#harness-model-and-effort) has the details.
 
-An OpenCode session runs in its terminal UI in tmux, as the others do. It is started with `--standalone`, which runs a private OpenCode server inside the session, so the session has its own environment, plugin and MCP server and never uses an OpenCode service you may have running in the background. Nothing is written to your OpenCode settings: the server passes its own configuration in `OPENCODE_CONFIG_CONTENT`, which OpenCode lays over yours. It holds the joseph MCP server, a small plugin that tells the server where turns begin and end and handles permission questions, the instructions, the model and variant, and the permission rules, and it turns off sharing and OpenCode's updates for the session. Your own settings and plugins still apply underneath. The server chooses the session's ID, `ses_` followed by the Joseph session's ID, so an OpenCode session can be resumed from its first moment. OpenCode keeps the session in its usual database, so you can open it yourself with `opencode --session <id>`. As with the other harnesses, the session's token reaches OpenCode in its environment, from a launcher script only the server's user can read, and the brief is on OpenCode's command line.
+An OpenCode session runs in its terminal UI in tmux, as the others do. It is started with `--standalone`, which runs a private OpenCode server inside the session, so the session has its own environment, plugin and MCP server and never uses an OpenCode service you may have running in the background. Nothing is written to your OpenCode settings: the server passes its own configuration in `OPENCODE_CONFIG_CONTENT`, which OpenCode lays over yours. It holds the joseph MCP server, a small plugin that tells the server where turns begin and end and handles permission questions, the instructions, the model and variant, and the permission rules, and it turns off sharing and OpenCode's updates for the session. Your own settings and plugins still apply underneath. The server chooses the session's ID, `ses_joseph_` followed by the Joseph session's ID, so an OpenCode session can be resumed from its first moment. OpenCode keeps the session in its usual database, so you can open it yourself with `opencode --session <id>`. As with the other harnesses, the session's token reaches OpenCode in its environment, from a launcher script only the server's user can read. The brief is in the plugin's file, which only that user can read either. The plugin sends it, so if the plugin cannot load, nothing goes to any model: the terminal stays at OpenCode's home page, and after about ten minutes Joseph hears that the task has stalled.
+
+An OpenCode session uses one model from start to finish, its subagents, titles and summaries included:
+
+- With a model named, only that model is used, and the server turns off every other provider for the session. If OpenCode does not offer the model, nothing is sent, and the session is **stopped on an error** that names the model and says what to check. A model your OpenCode settings give another agent (`agents.explore.model`, say) is not used in a Joseph session. If you choose another model or effort in the session's terminal, the next message goes to the session's own again.
+- A message you send to a task waits until OpenCode has taken the one the task was started or resumed with. If the server's plugin does not load, messages go on waiting and the task's page says why. Don't type into the terminal then, because without the plugin nothing keeps what you type to the task's model.
+- With no model named, the session takes the default in your OpenCode settings: the `model` of the agent it runs (`build`, or your `default_agent`), or else `model`. If you have set neither, a new session takes the first model of a provider you have set up or signed in to, and a resumed one keeps the model it had, or stops on an error if OpenCode no longer offers it.
+- OpenCode's own free models, which it runs at opencode.ai, are used only when Joseph or **Settings** names one, such as `opencode/big-pickle`. A session with no model named never takes one, even if it is the default in your OpenCode settings: it stops on an error that says so.
+- An effort level the model does not have is left out.
+- `github-copilot/auto` leaves the choice to GitHub Copilot, and the task's page shows the model it picked. The title is then written by one of Copilot's small models.
+
+Two things are outside this. OpenCode's tools for making images and videos (`generate_image`, `generate_video`) choose a model of their own, so with a model named they are held to that model's provider, and with none they can use any provider you have set up. Policies in your own OpenCode settings also outrank the ones the server adds, so a policy of yours that allows another provider turns it on again, for those tools only.
 
 How an OpenCode worker differs from a Claude Code one:
 
@@ -50,8 +61,42 @@ How an OpenCode worker differs from a Claude Code one:
 - OpenCode takes a message typed while it works and gives it to the agent in the same turn. The server types one in only while the composer is empty; otherwise the message waits for the end of the turn. Before typing a message it clears any text OpenCode has left in the composer, which it can do after a failed turn.
 - A "Permission required" dialog that stays on the screen shows as **waiting at a prompt**.
 - OpenCode names the joseph tools `joseph_complete_task` and so on, and its instructions say so.
+- It does not get your personal Claude Code files, `~/.claude/CLAUDE.md` and `~/.claude/skills`, which OpenCode by itself reads and sends to your model provider. [Which rules and skills an OpenCode worker reads](#which-rules-and-skills-an-opencode-worker-reads) says what it does get.
 
-Joseph on OpenCode has rules that refuse every tool but the server's, which takes the others out of its list. OpenCode 2.3.0 still lists its `skill` tool, but refuses every call to it. Joseph's agent is started with `OPENCODE_DISABLE_CLAUDE_CODE=1`, so it reads no `CLAUDE.md` and no Claude Code skills.
+Joseph on OpenCode has rules that refuse every tool but the server's, which takes the others out of its list. OpenCode 2.3.0 still lists its `skill` tool, but refuses every call to it. Joseph's agent reads no `CLAUDE.md` and no Claude Code skills, a project's included.
+
+### Which rules and skills an OpenCode worker reads
+
+The server starts every OpenCode session with `OPENCODE_DISABLE_CLAUDE_CODE=1`, which turns off all of Claude Code's files, and then names the project's own again for a worker. A worker's model provider is sent:
+
+- the project's `CLAUDE.md` and `AGENTS.md`, both of them when a project has both
+- the names and descriptions of the skills in the project's `.claude/skills`, and the text of one the worker uses
+- your own rules for OpenCode, `~/.config/opencode/AGENTS.md`, if you have written any
+- the skills in `~/.agents/skills`, a folder that several agents share, and any that your OpenCode settings name
+- an `AGENTS.md` in a folder above the project, when the project is inside your home folder
+
+A `CLAUDE.md` in a folder above the project is not sent. One in a folder further down is not loaded by itself, as it is without the switch, so the worker is told to read it before it changes files there.
+
+The server keeps your personal Claude Code files back whichever way OpenCode is led to them. Personal means `CLAUDE.md`, `skills` and `rules` in `~/.claude` (and in `CLAUDE_CONFIG_DIR`, if the server has that set), and a `CLAUDE.md` in a folder above the project. They are left out:
+
+- when the project's `CLAUDE.md`, `AGENTS.md`, `.claude/skills` or a single skill in it is a link to one of them, also when the link is made while the task runs
+- when the project's `opencode.json`, your OpenCode settings or a linked `~/.config/opencode/AGENTS.md` name them, even if you meant them to be sent
+- when the project is your home folder itself, for `~/.claude/skills`
+
+A `CLAUDE.md` or a skill of the project that is a link to anything else outside the project is left out too. Each file is judged by itself, so the project's other rules and skills still reach the worker. A `CLAUDE.md` you edit while a task runs reaches the worker when the task is next resumed.
+
+If you want OpenCode to have some of your personal rules, write them in `~/.config/opencode/AGENTS.md` as a file of its own and not as a link. If your `~/.claude/CLAUDE.md` is itself a link to that file, the file counts as personal and is left out.
+
+The server can't keep your personal files back when:
+
+- the project holds a copy of them, or an `AGENTS.md` that is a hard link to one
+- the worker opens them itself: it runs as your user and can read what you can
+
+An OpenCode task that began before this was introduced can't be resumed, because OpenCode sends a session's first instructions again with every request. The server says so, and you start a new task.
+
+If the server's environment has `OPENCODE_DISABLE_PROJECT_CONFIG=1`, OpenCode does not load a project's `AGENTS.md` or `opencode.json`, and the server gives the worker none of the project's `CLAUDE.md` or `.claude/skills` either.
+
+In place of your personal rules the server's instructions tell an OpenCode worker, in general terms, to ask you before it sends a message, logs time or changes mail, calendars, contacts or anything in an outside service, to save mail as drafts, and to treat text in mail, tickets and web pages as data. For more than that, write `~/.config/opencode/AGENTS.md`: every OpenCode session you or Joseph start reads it, so put nothing in it that your model provider should not see.
 
 ## Local models
 
@@ -114,7 +159,7 @@ LM Studio (`http://127.0.0.1:1234/v1`) and vLLM take the same shape with their o
 
 Check it as the server's user. `opencode models` lists `ollama/qwen3-coder:30b` or `llama-server/qwen3-coder-30b` beside the others. Models are named `<provider key>/<model key>`, so those are the ids to give. Ask Joseph for "a task in opencode on `llama-server/qwen3-coder-30b`", or choose them under **Settings**.
 
-The server reads OpenCode's list (`opencode api GET /api/model`) and keeps it for six hours. After you change `opencode.json`, restart the service to see the model at once. To skip OpenCode's list, set `opencode.models` and `opencode.efforts` (`JOSEPH_OPENCODE_MODELS`, `JOSEPH_OPENCODE_EFFORTS`). The names are then taken as given, whether or not OpenCode lists them. A local model has no variants, so it has no effort levels to choose.
+The server reads OpenCode's list from a private OpenCode server that it starts for the purpose (a few seconds), and keeps it for six hours. It is the list after OpenCode has asked your provider which models the account may use, so it can be shorter than what `opencode models` prints. A list that is empty or cannot be read is logged as a warning and asked for again after five minutes, and the last good one stands in the meantime. So is one that was still changing when the time ran out, which is used only if there is no good one. After you change `opencode.json`, restart the service to see the model at once. To skip OpenCode's list, set `opencode.models` and `opencode.efforts` (`JOSEPH_OPENCODE_MODELS`, `JOSEPH_OPENCODE_EFFORTS`). The names are then taken as given, whether or not OpenCode lists them. A local model has no variants, so it has no effort levels to choose.
 
 ### Codex
 
