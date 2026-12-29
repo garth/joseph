@@ -46,7 +46,13 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
     %{dir: dir, cli: cli, force_push: force_push}
   end
 
+  # A `message` in the constants, `nil` included, is written where a launch
+  # writes its first message.
   defp run(dir, constants, script) do
+    first = Path.join(dir, "first-message")
+    {message, constants} = Map.pop(constants, :message, :none)
+    if message != :none, do: File.write!(first, message || "")
+    constants = Map.put(constants, :first, first)
     plugin = Path.join(dir, "index.mjs")
     File.write!(plugin, OpenCode.plugin_source(constants))
     script_file = Path.join(dir, "script.json")
@@ -906,6 +912,57 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
              ]
 
       assert noted(calls, "signal turn_failed") == []
+      refute File.exists?(Path.join(dir, "first-message"))
+    end
+
+    # The file with the message is what keeps the server from typing.
+    test "the first message's file is there until OpenCode has the message",
+         %{dir: dir, cli: cli} do
+      first = Path.join(dir, "first-message")
+      opencode = %{lists: [%{models: [@free]}, %{after: 1200, models: [@mine]}]}
+      constants = constants(cli, %{message: "Do it.", model_load: 5000})
+      running = Task.async(fn -> run(dir, constants, %{opencode: opencode}) end)
+
+      sent? = fn ->
+        case File.read(Path.join(dir, "calls")) do
+          {:ok, calls} -> calls =~ ~r/^prompt /m
+          _ -> false
+        end
+      end
+
+      until = fn until, done? -> done?.() || (Process.sleep(5) && until.(until, done?)) end
+      until.(until, fn -> File.exists?(Path.join(dir, "calls")) end)
+      assert File.exists?(first)
+      until.(until, fn -> not File.exists?(first) end)
+      assert sent?.()
+      Task.await(running)
+    end
+
+    test "a launch with no message makes the session and sends nothing", %{dir: dir, cli: cli} do
+      {[], calls} = run(dir, constants(cli, %{}), %{opencode: %{lists: [%{models: [@mine]}]}})
+
+      assert noted(calls, "created") == ["ses_1"]
+      assert noted(calls, "prompt") == []
+      assert noted(calls, "signal turn_failed") == []
+      refute File.exists?(Path.join(dir, "first-message"))
+    end
+
+    test "an OpenCode started again with the same files sends nothing, and keeps the session's model",
+         %{dir: dir, cli: cli} do
+      constants = constants(cli, %{message: "Do it.", model: nil})
+      {[], calls} = run(dir, constants, %{opencode: %{lists: [%{models: [@mine]}]}})
+      assert [%{"text" => "Do it.", "model" => @m}] = noted(calls, "prompt")
+
+      File.rm!(Path.join(dir, "calls"))
+
+      script = %{
+        prompts: ["ses_1"],
+        opencode: %{lists: [%{models: [@other, @mine]}], sessions: %{ses_1: %{model: @m}}}
+      }
+
+      {[], calls} = run(dir, Map.delete(constants, :message), script)
+      assert noted(calls, "prompt") == []
+      assert [%{"model" => @m}] = noted(calls, "submitted")
     end
 
     # The session is there all the same, for the terminal UI to show and for
@@ -927,6 +984,7 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
 
         assert length(noted(calls, "signal turn_failed")) == 1
         assert message =~ said
+        refute File.exists?(Path.join(dir, "first-message"))
       end
     end
 
@@ -942,7 +1000,52 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
         assert %{"error" => "unknown", "message" => message} = failure(calls)
         assert message =~ "nothing was sent to a model"
         assert message =~ "Not today."
+        refute File.exists?(Path.join(dir, "first-message"))
       end
+    end
+
+    test "no other model is taken for a session that cannot be read, which is reported once",
+         %{dir: dir, cli: cli} do
+      for resumed <- [false, true] do
+        File.rm(Path.join(dir, "calls"))
+
+        opencode = %{
+          lists: [%{models: [@other, @mine]}],
+          sessions: %{ses_1: %{model: @m}},
+          unread: "Not now."
+        }
+
+        constants = constants(cli, %{message: "More.", model: nil, resumed: resumed})
+        {[], calls} = run(dir, constants, %{opencode: opencode})
+
+        assert noted(calls, "prompt") == []
+        assert noted(calls, "switched") == []
+        assert %{"error" => "unknown", "message" => message} = failure(calls)
+        assert message =~ "nothing was sent to a model"
+        assert message =~ "Not now."
+        refute File.exists?(Path.join(dir, "first-message"))
+      end
+    end
+
+    # A turn goes on after OpenCode loads the plugin again, and no message
+    # comes before the next summary.
+    test "the agents have the session's model again when a turn goes on after a reload",
+         %{dir: dir, cli: cli} do
+      auto = %{"providerID" => "github-copilot", "id" => "auto"}
+
+      script = %{
+        resolves: [%{sessionID: "ses_1", kind: "primary", model: @m}],
+        opencode: %{
+          lists: [%{models: [@mine]}],
+          agents: [%{id: "build"}, %{id: "compaction", model: auto}],
+          sessions: %{ses_1: %{model: @m}},
+          reload: true
+        }
+      }
+
+      constants = Map.delete(constants(cli, %{}), :message)
+      {[], calls} = run(dir, constants, script)
+      assert [%{"id" => "compaction", "model" => @m} | _] = noted(calls, "agent")
     end
 
     test "with no model named, the default in OpenCode's settings is taken",

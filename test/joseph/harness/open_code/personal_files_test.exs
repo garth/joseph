@@ -10,6 +10,7 @@ defmodule Joseph.Harness.OpenCode.PersonalFilesTest do
   use ExUnit.Case, async: false
 
   alias Joseph.Harness.{OpenCode, Tmux}
+  alias Joseph.Paths
   alias Joseph.Sessions.Session
 
   @moduletag :open_code
@@ -40,7 +41,7 @@ defmodule Joseph.Harness.OpenCode.PersonalFilesTest do
 
   setup do
     dir = Path.join(System.tmp_dir!(), "joseph-oc-files-#{System.unique_integer([:positive])}")
-    for name <- ~w(runtime home/run), do: File.mkdir_p!(Path.join(dir, name))
+    for name <- ~w(home/run), do: File.mkdir_p!(Path.join(dir, name))
 
     write(dir, "home/.claude/CLAUDE.md", "PERSONAL-RULES\n\nMore PERSONAL-RULES.")
     write(dir, "home/.claude/skills/mine/SKILL.md", skill("mine", "PERSONAL-SKILL"))
@@ -102,11 +103,12 @@ defmodule Joseph.Harness.OpenCode.PersonalFilesTest do
       Tmux.kill(session)
       Application.delete_env(:joseph, OpenCode)
       File.rm_rf!(dir)
+      File.rm_rf!(Paths.session_dir(:runtime, session.id))
     end)
 
     context = %{
       cwd: Path.join(dir, "home/project"),
-      runtime_dir: Path.join(dir, "runtime"),
+      runtime_dir: Paths.session_dir(:runtime, session.id),
       env: %{"HOME" => Path.join(dir, "home")},
       cli: System.find_executable("true"),
       instructions: "SERVER-RULES",

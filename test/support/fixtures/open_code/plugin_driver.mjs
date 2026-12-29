@@ -13,6 +13,8 @@
 //   setting  the `model` of OpenCode's own settings
 //   agents   OpenCode's agents, the one a session runs with by default first
 //   sessions the sessions OpenCode has, by ID
+//   unread   what OpenCode says the first time it is asked for a session, which it
+//            then cannot read
 //   refuses  what OpenCode says to a prompt sent to it
 //   unlisted what OpenCode says when it cannot list its models
 //   reload   whether OpenCode loads the plugin a second time
@@ -78,10 +80,15 @@ const ctx = {
   session: {
     hook: sessionHook,
     get: async ({ sessionID }) => {
+      const { unread } = opencode
+      delete opencode.unread
+      if (unread) throw new Error(unread)
       if (!sessions[sessionID]) throw new Error("Session not found")
       return { ...sessions[sessionID] }
     },
+    // OpenCode gives back a session it has.
     create: async ({ id }) => {
+      if (sessions[id]) return
       sessions[id] = {}
       note("created", id)
     },

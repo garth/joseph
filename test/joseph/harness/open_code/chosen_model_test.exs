@@ -9,6 +9,7 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
 
   alias Joseph.Harness.{OpenCode, Tmux}
   alias Joseph.Harness.OpenCode.Screen
+  alias Joseph.Paths
   alias Joseph.Sessions.Session
 
   @moduletag :open_code
@@ -22,7 +23,7 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
 
   setup do
     dir = Path.join(System.tmp_dir!(), "joseph-oc-model-#{System.unique_integer([:positive])}")
-    for name <- ~w(runtime project home/run home/.config/opencode), do: mkdir(dir, name)
+    for name <- ~w(project home/run home/.config/opencode), do: mkdir(dir, name)
 
     provider = fn name, models ->
       %{
@@ -78,11 +79,13 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
       Tmux.kill(session)
       Application.delete_env(:joseph, OpenCode)
       File.rm_rf!(dir)
+      File.rm_rf!(Paths.session_dir(:runtime, session.id))
     end)
 
     context = %{
       cwd: Path.join(dir, "project"),
-      runtime_dir: Path.join(dir, "runtime"),
+      # Where `send/3` looks for the launch's first message.
+      runtime_dir: Paths.session_dir(:runtime, session.id),
       env: %{},
       cli: Path.join(dir, "joseph"),
       instructions: "Be brief.",
@@ -247,7 +250,7 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
     # Nor is anything sent for a message typed after it.
     session = %{session | model: "standin/gone"}
     until_state(session, :prompt)
-    assert :ok = OpenCode.send(session, "And now?")
+    assert :ok = deliver(session, "And now?")
     log = log_until(dir, session, &(outside(&1) != [] or length(signals(&1, "turn_failed")) == 2))
 
     assert outside(log) == []
@@ -263,7 +266,7 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
 
     # OpenCode's home page has no composer that `Screen` takes for one.
     until_state(session, :prompt)
-    assert :ok = OpenCode.send(session, "And more.")
+    assert :ok = deliver(session, "And more.")
     log = log_until(dir, session, &(length(signals(&1, "turn_ended")) == 2))
 
     assert outside(log) == []
@@ -274,22 +277,123 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
 
   test "without the plugin nothing is sent, not even what is typed for the task",
        %{dir: dir, session: session, context: context} do
-    # OpenCode finds a plugin that cannot be loaded.
-    plugin = Path.join(context.runtime_dir, "plugin/index.js")
-    "#!/bin/sh\n" <> inside = File.read!(Path.join(dir, "inside"))
-    script(dir, "inside", "echo 'throw new Error()' > '#{plugin}'\n" <> inside)
-
+    break_plugin(dir, context)
     session = %{session | model: "standin/gone"}
     assert {:ok, _} = OpenCode.start(session, "Hello.", context)
     assert "" <> _ = until_screen(session, &(&1 =~ "plugin failed"))
 
     # Longer than the UI takes to have its models.
     Process.sleep(3000)
-    assert {:hold, :dialog} = OpenCode.send(session, "And more.")
+    assert {:hold, :first_message} = OpenCode.send(session, "And more.")
     assert log(dir) == []
 
     # The screen comes to rest, so the server's stall check reports the task.
     assert still?(session, 300)
+  end
+
+  # The terminal shows a resumed session, and its composer, whether or not
+  # the plugin has loaded.
+  test "a resumed session whose plugin does not load is typed nothing",
+       %{dir: dir, session: session, context: context} do
+    session = %{session | model: "standin/m"}
+    assert {:ok, native_id} = OpenCode.start(session, "Hello.", context)
+    log_until(dir, session, &(signals(&1, "turn_ended") != []))
+    :ok = OpenCode.stop(session)
+    File.rm!(Path.join(dir, "log"))
+
+    break_plugin(dir, context)
+    session = %{session | model: "standin/other", native_session_id: native_id}
+    assert :ok = OpenCode.resume(session, "And more.", context)
+    until_state(session, :prompt)
+
+    # As the server does, for longer than the UI takes to have its models.
+    for _ <- 1..6 do
+      assert {:hold, :first_message} = OpenCode.send(session, "Me first.")
+      Process.sleep(500)
+    end
+
+    assert log(dir) == []
+  end
+
+  # The provider's models come a while after the UI has opened, so there is
+  # time to send something else before the brief.
+  test "a message that comes while the brief waits is sent after it",
+       %{dir: dir, session: session, context: context} do
+    slow_plugin(dir, context)
+    session = %{session | model: "standin/m"}
+    assert {:ok, _} = OpenCode.start(session, "Hello.", context)
+    log_until(dir, session, &(signals(&1, "ready") != []))
+
+    assert {:hold, :first_message} = OpenCode.send(session, "And more.")
+    assert :ok = deliver(session, "And more.")
+    log = log_until(dir, session, &(outside(&1) != [] or sent?(&1, "And more.")))
+
+    assert outside(log) == []
+    assert models(log) == ["standin/m"]
+    texts = for %{"last" => last, "model" => _} <- log, last =~ ~r/Hello|And more/, do: last
+    assert hd(texts) =~ "Hello."
+    refute hd(texts) =~ "And more."
+  end
+
+  test "an OpenCode started again with the same files does not send the brief again",
+       %{dir: dir, session: session, context: context} do
+    # Joseph's own launcher runs once, so what it ran is noted, to run again.
+    again = Path.join(dir, "again")
+
+    before_opencode(dir, """
+    if ! [ -e '#{again}' ]; then
+      { export -p; printf "exec '%s'" '#{dir}/launch'; printf " '%s'" "$@"; } > '#{again}'
+    fi
+    """)
+
+    session = %{session | model: "standin/m"}
+    assert {:ok, _} = OpenCode.start(session, "Hello.", context)
+    log_until(dir, session, &(signals(&1, "turn_ended") != []))
+    :ok = OpenCode.stop(session)
+    File.rm!(Path.join(dir, "log"))
+
+    assert :ok = Tmux.start(session, ["/bin/sh", again], context.cwd)
+    log_until(dir, session, &(signals(&1, "ready") != []))
+    until_state(session, :prompt)
+    assert :ok = deliver(session, "And more.")
+    log = log_until(dir, session, &(outside(&1) != [] or signals(&1, "turn_ended") != []))
+
+    assert outside(log) == []
+    assert models(log) == ["standin/m"]
+    assert Enum.all?(log, &(&1["model"] == nil or &1["last"] =~ "And more."))
+  end
+
+  # OpenCode finds a plugin that cannot be loaded.
+  defp break_plugin(dir, context) do
+    before_opencode(dir, "echo 'throw new Error()' > '#{plugin(context)}'")
+  end
+
+  # The plugin waits three seconds after it has made the session, as it does
+  # for a model that is not there yet.
+  defp slow_plugin(dir, context) do
+    before_opencode(
+      dir,
+      ~s|sed -i 's/if (!text) return/await sleep(3000); &/' '#{plugin(context)}'|
+    )
+  end
+
+  defp plugin(context), do: Path.join(context.runtime_dir, "plugin/index.js")
+
+  defp before_opencode(dir, command) do
+    "#!/bin/sh\n" <> inside = File.read!(Path.join(dir, "inside"))
+    script(dir, "inside", command <> "\n" <> inside)
+  end
+
+  # Gives a message as the server does, which tries again while it is held.
+  defp deliver(session, text, attempts \\ 100) do
+    case OpenCode.send(session, text) do
+      {:hold, _reason} when attempts > 0 ->
+        Process.sleep(100)
+        deliver(session, text, attempts - 1)
+
+      answer ->
+        answer
+    end
   end
 
   defp still?(_session, 0), do: false

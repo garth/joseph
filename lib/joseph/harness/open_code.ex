@@ -24,8 +24,11 @@ defmodule Joseph.Harness.OpenCode do
       (below)
     * a second plugin beside it, `plugin/tui.js`, from
       `priv/opencode/tui.js`, which OpenCode loads into its terminal UI.
-      It opens a new session on the screen once the first plugin has
-      created it
+      It opens a new session on the screen once OpenCode has the launch's
+      first message
+    * `first-message`, that message: the brief of a new session or the
+      message one is resumed with, and empty when there is none. The
+      plugin removes it when it has dealt with it (see Models, below)
     * `instructions.md`, the instructions, which OpenCode adds to the
       system prompt
     * `project.md`, the text of the project's `CLAUDE.md` files, for a
@@ -41,8 +44,7 @@ defmodule Joseph.Harness.OpenCode do
   puts an MCP server's tools by default. The tool names in the
   instructions and the permission rules depend on that. The environment is in the launcher script,
   `launch.sh`, which only the owner may read, and never on tmux's command
-  line. The brief of a new session, or the message one is resumed with, is
-  in the plugin's file, which only the owner may read either.
+  line. Only the owner may read `first-message` either.
 
   The adapter chooses the session ID: `ses_joseph_` and the Joseph
   session's own ID, which OpenCode takes with `--session` both to create
@@ -129,9 +131,12 @@ defmodule Joseph.Harness.OpenCode do
   chosen one is not there yet, and that is usually one of its own free
   models, at opencode.ai. So the UI is never given a message to submit.
   The plugin sends the brief of a new session as it sends the message to a
-  resumed one, and if the plugin does not load, nothing is sent. The
-  session then sits at OpenCode's home page, where `send/3` holds every
-  message, until the server's stall check reports it.
+  resumed one, and removes the file `first-message` once OpenCode has it
+  or the server has been told why not. Until then `send/3` types nothing
+  and holds every message, so none comes before the first one. If the
+  plugin does not load, the file stays and nothing is sent, also when the
+  terminal shows a resumed session. The server then reports the message
+  that waits, or its stall check reports the task.
 
   A session is kept to its model in two ways, each of which holds without
   the other:
@@ -298,6 +303,10 @@ defmodule Joseph.Harness.OpenCode do
 
   def resume(_session, _input, _context), do: {:error, :no_native_session_id}
 
+  # Nothing is typed while the file with the launch's first message is there
+  # (`first_message/1`): the message would come before that one, or go to an
+  # agent whose plugin did not load. The server tries again until it is gone.
+  #
   # A message goes into an empty composer. OpenCode can put the text of a
   # turn that failed back in it, which would be sent at the head of the
   # next message, so a draft is cleared first. While a dialog is on the
@@ -310,11 +319,24 @@ defmodule Joseph.Harness.OpenCode do
     state = if opts[:check], do: &Screen.state/1
     dir = Paths.session_dir(:runtime, session.id)
 
-    case if(state, do: :ok, else: clear_draft(session, @clear_tries)) do
+    ready =
+      cond do
+        File.exists?(first_message(dir)) -> {:hold, :first_message}
+        state -> :ok
+        true -> clear_draft(session, @clear_tries)
+      end
+
+    case ready do
       :ok -> Tmux.submit(session, input, dir, state: state, typing: opts[:typing])
       hold -> hold
     end
   end
+
+  # The file with the first message of the launch, empty when it has none. The
+  # plugin removes it once OpenCode has the message, or once it has told the
+  # server why not. It is not in the plugin's own folder, which OpenCode
+  # watches so as to load the plugin again when it changes.
+  defp first_message(runtime_dir), do: Path.join(runtime_dir, "first-message")
 
   defp clear_draft(session, tries) do
     case Tmux.capture(session, escapes: true) do
@@ -520,8 +542,8 @@ defmodule Joseph.Harness.OpenCode do
     # The plugin sends the first message, once the session's model is there.
     # The terminal UI is not given it: it would submit the message without
     # the plugin, and on another model.
-    first = %{message: prompt, resumed: !context[:new_session]}
-    plugin_dir = write_plugin(context, session, role, config, force_push_script, first)
+    plugin_dir = write_plugin(context, session, role, config, force_push_script)
+    Joseph.PrivateFile.write!(first_message(context.runtime_dir), prompt || "")
     instructions = write_instructions(context)
 
     argv =
@@ -639,13 +661,15 @@ defmodule Joseph.Harness.OpenCode do
   def tool_names(role),
     do: for(name <- Joseph.MCP.Tools.names(role || :worker), do: "joseph_" <> name)
 
-  defp write_plugin(context, session, role, config, force_push_script, first) do
+  defp write_plugin(context, session, role, config, force_push_script) do
     dir = Path.join(context.runtime_dir, "plugin")
     File.mkdir_p!(dir)
     project = ProjectFiles.root(context.cwd)
 
     constants = %{
       launch: Ecto.UUID.generate(),
+      first: first_message(context.runtime_dir),
+      resumed: !context[:new_session],
       cli: context.cli,
       session: native_id(session),
       role: Atom.to_string(role || :worker),
@@ -657,10 +681,13 @@ defmodule Joseph.Harness.OpenCode do
       model: plugin_model(split_model(Map.get(session, :model)), Map.get(session, :effort))
     }
 
-    screen = String.replace(@tui, "__SESSION__", Jason.encode!(native_id(session)))
+    screen =
+      @tui
+      |> String.replace("__SESSION__", Jason.encode!(constants.session))
+      |> String.replace("__FIRST__", Jason.encode!(constants.first))
 
     for {name, source} <- [
-          {"index.js", plugin_source(Map.merge(constants, first))},
+          {"index.js", plugin_source(constants)},
           {"tui.js", screen}
         ] do
       Joseph.PrivateFile.write!(Path.join(dir, name), source)

@@ -3,7 +3,7 @@
 // or passes on the agent's permission questions. It also keeps every request
 // of the session, and of its subagents, on the one model it was given.
 import { spawn } from "node:child_process"
-import { realpathSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { resolve } from "node:path"
 
 const JOSEPH = __JOSEPH__
@@ -442,9 +442,9 @@ const SETTLED = JOSEPH.model_settled ?? 1000
 //
 // The model is the one Joseph named (`JOSEPH.model`), or else the default
 // in OpenCode's own settings: the agent's model, then the `model` setting.
-// Without either it is the model the session already had, when it is
-// resumed, or the first one of a provider the user has set up. One of the
-// first three that is not to be had is kept, so that it fails.
+// Without either it is the model the session already had, unless this is its
+// first message, or the first one of a provider the user has set up. One of
+// the first three that is not to be had is kept, so that it fails.
 //
 // GitHub Copilot's `auto` leaves the choice to Copilot: OpenCode asks it which
 // model to use, in a hook that runs before this one, and the answer is kept for
@@ -486,12 +486,14 @@ function modelGuard(ctx) {
     await reading?.dispose?.()
 
     // OpenCode lists the agent that a session without one runs with first.
-    const session = await ctx.session.get({ sessionID }).catch(() => null)
+    // A session that cannot be read is no reason to take another model, so
+    // the error goes to whoever asked for one.
+    const session = await ctx.session.get({ sessionID })
     const agents = (await ctx.agent.list())?.data ?? []
     const agent = (session?.agent ? agents.find((one) => one.id === session.agent) : agents[0])?.model
     if (agent) return { providerID: agent.providerID, id: agent.id, variant: agent.variant }
     if (configured) return { providerID: configured.providerID, id: configured.modelID }
-    if (JOSEPH.resumed && session?.model) {
+    if ((JOSEPH.resumed || !existsSync(JOSEPH.first)) && session?.model) {
       kept = true
       return session.model
     }
@@ -571,6 +573,10 @@ function modelGuard(ctx) {
     async resolve(event) {
       await choose()
       if (!chosen) return
+      // OpenCode asks for the turn's own model before it looks at the agent
+      // that writes a summary, so the agents have theirs by then, also when
+      // the plugin was loaded again since the last message.
+      await agents()
       let model = await wanted()
       if (event.kind === "title") model = { providerID: model.providerID, id: model.id }
       if (auto()) {
@@ -610,16 +616,24 @@ const NO_MODEL = /^(Model unavailable:|No model is available)/
 // another model if the right one was not there yet, and also when this plugin
 // had not loaded.
 //
-// The session is made before anything else, so that the UI has it open, and
-// takes later messages, even when this one fails. A resumed session may be
-// missing too, if OpenCode stopped before it was made.
+// The message is in the file `JOSEPH.first`, which is empty when there is
+// none. The file is removed once OpenCode has the message, or the server has
+// been told why not. The server types nothing into the session while the file
+// is there, so no other message comes first, or comes to a session without
+// this plugin. An OpenCode started again by hand finds no file, and sends
+// nothing twice.
 //
-// OpenCode may load a plugin again while it runs, so what has been done is
-// kept outside it.
+// The session is made before anything else, so that the UI can open it, and
+// it takes later messages, even when this one fails. OpenCode gives back a
+// session it already has. A resumed one may be missing too, if OpenCode
+// stopped before it was made.
+//
+// OpenCode may load a plugin again while it runs, so that a message is on its
+// way is kept outside it.
 async function deliver(ctx, guard) {
-  const done = (globalThis[Symbol.for("joseph.delivered")] ??= new Set())
-  if (done.has(JOSEPH.launch)) return
-  done.add(JOSEPH.launch)
+  const begun = (globalThis[Symbol.for("joseph.delivered")] ??= new Set())
+  if (begun.has(JOSEPH.launch) || !existsSync(JOSEPH.first)) return
+  begun.add(JOSEPH.launch)
 
   // The server takes a failure only of a turn that has begun.
   const fail = (error, message) => {
@@ -629,15 +643,18 @@ async function deliver(ctx, guard) {
 
   try {
     const sessionID = JOSEPH.session
-    const session = await ctx.session.get({ sessionID }).catch(() => null)
-    if (!session) await ctx.session.create({ id: sessionID, location: folder ? { directory: folder } : undefined })
+    const text = readFileSync(JOSEPH.first, "utf8")
+    await ctx.session.create({ id: sessionID, location: folder ? { directory: folder } : undefined })
+    if (!text) return
     if (!(await guard.ready())) return fail("provider.no-route", guard.problem())
-    await ctx.session.prompt({ sessionID, text: JOSEPH.message })
+    await ctx.session.prompt({ sessionID, text })
   } catch (error) {
     fail(
       "unknown",
       `OpenCode did not take this message, so nothing was sent to a model. It said: ${error?.message ?? error}`,
     )
+  } finally {
+    rmSync(JOSEPH.first, { force: true })
   }
 }
 
@@ -735,7 +752,7 @@ export default {
 
     await ctx.permission.hook("evaluate", evaluate)
 
-    if (JOSEPH.message) deliver(ctx, guard)
+    deliver(ctx, guard).catch(() => {})
 
     return () => {
       stop.abort()
