@@ -54,7 +54,6 @@ import {installDropZone} from "./drop_zone"
 import {cardFocusTarget} from "./card_focus"
 import {TaskMotion} from "./task_motion"
 import {ReplyLine, followReply} from "./reply"
-import {RowDrafts, RowReply, installRowReplies} from "./row_reply"
 import {checkOrigin} from "./origin_check"
 import {installConfirmDialog} from "./confirm_dialog"
 import {onReload, takeReloaded} from "./stale_page"
@@ -82,7 +81,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone(), reloaded}),
-  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, PermissionCard, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, KeepScreenOnSetting, ReadAloud, ReadAloudSetting, AssistantSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, RowReply, RowDrafts, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, PermissionCard, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, KeepScreenOnSetting, ReadAloud, ReadAloudSetting, AssistantSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
@@ -103,9 +102,6 @@ if (copyToast) installCopyCommand(copyToast)
 // The login page's "Scan QR code", where there is a camera (login_scan.js).
 const scanDialog = document.getElementById("scan-dialog")
 if (scanDialog) installLoginScan(scanDialog)
-
-// Replies typed in the rows of the "Needs you" list (row_reply.js).
-installRowReplies()
 
 // The quote at the top of a reply goes to the message it answers.
 document.addEventListener("click", followReply)

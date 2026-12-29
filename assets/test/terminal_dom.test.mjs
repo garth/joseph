@@ -68,7 +68,7 @@ let shared = null
 
 // The page, attached, with what the server has been sent (`typed`), a way
 // to drop the connection and one to let it come back.
-async function open(t, hash = "") {
+async function open(t) {
   if (!shared) {
     const {chromium} = await import(pathToFileURL(driver).href)
     shared = await chromium.launch({executablePath: chrome})
@@ -106,19 +106,10 @@ async function open(t, hash = "") {
     })
   })
 
-  // A page long enough for the terminal to be out of sight.
-  if (hash) await page.addInitScript(() => {
-    addEventListener("DOMContentLoaded", () => {
-      document.body.style.padding = "2000px 0"
-      // Else the phone zooms out to the width of the first drawing.
-      document.getElementById("terminal").style.overflow = "hidden"
-      history.scrollRestoration = "manual"
-    })
-  })
-  await page.goto(`${ORIGIN}/${hash}`)
+  await page.goto(`${ORIGIN}/`)
   const state = text => page.waitForFunction(text => document.querySelector("[data-terminal-state]").textContent === text, text)
   await state("Attached")
-  if (!hash) await page.evaluate(() => window.hook.term.textarea.focus())
+  await page.evaluate(() => window.hook.term.textarea.focus())
   const ime = await context.newCDPSession(page)
   return {
     page,
@@ -147,17 +138,6 @@ async function open(t, hash = "") {
 }
 
 test.after(() => shared?.close())
-
-test("a link to the terminal's id brings it into view with the focus in it", {skip}, async t => {
-  const {page, typed} = await open(t, "#terminal")
-  await page.keyboard.type("y")
-  assert.equal(await typed(), "y")
-  const middle = await page.evaluate(() => {
-    const {top, bottom} = document.getElementById("terminal").getBoundingClientRect()
-    return (top + bottom) / 2 - innerHeight / 2
-  })
-  assert.ok(Math.abs(middle) < 20, `the terminal stands ${middle} px from the middle`)
-})
 
 test("text with no key press is sent once, and Enter and Backspace after it", {skip}, async t => {
   const {page, typed, commit} = await open(t)

@@ -186,13 +186,6 @@ export const TerminalHook = {
     this.observer.observe(this.screen)
 
     this.join()
-
-    // A link that ends in this terminal's id is from a row that asks for an
-    // answer to a prompt in it, so the reader can type at once.
-    if (location.hash === `#${this.el.id}`) {
-      this.el.scrollIntoView({block: "center"})
-      this.term.focus()
-    }
   },
 
   join() {

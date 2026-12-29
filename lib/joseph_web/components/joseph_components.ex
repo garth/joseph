@@ -397,7 +397,7 @@ defmodule JosephWeb.JosephComponents do
             id={"#{@id}-detail"}
             data-confirm-dialog-detail
             hidden
-            class="mt-1.5 text-sm leading-5 whitespace-pre-line text-ink-muted [overflow-wrap:anywhere]"
+            class="mt-1.5 text-sm leading-5 text-ink-muted [overflow-wrap:anywhere]"
           >
           </p>
         </div>
@@ -512,7 +512,6 @@ defmodule JosephWeb.JosephComponents do
         id={"permission-#{@key}"}
         phx-hook="PermissionCard"
         aria-labelledby={"permission-#{@key}-title"}
-        tabindex="-1"
         data-colour={@colour}
         title={topic_title(@topics)}
         style={topic_bar_style(@colour)}
@@ -781,7 +780,6 @@ defmodule JosephWeb.JosephComponents do
   attr :url, :string, required: true
   attr :id, :string, required: true
   attr :class, :any, default: nil
-  attr :label, :string, default: nil, doc: "in place of the label made from the address"
 
   def pr_link(assigns) do
     ~H"""
@@ -798,7 +796,7 @@ defmodule JosephWeb.JosephComponents do
       ]}
     >
       <.icon name="hero-arrow-top-right-on-square-mini" class="size-3.5 shrink-0" />
-      <span class="truncate">{@label || pr_label(@url)}</span>
+      <span class="truncate">{pr_label(@url)}</span>
     </a>
     """
   end
@@ -1241,32 +1239,24 @@ defmodule JosephWeb.JosephComponents do
   attr :hold, :integer, required: true
   attr :who, :string, default: "the task"
   attr :terminal?, :boolean, default: false
-  attr :bare, :boolean, default: false, doc: "without a card of its own, for a row that is one"
-  attr :focus, :string, default: "#message-status", doc: "where the focus goes with the buttons"
 
   def unconfirmed_message(assigns) do
     ~H"""
     <section
       id={"unconfirmed-#{@input.session_id}"}
       aria-labelledby={"unconfirmed-#{@input.session_id}-heading"}
-      tabindex="-1"
-      class={[
-        "space-y-2.5 text-sm focus-visible:outline-2 focus-visible:outline-primary",
-        !@bare && "glass glass-card glass-warm p-3.5"
-      ]}
+      class="glass glass-card glass-warm space-y-2.5 p-3.5 text-sm"
     >
-      <.dynamic_tag
-        tag_name={if(@bare, do: "h4", else: "h2")}
+      <h2
         id={"unconfirmed-#{@input.session_id}-heading"}
         class="flex items-center gap-2 font-semibold text-warning"
       >
         <.icon name="hero-question-mark-circle-mini" class="size-4 shrink-0" />
         This message may not have arrived
-      </.dynamic_tag>
+      </h2>
       <pre
         id={"unconfirmed-#{@input.session_id}-body"}
         tabindex="0"
-        role="group"
         aria-label="The message"
         class="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
       >{@input.body}</pre>
@@ -1279,21 +1269,21 @@ defmodule JosephWeb.JosephComponents do
       <.link
         :if={@terminal?}
         id={"unconfirmed-#{@input.session_id}-terminal"}
-        navigate={"/sessions/#{@input.session_id}#terminal-#{@input.session_id}"}
-        class="inline-block underline decoration-ink-faint underline-offset-2 pointer-coarse:py-3"
+        navigate={"/sessions/#{@input.session_id}"}
+        class="inline-block underline decoration-ink-faint underline-offset-2"
       >Look at the terminal</.link>
       <div class="flex flex-wrap gap-2">
         <.action
           id={"send-again-#{@input.session_id}"}
           variant="primary"
-          phx-click={settle(@input.session_id, @hold, "send_again", @focus)}
+          phx-click={settle(@input.session_id, @hold, "send_again")}
         >
           <.icon name="hero-arrow-path" class="size-4" /> Send again
         </.action>
         <.action
           id={"drop-#{@input.session_id}"}
           variant="danger"
-          phx-click={settle(@input.session_id, @hold, "drop", @focus)}
+          phx-click={settle(@input.session_id, @hold, "drop")}
         >
           <.icon name="hero-x-mark" class="size-4" /> Drop
         </.action>
@@ -1302,12 +1292,17 @@ defmodule JosephWeb.JosephComponents do
     """
   end
 
-  # The buttons go with the card, so the focus moves to `message_status/1`,
-  # or to the heading of the row they are in, and not to a box, which would
-  # open a phone's keyboard.
-  defp settle(session_id, hold, action, focus) do
+  defp settle(session_id, hold, action),
+    do: resolve(%{session: session_id, hold: hold, action: action, focus: "#message-status"})
+
+  @doc """
+  What a button that settles a held message does. The buttons go with the
+  answer, so the keyboard's focus moves to `focus`, which is no box, since
+  that would open a phone's keyboard.
+  """
+  def resolve(%{focus: focus} = message) do
     "resolve_message"
-    |> JS.push(value: %{session: session_id, hold: hold, action: action})
+    |> JS.push(value: Map.delete(message, :focus))
     |> JS.focus(to: focus)
   end
 
@@ -1346,22 +1341,15 @@ defmodule JosephWeb.JosephComponents do
   attr :waiting, :map, required: true
   attr :who, :string, default: "the task"
   attr :terminal?, :boolean, default: false
-  attr :bare, :boolean, default: false, doc: "without a card of its own, for a row that is one"
-  attr :focus, :string, default: "#message-status", doc: "where the focus goes with the buttons"
 
   def waiting_message(assigns) do
     ~H"""
     <section
       id={"waiting-#{@session.id}"}
       aria-labelledby={"waiting-#{@session.id}-heading"}
-      tabindex="-1"
-      class={[
-        "space-y-2.5 text-sm focus-visible:outline-2 focus-visible:outline-primary",
-        !@bare && "glass glass-card glass-warm p-3.5"
-      ]}
+      class="glass glass-card glass-warm space-y-2.5 p-3.5 text-sm"
     >
-      <.dynamic_tag
-        tag_name={if(@bare, do: "h4", else: "h2")}
+      <h2
         id={"waiting-#{@session.id}-heading"}
         class="flex items-center gap-2 font-semibold text-warning"
       >
@@ -1369,12 +1357,11 @@ defmodule JosephWeb.JosephComponents do
         {upcase_first(@who)} has not been able to {if @session.status == "starting",
           do: "start",
           else: "take a message"}
-      </.dynamic_tag>
+      </h2>
       <pre
         :if={@waiting.input}
         id={"waiting-#{@session.id}-body"}
         tabindex="0"
-        role="group"
         aria-label="The message"
         class="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
       >{@waiting.input.body}</pre>
@@ -1387,8 +1374,8 @@ defmodule JosephWeb.JosephComponents do
       <.link
         :if={@terminal?}
         id={"waiting-#{@session.id}-terminal"}
-        navigate={"/sessions/#{@session.id}#terminal-#{@session.id}"}
-        class="inline-block underline decoration-ink-faint underline-offset-2 pointer-coarse:py-3"
+        navigate={"/sessions/#{@session.id}"}
+        class="inline-block underline decoration-ink-faint underline-offset-2"
       >Look at the terminal</.link>
       <div :if={@waiting.input} class="flex flex-wrap gap-2">
         <.action
@@ -1397,7 +1384,7 @@ defmodule JosephWeb.JosephComponents do
           phx-click={
             "drop_waiting"
             |> JS.push(value: %{session: @session.id, input: @waiting.input.seq})
-            |> JS.focus(to: @focus)
+            |> JS.focus(to: "#message-status")
           }
         >
           <.icon name="hero-x-mark" class="size-4" /> Drop

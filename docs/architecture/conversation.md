@@ -31,68 +31,60 @@ The reply's bubble begins with `#<id>-reply-to`, a link to `/history/<n>?at=<seq
 
 ## What needs the user: `Joseph.Needs`
 
-`Joseph.Needs`: the rows of the "Needs you" group at the top of the task list, which are Joseph's questions (a `notify_user` with `reactions`) and the tasks that wait.
-The questions are in the `needs` table (`Joseph.Needs.Need`), which `Joseph.Needs.project/2` writes from `insert_event!/2` in `Joseph.Sessions.Server`, in the event's own transaction, as `Joseph.Topics.project/1` does for topics.
-The tasks are not stored: `list/0` reads them with `Joseph.Tasks.list_tasks/1` and `attention: true`, which is the rule the task cards' labels already follow.
+`Joseph.Needs`: the rows of the "Needs you" group at the top of the task list, which are Joseph's questions (a `notify_user` with `reactions`), the tasks that wait, the paused chains and the pull requests.
+The questions and pull requests are in the `needs` table (`Joseph.Needs.Need`), which `Joseph.Needs.project/2` writes from `insert_event!/2` in `Joseph.Sessions.Server` and from `Joseph.Sessions.CrashBudget`, in the event's own transaction, as `Joseph.Topics.project/1` does for topics.
+The tasks and chains are not stored: `list/0` reads them with `Joseph.Tasks.list_tasks/1` and `attention: true`, which is the rule the task cards' labels already follow, and with `Joseph.Messages.paused/0`.
+`list/0` reads everything in one deferred transaction, so the rows and the answers it puts on them are from one moment.
+
+Each row is about a *matter*, named by a key: `question:<session>:<seq>`, `task:<session>:<seq of its question>` or `pull:<url>@<head>`.
+A question of Joseph's has several `keys`: its own, and either the key of the open question of the task it is about or those of the open pull requests whose address is in its text (`shared_keys/2`).
+A row whose key a question in the list has is not drawn (`tasks/1`, `uncovered/1`), so one matter is one row.
+Another commit and another question of the task have another key and are another matter.
+
 A question is tied to a task only when Joseph named the task in `about`: the `user_notified` event has `tasks_source`, which is `about` then and `turn` when the server worked the tasks out, and `named_task/1` takes no task from the second.
-A question waits for a task's answer (`waits`) when it stands for the task (`stands_for`, below) and the task had a question of its own open as the message was sent (`Joseph.Sessions.open_question/1`), which a task that waits only for a permission request has not.
-`waits` lasts as long as the task's question: when the task leaves `waiting_input`, and when it asks again (`input_requested`), the open questions that have it are settled as `task`.
-A question that stands for several tasks then waits for the next of them whose question is still open, and is settled when none is left.
-While such a question holds, no task it stands for has a row for its own question.
-A question from before `stands_for` can have `waits` without it, and hides nothing.
-A new question that `waits` for a task settles every open one that waits for the same task as `replaced`, whichever of its tasks that is, so one waiting task never has two.
-A task that is marked with `attention` has its row (`stopped/2`), and so has each paused chain (`paused/2`, from `Joseph.Messages.paused/0`): the kind is `task`, `chain` is set and the id is `c-<chain>`, whatever else either of its tasks needs.
-A question takes the place of a waiting or stopped task, a chain or a pull request only when Joseph named it in `stands_for`, which `Joseph.Needs.stands_for/2` checks.
-The `user_notified` event keeps each as a reference in the form of `Joseph.Needs.Decision`: the subject with its version as Joseph asked (`task:<id>@<event>`, `chain:c_<id>@<pause>`, `pr:<url>@<head>`, with GitHub's last word for a pull request).
-GitHub is asked as the message is sent, so that a question about a pull request that is merged or closed is refused; when GitHub gives no answer the version is `none`, and then only the end of the pull request is a change.
-`stands?/4` compares subject and version, so a question hides just the stop, the pause or the commit it was asked about, for as long as it is open and while the answer to it holds (below).
-One that was sent straight to Later hides nothing.
-A pull request may go on from `open` or `pending` to `pending` or `passed` without the question losing its sense (`fits?/2`).
-With another commit, any other word of GitHub's, a merge or a close, `pull_requests/3` settles the question as `changed`, in Later too, and tells Joseph (`needs-changed:`).
-It does so at its regular look only, so that can be five minutes later.
-A question sent while GitHub was being asked is left alone by that answer, which is older than the question.
-An answer can be read long after it was given, so what Joseph gets of it says which commit or pause it is about: `decides` in the `user_reaction` and in the `<joseph-reply-to>` line (`Joseph.Needs.decides/1`).
-A task in `about` or an address in the text hides nothing, because the server cannot tell from either whether the answer decides the matter.
-A prompt in a terminal, a message that is held and a task gone quiet are not in `@stops`, so those keep their row whatever Joseph asked.
+Such a question waits for the task's answer (`waits`) when the task had a question of its own open as the message was sent (`Joseph.Sessions.open_question/1`), which a task that waits only for a permission request has not.
+`waits` lasts as long as the task's question: when the task leaves `waiting_input`, and when it asks again (`input_requested`), `carried_on/2` settles the open questions that have it.
+A task that is marked with `attention` has its row whatever questions there are about it.
 A task that waits with no question of its own has no row, because it waits for a permission request, which is a card above the conversation and is counted there.
-If Joseph does not pass the answer on within ten minutes of getting it, the task has a row again.
-`settled_how` records why a question went: `answered` (a button), `replied`, `withdrawn` and `replaced` (`replaces`, or a later question that waits for the same task's answer), `changed` (a pull request it stands for is no longer as it was) and `task` (the question of the task it waited for is over, or the task was archived).
+`settled_how` records why a question went: `answered` (a button), `replied`, `withdrawn` and `replaced` (`replaces`, or a later question that waits for the same task's answer), `pull_request` (a pull request it names has other commits, or was merged or closed), `lapsed`, `settled` (`needs_you`), and `task` (the question of the task it waited for is over, or the task was archived).
 Two questions about one task both stay unless the first has `waits`, so a report that needs two decisions gets two rows.
-A question that is sent straight to Later, with `later` or `default`, never has `waits`, whatever task it names: it stands for no task, and neither the task's answer nor a new question about the task settles it.
+A question that is sent straight to Later, with `later` or `default`, never has `waits`, whatever task it names.
 The archive settles only the rows that are in the list, so a row in Later stays, and `open_about?/1` does not count it.
-A question that had `waits` and was moved to Later with `needs_you` keeps it, and so still stands for its task.
 `Joseph.Tasks.notify_user/6` takes `:title` and `:replaces` in its last argument, checks them (`Joseph.Needs.title/1`, a seq of a `user_notified` of the caller's own session) and puts them in the event as `title` and `replaces`.
 `Joseph.History.Masks` does not project those two fields, nor the `session`, `conversation` and `chosen` of a `reply_to`, so agents reading the history do not get them.
 Nothing fills the table in from logs older than it, which is why old messages with buttons do not flood the list.
 Nothing rebuilds it either: a replay would need the time to start from and each task's status as it was when the question was asked, where `project/2` reads the task as it stands.
-With 20,000 settled rows `list/0` and `count/0` each took about 4 ms (27 December 2026), as both read only the open rows through the index on `settled_at`.
+With 20,000 settled rows, 20,000 answers and a log of 100,000 events, `list/0` and `count/0` each took about 2.5 ms, claiming an answer 0.3 ms and the look for an answer at a delivery 0.04 ms (29 December 2026).
+`list/0` and `count/0` read only the open rows, through the index on `settled_at`, and the look at a delivery goes to `needs_answers` by its index and reads no log.
 `open_question/1` reads a task's log from its end back to the question and then only the events after it, so the length of the log does not count: with five waiting tasks of 15,000 earlier events each `list/0` took 1.4 ms.
 Events written after the question while the task still waits are all read, and 15,000 of them for each of the five tasks made it 24 ms.
 
-`Joseph.Needs.admit/3` is the one place that decides whether an answer or a press is still taken.
-`queue_input/3` in `Joseph.Sessions.Server` calls it in the transaction that queues an input of the user's, so two answers sent at once cannot both pass, and an input it refuses is not queued (`{:error, :question_settled}` or `{:error, :decision_changed}`). An input whose key the session has already is answered with that input before any of this.
-An input from a row carries `:decision`, the `action` and the `refs` of the rows it is about, and is taken only while `list/1` has a row with each of those references, the row offers the action (`allowed?/2`) and the session is the one it belongs to.
-`Joseph.Needs.Decision` has the format of a reference, why each part is in it and what becomes of a decision; the `input_queued` event keeps the decision, and `project/2` writes a row of `needs_decisions` from it, which counts the attempts and is unique for each.
-An answer to a question is written down there also when it came without a reference.
-A decision then goes where its input goes, by the events of the log.
-It is *on its way* until the input is delivered, with no limit of time, so a second answer cannot be queued behind the first.
-It is *given* once `input_delivered` sets `delivered_at`, and holds for as long as the agent has to act on it: an hour for `merge` and `fix`, because a merge may wait for the checks of the one before it, and otherwise ten minutes (`within/1`).
-It is *lost* once the input is cancelled, dropped or left undelivered (`lost_at`), and the row is back at once with the next attempt in its reference.
-`holds?/2` is that rule, for tasks, chains, pull requests and questions alike.
-A row that shows a message on its way, a held message or a task that is blocked (`@hands`) is listed whatever was decided, because the user has something to do there.
-What an answer to a task's question says is of use only for that question.
-Before each delivery `drop_outdated/1` in `Joseph.Sessions.Server` cancels the queued inputs that `Joseph.Needs.Decision.outdated/1` finds, which are those about an event before the task's last question (`input_cancelled` with the reason `question_changed`).
-The row of the new question shows the words that were not sent (`unsent`).
-With `whole: true` a decision is about several pull requests at once, and is taken only while its references are those of every pull request the action suits (`together/2`).
-Without a decision, as from the message box or from a page drawn before there were any, these rules hold:
-It refuses a button whose question has been settled, or was answered before and is open again, and a reply to a question of an earlier conversation that is no longer open.
-A reply in the conversation in use is always taken: it settles the question if that is open and is otherwise a reply like any other.
-A message with buttons that has no row, because it is older than the table, takes its button as before.
-`Joseph.Reactions.choose/4` turns the refusal into `{:already_answered, emoji}`, or `:closed` for a question that was withdrawn, replaced or settled with its task.
-The buttons in the conversation submit the question's reference too (`JosephWeb.ReactionComponents`), and are drawn again when the question opens again.
-When an answer is lost, `project/2` opens the question again, unless Joseph has replaced or withdrawn it, or the task it was about has moved on or was archived.
-One whose pull request has changed meanwhile is settled at the next look at GitHub.
-`Joseph.Reactions.of/1` leaves such a choice out, and a button's idempotency key gets the number of lost answers appended (`key/1`), so that the next press is a new input and not the lost one again.
+A matter has one answer, a row of `needs_answers` (`Joseph.Needs.Answer`), and a unique index on `key` over the rows that are not `closed` refuses a second.
+`queue_input/3` in `Joseph.Sessions.Server` calls `Joseph.Needs.admit/3` in the transaction that queues an input, whoever it is from and wherever it was given: a button or the box in a row, the message's own buttons, a reply, a task's page, or Joseph's `send_to_task`.
+`admit/3` works out the keys from what the input names: `reaction` or `reply_to` for a question, `pull` for a pull request, `question` for a task.
+It answers `{:ok, answers}`, which goes into the `input_queued` event as `answers`, or `{:ok, nil}` for a message that answers nothing.
+The refusals are `{:answered, words}` with the answer there is, `:question_settled` for a matter that is over, `{:question_open, seq, question}` for a message without `question` to a task that waits for an answer, `:unconfirmed` while an earlier answer is held, and `:no_commit` for a button about a pull request whose commit is not known.
+A message with buttons that has no row, because it is older than the table, takes its button as before, once by its idempotency key.
+`carry/2` adds to the input's text what the answer is about, so an answer means the same however late it is read: a task gets its question quoted, and Joseph gets the address and the commit the user was shown.
+`Joseph.Replies` gives Joseph a question in full, with its choices.
+`Joseph.Reactions.choose/4` returns the first input for a repeat of the same choice and turns `:question_settled` into `:closed` or `:lapsed`.
+
+An answer given to Joseph settles every question that has one of its keys, and `list/0` keeps the row, with the answer on it, until the input is delivered.
+One given to a task leaves the question open until the task goes on.
+When Joseph passes an answer on with `send_to_task`, `Answer.claim!/2` moves the record to the task's input and keeps the user's words.
+`askable/2` refuses a `notify_user` about a matter while the user's answer to it is on its way.
+Once Joseph has had an answer it may ask about the matter again, which closes that answer.
+
+`project/2` reads `input_cancelled`, `input_dropped`, `input_undelivered` and `input_unconfirmed`. An agent that goes away with an answer typed and unconfirmed leaves it `undelivered`, where another input would be queued again, and so does a session whose restarts are used up (`Joseph.Sessions.CrashBudget`).
+The answer is then `unclear`, `reopen/1` opens the question again, and the row says that the answer may or may not have arrived.
+No timer decides anything here and the server does not send the words again.
+The user answers anew, says that it arrived (`arrived/2`), or settles a held input with Send again or Drop, as on the task's page.
+A late `input_delivered` makes the answer `answered` again.
+An unclear answer about the commit or the question before is shown on the row that followed, as `:earlier`, and is no answer to it.
+`Joseph.Reactions.of/1` leaves a choice out whose input was cancelled, dropped or left undelivered.
+
+A question that closes with no answer, for a reason Joseph did not give, gets `owed` in the same statement (`settle/5`).
+`tell_closed/0`, in `check/2`, sends Joseph one message for each and clears the mark once it is queued, so with no conversation in use the message waits.
 `closed/2` says how a question was settled without a button, for the conversation to draw its buttons grey, and `open_about?/1` holds a finished task back from the automatic archive ([workspaces.md](workspaces.md)).
 
 Later is a date in `until`: a row with one is listed with `:later` and is outside `count/0`.
@@ -102,8 +94,7 @@ Later is a date in `until`: a row with one is listed with `:later` and is outsid
 Nothing marks a row as due when its task ends or its pull request goes: one query in `check/2` finds the rows whose date has come, whose `until_task` has ended or whose `until_pr` has no open row, so a task that ends as the row is written is found all the same.
 `Joseph.Needs.Watch` is a child of the application and runs `check/2` once a minute (`:needs_watch`, which is `nil` in tests and leaves the process out; they call `check/2` with a time and a function in place of `Joseph.Push.notify/2`): a row that is due is back in the list (`back_at`, which its age is counted from, with what it waited for cleared) with a push notification, or has lapsed (`settled_how` `lapsed`) when it has a `default`.
 Each of the two is one `UPDATE … RETURNING` on the open rows, so a row the user answers in that moment is answered or lapsed and never both, and the notifications go last, because a push waits for a service outside.
-Joseph is sent each question that lapsed (an input from `server`, key `needs-lapsed:` and the row's id), and a question lapses only when that input was queued.
-With no conversation in use nothing lapses, and a row whose input could not be queued is opened again for the next look, where the same key keeps Joseph from being told twice.
+A question that lapsed is one of those Joseph is told of (`owed`, key `needs-lapsed:` and the row's id).
 `Joseph.Reactions.choose/4` answers `:lapsed` for a button of a question that has lapsed.
 Once in seven days Joseph is sent the rows older than 14 days (`needs-old:`, found again in `inputs` by that key and the sender `server`, through the index on the two).
 `now/2` is the row's Now button (`:ok`, or `:error` for a row that was not waiting), `needs_you/3` is the `needs_you` tool (`settled_how` `settled`), `room/3` is the limit of twelve, and `hand_over/1`, from `Joseph.Coordinator.create/0`, tells a new conversation of the open questions (`needs-open:`).
@@ -113,44 +104,36 @@ A move to Later or back, a lapse and a `settle` are written straight to the tabl
 
 A pull request is a row of kind `pull_request`, which `project/2` writes for a task's `pr_recorded` event: the task as `session_id`, 0 as `seq` and the address as `title`, so a task has one, for the newest address it reported.
 The address is kept as `Joseph.Workspaces.github_pull_request/1` gives it, without what follows the number, and only an address on github.com gets a row, whatever `GH_HOST` says, because `gh` would connect to any host it is given.
-A pull request that several tasks reported has a row for each, and the rows with one `title` are one thing: `list/1` and Joseph's list show it once, `pull_requests/3` asks about it once, and `needs_you` and `now/2` change all of its rows (`same/1`).
+A pull request that several tasks reported has a row for each, and the rows with one `title` are one thing: `list/0` and Joseph's list show it once, `pull_requests/3` asks about it once, and `needs_you` and `now/2` change all of its rows (`same/1`).
 A task that reports it afterwards has a new row, in the list, so the pull request is listed again.
 `Joseph.Sessions.note_pull_request/1` looks for the pull request of a task that reported none, with `Joseph.Workspaces.pull_request/1`, before `Joseph.Tasks.fail_task/2` ends it and before `Joseph.Sessions.cancel/2` does, as `complete_task` does, because a session that has closed records no address.
 A task that the server itself fails, as when its agent cannot be started again, is not asked about and has no row unless it reported the address.
-`pull_requests/3` asks about each address with `Joseph.Workspaces.pull_request_review/1`, four at a time, and keeps the answer in `state` (`draft`, `pending`, `failed`, `passed`, `open`) and `head`, the full hash that GitHub gave in the same answer; `:merged` and `:closed` settle the rows (`settled_how` `merged`, `closed`), which makes the rows whose `until_pr` is one of its tasks due at the next `check/2`, and `:unknown` changes nothing.
+`pull_requests/3` asks about each address with `Joseph.Workspaces.pull_request_review/1`, four at a time, and keeps the answer in `state` (`draft`, `pending`, `failed`, `passed`, `open`) and `head`, the hash of the commit that answer is about; `:merged` and `:closed` settle the rows (`settled_how` `merged`, `closed`), which makes the rows whose `until_pr` is one of its tasks due at the next `check/2`, and `:unknown` changes nothing.
+When the commit is another than the one kept, or the pull request is merged or closed, the open questions that name it are settled as `pull_request`, in Later too.
 `pull_request_review/1` gives `gh` the repository as `github.com/owner/name`, reads the first line of the answer that begins with `{`, and logs an answer it cannot read and returns `:unknown`, so a malformed answer never stops the watch.
 A check that waits for an approval (`WAITING`) counts as neither running nor failed.
 `Joseph.Needs.Watch` calls it after each `check/2`, so that a slow answer holds up no date, lapse or reminder, with `new: true` (only the rows with no `state` yet) except at every fifth look, so GitHub is asked about each pull request every five minutes and there is no timer or setting of its own.
 A row GitHub never answers about has no `state` and is asked about every minute.
-`check/2` itself asks about the pull requests in Later that are due (`due: true`) before it brings them back, and notifies only of the rows `list/1` then has outside Later, by the title they have there: a pull request that was merged meanwhile, and one a question covers, comes back unannounced.
+`check/2` itself asks about the pull requests in Later that are due (`due: true`) before it brings them back, and notifies only of the rows `list/0` then has outside Later, by the title they have there: a pull request that was merged meanwhile, and one a question covers, comes back unannounced.
 One lookup is one GraphQL request that costs one point of the 5,000 an hour GitHub gives a signed-in user (measured from the response's `X-RateLimit-Used` on 27 December 2026), so an open pull request takes twelve an hour.
-`list/1` leaves a pull request out until GitHub has answered with a state and a head commit and a task that reported it has ended, while a question stands for it, and while a decision about its commit holds.
+`list/0` leaves a pull request out until GitHub has answered and a task that reported it has ended, and while a question in the list has its key (`uncovered/1`).
+A question that was sent straight to Later covers none.
 A `draft` or `pending` row with no `until` is listed with `:later` and no date (`later.github`), and `check/2` sends no notification for a row that comes back in such a state.
-`count/0` counts the rows of `list/1` that are not in Later.
+`count/0` counts the rows of `list/0` that are not in Later.
 `later/4` takes `pr`, a task with an open pull request row, kept as `until_pr`; `find/1` takes `p-` ids, so `needs_you` moves and settles a pull request's row as it does a question's, and `room/3`, the weekly reminder and `hand_over/1` read questions only.
 The migration that adds `state` and `until_pr` also inserts a row for each task that is not archived and has such an address, one that is still going included, since no `pr_recorded` event will come for those: a task that ends with the address it has records none.
 A task that was archived before the update and is brought back afterwards has no row.
 A test gives `pull_requests/3` a function in place of GitHub, and `config :joseph, :gh` names a stand-in script for `pull_request_review/1`.
 
-The buttons of a pull request and of a paused chain send Joseph a message in the user's name, and the server does nothing else.
-`request/2` gives the words for `merge`, `fix`, `resume`, `end` and `carry_on`, or `:error` when the row does not have that action.
-The words go out as the user's own, so they are made of the action, addresses, full hashes and IDs (`about/1`), and never of a task's name, which an agent chose.
-The key is `needs:<action>:` and a hash of the references, so a second press is the same request and a press after the row came back is a new one. A key the browser chooses always begins `composed:`, so no page can make one that looks like it.
-`Joseph.Needs.Decision.taken/1` gives what was decided about just this version: a row that was asked about has `requested` (the action, when it was taken, when it arrived and when it was lost), and a row whose last message was lost has `unsent`, with the words.
-Once Joseph has been given it, a request to merge stops holding when the checks fail, and one to mend a pull request when they pass.
-Another commit, pause, question or stop is another version, so its row is there at once and with no `requested`.
-`check/2` broadcasts `{:needs_changed, []}` when the time to act on a decision has run out (`ran_out?/2`), since no event marks it.
-`remark/2` puts a line before what the user typed in such a row that says what it is about.
-It is a decision like a button's and holds as one, so "Do not merge this" and a later "Merge it" cannot both be on their way.
-
 A question outlasts its conversation.
-`Joseph.Reactions.choose/4` on a conversation that has ended (`choose_earlier/4`) and a reply from the row both go through `Joseph.Coordinator.send_message/2` with `reply_to` as a map (`session`, `message` and, for a button, `chosen`); `Joseph.Replies.resolve/2` accepts it only while `Joseph.Needs.open?/2` holds, and `send_message/2` answers `{:error, :question_settled}` otherwise.
-The idempotency key of such a button is `reaction:<session>:<seq>`, and `admit/3` refuses a second tap anywhere.
-The question the new conversation is given ends with the choices its buttons offered, each label masked (`choices/1` in `Joseph.Replies`), because that agent never saw the buttons.
+`Joseph.Reactions.choose/4` on a conversation that has ended (`choose_earlier/4`) and a reply from the row both go through `Joseph.Coordinator.send_message/2` with `reply_to` as a map (`session`, `message` and, for a button, `chosen`), and `admit/3` takes them by the question's own key as it does any other.
+The question Joseph is given ends with the choices its buttons offered, each label masked (`choices/1` in `Joseph.Replies`), because an agent of a new conversation never saw the buttons.
 `Joseph.Topics.project/1` does not file such a reply under the earlier message's topics, since they belong to another conversation.
 
-The page's part is `JosephWeb.NeedsComponents`, described in [web-ui.md](web-ui.md#the-needs-you-group).
-The tests are `test/joseph/needs_test.exs` and `test/joseph_web/live/dashboard_needs_test.exs`.
+The page's part is `JosephWeb.NeedsComponents` and `JosephWeb.NeedsActions`, described in [web-ui.md](web-ui.md#the-needs-you-group).
+The migration `20270129090000` adds the table and gives each open question its keys, and each input that was still queued its answer, from the `inputs` table and the event each row names, so a long history costs it nothing.
+Rolling it back keeps `needs_answers`, so migrating again finds the answers.
+The tests are `test/joseph/needs_test.exs`, `test/joseph/needs_one_answer_test.exs` (one test for each way an answer went wrong in the reviews of pull request #284), `test/joseph/needs_answers_migration_test.exs` and `test/joseph_web/live/dashboard_needs_test.exs`.
 `dev/screenshots/seed.exs` inserts its events itself, which runs no projection, so it also inserts the one `Joseph.Needs.Need` of its demo. Its pull requests are on another host than github.com and have no rows.
 
 ## Stashed drafts: `Joseph.Drafts`

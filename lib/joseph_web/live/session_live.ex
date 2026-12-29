@@ -16,7 +16,7 @@ defmodule JosephWeb.SessionLive do
   alias Joseph.Workspaces.Icons
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
-  alias JosephWeb.Attention
+  alias JosephWeb.NeedsActions
   alias JosephWeb.TerminalChannel
   alias JosephWeb.TerminalComponents
 
@@ -240,9 +240,9 @@ defmodule JosephWeb.SessionLive do
         >
           <p class="flex items-center gap-2 font-semibold text-warning">
             <.icon name="hero-exclamation-triangle-mini" class="size-4 shrink-0" />
-            {Attention.heading(@session.attention)}
+            {JosephWeb.Attention.heading(@session.attention)}
           </p>
-          <p class="mt-1 text-ink">{Attention.advice(@session.attention)}</p>
+          <p class="mt-1 text-ink">{JosephWeb.Attention.advice(@session.attention)}</p>
           <pre
             :if={@attention_message}
             id="attention-message"
@@ -428,7 +428,20 @@ defmodule JosephWeb.SessionLive do
                 aria-label="Message to the agent"
                 aria-describedby="input-help"
                 placeholder="Message the agent: logged, and delivered when it is ready"
-              />
+              >
+                <%!-- A message to a task that waits at a question is its
+                answer, and names the question. --%>
+                <:above>
+                  <p
+                    :if={@question}
+                    id="input-question"
+                    class="line-clamp-3 basis-full px-1.5 text-xs break-words text-ink-muted"
+                  >
+                    Answering: <span class="text-ink">{@question.payload["question"]}</span>
+                    <input type="hidden" name="message[question]" value={@question.seq} />
+                  </p>
+                </:above>
+              </.composer>
               <p id="input-help" class="px-1.5 pb-0.5 text-xs text-ink-muted">
                 A message here is queued, recorded in the log and dropped only if you say so. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
               </p>
@@ -602,13 +615,21 @@ defmodule JosephWeb.SessionLive do
       device = socket.assigns.current_device.id
       key = message_key(message)
 
+      # The question the page showed when Send was pressed.
+      question =
+        with number when is_binary(number) <- message["question"],
+             {seq, ""} <- Integer.parse(number),
+             do: seq,
+             else: (_ -> nil)
+
       send = fn attachments ->
         Sessions.send_input(id, %{
           body: text,
           sender: "user",
           device: device,
           idempotency_key: key,
-          attachments: attachments
+          attachments: attachments,
+          question: question
         })
       end
 
@@ -616,6 +637,12 @@ defmodule JosephWeb.SessionLive do
         # Nothing was sent, and the box keeps what was typed.
         {:held, socket} ->
           {:noreply, socket}
+
+        {:refused, reason, socket} ->
+          {:noreply,
+           socket
+           |> load(Sessions.get_session(id))
+           |> put_flash(:error, "#{NeedsActions.explain(reason)} Your text is still in the box.")}
 
         {_sent_or_failed, socket} ->
           {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
@@ -760,7 +787,7 @@ defmodule JosephWeb.SessionLive do
     |> assign(:session, session)
     |> assign(:terminal?, session.status in @live and session.harness != nil)
     |> assign(:accepts_input?, session.status not in ~w(completed failed cancelled archived))
-    |> assign(:attention_message, Attention.message(session))
+    |> assign(:attention_message, JosephWeb.Attention.message(session))
     |> assign(:wait, Sessions.waits([session])[session.id])
     |> assign(:note, latest_note(session))
     |> assign(:quiet_since, session_quiet_since(session))
@@ -769,6 +796,7 @@ defmodule JosephWeb.SessionLive do
     |> assign_topics(session)
     |> assign(:permissions, permissions)
     |> assign(:permission_views, JosephWeb.PermissionComponents.views(permissions, known))
+    |> assign(:question, Joseph.Needs.unanswered(session))
     |> assign(:unconfirmed, Sessions.unconfirmed_input(session.id))
     |> assign(:waiting, Sessions.waiting_message(session))
     |> assign(:peers, Messages.page_links(session.id))
@@ -852,10 +880,6 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "input_waiting"}), do: "Still waiting"
   defp event_title(%{type: "input_wait_over"}), do: "No longer waiting"
   defp event_title(%{type: "input_dropped"}), do: "Message dropped, though it may have arrived"
-
-  defp event_title(%{type: "input_cancelled", payload: %{"reason" => "question_changed"}}),
-    do: "Answer not sent, as the task has asked something else since"
-
   defp event_title(%{type: "user_notified"}), do: "Said to the user"
   defp event_title(%{type: "policy_decision"} = event), do: "Policy: #{get(event, "decision")}"
 
@@ -1130,7 +1154,7 @@ defmodule JosephWeb.SessionLive do
   defp peer_where(%{type: type}), do: "#{type} workspace"
 
   defp chain_title(%{status: "paused", paused_reason: reason}),
-    do: "Paused by #{reason}. Joseph decides whether it goes on."
+    do: "Paused by #{reason}. You or Joseph can let it go on or end it."
 
   defp chain_title(%{status: "ended", ended_reason: reason}), do: "Ended: #{reason}"
   defp chain_title(_chain), do: nil

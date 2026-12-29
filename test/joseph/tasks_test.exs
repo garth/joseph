@@ -28,6 +28,15 @@ defmodule Joseph.TasksTest do
         do: payload
   end
 
+  defp input(session_id, seq),
+    do: session_id |> Sessions.list_inputs() |> Enum.find(&(&1.seq == seq))
+
+  # Sends `body` as the answer to the question `task` waits at.
+  defp answer(caller, task, body) do
+    %{seq: seq} = task.id |> Sessions.get_session() |> Sessions.open_question()
+    Tasks.send_to_task(caller, task.id, body, %{question: seq})
+  end
+
   # The payloads of the input_requested reports Joseph was sent, oldest first.
   defp question_reports(coordinator_id) do
     for input <- Sessions.list_inputs(coordinator_id),
@@ -260,7 +269,7 @@ defmodule Joseph.TasksTest do
                Jason.decode!(input.body)
 
       # The answer is delivered at once, because the task is waiting for it.
-      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "main")
+      {:ok, _} = answer(coordinator, task, "main")
       assert Sessions.get_session(task.id).status == "running"
     end
 
@@ -285,7 +294,7 @@ defmodule Joseph.TasksTest do
       refute Map.has_key?(only, "replaces_open_question")
 
       # Once answered, the same question is a new one and is reported again.
-      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "main")
+      {:ok, _} = answer(coordinator, task, "main")
       assert Sessions.get_session(task.id).status == "running"
 
       assert {:ok, %Session{status: "waiting_input"}} =
@@ -293,7 +302,8 @@ defmodule Joseph.TasksTest do
 
       assert length(questions(task.id)) == 2
       assert [_, second] = question_reports(coordinator.id)
-      assert second == %{"question" => "Which branch?"}
+      assert %{"question" => "Which branch?"} = second
+      refute Map.has_key?(second, "replaces_open_question")
     end
 
     test "a different question while one is open replaces it",
@@ -314,37 +324,29 @@ defmodule Joseph.TasksTest do
              ] = question_reports(coordinator.id)
     end
 
-    # Review of #227, finding 1: the wait and its question were two calls,
-    # so a message delivered between them put the question after the
-    # answer in the log, and a later permission prompt made it look open.
-    test "a message delivered as the question is asked ends that question",
+    # A message sent before the question cannot be its answer.
+    test "a message queued before the question waits until it has its answer",
          %{coordinator: coordinator} do
       task = start_running_task(coordinator)
 
-      # Queued in the middle of the turn, delivered when the task waits.
-      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "Also update the changelog")
+      {:ok, early} = Tasks.send_to_task(coordinator, task.id, "Also update the changelog")
       {:ok, _} = Tasks.request_input(task, "Which branch?")
-      assert Sessions.get_session(task.id).status == "running"
+      assert Sessions.get_session(task.id).status == "waiting_input"
+      assert Sessions.open_question(Sessions.get_session(task.id))
+      assert %{state: "queued"} = input(task.id, early.seq)
 
+      # The wait and its question are written together.
       types =
         for %{type: type} = event <- Sessions.list_events(task.id),
             type in ["input_requested", "status_changed"],
             do: if(type == "status_changed", do: event.payload["to"], else: type)
 
-      assert ["waiting_input", "input_requested", "running"] = Enum.take(types, -3)
+      assert ["waiting_input", "input_requested"] = Enum.take(types, -2)
 
-      request =
-        Task.async(fn -> Sessions.request_permission(task.id, %{"tool_name" => "Bash"}) end)
-
-      [%{seq: seq}] = wait_for(fn -> Sessions.pending_permissions(task.id) end)
-      assert Sessions.get_session(task.id).status == "waiting_input"
-
-      {:ok, _} = Tasks.request_input(task, "Which branch?")
-      assert [_, second] = question_reports(coordinator.id)
-      assert second == %{"question" => "Which branch?"}
-
-      :ok = Sessions.answer_permission(task.id, seq, :allow)
-      Task.await(request)
+      {:ok, %{state: "delivered"}} = answer(coordinator, task, "main")
+      assert Sessions.get_session(task.id).status == "running"
+      :ok = Sessions.signal(task.id, "turn_ended")
+      assert %{state: "delivered"} = input(task.id, early.seq)
     end
 
     # Finding 2: a question that reached nobody, because Joseph's
@@ -385,7 +387,7 @@ defmodule Joseph.TasksTest do
       task = start_running_task(coordinator)
       answered = start_running_task(coordinator)
       {:ok, _} = Tasks.request_input(answered, "Which tag?")
-      {:ok, _} = Tasks.send_to_task(coordinator, answered.id, "v1")
+      {:ok, _} = answer(coordinator, answered, "v1")
 
       # A task's own child reports to it, not to Joseph.
       child = running_session(%{kind: "worker", name: "logs", parent_id: task.id})

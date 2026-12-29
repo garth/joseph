@@ -16,9 +16,8 @@ defmodule Joseph.MCP.MessageTools do
   @pause %{
     type: "integer",
     description:
-      "Which pause you decide on, as the chain_paused report or the user's message gives it. " <>
-        "The call is refused when the chain has paused again since, and when you leave this " <>
-        "out for a chain that has paused more than once."
+      "The number of the pause you decide on, from the chain_paused report. Always give it for " <>
+        "a paused chain. The call is refused when the chain is no longer in that pause."
   }
 
   @definitions [
@@ -319,14 +318,13 @@ defmodule Joseph.MCP.MessageTools do
 
   def message({:pause_changed, ref}),
     do:
-      "the chain #{ref} has gone on and paused again since the pause you gave, so nothing was " <>
-        "done. What was decided was about the time before. The last chain_paused report about " <>
-        "it has the pause it is in now: decide on that one, or ask the user about it."
+      "the chain #{ref} is no longer in the pause you gave, so nothing was done. If it has " <>
+        "paused again, a chain_paused report has the new number: decide on that one."
 
   def message({:pause_unsaid, ref}),
     do:
-      "the chain #{ref} has paused more than once, so nothing was done. Say with pause which " <>
-        "one you mean, as the chain_paused report or the user's message gives it."
+      "the chain #{ref} is paused, so give pause, the number in its chain_paused report. " <>
+        "Nothing was done."
 
   def message({:unknown_ref, ref}), do: "#{inspect(ref)} is not an id the server gave."
 

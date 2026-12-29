@@ -238,6 +238,31 @@ defmodule JosephWeb.SessionLiveTest do
     assert has_element?(view, "#events", "Message from you")
   end
 
+  test "a message to a task that waits answers the question the page shows, once",
+       %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    refute has_element?(view, "#input-question")
+
+    {:ok, _} = Tasks.request_input(task, "Which branch?")
+    assert has_element?(view, "#input-question", "Answering: Which branch?")
+    [%{seq: old}] = Sessions.list_events(task.id) |> Enum.filter(&(&1.type == "input_requested"))
+
+    {:ok, _} = Tasks.request_input(task, "Which folder?")
+    assert has_element?(view, "#input-question", "Answering: Which folder?")
+    before = length(Sessions.list_inputs(task.id))
+
+    # A page that still shows the first question answers nothing.
+    form = form(view, "#input-form", message: %{body: "main"})
+    render_submit(form, %{message: %{question: "#{old}"}})
+    assert has_element?(view, "#flash-error", "Your text is still in the box.")
+    assert length(Sessions.list_inputs(task.id)) == before
+
+    view |> form("#input-form", message: %{body: "lib"}) |> render_submit()
+    assert %{sender: "user", body: body} = List.last(Sessions.list_inputs(task.id))
+    assert body =~ "Which folder?"
+    assert body =~ "lib"
+  end
+
   test "the workspace has a link to the editor while the server has one and the folder is there",
        %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")

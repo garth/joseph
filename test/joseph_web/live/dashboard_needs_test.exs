@@ -4,8 +4,6 @@ defmodule JosephWeb.DashboardNeedsTest do
   # yellow number.
   use JosephWeb.ConnCase
 
-  import Ecto.Query, only: [from: 2]
-
   import Phoenix.LiveViewTest
 
   alias Joseph.Coordinator
@@ -16,7 +14,8 @@ defmodule JosephWeb.DashboardNeedsTest do
   alias Joseph.Sessions.Event
   alias Joseph.Tasks
 
-  @head String.duplicate("a1b2c3d4", 5)
+  @head String.duplicate("a1", 20)
+  @other_head String.duplicate("b2", 20)
   @options [%{"emoji" => "📦", "label" => "32 MB for both"}, %{"emoji" => "📎", "label" => "20 MB"}]
 
   setup do
@@ -116,7 +115,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     end
 
     # The page it was answered on reads out what became of it.
-    status = "Answered “Which upload limit?”: 32 MB for both"
+    status = "Answered “Which upload limit?”: 📦 32 MB for both"
     assert has_element?(view, "#tasks-action-status[role=status]", status)
     refute has_element?(other, "#tasks-action-status", "Answered")
 
@@ -151,7 +150,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     view |> element("#{rows["Listen"]}-reactions-0") |> render_click()
 
     for title <- ["Title 1", "Title 2", "Title 4", "Title 5", "Listen"],
-        do: refute(has_element?(view, rows[title]), "#{title} is still in the list")
+        do: refute(has_element?(view, "#{rows[title]}:not([data-answered])"), "#{title} is open")
 
     for title <- ["Title 3", "Title 6"],
         do: assert(has_element?(view, "#{rows[title]}[data-state=closed]"))
@@ -179,7 +178,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     view |> element("#{second}-reactions-0") |> render_click()
 
     assert [_, _] = inputs(session)
-    refute has_element?(view, second)
+    refute has_element?(view, "#{second}:not([data-answered])")
   end
 
   # An emoji without a label is all there is to read out, also when the
@@ -238,7 +237,7 @@ defmodule JosephWeb.DashboardNeedsTest do
 
     assert [%{seq: answer, payload: %{"text" => "📎 20 MB", "reply_to" => reply}}] = inputs(next)
     assert %{"session" => session.id, "message" => seq} == Map.take(reply, ["session", "message"])
-    refute has_element?(view, row)
+    assert has_element?(view, "#{row}[data-answered]")
     refute has_element?(view, "#tasks-attention")
 
     # The answer is a message of the conversation in use, whose quote
@@ -369,13 +368,15 @@ defmodule JosephWeb.DashboardNeedsTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     {:ok, input} = Reactions.choose(session, seq, "📦")
-    refute has_element?(view, row)
+    assert has_element?(view, "#{row}[data-answered] #{row}-answer", "📦 32 MB for both")
+    refute has_element?(view, "#needs-count")
     assert has_element?(view, "#messages-#{seq}-reactions-0[data-state=chosen]")
 
     {:ok, _} = Sessions.cancel_input(session.id, input.seq, %{sender: "user"})
 
     assert has_element?(view, "#{row}[data-need=question]")
     assert has_element?(view, "#needs-count", "1")
+    assert has_element?(view, "#{row}-doubt", "may or may not have arrived: 📦 32 MB for both")
 
     assert has_element?(
              view,
@@ -405,21 +406,22 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert %{settled: %{settled_how: "replied"}} = Needs.get(session.id, seq)
   end
 
-  # Finding 7: a reply to a message that is no open question has nothing
-  # the new conversation could be given, so it becomes a message.
-  test "a reply to a plain message is dropped as a reply when the conversation is reset", %{
+  # The new conversation never saw the message, so it is given it whole.
+  test "a reply to a plain message stays a reply when the conversation is reset", %{
     conn: conn,
     session: session
   } do
     {:ok, said} = Tasks.notify_user(session, "The limits are tidy now.")
     {:ok, view, _html} = live(conn, ~p"/")
     render_hook(view, "reply", %{"seq" => said.seq})
-    assert has_element?(view, "#message-reply-text")
 
     {:ok, next} = Coordinator.restart()
     :ok = Sessions.signal(next.id, "ready")
+    assert has_element?(view, "#message-reply-text")
 
-    refute has_element?(view, "#message-reply-text")
+    view |> form("#message-form", message: %{body: "Good."}) |> render_submit()
+    assert [%{payload: %{"body" => body}}] = inputs(next)
+    assert body =~ ~s(conversation="earlier">The limits are tidy now.<)
   end
 
   # Finding 8.
@@ -444,7 +446,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     # plain words.
     assert inputs(next) == [answer]
     refute_push_event(view, "composer:clear", %{}, 50)
-    assert html =~ "Not sent: the message you were replying to has been answered"
+    assert html =~ "You have answered this already: 📦 32 MB for both"
     assert html =~ "Your text is still in the box"
     refute html =~ "question_settled"
     refute has_element?(view, "#message-reply-text")
@@ -668,40 +670,24 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "#messages-#{seq}-closed", "Lapsed")
   end
 
-  test "pull requests are rows, more than two share one, and a draft waits under Later", %{
+  test "pull requests are rows of their own, and a draft waits under Later", %{
     conn: conn,
     session: session
   } do
-    urls = for number <- 1..4, do: "https://github.com/example/songs/pull/#{number}"
-
-    for {url, number} <- Enum.with_index(urls, 1) do
-      {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "import-#{number}"})
-      {:ok, _} = Sessions.set_pr_url(task.id, url)
-      {:ok, _} = Tasks.cancel_task(session, task.id)
-    end
-
-    github = fn states ->
-      answers = Map.new(Enum.zip(urls, states))
-
-      Needs.pull_requests(DateTime.utc_now(), [], fn url ->
-        with {:open, state} <- answers[url], do: {:open, state, @head}
-      end)
-    end
-
     {:ok, view, _html} = live(conn, ~p"/")
+    urls = for number <- 1..4, do: ended_with_pr(session, number)
     refute has_element?(view, "#needs-heading")
 
-    github.([{:open, "passed"}, {:open, "failed"}, {:open, "draft"}, :unknown])
+    github(urls, ["passed", "failed", "draft", nil])
     one = row("import-1")
     [first | _] = urls
 
     assert has_element?(view, "#needs-count", "2")
     assert has_element?(view, "#tasks-open #tasks-attention", "2")
     assert has_element?(view, "#{one}[data-need=pull_request] #{one}-title", "import-1")
-    assert has_element?(view, one, "example/songs #1, checks passed")
+    assert has_element?(view, one, "Pull request #1, checks passed")
     view |> element("#{one}-toggle") |> render_click()
-    assert has_element?(view, "#{one}-link[href='#{first}'][target=_blank]", "example/songs #1")
-    assert has_element?(view, "#{one}-head[title='#{@head}']", "a1b2c3d")
+    assert has_element?(view, "#{one}-link[href='#{first}'][target=_blank]")
     assert has_element?(view, "a#{one}-task", "Open task")
 
     # The draft has no date, so the Later line names no next time.
@@ -712,62 +698,44 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "#{draft}-until", "when it is no longer a draft")
     refute has_element?(view, "#{draft}-now")
 
-    github.([{:open, "passed"}, {:open, "failed"}, {:open, "draft"}, {:open, "passed"}])
+    github(urls, ["passed", "failed", "draft", "passed"])
     assert has_element?(view, "#needs-count", "3")
-    assert has_element?(view, "#need-p-all[data-need=pull_requests] #need-p-all-title", "3 pull")
-    assert has_element?(view, "#need-p-all", "2 passed, 1 failed")
-    refute has_element?(view, one)
-    view |> element("#need-p-all-toggle") |> render_click()
-    assert has_element?(view, "#need-p-all-pulls #{one}-link[href='#{first}']")
-    assert has_element?(view, "#need-p-all-pulls a#{one}-task", "Open task")
+    assert has_element?(view, one)
 
-    github.([:merged, :closed, :merged, :merged])
+    github(urls, [:merged, :closed, :merged, :merged])
     refute has_element?(view, "#needs-heading")
     refute has_element?(view, "#tasks-attention")
   end
 
-  # What is typed and pressed in a row.
+  # An ended task with a pull request, whose address is returned.
+  defp ended_with_pr(session, number) do
+    url = "https://github.com/example/songs/pull/#{number}"
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "import-#{number}"})
+    {:ok, _} = Sessions.set_pr_url(task.id, url)
+    {:ok, _} = Tasks.cancel_task(session, task.id)
+    url
+  end
 
-  @key String.duplicate("ab", 16)
+  # What GitHub says of each of `urls`: a state of an open one, at `head`.
+  defp github(urls, states, head \\ @head) do
+    answers = Map.new(Enum.zip(urls, states))
 
-  defp named_task(session, name, attention \\ nil) do
+    Needs.pull_requests(DateTime.utc_now(), [], fn url ->
+      case answers[url] do
+        nil -> :unknown
+        state when is_binary(state) -> {:open, state, head}
+        over -> over
+      end
+    end)
+  end
+
+  defp working(session, name) do
     {:ok, task} = Tasks.start_task(session, %{brief: "a", name: name})
     :ok = Sessions.signal(task.id, "turn_started")
-    if attention, do: mark(task, attention), else: Sessions.get_session(task.id)
+    Sessions.get_session(task.id)
   end
 
-  # Sends `body` from the row's box, on the decision the form has now or
-  # the one given, as the hook does.
-  defp type(view, row, body, opts \\ []) do
-    form = "#{row}-body form[phx-submit=need_reply]"
-    drawn = view |> element(form) |> render() |> LazyHTML.from_fragment()
-    [id] = LazyHTML.attribute(drawn, "id")
-    [decision] = LazyHTML.attribute(drawn, "data-decision")
-
-    view
-    |> element(form)
-    |> render_submit(%{
-      "body" => body,
-      "key" => opts[:key] || @key,
-      "decision" => opts[:decision] || decision
-    })
-
-    id
-  end
-
-  # A press as a page that has not heard of a change would send it.
-  defp press(view, row, action, decision) do
-    render_hook(view, "need_action", %{
-      "need" => String.trim_leading(row, "#need-"),
-      "do" => action,
-      "decision" => decision
-    })
-  end
-
-  defp status(view), do: view |> element("#tasks-action-status") |> render()
-  defp decision(row), do: Enum.find(Needs.list(), &("#need-" <> &1.id == row)).decision
-
-  # Opens the page with the row folded out.
+  # Opens the page with the row unfolded.
   defp open(conn, row) do
     {:ok, view, _html} = live(conn, ~p"/")
 
@@ -777,527 +745,207 @@ defmodule JosephWeb.DashboardNeedsTest do
     view
   end
 
-  defp pulls(session, states) do
-    urls =
-      for {_state, number} <- Enum.with_index(states, 1) do
-        url = "https://github.com/example/songs/pull/#{number}"
-        {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "import-#{number}"})
-        {:ok, _} = Sessions.set_pr_url(task.id, url)
-        {:ok, _} = Tasks.cancel_task(session, task.id)
-        url
-      end
-
-    says(urls, states)
-    urls
+  # The form of the row's text box as the page has it now.
+  defp box(view, row) do
+    form = view |> element("#{row}-body form") |> render() |> LazyHTML.from_fragment()
+    value = &(form |> LazyHTML.query("input[name=#{&1}]") |> LazyHTML.attribute("value") |> hd())
+    %{"need" => value.("need"), "key" => value.("key"), "words" => value.("words")}
   end
 
-  # What GitHub says of `urls`: a state, or a state and a commit.
-  defp says(urls, states) do
-    answers = Map.new(Enum.zip(urls, states))
+  defp type(view, row, words),
+    do: view |> element("#{row}-body form") |> render_submit(%{"words" => words})
 
-    Needs.pull_requests(DateTime.utc_now(), [], fn url ->
-      case answers[url] do
-        {state, head} -> {:open, state, head}
-        state -> {:open, state, @head}
-      end
-    end)
-  end
+  # What a page that has not heard of a change since `box` would send.
+  defp late(view, box, words),
+    do: render_hook(view, "answer_need", Map.put(box, "words", words))
 
-  test "a reply typed in a question's row answers its message, once", %{
+  defp bodies(session), do: for(%{payload: %{"body" => body}} <- inputs(session), do: body)
+
+  test "an answer typed in a question's row is sent as the reply to it, once", %{
     conn: conn,
     session: session
   } do
     seq = ask(session, "Which should stay?", "Which upload limit?")
     row = row("Which upload limit?")
+    :ok = Sessions.signal(session.id, "turn_started")
     view = open(conn, row)
-    decision = decision(row)
+    box = box(view, row)
 
-    assert has_element?(view, "#{row}-form label", "Reply in your own words")
-    assert has_element?(view, "#{row}-form-send[aria-label='Send: Reply in your own words']")
     type(view, row, "   ")
     assert inputs(session) == []
 
-    form = type(view, row, "Neither: 50 MB")
-    assert_push_event(view, "needs:sent", %{form: ^form, key: @key})
-    assert_push_event(view, "needs:forms", %{forms: []})
+    type(view, row, "Neither: 50 MB")
     assert [%{payload: payload}] = inputs(session)
-    assert %{"text" => "Neither: 50 MB", "reply_to" => %{"message" => ^seq}} = payload
-    refute has_element?(view, row)
-    assert has_element?(view, "#tasks-action-status", "Sent to Joseph.")
+    assert %{"reply_to" => %{"message" => ^seq}, "answers" => %{"words" => words}} = payload
+    assert words == "Neither: 50 MB"
+    assert has_element?(view, "#tasks-action-status", "Sent: Neither: 50 MB")
 
-    # A second one, sent before the page heard that the row had gone.
-    render_hook(view, "need_reply", %{
-      "need" => String.trim_leading(row, "#need-"),
-      "body" => "Neither: 50 MB",
-      "key" => @key,
-      "decision" => decision
-    })
+    # The row keeps the answer in sight, and takes no other.
+    assert has_element?(view, "#{row}[data-answered] #{row}-answer", "Neither: 50 MB")
+    refute has_element?(view, "#{row}-body form")
+    refute has_element?(view, "#{row}-reactions")
+    refute has_element?(view, "#needs-count")
 
-    assert [_] = inputs(session)
-    assert has_element?(view, "#tasks-action-status", "This was sent already.")
-  end
-
-  test "a reply to a question that was answered elsewhere is not sent and says so", %{
-    conn: conn,
-    session: session
-  } do
-    seq = ask(session, "Which should stay?", "Which upload limit?")
-    row = row("Which upload limit?")
-    view = open(conn, row)
-
-    # The page has not heard of it yet.
-    Repo.update_all(Joseph.Needs.Need,
-      set: [settled_at: DateTime.utc_now(), settled_how: "answered"]
-    )
-
-    form = type(view, row, "Neither")
-    assert inputs(session) == []
-    refute_push_event(view, "needs:sent", %{form: ^form}, 50)
-    assert has_element?(view, "#tasks-action-status", "Not sent: this has been answered")
-    assert Needs.get(session.id, seq).settled
-  end
-
-  test "a reply that got no answer in time keeps its words, and the repeat is one reply", %{
-    conn: conn,
-    session: session
-  } do
-    ask(session, "Which should stay?", "Which upload limit?")
-    row = row("Which upload limit?")
-    view = open(conn, row)
-    decision = decision(row)
-    pid = GenServer.whereis(Sessions.Server.via(session.id))
-    :sys.get_state(pid)
-    before = Application.get_env(:joseph, Sessions, [])
-    on_exit(fn -> Application.put_env(:joseph, Sessions, before) end)
-    Application.put_env(:joseph, Sessions, Keyword.put(before, :call_timeout, 100))
-    :sys.suspend(pid)
-    form = type(view, row, "Neither")
-    :sys.resume(pid)
-    :sys.get_state(pid)
-    Application.put_env(:joseph, Sessions, before)
-
-    # Joseph's session took it all the same, a moment later.
-    refute_push_event(view, "needs:sent", %{form: ^form}, 50)
-    assert has_element?(view, "#tasks-action-status", "the same words are taken once")
+    assert late(view, box, "Make it 20 MB") =~ "You have answered this already: Neither: 50 MB"
     assert [_] = inputs(session)
 
-    render_hook(view, "need_reply", %{
-      "need" => String.trim_leading(row, "#need-"),
-      "body" => "Neither",
-      "key" => @key,
-      "decision" => decision
-    })
-
-    assert [_] = inputs(session)
-  end
-
-  test "a task's own question is answered in its row, and the answer goes to the task", %{
-    conn: conn,
-    session: session
-  } do
-    task = named_task(session, "upload-limits")
-    {:ok, _} = Tasks.request_input(task, "Which branch?")
-    :ok = Sessions.signal(task.id, "turn_ended")
-    row = "#need-t-#{task.id}"
-    view = open(conn, row)
-
-    assert has_element?(view, "#{row}-form label", "Answer the task")
-    refute has_element?(view, "#{row}-trouble")
-    type(view, row, "main")
-
-    assert [%{payload: %{"body" => "main"}}] = inputs(task)
-    assert inputs(session) == []
+    # Once Joseph has it the row goes.
+    :ok = Sessions.signal(session.id, "turn_ended")
     assert eventually(fn -> not has_element?(view, row) end)
-    assert has_element?(view, "#tasks-action-status", "Sent to the task upload-limits.")
   end
 
-  test "a task that stopped says why, takes a message, and carries on when asked", %{
+  test "a task's question is answered in its row, and a late answer never meets the next one", %{
     conn: conn,
     session: session
   } do
-    task = named_task(session, "upload-limits")
-    failed = %{"error" => "server_error", "last_assistant_message" => "API Error: overloaded"}
-    :ok = Sessions.signal(task.id, "turn_failed", failed)
-
+    task = working(session, "menu-names")
+    {:ok, _} = Tasks.request_input(task, "Short names, or long?")
+    asked = Sessions.open_question(Sessions.get_session(task.id))
     row = "#need-t-#{task.id}"
     view = open(conn, row)
-    assert has_element?(view, "#{row}-trouble", "turn ended in an error")
-    assert has_element?(view, "#{row}-message[tabindex='0']", "overloaded")
-    assert has_element?(view, "#{row}-form label", "Message the task")
-    assert has_element?(view, "#{row}-carry-on[data-need-send]", "Ask it to carry on")
-    refute has_element?(view, "#{row}-terminal")
+    box = box(view, row)
+    assert box["key"] == "task:#{task.id}:#{asked.seq}"
 
-    view |> element("#{row}-carry-on") |> render_click()
-    assert [%{payload: %{"body" => "Please carry on from where you stopped."}}] = inputs(task)
-    assert has_element?(view, "#tasks-action-status", "Asked the task upload-limits to carry on.")
+    type(view, row, "Short names")
+    assert [%{payload: %{"body" => body}}] = inputs(task)
+    assert body == "This answers your question:\n\n> Short names, or long?\n\nShort names"
+
+    :ok = Sessions.signal(task.id, "turn_started")
+    {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Delete the old names?")
+    assert has_element?(view, "#{row}-text", "Delete the old names?")
+
+    assert late(view, box, "Yes") =~ "Not sent:"
+    assert [_] = inputs(task)
+    # The words are in the row's box, which is now about the new question.
+    assert %{"words" => "Yes", "key" => key} = box(view, row)
+    assert key != box["key"]
   end
 
-  test "a prompt in a terminal has a way straight to it and no box", %{
+  test "a pull request is merged or mended from its row, for the commit that is shown", %{
     conn: conn,
     session: session
   } do
-    task = named_task(session, "upload-limits", "blocked")
-    row = "#need-t-#{task.id}"
+    url = ended_with_pr(session, 12)
+    :ok = Sessions.signal(session.id, "turn_started")
+    github([url], ["passed"])
+    row = row("import-12")
     view = open(conn, row)
+    assert has_element?(view, "#{row}-head", "a1a1a1a")
+    refute has_element?(view, "#{row}-fix")
+    box = box(view, row)
+
+    # Another commit is another matter: what was meant for the first is refused.
+    github([url], ["failed"], @other_head)
+    assert has_element?(view, "#{row}-head", "b2b2b2b")
+    refute has_element?(view, "#{row}-merge")
+    assert render_hook(view, "answer_need", Map.put(box, "do", "merge")) =~ "Not sent:"
+    assert inputs(session) == []
+
+    view |> element("#{row}-fix", "Have the checks fixed") |> render_click()
+    assert [body] = bodies(session)
+    assert body =~ "Have the failed checks of pull request #12 fixed."
+    assert body =~ "#{url} at commit #{@other_head}"
+    assert has_element?(view, "#{row}[data-answered]")
+  end
+
+  test "words that were lost about an earlier commit are shown and not offered for this one", %{
+    conn: conn,
+    session: session
+  } do
+    url = ended_with_pr(session, 12)
+    :ok = Sessions.signal(session.id, "turn_started")
+    github([url], ["passed"])
+    row = row("import-12")
+    view = open(conn, row)
+    type(view, row, "Merge it on Monday")
+    [%{payload: %{"input_seq" => input}}] = inputs(session)
+    github([url], ["passed"], @other_head)
+    {:ok, _} = Sessions.cancel_input(session.id, input)
+
+    assert has_element?(view, "#{row}-head", "b2b2b2b")
 
     assert has_element?(
              view,
-             ~s|a#{row}-terminal[href="/sessions/#{task.id}#terminal-#{task.id}"]|,
-             "Go to its terminal"
+             "#{row}-doubt",
+             "about an earlier commit may or may not have arrived"
            )
 
-    assert has_element?(view, "#{row}-trouble", "only someone at its terminal can answer")
-    refute has_element?(view, "#{row} textarea")
-
-    mark(task, "stalled")
-    send(view.pid, {:session_event, event(task, "stalled")})
-    assert has_element?(view, "#{row}-terminal")
-    assert has_element?(view, "#{row} textarea")
+    assert has_element?(view, "#{row}-doubt", "Merge it on Monday")
+    assert %{"words" => ""} = box(view, row)
   end
 
-  test "a message that may not have arrived is settled in the row", %{
-    conn: conn,
-    session: session
-  } do
-    Application.put_env(:joseph, :unconfirmed_grace, 0)
-    on_exit(fn -> Application.delete_env(:joseph, :unconfirmed_grace) end)
-    Joseph.Harness.Fake.observe()
-    task = named_task(session, "upload-limits")
-    Joseph.Harness.Fake.mid_turn(true)
-    Joseph.Harness.Fake.unsure(true)
-    {:ok, _} = Sessions.send_input(task.id, %{body: "Use main", sender: "user"})
-    pid = GenServer.whereis(Sessions.Server.via(task.id))
-    send(pid, :check_agent)
-    :sys.get_state(pid)
-
-    row = "#need-t-#{task.id}"
+  test "a pull request whose commit is not known has no button", %{conn: conn, session: session} do
+    url = ended_with_pr(session, 12)
+    github([url], ["passed"], nil)
+    row = row("import-12")
     view = open(conn, row)
-    assert has_element?(view, "#{row} #unconfirmed-#{task.id}-body", "Use main")
-    assert has_element?(view, "#{row} #send-again-#{task.id}")
-    refute has_element?(view, "#{row} textarea")
-    view |> element("#{row} #drop-#{task.id}") |> render_click()
-
-    assert [%{state: "dropped"}] =
-             for(i <- Sessions.list_inputs(task.id), i.body == "Use main", do: i)
-
-    assert eventually(fn -> not has_element?(view, row) end)
-  end
-
-  test "a pull request's row sends Joseph the request, and merges nothing itself", %{
-    conn: conn,
-    session: session
-  } do
-    [url] = pulls(session, ["passed"])
-    row = row("import-1")
-    view = open(conn, row)
-    assert has_element?(view, "#{row}-merge[data-need-send][phx-click=need_action]", "Merge it")
-    assert has_element?(view, "#{row}-merge[aria-label^='Merge it: example/songs #1 at a1b2c3d']")
-    refute has_element?(view, "#{row}-fix")
-
-    decision = decision(row)
-    view |> element("#{row}-merge") |> render_click()
-    refute has_element?(view, row)
-    refute has_element?(view, "#tasks-attention")
-    assert has_element?(view, "#tasks-action-status", "Sent to Joseph. The row comes back")
-    assert [%{payload: %{"body" => "Merge pull request " <> about}}] = inputs(session)
-    assert about =~ url
-
-    # A press from another device, for a row that has gone, does nothing.
-    # With no row to say so under, a notice does.
-    refute has_element?(view, "#flash-error")
-    press(view, row, "merge", decision)
-    assert [_] = inputs(session)
-    refused = "Not sent: this was decided a moment ago, here or on another device."
-    assert status(view) =~ refused
-    assert has_element?(view, "#flash-error", refused)
-  end
-
-  # Second review, finding 6.
-  test "words typed about a pull request are the decision about it", %{
-    conn: conn,
-    session: session
-  } do
-    [url] = pulls(session, ["passed"])
-    row = row("import-1")
-    view = open(conn, row)
-    decision = decision(row)
-    type(view, row, "Do not merge this.")
-    assert [%{payload: %{"body" => "About pull request " <> about}}] = inputs(session)
-    assert about =~ url and about =~ "\n\nDo not merge this."
-    assert status(view) =~ "Sent to Joseph. The row comes back"
-    refute has_element?(view, row)
-
-    press(view, row, "merge", decision)
-    assert [_] = inputs(session)
-  end
-
-  # Second review, finding 7: the page's list is older than the server's.
-  test "all that passed are not merged when one more has passed since", %{
-    conn: conn,
-    session: session
-  } do
-    urls = pulls(session, ["passed", "passed", "failed"])
-    view = open(conn, "#need-p-all")
-    [decision] = drawn(view, "#need-p-all-merge", "phx-value-decision")
-
-    # GitHub's answer is in the table, and the page has not been told.
-    Repo.update_all(from(n in Needs.Need, where: n.title == ^List.last(urls)),
-      set: [state: "passed"]
-    )
-
-    press(view, "#need-p-all", "merge", decision)
-    assert inputs(session) == []
-    assert status(view) =~ "New: example/songs #3."
-  end
-
-  # Second review, finding 5.
-  test "a question that is open again takes no answer from an old page", %{
-    conn: conn,
-    session: session
-  } do
-    seq = ask(session, "Which should stay?", "Which upload limit?")
-    row = row("Which upload limit?")
-    view = open(conn, row)
-    [old] = drawn(view, "#{row}-form", "data-decision")
-
-    [button] =
-      drawn(
-        view,
-        "#{row}-body button[phx-click=react][phx-value-emoji='📦']",
-        "phx-value-decision"
-      )
-
-    assert button == old
-
-    :ok = Sessions.signal(session.id, "turn_started")
-    type(view, row, "Neither.")
-    [answer] = inputs(session)
-    refute has_element?(view, row)
-    {:ok, _} = Sessions.cancel_input(session.id, answer.payload["input_seq"])
-    assert has_element?(view, "#{row}-unsent-text", "Neither.")
-
-    stale = %{"message" => "#{seq}", "session" => session.id, "emoji" => "📎"}
-    render_hook(view, "react", Map.put(stale, "decision", old))
-    assert [_] = inputs(session)
-    type(view, row, "Both.", decision: old, key: String.duplicate("ef", 16))
-    assert [_] = inputs(session)
-    type(view, row, "Both.", key: String.duplicate("ef", 16))
-    assert [_, %{payload: %{"text" => "Both."}}] = inputs(session)
-  end
-
-  test "a pull request whose checks failed can be mended, not merged", %{
-    conn: conn,
-    session: session
-  } do
-    pulls(session, ["failed"])
-    row = row("import-1")
-    view = open(conn, row)
+    assert has_element?(view, "#{row}-no-head")
     refute has_element?(view, "#{row}-merge")
-
-    press(view, row, "merge", decision(row))
-    assert inputs(session) == []
-    assert has_element?(view, "#{row}-note", "Not sent")
-
-    view |> element("#{row}-fix", "Have it fixed") |> render_click()
-
-    assert [%{payload: %{"body" => "The checks failed. Have this fixed: " <> _}}] =
-             inputs(session)
-
-    refute has_element?(view, row)
+    assert has_element?(view, "#{row}-body form")
   end
 
-  test "the row of several pull requests merges one, or all that passed after a question", %{
-    conn: conn,
-    session: session
-  } do
-    pulls(session, ["passed", "passed", "failed", "passed"])
-    view = open(conn, "#need-p-all")
-    one = row("import-1")
-    assert has_element?(view, "#need-p-all-merge[data-confirm*='3 pull requests']", "Merge the 3")
-    assert has_element?(view, "#{row("import-3")}-fix")
-
-    view |> element("#{one}-merge") |> render_click()
-    refute has_element?(view, "#{one}-pull")
-    assert has_element?(view, "#need-p-all-merge", "Merge the 2")
-
-    view |> element("#need-p-all-merge") |> render_click()
-    assert [_, %{payload: %{"body" => "Merge these 2 pull requests:" <> list}}] = inputs(session)
-    assert list =~ "/pull/2 at commit #{@head}" and list =~ "/pull/4 at commit #{@head}"
-    refute list =~ "/pull/1" or list =~ "/pull/3"
-    assert [%{title: "import-3"}] = Needs.list()
-  end
-
-  # Review of PR #284, finding 2.
-  test "the confirmation lists what it is about, and stands for nothing else", %{
-    conn: conn,
-    session: session
-  } do
-    urls = pulls(session, ["passed", "passed", "failed"])
-    view = open(conn, "#need-p-all")
-    merge = "#need-p-all-merge"
-
-    [detail] = drawn(view, merge, "data-confirm-detail")
-    [decision] = drawn(view, merge, "phx-value-decision")
-    lines = String.split(detail, "\n")
-    assert Enum.sort(lines) == ["example/songs #1 at a1b2c3d", "example/songs #2 at a1b2c3d"]
-
-    # The third passes while the dialog is open.
-    says(urls, ["passed", "passed", "passed"])
-    assert has_element?(view, merge, "Merge the 3")
-    press(view, "#need-p-all", "merge", decision)
-    assert inputs(session) == []
-    assert status(view) =~ "New: example/songs #3."
-    assert has_element?(view, "#need-p-all-note", "Not sent")
-    assert_push_event(view, "needs:noted", %{row: "need-p-all"})
-
-    # Another commit comes to one that stays.
-    says(urls, ["passed", {"passed", String.duplicate("f", 40)}, "failed"])
-    press(view, "#need-p-all", "merge", decision)
-    assert inputs(session) == []
-
-    assert status(view) =~
-             "example/songs #2 has new commits: it was at a1b2c3d and is now at fffffff."
-
-    # What the list has now is sent.
-    view |> element(merge) |> render_click()
-    assert [%{payload: %{"body" => body}}] = inputs(session)
-    assert body =~ "/pull/2 at commit #{String.duplicate("f", 40)}"
-  end
-
-  test "words typed about pull requests stay in the box when those change", %{
-    conn: conn,
-    session: session
-  } do
-    urls = pulls(session, ["passed", "passed", "passed"])
-    row = "#need-p-all"
-    view = open(conn, row)
-    [decision] = drawn(view, "#{row}-form", "data-decision")
-    says(urls, ["passed", "passed", {"passed", String.duplicate("f", 40)}])
-
-    form = type(view, row, "All but the second.", decision: decision)
-    assert inputs(session) == []
-    refute_push_event(view, "needs:sent", %{form: ^form}, 50)
-    [now] = drawn(view, "#{row}-form", "data-decision")
-    assert now != decision
-
-    # The words now belong to what the reader has just been told.
-    assert_push_event(view, "needs:refused", %{form: ^form, key: @key, decision: ^now})
-    assert status(view) =~ "Your words are still in the box."
-    type(view, row, "All but the second.", decision: now)
-    assert [%{payload: %{"body" => "About these 3 pull requests:" <> _}}] = inputs(session)
-    assert_push_event(view, "needs:sent", %{form: ^form, key: @key})
-  end
-
-  # Finding 5.
-  test "an answer to a task's question does not answer its next one", %{
-    conn: conn,
-    session: session
-  } do
-    task = named_task(session, "upload-limits")
-    {:ok, _} = Tasks.request_input(task, "Which branch?")
-    :ok = Sessions.signal(task.id, "turn_ended")
-    row = "#need-t-#{task.id}"
-    view = open(conn, row)
-    [decision] = drawn(view, "#{row}-form", "data-decision")
-
-    {:ok, _} = Sessions.send_input(task.id, %{body: "main", sender: "session/#{session.id}"})
-    :ok = Sessions.signal(task.id, "turn_started")
-    {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Delete the old one?")
-    :ok = Sessions.signal(task.id, "turn_ended")
-
-    form = type(view, row, "Yes, that one", decision: decision)
-    assert inputs(task) == []
-    assert status(view) =~ "Not sent: the task now asks something else."
-    assert_push_event(view, "needs:refused", %{form: ^form})
-    assert has_element?(view, row, "Delete the old one?")
-    assert Sessions.get_session(task.id).status == "waiting_input"
-  end
-
-  # Finding 10: the page asks as it connects again.
-  test "a task that did not act on a message says when it was sent", %{
-    conn: conn,
-    session: session
-  } do
-    task = named_task(session, "upload-limits")
-    {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Which limit?")
-    asked = Sessions.open_question(Sessions.get_session(task.id))
-    row = "#need-t-#{task.id}"
-    refute conn |> open(row) |> has_element?("#{row}-sent-before")
-
-    Joseph.Repo.insert!(%Needs.Decision{
-      subject: "task:#{task.id}",
-      version: to_string(asked.seq),
-      attempt: 0,
-      action: "reply",
-      session_id: task.id,
-      input_seq: 1,
-      inserted_at: DateTime.add(DateTime.utc_now(), -12, :minute),
-      delivered_at: DateTime.add(DateTime.utc_now(), -11, :minute)
-    })
-
-    assert conn |> open(row) |> element("#{row}-sent-before") |> render() =~ "still waiting"
-  end
-
-  test "the page can ask which of its words were sent", %{conn: conn, session: session} do
-    ask(session, "Which should stay?", "Which upload limit?")
-    row = row("Which upload limit?")
-    view = open(conn, row)
-    assert has_element?(view, "#needs-drafts[phx-hook=RowDrafts]")
-    type(view, row, "Neither")
-
-    other = String.duplicate("cd", 16)
-    render_hook(view, "need_drafts", %{"keys" => [other, @key, "x", 7]})
-    assert_reply(view, %{taken: [@key]})
-    render_hook(view, "need_drafts", %{"keys" => "x"})
-    assert_reply(view, %{taken: []})
-  end
-
-  # Second review, finding 8: the page dropped the words of a message that
-  # never arrived.
-  test "words whose message was cancelled are not among those sent", %{
+  test "an answer that may not have arrived comes back with its words, and is not sent again", %{
     conn: conn,
     session: session
   } do
     ask(session, "Which should stay?", "Which upload limit?")
     row = row("Which upload limit?")
-    view = open(conn, row)
     :ok = Sessions.signal(session.id, "turn_started")
-    type(view, row, "Neither")
-    [answer] = inputs(session)
-    render_hook(view, "need_drafts", %{"keys" => [@key]})
-    assert_reply(view, %{taken: [@key]})
+    view = open(conn, row)
+    type(view, row, "Neither: 50 MB")
+    [%{payload: %{"input_seq" => input}}] = inputs(session)
+    {:ok, _} = Sessions.cancel_input(session.id, input)
 
-    {:ok, _} = Sessions.cancel_input(session.id, answer.payload["input_seq"])
-    render_hook(view, "need_drafts", %{"keys" => [@key]})
-    assert_reply(view, %{taken: []})
+    assert has_element?(view, "#needs-count", "1")
+    assert has_element?(view, "#{row}-doubt", "may or may not have arrived: Neither: 50 MB")
+    assert %{"words" => "Neither: 50 MB"} = box(view, row)
+    assert [_] = inputs(session)
 
-    # The same words with the same key are a message again.
-    type(view, row, "Neither")
-    assert [_, %{payload: %{"text" => "Neither"}}] = inputs(session)
-    render_hook(view, "need_drafts", %{"keys" => [@key]})
-    assert_reply(view, %{taken: [@key]})
+    view |> element("#{row}-arrived") |> render_click()
+    assert has_element?(view, "#tasks-action-status", "Noted: your answer arrived.")
+    refute has_element?(view, row)
+    assert [_] = inputs(session)
   end
 
-  defp drawn(view, selector, attribute) do
-    view
-    |> element(selector)
-    |> render()
-    |> LazyHTML.from_fragment()
-    |> LazyHTML.attribute(attribute)
+  test "a prompt in a terminal has a way to it and no box; an ended task's words go to Joseph", %{
+    conn: conn,
+    session: session
+  } do
+    blocked = working(session, "menu-names")
+    mark(blocked, "blocked")
+    row = "#need-t-#{blocked.id}"
+    view = open(conn, row)
+    refute has_element?(view, "#{row}-body form")
+    assert has_element?(view, "a#{row}-task", "Answer in its terminal")
+
+    mark(blocked, "stopped_without_report")
+    view = open(conn, row)
+    type(view, row, "Carry on")
+    assert bodies(blocked) == ["Carry on"]
+    assert inputs(session) == []
+
+    failed = working(session, "menu-colours")
+    {:ok, _} = Tasks.fail_task(failed, "The build broke.")
+    failed.id |> Sessions.get_session() |> mark("failed")
+    row = "#need-t-#{failed.id}"
+
+    view = open(conn, row)
+    type(view, row, "Try once more")
+    assert ["About the task menu-colours: Try once more"] = bodies(session)
   end
 
-  test "two tasks whose messages are paused are decided about in one row", %{
+  test "a paused chain is resumed or ended in its row, for the pause that is shown", %{
     conn: conn,
     session: session
   } do
     [x, y] =
-      Enum.sort([named_task(session, "menu-names").id, named_task(session, "menu-layout").id])
+      Enum.sort([working(session, "menu-names").id, working(session, "menu-layout").id])
 
     link =
       Repo.insert!(%Joseph.Messages.Link{
         a_id: x,
         b_id: y,
-        purpose: "agree on the names",
+        purpose: "the names",
         granted_by: session.id
       })
 
@@ -1310,40 +958,23 @@ defmodule JosephWeb.DashboardNeedsTest do
         started_at: now,
         paused_at: now,
         paused_reason: "chain_hops",
-        pauses: 1
+        pauses: 2
       })
 
     row = "#need-c-c_#{chain.id}"
     view = open(conn, row)
     assert has_element?(view, "#needs-count", "1")
-    assert has_element?(view, "#{row}-trouble", "agree on the names")
-    assert has_element?(view, "a#{row}-chain-task-1")
+    assert has_element?(view, "#{row}-text", "message each other about the names")
+    assert has_element?(view, "a#{row}-other-task")
+    refute has_element?(view, "#{row}-body form")
+
+    # An End from a page that shows the pause before this one ends nothing.
+    old = %{"need" => "c-c_#{chain.id}", "key" => "chain:c_#{chain.id}:1", "do" => "end"}
+    assert render_hook(view, "answer_need", old) =~ "Not sent:"
+    assert %{status: "paused"} = Repo.reload!(chain)
+
     view |> element("#{row}-end", "End the exchange") |> render_click()
-    assert [%{payload: %{"body" => body}}] = inputs(session)
-
-    assert body ==
-             "End the paused messages between tasks #{x} and #{y} (chain c_#{chain.id}, pause 1)."
-
+    assert %{status: "ended"} = Repo.reload!(chain)
     refute has_element?(view, row)
-  end
-
-  test "a permission request has a line in the list that goes to its card on a phone", %{
-    conn: conn,
-    session: session
-  } do
-    task = named_task(session, "upload-limits")
-
-    asking =
-      Task.async(fn ->
-        Sessions.request_permission(task.id, %{tool_name: "Bash", tool_input: %{command: "ls"}})
-      end)
-
-    {:ok, view, _html} = live(conn, ~p"/")
-    line = "#needs button[id^=need-card-permission-#{task.id}].lg\\:hidden"
-    assert eventually(fn -> has_element?(view, line, "Asks for permission") end)
-    # It allows nothing: the card shows what the call would send first.
-    refute has_element?(view, "#{line}[phx-click*=allow]")
-    assert has_element?(view, "[id^=permission-#{task.id}][tabindex='-1']")
-    Task.shutdown(asking, :brutal_kill)
   end
 end

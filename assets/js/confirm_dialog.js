@@ -23,24 +23,12 @@
 // do: a phx-click is pushed, a submit button submits its form with its own
 // name and value. Either way the focus goes back to the element.
 //
-// A button in the "Needs you" list carries a decision (phx-value-decision,
-// Joseph.Needs.Decision), and the page can change it while the dialog is
-// open. The answer is to what the dialog lists, so the click is let through
-// with the decision that the button had then. If the list has moved on,
-// the server refuses it and says what changed. If the button is gone,
-// nothing is sent and a toast says so.
-//
 // While it is open, the keys are the dialog's: Tab goes round its buttons,
 // and no key reaches the page's window bindings, such as the Escape that
 // closes an overlay under it. Its clicks stop at the dialog too, so
 // LiveView sees no click away from an overlay under it.
 
-import {showToast} from "./toast.js"
 import {layer} from "./viewers.js"
-
-export const GONE = "Not sent: the row changed while you were deciding. Look at the list again."
-
-const DECISION = "phx-value-decision"
 
 // What the dialog says for `el`, from its data-confirm attributes.
 export function confirmOptions(el) {
@@ -80,13 +68,11 @@ export function installConfirmDialog(dialog, {win = window} = {}) {
   // whose click is being let through.
   let opener = null
   let passing = null
-  let decision = null
   let release = null
 
   const open = el => {
     const options = confirmOptions(el)
     opener = el
-    decision = el.getAttribute(DECISION)
     title.textContent = options.title
     detail.textContent = options.detail || ""
     detail.hidden = !options.detail
@@ -111,20 +97,14 @@ export function installConfirmDialog(dialog, {win = window} = {}) {
     release?.()
     release = null
     if (dialog.open) dialog.close()
-    if (!el.isConnected) {
-      if (confirmed && decision !== null) showToast(GONE)
-      return
-    }
+    if (!el.isConnected) return
     el.focus({preventScroll: true})
     if (!confirmed) return
     passing = el
-    const now = el.getAttribute(DECISION)
-    if (decision !== null) el.setAttribute(DECISION, decision)
     try {
       el.click()
     } finally {
       passing = null
-      if (decision !== null && now !== null) el.setAttribute(DECISION, now)
     }
   }
 

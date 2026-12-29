@@ -22,9 +22,6 @@ defmodule Joseph.Sessions do
   @registry Joseph.Sessions.Registry
   # Longer than the ten seconds an adapter waits for a launch to run.
   @start_timeout 30_000
-  # The states of an input that the agent did not get, or is not known to
-  # have got, and that nothing more is done about.
-  @lost ~w(cancelled dropped undelivered)
 
   ## Sessions
 
@@ -898,18 +895,6 @@ defmodule Joseph.Sessions do
   end
 
   @doc """
-  What each of the tasks `session_ids` said it achieved when it completed, by its
-  ID: the `outcome` of its latest `task_completed` event. A task that has
-  none is left out.
-  """
-  def outcomes(session_ids) when is_list(session_ids) do
-    for {id, %Event{payload: %{"outcome" => outcome}}} when is_binary(outcome) <-
-          latest_events("task_completed", session_ids),
-        into: %{},
-        do: {id, outcome}
-  end
-
-  @doc """
   The latest `progress` event of each of the sessions `session_ids` that
   has one, as a map from session ID to event, read in one query.
   """
@@ -1072,10 +1057,7 @@ defmodule Joseph.Sessions do
   `text`, when the two differ, and the attachments. A message from the
   user may carry `:topic` (`Joseph.Topics.prepare/1`) and `:reply_to`, the
   message of Joseph's it replies to (`Joseph.Replies.prepare/1`), which
-  each add a line of the server's to the body. One sent from a row of the
-  "Needs you" list carries `:decision`, and is refused with
-  `{:error, :decision_changed}` when the row is no longer what the user
-  decided on (`Joseph.Needs.admit/3`).
+  each add a line of the server's to the body.
 
   Returns the input as it stands once the session has done what it can
   with it. Its `state` is `delivered` if the session was `idle` or
@@ -1133,51 +1115,6 @@ defmodule Joseph.Sessions do
     error in [Exqlite.Error, DBConnection.ConnectionError] ->
       Logger.warning("An input could not be looked up: #{Joseph.Failure.name(error)}")
       nil
-  end
-
-  @doc """
-  Which of `keys` a session has an input from `sender` with that arrived
-  or is still on its way. The key of an input that was lost, because it
-  was cancelled, dropped or left undelivered, counts only when the words
-  were sent again (`free_key/2`) and those were not lost.
-  """
-  def inputs_with_keys(_sender, []), do: []
-
-  def inputs_with_keys(sender, keys) do
-    there =
-      Repo.all(
-        from i in Input,
-          where:
-            i.sender == ^sender and i.state not in @lost and
-              (i.idempotency_key in ^keys or
-                 fragment("substr(?, 1, instr(?, '~') - 1)", i.idempotency_key, i.idempotency_key) in ^keys),
-          select: i.idempotency_key
-      )
-      |> MapSet.new(&(&1 |> String.split("~") |> hd()))
-
-    Enum.filter(keys, &(&1 in there))
-  end
-
-  @doc """
-  The key to send an input from `sender` with that has the key `key`: the
-  key itself, or for each input that was lost with it one with a number
-  after it. A lost input keeps its key, so the same words sent again
-  under it would be taken for sent already.
-  """
-  def free_key(sender, key) do
-    lost =
-      Repo.aggregate(
-        from(i in Input,
-          where:
-            i.sender == ^sender and i.state in @lost and
-              (i.idempotency_key == ^key or
-                 fragment("substr(?, 1, ?)", i.idempotency_key, ^(String.length(key) + 1)) ==
-                   ^(key <> "~"))
-        ),
-        :count
-      )
-
-    if lost == 0, do: key, else: "#{key}~#{lost}"
   end
 
   @doc """

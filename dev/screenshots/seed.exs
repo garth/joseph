@@ -281,7 +281,6 @@ lentils = j.(
     tasks: [recipes],
     topics: ["Recipes"],
     answers: [q_recipes],
-    stands_for: ["task:" <> recipes],
     reactions: [
       %{emoji: "🔀", label: "Merge them"},
       %{emoji: "📚", label: "Keep both"},

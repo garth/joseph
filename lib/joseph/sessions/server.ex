@@ -694,11 +694,6 @@ defmodule Joseph.Sessions.Server do
       not changeset.valid? ->
         reply({:error, changeset}, state)
 
-      # Asked here first, so that an answer that comes too late leaves the
-      # task's wait as it is, and again in the transaction that queues it.
-      refused = refused(session, sender, attrs) ->
-        reply(refused, state)
-
       true ->
         # Whoever sends a waiting task a message has chosen what it does
         # next, so it is not also told to carry on. One that has not
@@ -1047,16 +1042,11 @@ defmodule Joseph.Sessions.Server do
   # An agent in the middle of a turn gets the input too, if its harness can
   # take one then. Such an input is `sent`: the agent has it in hand, and
   # nothing says when it reads it.
-  #
-  # An answer from the "Needs you" list that has been overtaken goes to
-  # nobody, and is cancelled first.
-  defp maybe_deliver(state), do: state |> drop_outdated() |> deliver_next()
-
-  defp deliver_next(%{session: %Session{status: status}, permissions: permissions} = state)
+  defp maybe_deliver(%{session: %Session{status: status}, permissions: permissions} = state)
        when status in @ready and permissions == %{} do
     case next_queued(state) do
       nil ->
-        hold_peer_message(state)
+        hold_message(state)
 
       input ->
         case hand_over(state, input) do
@@ -1094,7 +1084,7 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  defp deliver_next(%{session: %Session{status: "running"}, permissions: permissions} = state)
+  defp maybe_deliver(%{session: %Session{status: "running"}, permissions: permissions} = state)
        when permissions == %{} do
     with %Input{} = input <- next_queued(state),
          {:ok, adapter} <- Harness.fetch(state.session.harness),
@@ -1128,38 +1118,7 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  defp deliver_next(state), do: state
-
-  # What the user sent from the task's row answers what the row said then. A
-  # question the task has asked since would be answered by it too, with
-  # words that were meant for another. It is looked for before every
-  # delivery, so an answer that was typed and has to go again, or that
-  # waited through a restart, is caught as well. The row of the new
-  # question shows the words that were not sent (`Joseph.Needs.list/1`).
-  defp drop_outdated(%{session: %Session{kind: "coordinator"}} = state), do: state
-
-  defp drop_outdated(%{session: %Session{id: id} = session} = state) do
-    # A closed task is given nothing, so there is nothing to look for.
-    outdated = if Session.closed?(session), do: [], else: Joseph.Needs.Decision.outdated(id)
-
-    # The agent was started with one of them, so it asked with that in hand.
-    case Enum.reject(outdated, &launched_with?(state, &1)) do
-      [] ->
-        state
-
-      inputs ->
-        {_inputs, state} =
-          transact(state, fn state ->
-            Enum.map_reduce(
-              inputs,
-              state,
-              &cancel_input!(&2, &1, %{reason: "question_changed"})
-            )
-          end)
-
-        state
-    end
-  end
+  defp maybe_deliver(state), do: state
 
   # Has the adapter type the input into the agent's terminal. That it may
   # have arrived is written down just before it is typed, so that a server
@@ -1325,11 +1284,11 @@ defmodule Joseph.Sessions.Server do
   defp launched_with?(state, %Input{seq: seq}),
     do: match?({:ran, %{input_seq: ^seq}}, Harness.last_launch(state.session))
 
-  # A message from a peer task (`Joseph.Messages`) is not delivered to a
-  # task that waits for the answer to its own question, so that it is not
-  # taken for the answer: inputs from anyone else go first, and the
-  # message waits until the question has been answered. Nothing goes past
-  # an input that is not known to have arrived.
+  # A task that waits for the answer to its question is given that answer
+  # (`Joseph.Needs.Answer`) and what the server itself sends. Everything
+  # else waits until the question has been answered, so that it is not
+  # taken for the answer. Nothing goes past an input that is not known to
+  # have arrived.
   #
   # While an ended conversation's reports are still to be handed over,
   # Joseph is given what the user wrote and nothing else: every report
@@ -1347,7 +1306,7 @@ defmodule Joseph.Sessions.Server do
 
     query =
       if Sessions.open_question(session),
-        do: from(i in query, as: :input, where: not exists(peer_message())),
+        do: from(i in query, as: :input, where: i.sender == "server" or exists(answer())),
         else: query
 
     Repo.one(limit(query, 1))
@@ -1355,24 +1314,23 @@ defmodule Joseph.Sessions.Server do
 
   defp next_in_line(state), do: Repo.one(state.session.id |> queued_inputs() |> limit(1))
 
-  defp peer_message do
-    from m in Joseph.Messages.Message,
-      where: m.to_id == parent_as(:input).session_id and m.input_seq == parent_as(:input).seq,
+  defp answer do
+    from a in Joseph.Needs.Answer.live(),
+      where:
+        a.session_id == parent_as(:input).session_id and a.input_seq == parent_as(:input).seq,
       select: 1
   end
 
-  # Nothing could be delivered: if a peer's message is what waits, the log
-  # says so, once.
-  defp hold_peer_message(%{session: %Session{status: "waiting_input"}} = state) do
-    query = from(i in queued_inputs(state.session.id), as: :input, where: exists(peer_message()))
-
-    case Repo.one(limit(query, 1)) do
+  # Nothing could be delivered: if a message that is no answer to the open
+  # question is what waits, the log says so, once.
+  defp hold_message(%{session: %Session{status: "waiting_input"}} = state) do
+    case Repo.one(limit(queued_inputs(state.session.id), 1)) do
       nil -> state
       input -> note_held(state, input, :open_question)
     end
   end
 
-  defp hold_peer_message(state), do: state
+  defp hold_message(state), do: state
 
   defp take_over_reports(%{session: %Session{kind: "coordinator"}} = state) do
     if Session.closed?(state.session) or not in_use?(state.session) do
@@ -1424,13 +1382,9 @@ defmodule Joseph.Sessions.Server do
         |> Input.changeset(state.next_input_seq, attrs)
         |> Ecto.Changeset.put_change(:carried_over, true)
 
-      {_input, state} = queue_input!(state, changeset, attrs)
+      {_input, state} = queue_input!(state, changeset, attrs, nil)
       state
     end
-  end
-
-  defp refused(session, sender, attrs) do
-    with :ok <- Joseph.Needs.admit(session, sender, attrs), do: nil
   end
 
   # An answer of the user's to a question that is settled is refused here,
@@ -1441,14 +1395,17 @@ defmodule Joseph.Sessions.Server do
 
     transact(state, fn state ->
       case Joseph.Needs.admit(state.session, sender, attrs) do
-        :ok -> queue_input!(state, changeset, attrs)
+        {:ok, answers} -> queue_input!(state, changeset, attrs, answers)
         {:error, _reason} = refused -> {refused, state}
       end
     end)
   end
 
-  defp queue_input!(state, changeset, attrs) do
-    input = Repo.insert!(changeset)
+  defp queue_input!(state, changeset, attrs, answers) do
+    body = Ecto.Changeset.get_field(changeset, :body)
+    whole = Joseph.Needs.carry(body, answers)
+    attrs = if whole == body, do: attrs, else: Map.put_new(attrs, :text, body)
+    input = changeset |> Ecto.Changeset.put_change(:body, whole) |> Repo.insert!()
 
     {_event, state} =
       insert_event!(state, %{
@@ -1470,7 +1427,7 @@ defmodule Joseph.Sessions.Server do
           |> Joseph.Attachments.payload(attrs)
           |> Joseph.Topics.payload(attrs)
           |> Joseph.Replies.payload(attrs)
-          |> Joseph.Needs.payload(attrs)
+          |> then(&if(answers, do: Map.put(&1, :answers, answers), else: &1))
       })
 
     # A peer's message names the input it became, which is how it is told
@@ -1694,6 +1651,34 @@ defmodule Joseph.Sessions.Server do
     {inputs, state}
   end
 
+  defp requeue!(state, input) do
+    input |> Ecto.Changeset.change(state: "queued") |> Repo.update!()
+
+    insert_event!(state, %{
+      type: "input_requeued",
+      sender: input.sender,
+      device: input.device,
+      payload: %{input_seq: input.seq, reason: "harness_exited"}
+    })
+  end
+
+  defp undelivered!(state, input, reason) do
+    input |> Ecto.Changeset.change(state: "undelivered") |> Repo.update!()
+
+    insert_event!(state, %{
+      type: "input_undelivered",
+      sender: input.sender,
+      device: input.device,
+      payload: %{
+        input_seq: input.seq,
+        body: input.body,
+        reason: reason,
+        was: input.state,
+        idempotency_key: input.idempotency_key
+      }
+    })
+  end
+
   # Marks the inputs the agent may not have read as `undelivered`, for a
   # session that is ending without them. Returns them as they were, so the
   # caller can say which had been sent and which had not.
@@ -1702,22 +1687,7 @@ defmodule Joseph.Sessions.Server do
 
     state =
       Enum.reduce(inputs, state, fn input, state ->
-        input |> Ecto.Changeset.change(state: "undelivered") |> Repo.update!()
-
-        {_event, state} =
-          insert_event!(state, %{
-            type: "input_undelivered",
-            sender: input.sender,
-            device: input.device,
-            payload: %{
-              input_seq: input.seq,
-              body: input.body,
-              reason: reason,
-              was: input.state,
-              idempotency_key: input.idempotency_key
-            }
-          })
-
+        {_event, state} = undelivered!(state, input, reason)
         state
       end)
 
@@ -2158,7 +2128,7 @@ defmodule Joseph.Sessions.Server do
     {_input, state} =
       transact(state, fn state ->
         {_event, state} = insert_event!(state, stop_event("reminded", text))
-        queue_input!(state, changeset, %{})
+        queue_input!(state, changeset, %{}, nil)
       end)
 
     state
@@ -2324,7 +2294,7 @@ defmodule Joseph.Sessions.Server do
           |> set_attention!(nil)
           |> insert_event!(%{type: "wait_over", payload: %{until: wait.until}})
 
-        queue_input!(state, changeset, %{})
+        queue_input!(state, changeset, %{}, nil)
       end)
 
     state
@@ -2514,7 +2484,7 @@ defmodule Joseph.Sessions.Server do
               idempotency_key: "limit_resume:#{state.status_seq}"
             })
 
-          queue_input!(state, changeset, %{})
+          queue_input!(state, changeset, %{}, nil)
         end
       end)
 
@@ -2994,7 +2964,7 @@ defmodule Joseph.Sessions.Server do
               idempotency_key: @reminder_key <> "#{state.session.id}:#{event.seq}"
             })
 
-          queue_input!(state, changeset, %{})
+          queue_input!(state, changeset, %{}, nil)
         else
           {nil, state}
         end
@@ -3453,6 +3423,8 @@ defmodule Joseph.Sessions.Server do
     )
   end
 
+  # An answer of the user's is not sent a second time by the server: it goes
+  # back to the user, who says whether it is (`Joseph.Needs`).
   defp requeue_sent(state) do
     case inputs_in(state, ["sent"]) do
       [] ->
@@ -3462,14 +3434,9 @@ defmodule Joseph.Sessions.Server do
         {_result, state} =
           transact(state, fn state ->
             Enum.map_reduce(inputs, state, fn input, state ->
-              input = input |> Ecto.Changeset.change(state: "queued") |> Repo.update!()
-
-              insert_event!(state, %{
-                type: "input_requeued",
-                sender: input.sender,
-                device: input.device,
-                payload: %{input_seq: input.seq, reason: "harness_exited"}
-              })
+              if Repo.exists?(Joseph.Needs.Answer.carried(input.session_id, input.seq)),
+                do: undelivered!(state, input, "harness_exited"),
+                else: requeue!(state, input)
             end)
           end)
 

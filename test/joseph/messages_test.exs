@@ -10,7 +10,6 @@ defmodule Joseph.MessagesTest do
 
   import Joseph.SessionHelpers
 
-  alias Joseph.MCP.Tools
   alias Joseph.Harness.Fake
   alias Joseph.Messages
   alias Joseph.Messages.{Chain, Link, Message}
@@ -413,8 +412,10 @@ defmodule Joseph.MessagesTest do
       assert ref == answer.message
 
       # The answer goes first, and the peer's message after it.
-      {:ok, _} = Sessions.send_input(author.id, %{body: "main", sender: "user"})
-      assert given(author) == "main"
+      %{seq: asked} = author.id |> Sessions.get_session() |> Sessions.open_question()
+      answer = %{body: "main", sender: "user", question: asked}
+      {:ok, _} = Sessions.send_input(author.id, answer)
+      assert given(author) =~ ~r/Which branch\?.*main\z/s
       :ok = Sessions.signal(author.id, "turn_started")
       :ok = Sessions.signal(author.id, "turn_ended")
       assert given(author) =~ "Found it."
@@ -571,35 +572,25 @@ defmodule Joseph.MessagesTest do
                Messages.resume_chain(joseph, chain)
     end
 
-    test "what was decided about one pause does nothing to a later one",
-         %{joseph: joseph, a: a, b: b} do
-      policy("limits:\n  chain_hops: 2")
-      first = send!(a, b, "1")
-      second = send!(a, b, "2", %{reply_to: first.message})
-      third = send!(a, b, "3", %{reply_to: second.message})
-      send!(a, b, "4", %{reply_to: third.message})
-      [report] = Enum.filter(reports(joseph), &(&1["type"] == "chain_paused"))
-      assert %{"pause" => 1, "chain" => chain} = report["payload"]
+    test "a decision about an earlier pause changes nothing", %{joseph: joseph, a: a, b: b} do
+      first = send!(a, b, "Done.")
+      second = send!(a, b, "Done.", %{reply_to: first.message})
+      send!(a, b, "Done.", %{reply_to: second.message})
+      assert [%{chain: chain, pauses: pause}] = Messages.paused()
 
-      # The first pause is over, and the fourth message pauses it again.
-      resume = %{"chain" => chain, "pause" => 1, "extend" => 1}
-      assert {:ok, %{delivered: 1}} = Tools.call(joseph, "resume_chain", resume)
-      assert %Chain{status: "paused", pauses: 2} = Repo.get(Chain, chain_id(chain))
-
-      for {tool, args} <- [{"resume_chain", %{}}, {"end_chain", %{"reason" => "enough"}}] do
-        args = Map.put(args, "chain", chain)
-        assert {:error, text} = Tools.call(joseph, tool, Map.put(args, "pause", 1))
-        assert text =~ "paused again since the pause you gave"
-        assert {:error, text} = Tools.call(joseph, tool, Map.put(args, "pause", "the first"))
-        assert text =~ "paused again since the pause you gave"
-        assert {:error, text} = Tools.call(joseph, tool, args)
-        assert text =~ "paused more than once"
-        assert %Chain{status: "paused", pauses: 2} = Repo.get(Chain, chain_id(chain))
+      for decide <- [
+            &Messages.resume_chain(joseph, chain, nil, &1),
+            &Messages.end_chain(joseph, chain, "enough", &1)
+          ] do
+        assert {:error, {:pause_changed, ^chain}} = decide.(pause - 1)
+        assert %{status: "paused"} = Repo.get(Chain, chain_id(chain))
       end
 
-      # Some agents send a number as text.
-      args = %{"chain" => chain, "reason" => "enough", "pause" => "2"}
-      assert {:ok, %{cancelled: 1}} = Tools.call(joseph, "end_chain", args)
+      assert {:ok, _} = Messages.resume_chain(joseph, chain, nil, pause)
+
+      # An End that comes after the exchange went on.
+      assert {:error, _} = Messages.end_chain(joseph, chain, "enough", pause)
+      assert %{status: "active"} = Repo.get(Chain, chain_id(chain))
     end
 
     test "pauses as a loop when a task sends the same thing three times, and Joseph can end it",

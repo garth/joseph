@@ -21,6 +21,7 @@ defmodule JosephWeb.AttachmentUploads do
   import Phoenix.LiveView
 
   alias Joseph.Attachments
+  alias JosephWeb.NeedsActions
 
   @upload :attachments
 
@@ -86,10 +87,9 @@ defmodule JosephWeb.AttachmentUploads do
   cannot be sent and has to be removed first. The socket then says why, in
   `attachment_notice`. `{:failed, socket}` means the files were ready and
   the message was refused all the same. The socket has the reason as a
-  flash, and the files are deleted again. `{:settled, socket}` is such a
-  refusal of a reply whose question was settled as it was sent
-  (`{:error, :question_settled}`): the caller keeps the text and says
-  why, and `attachment_notice` says that the files have to be attached
+  flash, and the files are deleted again. `{:refused, reason, socket}` is such a
+  refusal of an answer (`JosephWeb.NeedsActions.refused?/1`), because its
+  question has one or is over: the caller keeps the text and says why, and `attachment_notice` says that the files have to be attached
   again.
 
   A session that gives no answer (`{:error, :unanswered}`) may still take
@@ -121,30 +121,23 @@ defmodule JosephWeb.AttachmentUploads do
              |> wait_with(socket.assigns.unconfirmed_files ++ attachments, key)
              |> assign(:attachment_notice, notice(:unanswered))}
 
-          # The question the message replied to was settled as it was
-          # sent. The caller keeps what was typed; the files went with
-          # the attempt and have to be attached again.
-          {:error, :question_settled} ->
-            Attachments.discard(attachments)
-
-            {:settled,
-             socket
-             |> wait_with([], nil)
-             |> assign(
-               :attachment_notice,
-               if(attachments != [],
-                 do: "The files were not sent. Attach them again to send them."
-               )
-             )}
-
           {:error, reason} ->
             Attachments.discard(attachments)
+            socket = wait_with(socket, [], nil)
 
-            {:failed,
-             socket
-             |> wait_with([], nil)
-             |> assign(:attachment_notice, nil)
-             |> put_flash(:error, "Not sent: #{inspect(reason)}")}
+            # The files went with the attempt, and what was typed stays.
+            if NeedsActions.refused?(reason) do
+              notice =
+                if attachments != [],
+                  do: "The files were not sent. Attach them again to send them."
+
+              {:refused, reason, assign(socket, :attachment_notice, notice)}
+            else
+              {:failed,
+               socket
+               |> assign(:attachment_notice, nil)
+               |> put_flash(:error, "Not sent: #{inspect(reason)}")}
+            end
         end
 
       {:error, reason} when reason in [:uploading, :invalid] ->

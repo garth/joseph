@@ -630,6 +630,9 @@ defmodule Joseph.Tasks do
   A repeat with the same `:idempotency_key` sends nothing and returns the
   input as it is now.
 
+  A task that waits for an answer takes only the answer, with the number
+  of its question in `opts[:question]` (`Joseph.Needs.admit/3`).
+
   `opts[:attachments]` is a list of the ids of files the user attached to
   a message to the caller, which go to the task as they do with
   `delegate/2`. An id that did not is an error, and nothing is sent.
@@ -641,7 +644,8 @@ defmodule Joseph.Tasks do
         body: body,
         sender: sender(caller),
         idempotency_key: opts[:idempotency_key],
-        attachments: attachments
+        attachments: attachments,
+        question: opts[:question]
       })
     end
   end
@@ -721,10 +725,7 @@ defmodule Joseph.Tasks do
   of an earlier message of this conversation whose question this message
   replaces or withdraws. The event holds them as `title` and `replaces`.
   With reactions it may also hold `:later` or `:default`, which put the
-  question in Later (`Joseph.Needs.later/4`), as `later` in the event, and
-  `:stands_for`, the tasks, pull requests and chains whose decision the
-  question asks for, each as it is now (`Joseph.Needs.stands_for/2`), as
-  `stands_for`.
+  question in Later (`Joseph.Needs.later/4`), as `later` in the event.
   """
   def notify_user(
         %Session{kind: "coordinator"} = caller,
@@ -739,12 +740,11 @@ defmodule Joseph.Tasks do
          {:ok, title} <- Joseph.Needs.title(opts[:title]),
          {:ok, replaces} <- replaced(caller, opts[:replaces]),
          {:ok, later} <- later(caller, options, opts[:later], opts[:default]),
-         {:ok, stands_for} <- stands_for(options, opts[:stands_for]),
          %{projects: projects, tasks: tasks} = Projects.tags(caller, about),
          :ok <-
            if(options == [] or later,
              do: :ok,
-             else: Joseph.Needs.room(caller, stands_for, replaces)
+             else: Joseph.Needs.room(caller, if(about, do: tasks, else: []), replaces)
            ),
          {:ok, topics, answers, source} <- Joseph.Topics.for_notify(caller, topics, tasks) do
       payload = %{
@@ -762,14 +762,16 @@ defmodule Joseph.Tasks do
       payload = if replaces, do: Map.put(payload, :replaces, replaces), else: payload
       payload = if later, do: Map.put(payload, :later, later), else: payload
 
-      payload =
-        if stands_for == [], do: payload, else: Map.put(payload, :stands_for, stands_for)
+      # GitHub says which commit a question about a pull request is about.
+      if options != [], do: Joseph.Needs.pull_requests(DateTime.utc_now(), named: message)
 
-      Sessions.append_event(caller.id, %{
-        type: "user_notified",
-        sender: sender(caller),
-        payload: payload
-      })
+      with :ok <- Joseph.Needs.askable(caller, payload) do
+        Sessions.append_event(caller.id, %{
+          type: "user_notified",
+          sender: sender(caller),
+          payload: payload
+        })
+      end
     end
   end
 
@@ -784,12 +786,6 @@ defmodule Joseph.Tasks do
     with {:error, message} <- Joseph.Needs.later(later, default, caller),
          do: {:error, message <> " Nothing was sent."}
   end
-
-  # Only a message with buttons can ask for a decision.
-  defp stands_for([], given) when given not in [nil, []],
-    do: {:error, "stands_for is for a question: give reactions too. Nothing was sent."}
-
-  defp stands_for(_options, given), do: Joseph.Needs.stands_for(given)
 
   # The earlier message a new one replaces: the number `notify_user` gave
   # for it, as a number or as text.
@@ -1025,6 +1021,9 @@ defmodule Joseph.Tasks do
   @report_tries 3
 
   defp report_question(session, event, payload, tries \\ @report_tries) do
+    # The number the answer names (`send_to_task`).
+    payload = payload |> Map.new() |> Map.put("question_seq", event.seq)
+
     case notify_upstream(session, "input_requested", payload, question_key(session, event)) do
       {:error, reason} when tries > 1 ->
         Logger.info(

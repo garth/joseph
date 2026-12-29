@@ -1407,10 +1407,10 @@ defmodule Joseph.Messages do
   again.
 
   `pause` is the number of the pause it is about, as the `chain_paused`
-  report and the user's message give it. A chain that has paused again
-  since is left as it is (`{:error, {:pause_changed, ref}}`), because what
+  report and the user's list give it, and nothing is done unless the chain
+  is in that pause now (`{:error, {:pause_changed, ref}}`), because what
   was decided was about the time before. `:unsaid` is refused for a chain
-  that has paused more than once, and `nil` checks nothing.
+  that is paused, and `nil` checks nothing.
   """
   def resume_chain(caller, ref, extend \\ nil, pause \\ nil)
 
@@ -1562,12 +1562,15 @@ defmodule Joseph.Messages do
     end
   end
 
-  # Whether a decision about a chain is about the pause it is in, or was in
-  # last. Asked in the transaction that acts on it.
+  # Whether a decision about a chain is about the pause it is in. Asked in
+  # the transaction that acts on it.
   defp same_pause!(_chain, nil), do: :ok
-  defp same_pause!(%Chain{pauses: pauses}, pauses), do: :ok
-  defp same_pause!(%Chain{pauses: pauses}, :unsaid) when pauses < 2, do: :ok
-  defp same_pause!(chain, :unsaid), do: Repo.rollback({:pause_unsaid, Chain.ref(chain)})
+  defp same_pause!(%Chain{status: "paused", pauses: pauses}, pauses), do: :ok
+
+  defp same_pause!(%Chain{status: "paused"} = chain, :unsaid),
+    do: Repo.rollback({:pause_unsaid, Chain.ref(chain)})
+
+  defp same_pause!(_chain, :unsaid), do: :ok
   defp same_pause!(chain, _other), do: Repo.rollback({:pause_changed, Chain.ref(chain)})
 
   defp resume(caller, id, extend, policy, pause) do

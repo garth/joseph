@@ -102,10 +102,6 @@ defmodule JosephWeb.ReactionComponents do
   same buttons. It has no bubble with a corner, so it asks for the layout
   under the text whatever the options (`labelled`), and it names the
   conversation the message is in (`session`), which `react` is sent with.
-
-  `decision` is the reference of the question as it was drawn
-  (`Joseph.Needs.Decision`), which `react` is sent with as well, so that a
-  page that still shows the question as it was before cannot answer it.
   """
   attr :id, :string, required: true
   attr :message, :integer, required: true
@@ -115,7 +111,6 @@ defmodule JosephWeb.ReactionComponents do
   attr :closed, :boolean, default: false
   attr :session, :string, default: nil
   attr :labelled, :boolean, default: false
-  attr :decision, :string, default: nil
 
   def reaction_options(assigns) do
     assigns =
@@ -149,7 +144,6 @@ defmodule JosephWeb.ReactionComponents do
         phx-click={!@readonly && "react"}
         phx-value-message={@message}
         phx-value-session={@session}
-        phx-value-decision={@decision}
         phx-value-emoji={option.emoji}
         disabled={@chosen != nil or @readonly}
         aria-pressed={to_string(@chosen == option.emoji)}

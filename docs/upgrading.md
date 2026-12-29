@@ -4,17 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 28 December 2026: deal with every row of Needs you where it is
+## 29 December 2026: every row in Needs you can be answered where it is
 
-- An unfolded row in **Needs you** now has all it takes to deal with it: what to read, the buttons and a box to type in. A reply to Joseph's question is a reply to that message, and an answer typed in a task's row goes to the task. [Using Joseph](using.md) has a table of what each kind of row offers.
-- A pull request has **Merge it**, or **Have it fixed** when its checks failed. The server still merges nothing: the button sends Joseph a message in your name, and Joseph acts on it. The row shows the repository and the newest commit, and your yes is to that commit alone: Joseph asks again when something was pushed since. The row goes for up to an hour and comes back if the pull request is still open.
-- A prompt in a terminal still has to be answered there. The row shows the end of the screen, and its button opens the task's page with the terminal in view, ready to type.
-- A press or a reply is taken once, and only for what the row said when you made it. If the row changed in the meantime nothing is sent, the row says what is different, and what you typed stays. While your answer waits to be delivered nothing else can be decided about the same thing, and if it is cancelled or never arrives the row is back at once. An answer to a task that has asked something else in the meantime is not delivered, and the new question's row shows your words.
-- What you type about a pull request or a paused exchange counts as your decision about it, as a button does. The row is away for ten minutes after Joseph has it.
-- A question of Joseph's about a pull request is about the commit and the checks of the moment it was asked. When they change, or the pull request is merged or closed, the question goes and the pull request has its own row again.
-- Two tasks whose messages are paused share one row. Joseph now has to say when its question takes the place of another row, be it that of a task that waits for your answer, a task that stopped, a paused exchange or a pull request. Until its agent has the new instructions you can see both rows. Deal with either one.
-- On a phone the list begins with a line for each permission request, which takes you to its card.
-- The update adds a table for what was decided from the list, and needs no step. Joseph's open questions stay, also where two of them wait for the same task's answer: answer either. An answer that is on its way to Joseph or to a task during the update is still counted. Pull requests are back in the list once the server has asked GitHub about them again, which takes about a minute. The Android app needs no new version. Joseph's instructions say what the new buttons mean, and its agent has them the next time it is started, by **Reset conversation** or by the server. The buttons work before that too, since what they send is an ordinary message.
+- Each row now has its buttons and a box to type in, on a phone too. A pull request's row has **Merge it** or **Have the checks fixed** and shows the commit it is about. Exchanges between two tasks that are paused have rows of their own, with **Let them carry on** and **End the exchange**.
+- Each question, task and commit takes one answer, wherever you give it. A row stays, with what you answered, until that has been delivered.
+- When the server cannot tell whether an answer arrived, the row comes back and says so. It no longer sends such an answer again by itself.
+- Pull requests that are ready no longer share one row.
+- A message sent to a task while it waits for an answer now has to say which question it answers. The web app and Joseph's tools do this for you.
+- The update needs no step. Open questions and answers that are still queued are carried over. Joseph's running conversation learns its new instructions at its next start, so **Reset conversation** if you want them at once.
+
 ## 28 December 2026: OpenCode's models and effort levels are offered again
 
 - With OpenCode 2.4.1 the server read an empty list of models, so it refused every OpenCode task that named a model or an effort. The update needs no step.

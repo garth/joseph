@@ -895,9 +895,7 @@ defmodule JosephWeb.DashboardLive do
                 motion={@needs_motion}
                 later={@needs_later}
                 later_open={@needs_later_open}
-                details={@needs_details}
-                notes={@needs_notes}
-                cards={waiting_cards(@permissions, @unconfirmed, @waiting)}
+                boxes={@needs_boxes}
               />
               <%!-- While searching, app.css hides the line for an empty list:
               the one above says what there is. --%>
@@ -1644,12 +1642,10 @@ defmodule JosephWeb.DashboardLive do
         Application.get_env(:joseph, :card_action_bounce_ms, 1_000)
 
   # Sends the user's choice for a message, from its row in the list
-  # or from the conversation.
-  defp react(socket, message, emoji, params) do
-    listed? = is_binary(params["session"])
-
+  # (`listed?`) or from the conversation.
+  defp react(socket, message, emoji, session, listed?) do
     asked_in =
-      case params["session"] do
+      case session do
         nil -> socket.assigns.coordinator
         id when is_binary(id) -> Sessions.get_session(id)
         _other -> nil
@@ -1659,10 +1655,7 @@ defmodule JosephWeb.DashboardLive do
       with %Session{kind: "coordinator"} <- asked_in,
            {seq, ""} <- Integer.parse(message),
            {:ok, _input} <-
-             Reactions.choose(asked_in, seq, emoji, %{
-               device: socket.assigns.current_device.id,
-               decision: params["decision"]
-             }) do
+             Reactions.choose(asked_in, seq, emoji, %{device: socket.assigns.current_device.id}) do
         {:ok, seq}
       else
         {:error, reason} -> {:error, reason}
@@ -1677,17 +1670,45 @@ defmodule JosephWeb.DashboardLive do
       {:ok, _seq} ->
         {:noreply, socket}
 
-      # The buttons are drawn again, so that the next press is about the
-      # question as it is now.
       {:error, reason} ->
-        socket = put_flash(socket, :error, Reactions.explain(reason))
-
-        case Integer.parse(message) do
-          {seq, ""} when not listed? -> {:noreply, show_question(socket, seq)}
-          _ -> {:noreply, socket |> NeedsComponents.load() |> count_waiting()}
-        end
+        {:noreply, put_flash(socket, :error, Reactions.explain(reason))}
     end
   end
+
+  # The key that keeps words from being sent twice is the page's, the row's
+  # and the box's, so the same words can be sent later in a new box.
+  defp answer_need(socket, id, key, words, params) do
+    {box, _words} = Map.get(socket.assigns.needs_boxes, id, {0, nil})
+    once = :crypto.hash(:sha256, words) |> Base.url_encode64(padding: false)
+
+    meta = %{
+      device: socket.assigns.current_device.id,
+      idempotency_key: "need:#{socket.id}:#{id}:#{box}:#{once}"
+    }
+
+    case NeedsActions.send(key, words, meta) do
+      :ok ->
+        {:noreply,
+         socket
+         |> NeedsComponents.refill(id, nil)
+         |> NeedsComponents.load()
+         |> count_waiting()
+         |> assign(:task_action_status, "Sent: #{sent_words(params, words)}")}
+
+      # What was typed stays in the row's box. If the row has gone, it is in
+      # the notice.
+      {:error, message} ->
+        typed = params["words"]
+        socket = socket |> NeedsComponents.refill(id, typed) |> NeedsComponents.load()
+        gone? = typed && not Enum.any?(socket.assigns.needs, &(&1.id == id))
+        message = if gone?, do: "#{message} You wrote: “#{typed}”", else: message
+        {:noreply, socket |> count_waiting() |> put_flash(:error, message)}
+    end
+  end
+
+  defp sent_words(%{"do" => "resume"}, _words), do: "the tasks carry on."
+  defp sent_words(%{"do" => "end"}, _words), do: "the exchange is ended."
+  defp sent_words(_params, words), do: words
 
   defp card_action(socket, action, id, meta) do
     result =
@@ -2057,7 +2078,7 @@ defmodule JosephWeb.DashboardLive do
   # one that took its place (assets/js/tap_guard.js).
   def handle_event("react", %{"message" => message, "emoji" => emoji} = params, socket)
       when is_binary(message) and is_binary(emoji) do
-    react(socket, message, emoji, params)
+    react(socket, message, emoji, params["session"], is_binary(params["session"]))
   end
 
   def handle_event("react", _params, socket),
@@ -2072,20 +2093,25 @@ defmodule JosephWeb.DashboardLive do
   def handle_event("toggle_later", _params, socket),
     do: {:noreply, update(socket, :needs_later_open, &(not &1))}
 
-  # What the user typed in a row, and the buttons that ask for something
-  # (`JosephWeb.NeedsActions`).
-  def handle_event("need_reply", params, socket),
-    do:
-      {:noreply,
-       socket |> NeedsActions.reply(params) |> NeedsComponents.load() |> count_waiting()}
+  # A button of a row, or the words typed in its box. The key names what
+  # the reader had in front of them.
+  def handle_event("answer_need", %{"need" => id, "key" => key} = params, socket)
+      when is_binary(id) and is_binary(key) do
+    words =
+      case params do
+        %{"do" => action} when action in ["merge", "fix"] -> NeedsActions.words(action, key)
+        %{"do" => action} -> action
+        %{"words" => words} -> String.trim(words)
+      end
 
-  def handle_event("need_action", params, socket),
-    do:
-      {:noreply, socket |> NeedsActions.act(params) |> NeedsComponents.load() |> count_waiting()}
+    if words == "", do: {:noreply, socket}, else: answer_need(socket, id, key, words, params)
+  end
 
-  # Which of the drafts a page kept for its rows were sent after all.
-  def handle_event("need_drafts", params, socket),
-    do: {:reply, %{taken: NeedsActions.sent(params["keys"])}, socket}
+  def handle_event("need_arrived", %{"answer" => answer}, socket) when is_binary(answer) do
+    status = if Joseph.Needs.arrived(answer) == :ok, do: "Noted: your answer arrived."
+    socket = socket |> NeedsComponents.load() |> count_waiting()
+    {:noreply, assign(socket, :task_action_status, status)}
+  end
 
   # The condition of a row in Later has come about, the user says.
   def handle_event("need_now", %{"id" => id}, socket) do
@@ -2303,15 +2329,9 @@ defmodule JosephWeb.DashboardLive do
     delivery =
       case Sessions.answered(fn -> Coordinator.ensure_started() end) do
         {:ok, session} ->
-          # Looked at before the files are taken, so that a reply to a
-          # question that was settled elsewhere loses nothing.
-          if reply_to && Replies.resolve(session.id, reply_to) == :error do
-            {:settled, socket}
-          else
-            AttachmentUploads.deliver(socket, session.id, device, key, fn attachments ->
-              Sessions.answered(fn -> send.(session, attachments) end)
-            end)
-          end
+          AttachmentUploads.deliver(socket, session.id, device, key, fn attachments ->
+            Sessions.answered(fn -> send.(session, attachments) end)
+          end)
 
         {:error, :unanswered} ->
           {:held, AttachmentUploads.hold(socket)}
@@ -2327,11 +2347,10 @@ defmodule JosephWeb.DashboardLive do
       {:held, socket} ->
         {:noreply, socket}
 
-      # The message replied to takes no reply any more: a question that
-      # has been answered or closed since, or a message of a conversation
-      # that has ended. The box keeps what was typed, as a message of its
-      # own, and the reader decides whether to send it.
-      {:settled, socket} ->
+      # The question replied to has an answer or is over. The box keeps what
+      # was typed, as a message of its own, and the reader decides whether
+      # to send it.
+      {:refused, reason, socket} ->
         {:noreply,
          socket
          |> assign(:reply_to, nil)
@@ -2339,8 +2358,8 @@ defmodule JosephWeb.DashboardLive do
          |> count_waiting()
          |> put_flash(
            :error,
-           "Not sent: the message you were replying to has been answered or is no longer " <>
-             "open. Your text is still in the box, and Send now sends it as a new message."
+           "#{NeedsActions.explain(reason)} Your text is still in the box, and Send now sends " <>
+             "it as a new message."
          )}
 
       {_sent_or_failed, socket} ->
@@ -2357,7 +2376,7 @@ defmodule JosephWeb.DashboardLive do
   # was lost before Joseph had it, a task's questions and permission
   # requests, and everything that sets or clears a task's `attention`.
   @needs_events ~w(user_notified input_queued input_cancelled input_dropped input_undelivered
-                   input_waiting input_unconfirmed input_requeued input_delivered input_wait_over
+                   input_waiting input_unconfirmed input_delivered input_wait_over
                    input_requested permission_requested permission_answered permission_expired
                    status_changed session_created stopped_without_report stalled stall_over
                    turn_failed limit_wait blocked peer_wait_over wait_started wait_over
@@ -2373,45 +2392,19 @@ defmodule JosephWeb.DashboardLive do
     # again.
     before
     |> MapSet.symmetric_difference(now)
-    |> Enum.uniq_by(&elem(&1, 0))
-    |> Enum.reduce(socket, fn {seq, _decision}, socket -> show_question(socket, seq) end)
+    |> Enum.reduce(socket, &show_question(&2, &1))
   end
 
   defp needs_event(socket, _event), do: socket
 
-  # The cards above the lists, as the lines that lead to them on a phone.
-  defp waiting_cards(permissions, unconfirmed, waiting) do
-    held =
-      cond do
-        unconfirmed ->
-          {input, _hold} = unconfirmed
-          [%{to: "unconfirmed-#{input.session_id}", title: "Did your message to Joseph arrive?"}]
-
-        waiting && waiting.input ->
-          [%{to: "waiting-#{waiting.input.session_id}", title: "Joseph cannot take your message"}]
-
-        true ->
-          []
-      end
-
-    asked =
-      for {event, name, _topics} <- permissions,
-          do: %{to: "permission-#{event.session_id}-#{event.seq}", title: name || "Untitled task"}
-
-    Enum.map(held, &Map.put(&1, :why, "Go to the message")) ++
-      Enum.map(asked, &Map.put(&1, :why, "Asks for permission. Go to the request"))
-  end
-
   # The questions of the conversation in use that are open in the list.
-  # With the reference of each, which is another once the question was
-  # answered and is open again.
   defp open_questions(socket) do
     conversation = coordinator_id(socket.assigns.coordinator)
 
-    for %{kind: :question, settled: nil, session_id: ^conversation} = row <-
-          socket.assigns.needs ++ socket.assigns.needs_later,
+    for %{kind: :question, settled: nil, session_id: ^conversation, seq: seq} <-
+          socket.assigns.needs,
         into: MapSet.new(),
-        do: {row.seq, row.decision}
+        do: seq
   end
 
   # Draws the message of a question again, as its row in the list stands.
@@ -2591,11 +2584,8 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
-  # A reply the reader had begun stays a reply through a new conversation
-  # while its message is a question that is still open, which the new
-  # conversation can be given whole (`Joseph.Replies`). A reply to any
-  # other message becomes a message of its own, because the agent that
-  # would read it never saw what it answers.
+  # A reply the reader had begun stays a reply through a new conversation,
+  # which is given the message it answers whole (`Joseph.Replies`).
   defp keep_reply(%{assigns: %{reply_to: %{} = reply}} = socket) do
     case Replies.resolve(
            coordinator_id(socket.assigns.coordinator),

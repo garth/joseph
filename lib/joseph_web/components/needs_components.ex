@@ -8,30 +8,18 @@ defmodule JosephWeb.NeedsComponents do
   (`:needs_collapsed`). `:needs_open` is `:auto` while the group is empty.
   When its first rows come, the newest is unfolded if there are three at
   most, and that choice stays: a row that comes later is folded, and never
-  folds the one being read. An answered question leaves at once, on the
-  page that answered it as on every other: the conversation keeps the
-  question with its answer.
+  folds the one being read.
+
+  Each row is answered in place, with its buttons or in its text box
+  (`JosephWeb.NeedsActions`). A row whose answer is on its way or being
+  acted on says what the answer was, offers nothing more, comes after the
+  others and is not in the count. When it isn't known whether an answer
+  arrived, the row is as it was, with a line that says so and the words in
+  its box.
 
   The rows in Later (`:needs_later`, soonest first, those with no date
   last) are kept apart: they are under a line of their own, folded until
   the reader unfolds it (`:needs_later_open`), and are not in the count.
-
-  More than two pull requests share one row (`p-all`, of kind
-  `:pull_requests`), which unfolds to a line for each. The count still has
-  each of them.
-
-  An unfolded row has what is needed to deal with it there: what to read,
-  the buttons, and a box to type a reply in. `JosephWeb.NeedsActions` sends
-  what is pressed and typed. Every button and box carries the decision
-  reference of the row it was drawn from (`Joseph.Needs.Decision`), and
-  the button for several pull requests those of each it lists, so that
-  nothing is sent about a row that has changed.
-
-  What takes a query to show, such as a task's last words, is read for the
-  unfolded rows only (`:needs_details`), and `:needs_notes` has what came
-  of the last press in each row. A prompt in a terminal is the one thing
-  that is answered elsewhere: its row says so, and its button goes to the
-  terminal, which takes the focus.
   """
 
   use Phoenix.Component
@@ -44,8 +32,9 @@ defmodule JosephWeb.NeedsComponents do
       attention_label: 1,
       clock: 1,
       elapsed: 1,
+      pr_label: 1,
       pr_link: 1,
-      unconfirmed_message: 1,
+      resolve: 1,
       waiting_message: 1
     ]
 
@@ -54,11 +43,8 @@ defmodule JosephWeb.NeedsComponents do
   alias Joseph.Needs
   alias Joseph.Sessions
   alias JosephWeb.Attention
+  alias JosephWeb.NeedsActions
   alias Phoenix.LiveView.JS
-
-  # What only the user's own hands can put right: a prompt in a terminal,
-  # and a message that is held. A reply would wait behind either.
-  @by_hand ~w(blocked message_unconfirmed message_waiting)
 
   # Where a row in Later with no date is sorted: after those with one.
   @no_date ~U[9999-12-31 23:59:59Z]
@@ -67,7 +53,7 @@ defmodule JosephWeb.NeedsComponents do
   def init(socket) do
     socket
     |> assign(needs_open: :auto, needs_collapsed: false)
-    |> assign(needs_later_open: false, needs_notes: %{}, needs_details: %{}, needs_forms: nil)
+    |> assign(needs_later_open: false, needs_boxes: %{})
     |> load(false)
   end
 
@@ -76,133 +62,34 @@ defmodule JosephWeb.NeedsComponents do
   whose rows come and go as the task list's do.
   """
   def load(socket, motion \\ true) do
-    open = Needs.list()
-    {later, now} = Enum.split_with(open, & &1.later)
+    {later, now} = Needs.list() |> Enum.map(&detail/1) |> Enum.split_with(& &1.later)
+    {answered, open} = Enum.split_with(now, &Needs.answered?/1)
 
     socket
-    |> assign(:needs, now |> shared() |> Enum.sort_by(& &1.at, {:desc, DateTime}))
+    |> assign(:needs, open ++ answered)
     |> assign(:needs_later, Enum.sort_by(later, &(&1.later.until || @no_date), DateTime))
-    |> assign(:needs_count, length(now))
+    |> assign(:needs_count, length(open))
     |> assign(:needs_motion, motion)
     |> unfold()
-    |> detail()
-    |> tell_forms()
   end
 
-  # The boxes that the rows of the page have, folded or not.
-  defp forms(rows), do: for(row <- rows, answerable?(row), do: form_id(row.id))
+  # What a row shows besides what the list says of it: the message it holds
+  # because nobody knows whether it arrived (`:held`, with the number that
+  # settles it), the message that cannot go in (`:waiting`), and what a task
+  # that stopped said last (`:said`).
+  defp detail(row) do
+    held_in =
+      cond do
+        row.answer && row.answer.held -> row.answer.session_id
+        row.kind == :task && row.task.attention == "message_unconfirmed" -> row.task.id
+        true -> nil
+      end
 
-  # A row that leaves takes its box along, so the page is told which boxes
-  # there are as they change, and as it connects. It puts what was typed in
-  # any other into the message box (assets/js/row_reply.js).
-  defp tell_forms(%{assigns: assigns} = socket) do
-    forms = forms(assigns.needs ++ assigns.needs_later)
-
-    if Phoenix.LiveView.connected?(socket) and forms != assigns.needs_forms do
-      socket
-      |> assign(:needs_forms, forms)
-      |> Phoenix.LiveView.push_event("needs:forms", %{forms: forms})
-    else
-      socket
-    end
-  end
-
-  # Reads what the unfolded rows show besides the rows themselves, and
-  # forgets what was said of rows that have gone.
-  defp detail(%{assigns: assigns} = socket) do
-    rows = assigns.needs ++ assigns.needs_later
-    open = opened(assigns)
-    ids = Enum.flat_map(rows, &[&1.id | Enum.map(&1[:rows] || [], fn line -> line.id end)])
-
-    socket
-    |> assign(
-      :needs_details,
-      for(row <- rows, row.id in open, into: %{}, do: {row.id, details(row)})
-    )
-    |> assign(:needs_notes, Map.take(assigns.needs_notes, ids))
-  end
-
-  defp details(%{kind: :task, chain: nil, task: task}) do
-    case task.attention do
-      "message_unconfirmed" -> %{unconfirmed: Sessions.unconfirmed_input(task.id)}
-      "message_waiting" -> %{waiting: Sessions.waiting_message(task)}
-      calm when calm in [nil, "waiting", "awaiting_peer"] -> %{}
-      _look -> %{message: Attention.message(task), note: last_note(task)}
-    end
-  end
-
-  defp details(%{kind: kind} = row) when kind in [:pull_request, :pull_requests],
-    do: %{reports: Sessions.outcomes(for pull <- row[:rows] || [row], do: pull.task.id)}
-
-  defp details(_row), do: %{}
-
-  defp last_note(task) do
-    with %{payload: payload} <- Sessions.latest_progress([task.id])[task.id],
-         do: payload["message"]
-  end
-
-  @doc "The row `id` of the page, or the line of a shared row, or `nil`."
-  def find(%{assigns: %{needs: rows, needs_later: later}}, id) do
-    (rows ++ later)
-    |> Enum.flat_map(&[&1 | &1[:rows] || []])
-    |> Enum.find(&(&1.id == id))
-  end
-
-  @doc "Whether a reply can be typed in `row`."
-  def answerable?(%{kind: :task, chain: nil, task: task}), do: task.attention not in @by_hand
-  def answerable?(_row), do: true
-
-  @doc """
-  The DOM ID of the box in the row `id`. It is the row's for good. What
-  the row asks can change under it, and the words in it keep the decision
-  they were begun on (assets/js/row_reply.js).
-  """
-  def form_id(id), do: "need-#{id}-form"
-
-  @doc "The pull requests of a shared row that passed their checks."
-  def passed(%{rows: rows}), do: Enum.filter(rows, &(&1.state == "passed"))
-
-  @doc """
-  What `row` is about, for the line above the words that move to the
-  message box when it leaves (`Joseph.Needs.about/1`).
-  """
-  def about(%{rows: rows}), do: Enum.map_join(rows, ", ", &Needs.about/1)
-  def about(row), do: Needs.about(row)
-
-  @doc "The first characters of a commit's hash, as GitHub shows it."
-  def short(hash), do: String.slice(hash, 0, 7)
-
-  # The reference of a decision about each of `rows`.
-  defp decision(rows), do: rows |> Enum.map(& &1.decision) |> Enum.sort() |> Enum.join(" ")
-
-  defp pull_name(pull), do: "#{pull.repo} ##{pull.number}"
-
-  # The confirmation lists what exactly will be asked for.
-  defp each(rows), do: Enum.map_join(rows, "\n", &"#{pull_name(&1)} at #{short(&1.head)}")
-
-  # More than two pull requests are one row, as old as the oldest.
-  defp shared(rows) do
-    case Enum.split_with(rows, &(&1.kind == :pull_request)) do
-      {[_, _, _ | _] = pulls, others} ->
-        projects = pulls |> Enum.map(& &1.project) |> Enum.filter(& &1) |> Enum.uniq()
-
-        row = %{
-          id: "p-all",
-          kind: :pull_requests,
-          title: "#{length(pulls)} pull requests wait for a yes",
-          project: if(projects != [], do: Enum.join(projects, ", ")),
-          at: pulls |> Enum.map(& &1.at) |> Enum.min(DateTime),
-          rows: pulls,
-          decision: decision(pulls),
-          text: nil,
-          later: nil
-        }
-
-        [row | others]
-
-      _ ->
-        rows
-    end
+    Map.merge(row, %{
+      held: held_in && Sessions.unconfirmed_input(held_in),
+      waiting: if(row.kind == :task, do: Sessions.waiting_message(row.task)),
+      said: if(row.kind == :task, do: Attention.message(row.task))
+    })
   end
 
   # Chooses the row that is unfolded without being asked, once, as the
@@ -227,8 +114,6 @@ defmodule JosephWeb.NeedsComponents do
       :needs_open,
       if(MapSet.member?(open, id), do: MapSet.delete(open, id), else: MapSet.put(open, id))
     )
-    |> update(:needs_notes, &Map.delete(&1, id))
-    |> detail()
   end
 
   @doc "Folds the group, or unfolds it."
@@ -236,7 +121,7 @@ defmodule JosephWeb.NeedsComponents do
 
   @doc """
   What the page reads out when message `seq` of `session_id` was answered
-  from the list, since its row goes: the question's title and the answer.
+  from the list: the question's title and the answer.
   """
   def answered(session_id, seq) do
     case Needs.get(session_id, seq) do
@@ -246,6 +131,20 @@ defmodule JosephWeb.NeedsComponents do
       _ ->
         "Answered."
     end
+  end
+
+  @doc """
+  Gives the row `id` a new text box with `words` in it: none once its
+  words have been sent, and the same ones when they were refused. The box
+  is the browser's until then, so a change in the list never touches what
+  is being typed, and what is sent names the matter the row showed when
+  the reader began.
+  """
+  def refill(socket, id, words) do
+    update(socket, :needs_boxes, fn boxes ->
+      {n, _words} = Map.get(boxes, id, {0, nil})
+      Map.put(boxes, id, {n + 1, words})
+    end)
   end
 
   @doc """
@@ -268,25 +167,20 @@ defmodule JosephWeb.NeedsComponents do
 
   @doc """
   The group: its heading with the number of open rows, then a row for each
-  thing that waits. It is always on the page, empty when nothing waits, so
-  that the first row can grow in and the last shrink away (`TaskMotion`).
+  thing that waits, and under them a quiet one for each that has its answer.
+  It is always on the page, empty when nothing waits, so that the first
+  row can grow in and the last shrink away (`TaskMotion`).
   When the row that has the keyboard's focus leaves, the focus goes to the
   row after it, or the one before, or to what `data-keep-focus` names.
   For a second after rows come or go, a tap on an answer is not sent, as
   another question may have moved under the finger, and the page says so
   (`data-guard-taps`, `assets/js/tap_guard.js`).
 
-  A row's heading is a button that unfolds it. Unfolded, a question shows
-  the whole message and its buttons, which send `react` as the message's
-  own do, a box for a reply in words and links to the message and to the
-  page's own message box; a task shows what it asked or what is wrong with
-  it, with a box that answers the task; a pull request has a button that
-  asks Joseph to have it merged or mended.
-
-  `cards` are the decisions that wait in the cards above the lists: the
-  permission requests, and a message of the user's to Joseph that is held.
-  On a phone the cards lie behind the sheet with this list, so each has a
-  line at the top that goes to it.
+  A row's heading is a button that unfolds it. Unfolded, it shows the whole
+  message or what the task asked or said last, its buttons, a box to type
+  an answer in, and a link to the message, the pull request or the task. A
+  question's own buttons send `react` as the message's do. The other
+  buttons and the box send `answer_need` with the row's key.
 
   Under the rows is the Later line, with how many rows wait there and
   when the next one comes back or lapses. It unfolds to those rows, each
@@ -300,43 +194,20 @@ defmodule JosephWeb.NeedsComponents do
   attr :open, :any, required: true
   attr :collapsed, :boolean, required: true
   attr :motion, :boolean, required: true
-  attr :details, :map, default: %{}
-  attr :notes, :map, default: %{}
-  attr :cards, :list, default: []
+  attr :boxes, :map, default: %{}
 
   def needs_group(assigns) do
     assigns = assign(assigns, :unfolded, opened(%{needs_open: assigns.open}))
 
     ~H"""
-    <%!-- Looks after what is typed in a row when the row or the connection
-    goes (assets/js/row_reply.js). --%>
-    <div id="needs-drafts" phx-hook="RowDrafts" hidden></div>
     <div
       id="needs"
       phx-hook="TaskMotion"
       data-motion={if(@motion, do: "on", else: "off")}
       data-keep-focus="tasks-heading tasks-search-input"
       data-guard-taps
-      class={[
-        "space-y-2",
-        @rows == [] && @later == [] && "lg:!mb-0",
-        @rows == [] && @later == [] && @cards == [] && "!mb-0"
-      ]}
+      class={["space-y-2", @rows == [] && @later == [] && "!mb-0"]}
     >
-      <button
-        :for={card <- @cards}
-        type="button"
-        id={"need-card-#{card.to}"}
-        phx-click={JS.dispatch("joseph:task-filtered", detail: %{to: card.to})}
-        class="glass glass-card glass-warm flex min-h-11 w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary lg:hidden"
-      >
-        <.icon name="hero-shield-exclamation" class="size-5 shrink-0 text-warning" />
-        <span class="min-w-0 flex-1">
-          <span class="line-clamp-2 text-sm font-semibold break-words text-ink">{card.title}</span>
-          <span class="text-xs text-ink-muted">{card.why}</span>
-        </span>
-        <.icon name="hero-arrow-right-mini" class="size-4 shrink-0 text-ink-muted" />
-      </button>
       <h3
         :if={@rows != []}
         id="needs-heading"
@@ -363,8 +234,7 @@ defmodule JosephWeb.NeedsComponents do
         :for={row <- if(@collapsed, do: [], else: @rows)}
         row={row}
         open?={MapSet.member?(@unfolded, row.id)}
-        details={@details[row.id] || %{}}
-        notes={@notes}
+        box={@boxes[row.id] || {0, nil}}
       />
       <h3
         :if={@later != []}
@@ -395,8 +265,7 @@ defmodule JosephWeb.NeedsComponents do
         :for={row <- if(@later_open, do: @later, else: [])}
         row={row}
         open?={MapSet.member?(@unfolded, row.id)}
-        details={@details[row.id] || %{}}
-        notes={@notes}
+        box={@boxes[row.id] || {0, nil}}
       />
     </div>
     """
@@ -407,20 +276,22 @@ defmodule JosephWeb.NeedsComponents do
 
   attr :row, :map, required: true
   attr :open?, :boolean, required: true
-  attr :details, :map, required: true
-  attr :notes, :map, required: true
+  attr :box, :any, required: true
 
   defp need(%{row: row} = assigns) do
     assigns =
       assign(assigns,
         id: "need-" <> row.id,
-        pulls: row[:rows] || if(row.kind == :pull_request, do: [row], else: [])
+        key: NeedsActions.key(row),
+        answered?: Needs.answered?(row),
+        free?: not Needs.answered?(row) and row.held == nil and row.waiting == nil
       )
 
     ~H"""
     <div
       id={@id}
       data-need={@row.kind}
+      data-answered={@answered?}
       data-state={if(@open?, do: "open", else: "closed")}
       class="glass glass-card"
     >
@@ -439,10 +310,11 @@ defmodule JosephWeb.NeedsComponents do
               case @row.kind do
                 :question -> "hero-question-mark-circle"
                 :task -> "hero-user"
-                _pull_request -> "app-pull-request"
+                :chain -> "hero-arrows-right-left"
+                :pull_request -> "app-pull-request"
               end
             }
-            class={"mt-0.5 size-5 shrink-0 " <> if(@row.later, do: "text-ink-muted", else: "text-[color:var(--glass-warning)]")}
+            class={"mt-0.5 size-5 shrink-0 " <> if(@row.later || @answered?, do: "text-ink-muted", else: "text-[color:var(--glass-warning)]")}
           />
           <.summary id={@id} row={@row} />
           <.icon
@@ -467,68 +339,45 @@ defmodule JosephWeb.NeedsComponents do
         <div :if={@row.text} id={"#{@id}-text"} class="markdown break-words text-sm">
           {JosephWeb.Markdown.to_html(@row.text)}
         </div>
-        <.trouble :if={@row.kind == :task} id={@id} row={@row} details={@details} />
-        <%!-- A pull request's row, or each of those that share one. It
-        leaves when GitHub says the pull request is merged or closed. --%>
-        <ul :if={@pulls != []} id={"#{@id}-pulls"} class="space-y-3 text-sm">
-          <.pull
-            :for={pull <- @pulls}
-            pull={pull}
-            shared?={@row.kind == :pull_requests}
-            report={@details[:reports][pull.task.id]}
-            note={@row.kind == :pull_requests && @notes[pull.id]}
-          />
-        </ul>
-        <.ask
-          :if={@row.kind == :pull_requests and length(passed(@row)) > 1}
-          id={"#{@id}-merge"}
-          row={@row}
-          asks="merge"
-          decision={decision(passed(@row))}
-          class="mt-3"
-          data-confirm-detail={each(passed(@row))}
-          data-confirm={"Ask Joseph to merge the #{length(passed(@row))} pull requests that passed their checks?"}
-          data-confirm-action="Merge them"
-        >
-          Merge the {length(passed(@row))} that passed
-        </.ask>
+        <.about :if={!@answered?} id={@id} row={@row} />
+        <p :if={@answered?} id={"#{@id}-answer"} class="mt-2 text-sm break-words">
+          <span class="font-semibold">Your answer:</span> {@row.answer.words}
+        </p>
+        <.doubt :if={@row.held || unclear?(@row)} id={@id} row={@row} />
         <.reaction_options
-          :if={@row.kind == :question}
+          :if={@row.kind == :question and @free?}
           id={"#{@id}-reactions"}
           message={@row.seq}
           session={@row.session_id}
           options={@row.options}
-          decision={@row.decision}
           labelled
         />
-        <.before
-          :if={@pulls == [] and (@row.kind == :question or @row.chain == nil)}
-          id={@id}
+        <div :if={@free? and offered(@row) != []} class="mt-2.5 flex flex-wrap gap-2">
+          <.action
+            :for={{action, label} <- offered(@row)}
+            id={"#{@id}-#{action}"}
+            data-need-send
+            phx-click={send_from(@id)}
+            phx-value-need={@row.id}
+            phx-value-key={@key}
+            phx-value-do={action}
+          >
+            {label}
+          </.action>
+        </div>
+        <.reply_box
+          :if={@free? and typed?(@row)}
+          id={"#{@id}-box-#{elem(@box, 0)}-#{@row.answer && @row.answer.id}"}
           row={@row}
-          class="mt-2"
+          key={@key}
+          words={elem(@box, 1) || prefilled(@row)}
+          toggle={@id}
         />
-        <.reply_form :if={answerable?(@row)} row={@row} />
-        <%!-- Read out by the page's status line, which stays when the row
-        goes. --%>
-        <p
-          :if={@notes[@row.id]}
-          id={"#{@id}-note"}
-          class={[
-            "mt-2 text-xs break-words",
-            if(elem(@notes[@row.id], 0) == :error,
-              do: "font-medium text-error",
-              else: "text-ink-muted"
-            )
-          ]}
-        >
-          {elem(@notes[@row.id], 1)}
-        </p>
         <div class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[color:var(--glass-line)] pt-2 text-xs text-ink-muted">
           <p id={"#{@id}-asked"} class="min-w-0 flex-[1_1_100%] break-words">
             {if @row.kind == :question, do: "Asked by Joseph at", else: "Waiting since"}
-            <.clock id={"#{@id}-at"} at={@row.at} /><span :if={@row[:tasks] not in [nil, []]}>, for {named(
-              @row.tasks
-            )}</span>
+            <.clock id={"#{@id}-at"} at={@row.at} /><span :if={@row.kind == :question and @row.task}>, for the task {@row.task.name ||
+              "Untitled task"}</span>
           </p>
           <.need_links id={@id} row={@row} />
         </div>
@@ -537,332 +386,194 @@ defmodule JosephWeb.NeedsComponents do
     """
   end
 
-  defp named([task]), do: "the task #{task.name || "Untitled task"}"
-
-  defp named(tasks) do
-    {last, first} = tasks |> Enum.map(&(&1.name || "Untitled task")) |> List.pop_at(-1)
-    "the tasks #{Enum.join(first, ", ")} and #{last}"
-  end
-
-  # What is wrong with a task, in the words of its page, with what there is
-  # to read and to press.
+  # What a row that is no question is about.
   attr :id, :string, required: true
   attr :row, :map, required: true
-  attr :details, :map, required: true
 
-  defp trouble(%{row: %{chain: %{}}} = assigns) do
+  defp about(%{row: %{kind: :pull_request}} = assigns) do
     ~H"""
-    <div id={"#{@id}-trouble"} class="space-y-2 text-sm">
+    <p id={"#{@id}-pull"} class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+      <.pr_link id={"#{@id}-link"} url={@row.url} />
+      <span class="text-xs text-ink-muted">
+        {checks(@row.state)}<span :if={@row.head}>, at commit
+        <code id={"#{@id}-head"}>{String.slice(@row.head, 0, 7)}</code></span>
+      </span>
+    </p>
+    <p :if={!@row.head} id={"#{@id}-no-head"} class="mt-1 text-xs text-ink-muted">
+      GitHub has not said which commit this is at, so there is no button to merge it yet.
+    </p>
+    """
+  end
+
+  defp about(%{row: %{kind: :chain}} = assigns) do
+    ~H"""
+    <p id={"#{@id}-text"} class="text-sm break-words">
+      These tasks message each other about {@row.chain.purpose || "their work"}. The exchange is
+      paused because {limit(@row.chain.reason)}.
+      <span :if={@row.chain.held > 0}>
+        {if @row.chain.held == 1, do: "One message waits.", else: "#{@row.chain.held} messages wait."}
+      </span>
+    </p>
+    """
+  end
+
+  defp about(%{row: %{kind: :task, waits: false}} = assigns) do
+    ~H"""
+    <.waiting_message :if={@row.waiting} session={@row.task} waiting={@row.waiting} terminal? />
+    <p :if={!@row.waiting and !@row.held} id={"#{@id}-text"} class="text-sm break-words">
+      {Attention.advice(@row.task.attention) || "The task needs a look."}
+    </p>
+    <pre
+      :if={@row.said}
+      id={"#{@id}-said"}
+      tabindex="0"
+      role="group"
+      aria-label={
+        if @row.task.attention == "blocked", do: "The end of its screen", else: "What it said last"
+      }
+      class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
+    >{@row.said}</pre>
+    """
+  end
+
+  defp about(assigns), do: ~H""
+
+  # An answer, or another message to the task, that may not have arrived.
+  # While its input is held it is sent again or dropped; after that the
+  # answer can only be given again, or be said to have arrived.
+  attr :id, :string, required: true
+  attr :row, :map, required: true
+
+  defp doubt(assigns) do
+    ~H"""
+    <div id={"#{@id}-doubt"} class="mt-2.5 space-y-2 rounded-xl bg-well p-2.5 text-sm">
       <p class="break-words">
-        These tasks message each other about {@row.chain.purpose || "their work"}. The exchange is
-        paused because {limit(@row.chain.reason)}.
-        <span :if={@row.chain.held > 0}>
-          {if @row.chain.held == 1,
-            do: "One message waits.",
-            else: "#{@row.chain.held} messages wait."}
-        </span>
-        Joseph has been told, and you can decide first.
+        <%= if @row.answer do %>
+          <span class="font-semibold">{in_doubt(@row)} may or may not have arrived:</span>
+          {@row.answer.words}
+        <% else %>
+          <span class="font-semibold">A message to the task may or may not have arrived:</span>
+          {elem(@row.held, 0).body}
+        <% end %>
       </p>
-      <.before id={@id} row={@row} />
-      <div class="flex flex-wrap gap-2">
-        <.ask id={"#{@id}-resume"} row={@row} asks="resume">Let them carry on</.ask>
-        <.ask id={"#{@id}-end"} row={@row} asks="end">End the exchange</.ask>
-      </div>
-      <p class="flex flex-wrap gap-x-3 text-xs">
-        <.link
-          :for={{task, n} <- Enum.with_index(@row.chain.tasks)}
-          id={"#{@id}-chain-task-#{n}"}
-          navigate={"/sessions/#{task.id}"}
-          class={link_class()}
+      <%= if @row.held do %>
+        <p class="text-xs text-ink-muted">
+          The terminal gave no answer when it was typed in. Sending it again could repeat it, and
+          waits until the terminal's input box is empty.
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <.action
+            :for={{action, label} <- [{"send_again", "Send again"}, {"drop", "Drop"}]}
+            id={"#{@id}-#{action}"}
+            data-need-send
+            phx-click={settle(@row.held, action, @id)}
+          >
+            {label}
+          </.action>
+        </div>
+      <% else %>
+        <p class="text-xs text-ink-muted">It is not sent again unless you answer again.</p>
+        <.action
+          id={"#{@id}-arrived"}
+          data-need-send
+          phx-click={JS.push("need_arrived") |> JS.focus(to: "##{@id}-toggle")}
+          phx-value-answer={@row.answer.id}
         >
-          Open {task.name || "Untitled task"}
-          <.icon name="hero-chevron-right-micro" class="size-3.5" />
-        </.link>
-      </p>
+          It arrived
+        </.action>
+      <% end %>
     </div>
     """
   end
 
-  # The task is well, and waits for an answer.
-  defp trouble(%{row: %{task: %{attention: attention}}} = assigns)
-       when attention in [nil, "waiting", "awaiting_peer"],
-       do: ~H""
+  # The box belongs to the browser (`phx-update="ignore"`), with the key of
+  # what the row was about when it was drawn. `refill/3` puts another in its
+  # place, and so does an answer that comes or goes.
+  attr :id, :string, required: true
+  attr :row, :map, required: true
+  attr :key, :string, required: true
+  attr :words, :string, required: true
+  attr :toggle, :string, required: true
 
-  defp trouble(assigns) do
+  defp reply_box(assigns) do
     ~H"""
-    <div id={"#{@id}-trouble"} class={["space-y-2 text-sm", @row.text && "mt-3"]}>
-      <.unconfirmed_message
-        :if={@details[:unconfirmed]}
-        input={elem(@details.unconfirmed, 0)}
-        hold={elem(@details.unconfirmed, 1)}
-        terminal?
-        bare
-        focus={"##{@id}-toggle"}
-      />
-      <.waiting_message
-        :if={@details[:waiting]}
-        session={@row.task}
-        waiting={@details.waiting}
-        terminal?
-        bare
-        focus={"##{@id}-toggle"}
-      />
-      <p :if={!@details[:unconfirmed] and !@details[:waiting]} class="break-words">
-        {Attention.advice(@row.task.attention) || "The task needs a look."}
-      </p>
-      <pre
-        :if={@details[:message]}
-        id={"#{@id}-message"}
-        tabindex="0"
-        role="group"
-        aria-label={
-          if @row.task.attention == "blocked", do: "The end of its screen", else: "What it said last"
-        }
-        class="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
-      >{@details.message}</pre>
-      <p :if={@details[:note] && !@details[:message]} id={"#{@id}-last-note"} class="break-words">
-        Its last note: {@details.note}
-      </p>
-      <.ask
-        :if={Needs.allowed?(@row, "carry_on")}
-        id={"#{@id}-carry-on"}
-        row={@row}
-        asks="carry_on"
-      >
-        Ask it to carry on
-      </.ask>
-      <.link
-        :if={@row.task.attention in ["blocked", "stalled"]}
-        id={"#{@id}-terminal"}
-        navigate={"/sessions/#{@row.task.id}#terminal-#{@row.task.id}"}
-        class={["glass-btn", @row.task.attention == "blocked" && "glass-btn-primary"]}
-      >
-        <.icon name="hero-command-line-mini" class="size-4" /> Go to its terminal
-      </.link>
+    <div id={@id} phx-update="ignore" class="mt-2.5">
+      <form id={"#{@id}-form"} phx-submit={send_from(@toggle)} class="flex items-center gap-2">
+        <input type="hidden" name="need" value={@row.id} />
+        <input type="hidden" name="key" value={@key} />
+        <input
+          type="text"
+          id={"#{@id}-words"}
+          name="words"
+          value={@words}
+          aria-label={"#{placeholder(@row)}: #{@row.title || "Untitled"}"}
+          placeholder={placeholder(@row)}
+          enterkeyhint="send"
+          autocomplete="off"
+          required
+          class="glass-field min-h-9 w-full min-w-0 flex-1 rounded-xl px-3 text-sm outline-none pointer-coarse:min-h-11 pointer-coarse:text-base"
+        />
+        <.action type="submit" class="shrink-0">Send</.action>
+      </form>
     </div>
     """
   end
 
+  # The button or the box goes with the answer, so the focus moves to the
+  # row's heading, which stays.
+  defp send_from(row), do: JS.push("answer_need") |> JS.focus(to: "##{row}-toggle")
+
+  defp settle({input, hold}, action, id),
+    do: resolve(%{session: input.session_id, hold: hold, action: action, focus: "##{id}-toggle"})
+
+  defp in_doubt(%{answer: %{earlier: false}}), do: "Your answer"
+  defp in_doubt(%{kind: :task}), do: "Your answer to the question before this one"
+  defp in_doubt(_row), do: "Your answer about an earlier commit"
+
+  defp unclear?(row), do: match?(%{state: "unclear"}, row.answer)
+
+  # A prompt in a terminal takes no message, and a paused chain is resumed
+  # or ended.
+  defp typed?(%{kind: :chain}), do: false
+  defp typed?(%{kind: :task, task: %{attention: "blocked"}}), do: false
+  defp typed?(_row), do: true
+
+  # The words of an answer in doubt, to be sent again as they are or
+  # changed. A button is pressed again instead, and what was said about an
+  # earlier commit or question is not offered for this one.
+  defp prefilled(%{answer: %{state: "unclear", earlier: false, chosen: nil, words: words}}),
+    do: words
+
+  defp prefilled(_row), do: ""
+
+  # The buttons of a row that is no question, which has its own.
+  defp offered(%{kind: :chain}),
+    do: [{"resume", "Let them carry on"}, {"end", "End the exchange"}]
+
+  defp offered(%{kind: :pull_request, head: head, state: state}) when is_binary(head) do
+    case state do
+      "failed" -> [{"fix", "Have the checks fixed"}]
+      state when state in ["draft", "pending"] -> []
+      _passed_or_none -> [{"merge", "Merge it"}]
+    end
+  end
+
+  defp offered(_row), do: []
+
+  defp placeholder(%{kind: :question}), do: "Answer in words"
+  defp placeholder(%{kind: :task, waits: true}), do: "Answer the task"
+
+  defp placeholder(%{kind: :task, task: task}),
+    do: if(Sessions.Session.closed?(task), do: "Tell Joseph what to do", else: "Message the task")
+
+  defp placeholder(_row), do: "Say what to do"
+
+  # Why a chain was paused, from the limit it met.
   defp limit("chain_hops"), do: "it reached the limit on replies in one exchange"
   defp limit("chain_messages_per_hour"), do: "it reached the limit on messages in an hour"
   defp limit("identical_messages"), do: "the same message was sent again and again"
   defp limit("chain_wall_time"), do: "it reached the limit on time"
   defp limit(_reason), do: "it reached a limit"
-
-  # What the user decided about this before: something that was asked for
-  # and is not done, or something that never arrived, with the words they
-  # typed so that they can send them again.
-  attr :id, :string, required: true
-  attr :row, :map, required: true
-  attr :class, :any, default: nil
-
-  defp before(assigns) do
-    ~H"""
-    <p
-      :if={@row.requested && @row.requested.lost == nil}
-      id={"#{@id}-sent-before"}
-      class={[@class, "text-xs text-ink-muted"]}
-    >
-      {asked_for(@row.requested.action)} at
-      <.clock
-        id={"#{@id}-requested"}
-        at={@row.requested.at}
-      />, and it is still {still(@row)}.
-    </p>
-    <div :if={@row.unsent} id={"#{@id}-unsent"} class={[@class, "text-xs text-ink-muted"]}>
-      <p>
-        What you sent at <.clock id={"#{@id}-unsent-at"} at={@row.unsent.at} />
-        {if @row.unsent.outdated,
-          do: "was not passed on, because the task had asked this by then.",
-          else: "was not delivered, so nothing came of it."}
-      </p>
-      <p
-        :if={@row.unsent.text}
-        id={"#{@id}-unsent-text"}
-        class="mt-1 whitespace-pre-wrap break-words border-l-2 border-[color:var(--glass-line)] pl-2 text-ink"
-        phx-no-format
-      >{@row.unsent.text}</p>
-    </div>
-    """
-  end
-
-  defp asked_for("merge"), do: "You asked Joseph to merge it"
-  defp asked_for("fix"), do: "You asked Joseph to have it fixed"
-  defp asked_for("resume"), do: "You asked Joseph to let them carry on"
-  defp asked_for("end"), do: "You asked Joseph to end it"
-  defp asked_for(action) when action in ["reply", "carry_on"], do: "You sent the task a message"
-  defp asked_for(_remark), do: "You wrote to Joseph about it"
-
-  defp still(%{kind: :pull_request}), do: "open"
-  defp still(%{chain: %{}}), do: "paused"
-  defp still(_row), do: "waiting"
-
-  # One pull request: its link, what GitHub says of it, what the task
-  # reported, and the button for what comes next.
-  attr :pull, :map, required: true
-  attr :shared?, :boolean, required: true
-  attr :report, :any, required: true
-  attr :note, :any, required: true
-
-  defp pull(assigns) do
-    assigns = assign(assigns, :id, "need-#{assigns.pull.id}")
-
-    ~H"""
-    <li id={"#{@id}-pull"} class="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span :if={@shared?} class="basis-full font-medium break-words">
-        {@pull.title || "Untitled task"}
-      </span>
-      <.pr_link
-        id={"#{@id}-link"}
-        url={@pull.url}
-        label={pull_name(@pull)}
-        class="pointer-coarse:min-h-11"
-      />
-      <span id={"#{@id}-head"} class="text-xs text-ink-muted" title={@pull.head}>
-        at <span class="font-mono">{short(@pull.head)}</span>, {checks(@pull.state)}
-      </span>
-      <.ask
-        :if={Needs.allowed?(@pull, "merge")}
-        id={"#{@id}-merge"}
-        row={@pull}
-        asks="merge"
-        class="ml-auto"
-        aria-label={"Merge it: #{pull_name(@pull)} at #{short(@pull.head)}, #{@pull.title}"}
-      >
-        Merge it
-      </.ask>
-      <.ask
-        :if={Needs.allowed?(@pull, "fix")}
-        id={"#{@id}-fix"}
-        row={@pull}
-        asks="fix"
-        class="ml-auto"
-        aria-label={"Have it fixed: #{pull_name(@pull)}, #{@pull.title}"}
-      >
-        Have it fixed
-      </.ask>
-      <.before id={@id} row={@pull} class="basis-full" />
-      <p
-        :if={@note}
-        id={"#{@id}-line-note"}
-        class={["basis-full text-xs", elem(@note, 0) == :error && "font-medium text-error"]}
-      >
-        {elem(@note, 1)}
-      </p>
-      <%!-- The browser keeps whether the reader has unfolded it. --%>
-      <details
-        :if={@report}
-        id={"#{@id}-report"}
-        open={!@shared?}
-        phx-mounted={JS.ignore_attributes("open")}
-        class="group/report max-w-full open:basis-full"
-      >
-        <summary class="flex min-h-8 cursor-pointer list-none items-center gap-1 text-xs font-semibold text-ink-muted focus-visible:outline-2 focus-visible:outline-primary pointer-coarse:min-h-11">
-          <.icon
-            name="hero-chevron-right-micro"
-            class="size-3.5 transition-transform group-open/report:rotate-90"
-          /> What the task reported
-        </summary>
-        <div
-          id={"#{@id}-report-text"}
-          tabindex="0"
-          role="group"
-          aria-label="What the task reported"
-          class="markdown max-h-64 overflow-auto break-words rounded-xl bg-well p-2.5 text-sm"
-        >
-          {JosephWeb.Markdown.to_html(@report)}
-        </div>
-      </details>
-      <.link
-        :if={@shared?}
-        id={"#{@id}-task"}
-        navigate={"/sessions/#{@pull.task.id}"}
-        class={[link_class(), "ml-auto text-xs"]}
-      >
-        Open task <.icon name="hero-chevron-right-micro" class="size-3.5" />
-      </.link>
-    </li>
-    """
-  end
-
-  # A button that asks for something in the user's name. It submits the
-  # decision it was drawn for, which the server compares with the row as it
-  # stands. `data-need-send` has the list hold back a tap just after the
-  # rows moved or the button changed.
-  attr :id, :string, required: true
-  attr :row, :map, required: true
-  attr :asks, :string, required: true
-  attr :decision, :string, default: nil, doc: "for a part of what the row is about"
-  attr :class, :any, default: nil
-  attr :rest, :global
-  slot :inner_block, required: true
-
-  defp ask(assigns) do
-    ~H"""
-    <.action
-      type="button"
-      id={@id}
-      phx-click="need_action"
-      phx-value-need={@row.id}
-      phx-value-do={@asks}
-      phx-value-decision={@decision || @row.decision}
-      data-need-send
-      class={["min-h-8 px-3 text-xs pointer-coarse:min-h-11", @class]}
-      {@rest}
-    >
-      {render_slot(@inner_block)}
-    </.action>
-    """
-  end
-
-  # The box for a reply in words. The hook keeps what is typed, so nothing
-  # the server draws again takes it away. It keeps the decision that the
-  # words were begun on too, from `data-decision`, and submits that one.
-  attr :row, :map, required: true
-
-  defp reply_form(assigns) do
-    assigns = assign(assigns, id: form_id(assigns.row.id), label: reply_label(assigns.row))
-
-    ~H"""
-    <form
-      id={@id}
-      phx-hook="RowReply"
-      phx-submit="need_reply"
-      data-decision={@row.decision}
-      data-about={about(@row)}
-      class="mt-3 flex items-end gap-2"
-    >
-      <input type="hidden" name="need" value={@row.id} />
-      <div id={"#{@id}-box"} phx-update="ignore" class="min-w-0 flex-1">
-        <input type="hidden" name="key" data-message-key />
-        <input type="hidden" name="decision" data-message-decision />
-        <label for={"#{@id}-body"} class="sr-only">{@label}</label>
-        <textarea
-          id={"#{@id}-body"}
-          name="body"
-          rows="1"
-          placeholder={@label}
-          autocomplete="off"
-          class="glass-input max-h-40 resize-none pointer-coarse:text-base"
-        ></textarea>
-      </div>
-      <button
-        type="submit"
-        id={"#{@id}-send"}
-        data-need-send
-        aria-label={"Send: #{@label}"}
-        class="glass-btn glass-btn-icon shrink-0"
-      >
-        <.icon name="hero-paper-airplane-mini" class="size-4" />
-      </button>
-    </form>
-    """
-  end
-
-  defp reply_label(%{kind: :question}), do: "Reply in your own words"
-  defp reply_label(%{kind: :task, chain: nil, asked: nil}), do: "Message the task"
-  defp reply_label(%{kind: :task, chain: nil}), do: "Answer the task"
-  defp reply_label(_row), do: "Tell Joseph something else"
 
   # The title and the line under it: the project, why the row is there and
   # how long it has waited.
@@ -916,6 +627,7 @@ defmodule JosephWeb.NeedsComponents do
   defp need_links(%{row: %{kind: :question}} = assigns) do
     ~H"""
     <button
+      :if={!Needs.answered?(@row)}
       type="button"
       id={"#{@id}-reply"}
       phx-click={
@@ -949,13 +661,22 @@ defmodule JosephWeb.NeedsComponents do
     """
   end
 
-  defp need_links(%{row: %{kind: :pull_requests}} = assigns), do: ~H""
-  defp need_links(%{row: %{chain: %{}}} = assigns), do: ~H""
-
   defp need_links(assigns) do
     ~H"""
-    <.link id={"#{@id}-task"} navigate={"/sessions/#{@row.task.id}"} class={[link_class(), "ml-auto"]}>
-      Open task <.icon name="hero-chevron-right-micro" class="size-3.5" />
+    <.link
+      :for={
+        {task, n} <- Enum.with_index(if(@row.kind == :chain, do: @row.chain.tasks, else: [@row.task]))
+      }
+      id={if(n == 0, do: "#{@id}-task", else: "#{@id}-other-task")}
+      navigate={"/sessions/#{task.id}"}
+      class={[link_class(), n == 0 && "ml-auto"]}
+    >
+      {cond do
+        @row.kind == :chain -> "Open #{task.name || "Untitled task"}"
+        task.attention == "blocked" -> "Answer in its terminal"
+        true -> "Open task"
+      end}
+      <.icon name="hero-chevron-right-micro" class="size-3.5" />
     </.link>
     """
   end
@@ -982,10 +703,13 @@ defmodule JosephWeb.NeedsComponents do
     if waits == [], do: "", else: "when " <> Enum.join(waits, " or ")
   end
 
+  defp why(%{answer: %{state: "answered", words: words}}),
+    do: "you answered “#{String.slice(words, 0, 80)}”"
+
+  defp why(%{answer: %{state: "unclear"}}), do: "your answer may not have arrived"
+  defp why(%{kind: :chain}), do: "their messages are paused"
   defp why(%{kind: :question, waits: true}), do: "a task waits for this"
   defp why(%{kind: :question}), do: nil
-  defp why(%{kind: :task, chain: %{}}), do: "their messages are paused"
-
   # What is wrong with a task comes before the fact that it also waits.
   defp why(%{kind: :task, task: task, waits: waits}) do
     attention_label(task.attention) ||
@@ -994,27 +718,14 @@ defmodule JosephWeb.NeedsComponents do
 
   # A draft, and one whose checks run, says so in what it waits for.
   defp why(%{kind: :pull_request, later: %{github: words}} = row) when is_binary(words),
-    do: pull_name(row)
+    do: pr_label(row.url)
 
-  defp why(%{kind: :pull_request} = row), do: "#{pull_name(row)}, #{checks(row.state)}"
+  defp why(%{kind: :pull_request} = row), do: "#{pr_label(row.url)}, #{checks(row.state)}"
 
-  defp why(%{kind: :pull_requests, rows: rows}) do
-    case rows |> Enum.frequencies_by(& &1.state) |> Enum.sort_by(&elem(&1, 1), :desc) do
-      [{state, _count}] -> checks(state)
-      several -> Enum.map_join(several, ", ", fn {state, count} -> "#{count} #{share(state)}" end)
-    end
-  end
-
-  @doc "What GitHub last said of a pull request (`state` of its row), in words."
-  def checks("passed"), do: "checks passed"
-  def checks("failed"), do: "checks failed"
-  def checks("pending"), do: "checks running"
-  def checks("draft"), do: "draft"
-  def checks(_open), do: "no checks"
-
-  # The same after a number, for a row that several share.
-  defp share(state) when state in ["passed", "failed"], do: state
-  defp share("pending"), do: "with checks running"
-  defp share("draft"), do: "still a draft"
-  defp share(_open), do: "without checks"
+  # What GitHub last said of a pull request, in the row's words.
+  defp checks("passed"), do: "checks passed"
+  defp checks("failed"), do: "checks failed"
+  defp checks("pending"), do: "checks running"
+  defp checks("draft"), do: "draft"
+  defp checks(_open), do: "no checks"
 end

@@ -368,12 +368,20 @@ defmodule Joseph.MCP.Tools do
           "names it. A call with the same idempotency_key sends nothing more and " <>
           "returns the message's present state. The result does not repeat the body. " <>
           "To send files the user attached, give " <>
-          "their ids in attachments and say in the body what each file is for.",
+          "their ids in attachments and say in the body what each file is for. " <>
+          "A task that waits for an answer takes only the answer: give question.",
       inputSchema: %{
         type: "object",
         properties: %{
           task_id: @string,
           body: @string,
+          question: %{
+            type: "integer",
+            description:
+              "The number of the task's question this answers, from its input_requested " <>
+                "report. The call is refused when the task has asked another since, or when " <>
+                "the question has an answer."
+          },
           attachments: @attachments,
           idempotency_key: @key
         },
@@ -492,20 +500,6 @@ defmodule Joseph.MCP.Tools do
                 "or with no reactions takes it off. Use it when you ask again in other " <>
                 "words, and when the reason for a question has gone, and say in the " <>
                 "message why."
-          },
-          stands_for: %{
-            type: "array",
-            items: @string,
-            description:
-              "For a message with reactions that asks for a decision the user would " <>
-                "otherwise make from another row: the task_id of a task that waits for " <>
-                "an answer or stopped, the address of a pull request, or the reference " <>
-                "of a paused chain, such as c_12. Your question then takes the place of " <>
-                "that row. It stands for each thing as it is now: when a pull request gets " <>
-                "a commit, its checks change, or it is merged or closed, the question is " <>
-                "closed and you are told. A merged or closed one is refused. Name only " <>
-                "what an answer to this question decides. Without it " <>
-                "both rows are shown, whatever the message and about mention."
           },
           later: %{
             type: "object",
@@ -1146,7 +1140,10 @@ defmodule Joseph.MCP.Tools do
       caller,
       args["task_id"],
       args["body"],
-      Map.put(opts(args), :attachments, args["attachments"])
+      Map.merge(opts(args), %{
+        attachments: args["attachments"],
+        question: number(args["question"])
+      })
     )
   end
 
@@ -1168,10 +1165,7 @@ defmodule Joseph.MCP.Tools do
       args["about"],
       args["reactions"],
       topic_names(args["topics"]),
-      Map.new(
-        ~w(title replaces later default stands_for),
-        &{String.to_existing_atom(&1), args[&1]}
-      )
+      Map.new(~w(title replaces later default), &{String.to_existing_atom(&1), args[&1]})
     )
   end
 
@@ -1733,7 +1727,35 @@ defmodule Joseph.MCP.Tools do
   defp echoed(%Input{} = i),
     do: i |> input() |> Map.delete(:body) |> Secrets.masked_strings()
 
+  # An integer an agent may have written as text.
+  defp number(text) when is_binary(text) do
+    case Integer.parse(String.trim(text)) do
+      {number, ""} -> number
+      _ -> 0
+    end
+  end
+
+  defp number(given), do: given
+
   defp message(:not_found), do: "no such task"
+
+  defp message({:question_open, seq, question}) do
+    "the task waits for the answer to its question #{seq}, so nothing was sent. If this is the " <>
+      "answer, send it again with question #{seq}. The question: #{Secrets.masked(question)}"
+  end
+
+  defp message(:question_settled) do
+    "the task no longer waits for the answer to that question, so nothing was sent. get_task " <>
+      "shows what it asks now"
+  end
+
+  defp message({:answered, words}),
+    do: "that question has an answer, so nothing was sent: #{Secrets.masked(words)}"
+
+  defp message(:unconfirmed) do
+    "an answer was typed into the task's terminal and may have arrived, so nothing was sent. " <>
+      "The user settles it in their Needs you list"
+  end
 
   defp message(:question_open),
     do:
