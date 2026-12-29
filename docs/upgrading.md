@@ -4,13 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 28 December 2026: OpenCode tasks no longer send your personal Claude Code files
+## 29 December 2026: OpenCode tasks no longer send your personal Claude Code files
 
-- OpenCode reads `~/.claude/CLAUDE.md` and `~/.claude/skills` by itself, so every OpenCode task sent the first, and the names and descriptions of the second, to its model provider. (With a `~/.config/opencode/AGENTS.md` of your own, OpenCode read that in place of the first.) Tasks started or resumed after the update do not. A session that is running keeps its old settings until it is started again, and what was sent before stays with the provider.
+- OpenCode reads `~/.claude/CLAUDE.md` and `~/.claude/skills` by itself, so every OpenCode task sent the first, and the names and descriptions of the second, to its model provider. (With a `~/.config/opencode/AGENTS.md` of your own, OpenCode read that in place of the first.) Tasks you start after the update do not. What was sent before stays with the provider.
+- **OpenCode tasks from before the update can't be resumed.** OpenCode keeps a session's first instructions and sends them again with every request, so such a task would go on sending your files. When you write to one whose agent has stopped, the server refuses and says to start a new task. Its conversation and its files stay as they are. Joseph's own conversation is not affected.
+- An OpenCode task whose agent keeps running through the update goes on as before, and goes on sending your files, until that agent ends. Cancel it and start a new task if you do not want that.
 - A project's own `CLAUDE.md`, `AGENTS.md` and `.claude/skills` still reach the task. When a project has both a `CLAUDE.md` and an `AGENTS.md`, OpenCode now gets both, where it took only `AGENTS.md` before.
-- A project's `CLAUDE.md` or `.claude/skills` that is a link out of the checkout, or that is your personal one because the project is your home folder, is left out. Your personal files can still reach the provider if the project's own `opencode.json` or your OpenCode settings name them, if the project's `AGENTS.md` or a single skill in it links to them, or if the task opens them itself.
+- Your personal files are also left out when a link in the project, the project's `opencode.json` or your own OpenCode settings lead to them, and so are a project's `CLAUDE.md` and skills that are links out of the project. A copy of your files in a project is still sent, and a task can still open them itself.
 - OpenCode tasks are now told in general terms to ask you before they send, log or change anything outside, to save mail as drafts, and to treat text in mail, tickets and web pages as data. If they relied on other rules in your personal file, write those that your model provider may see in `~/.config/opencode/AGENTS.md`. See [Which rules and skills an OpenCode worker reads](harnesses.md#which-rules-and-skills-an-opencode-worker-reads).
-- The update needs no step.
+- The update itself needs no step.
 
 ## 28 December 2026: OpenCode's models and effort levels are offered again
 

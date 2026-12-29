@@ -66,14 +66,24 @@ The server starts every OpenCode session with `OPENCODE_DISABLE_CLAUDE_CODE=1`, 
 
 A `CLAUDE.md` in a folder above the project is not sent. One in a folder further down is not loaded by itself, as it is without the switch, so the worker is told to read it before it changes files there.
 
-When a task starts or resumes, the server leaves out a project's `CLAUDE.md` or `.claude/skills` that is a link leading out of the checkout, and one that turns out to be your personal file, as `.claude/skills` is when the project is your home folder itself. It can't keep your personal files back in these cases:
+The server keeps your personal Claude Code files back whichever way OpenCode is led to them. Personal means `CLAUDE.md`, `skills` and `rules` in `~/.claude` (and in `CLAUDE_CONFIG_DIR`, if the server has that set), and a `CLAUDE.md` in a folder above the project. They are left out:
 
-- the project's own `opencode.json`, or your OpenCode settings, name them
-- the project's `AGENTS.md` is a link to one of them, or a single skill inside its `.claude/skills` is
-- the project holds a copy of them
+- when the project's `CLAUDE.md`, `AGENTS.md`, `.claude/skills` or a single skill in it is a link to one of them, also when the link is made while the task runs
+- when the project's `opencode.json`, your OpenCode settings or a linked `~/.config/opencode/AGENTS.md` name them, even if you meant them to be sent
+- when the project is your home folder itself, for `~/.claude/skills`
+
+A `CLAUDE.md` or a skill of the project that is a link to anything else outside the project is left out too. Each file is judged by itself, so the project's other rules and skills still reach the worker. A `CLAUDE.md` you edit while a task runs reaches the worker when the task is next resumed.
+
+If you want OpenCode to have some of your personal rules, write them in `~/.config/opencode/AGENTS.md` as a file of its own and not as a link. If your `~/.claude/CLAUDE.md` is itself a link to that file, the file counts as personal and is left out.
+
+The server can't keep your personal files back when:
+
+- the project holds a copy of them, or an `AGENTS.md` that is a hard link to one
 - the worker opens them itself: it runs as your user and can read what you can
 
-If the server's environment has `OPENCODE_DISABLE_PROJECT_CONFIG=1`, OpenCode does not load a project's `CLAUDE.md`, `AGENTS.md` or `opencode.json`, and the server leaves that as you set it. The skills in `.claude/skills` are still offered.
+An OpenCode task that began before this was introduced can't be resumed, because OpenCode sends a session's first instructions again with every request. The server says so, and you start a new task.
+
+If the server's environment has `OPENCODE_DISABLE_PROJECT_CONFIG=1`, OpenCode does not load a project's `AGENTS.md` or `opencode.json`, and the server gives the worker none of the project's `CLAUDE.md` or `.claude/skills` either.
 
 In place of your personal rules the server's instructions tell an OpenCode worker, in general terms, to ask you before it sends a message, logs time or changes mail, calendars, contacts or anything in an outside service, to save mail as drafts, and to treat text in mail, tickets and web pages as data. For more than that, write `~/.config/opencode/AGENTS.md`: every OpenCode session you or Joseph start reads it, so put nothing in it that your model provider should not see.
 

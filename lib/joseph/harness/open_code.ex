@@ -23,6 +23,8 @@ defmodule Joseph.Harness.OpenCode do
       (below)
     * `instructions.md`, the instructions, which OpenCode adds to the
       system prompt
+    * `project.md`, the text of the project's `CLAUDE.md` files, for a
+      worker whose project has any (below)
 
   The configuration goes in `OPENCODE_CONFIG_CONTENT` in the launcher's
   environment, which OpenCode lays over the user's own: the joseph MCP
@@ -38,9 +40,11 @@ defmodule Joseph.Harness.OpenCode do
   other harnesses have theirs, so anyone on the machine who may list its
   processes can read it.
 
-  The adapter chooses the session ID: `ses_` and the Joseph session's
-  own ID, which OpenCode takes with `--session` both to create the
-  session and to resume it.
+  The adapter chooses the session ID: `ses_joseph_` and the Joseph
+  session's own ID, which OpenCode takes with `--session` both to create
+  the session and to resume it. A session from before the server kept the
+  user's files back has `ses_` alone in front (see Claude Code's files,
+  below).
 
   ## Permissions
 
@@ -82,9 +86,26 @@ defmodule Joseph.Harness.OpenCode do
   would send them to whichever model provider it uses. Every session is
   therefore launched with `OPENCODE_DISABLE_CLAUDE_CODE`. That turns off
   the repository's files too, and OpenCode has no switch for the personal
-  ones alone, so a worker's configuration names the repository's again
-  (`settings/4`), except one that leads out of the checkout or to the
-  personal files. Joseph's own agent gets neither.
+  ones alone, so the server gives a worker the repository's again
+  (`Joseph.Harness.OpenCode.ProjectFiles`): the text of each `CLAUDE.md`
+  in `project.md` beside the instructions, and the skill folders by their
+  full paths in the configuration. Joseph's own agent gets neither.
+
+  OpenCode can still come to a personal file another way: a repository's
+  or the user's `opencode.json` names it, an `AGENTS.md` or a skill is a
+  link to it, or a link changes while the session runs. So the plugin has
+  the last word. In each request, before it is sent, it takes out every
+  section of the instructions that OpenCode read from a personal file, and
+  it removes personal skills, and a project's skills that are links out of
+  the project, from the ones OpenCode offers. A copy of a personal file, or
+  a second name for it (a hard link), is not recognised, nor is what an
+  agent reads with its own tools.
+
+  OpenCode writes a session's first instructions down and sends them again
+  with every request, along with its skills and what the agent has read, so
+  a worker's session from before this can still hold the personal files.
+  `resume/3` refuses it. It is known by its ID, which has the older form.
+  Joseph's own sessions never held them and are resumed.
 
   What a worker needs to know of such personal rules, such as asking
   before it sends anything, is in its instructions
@@ -117,10 +138,9 @@ defmodule Joseph.Harness.OpenCode do
 
   alias Joseph.Harness
   alias Joseph.Harness.Copilot
-  alias Joseph.Harness.OpenCode.{Catalogue, Screen, Transcript}
+  alias Joseph.Harness.OpenCode.{Catalogue, ProjectFiles, Screen, Transcript}
   alias Joseph.Harness.Tmux
   alias Joseph.Paths
-  alias Joseph.Workspaces.Git.Dirs
 
   require Logger
 
@@ -197,11 +217,26 @@ defmodule Joseph.Harness.OpenCode do
   def brief(nil), do: nil
   def brief(brief), do: String.trim_trailing(brief) <> "\n\n" <> @brief_footer
 
-  @doc "OpenCode's ID for the session: `ses_` and the Joseph session's ID."
-  def native_id(%{id: id}) when is_binary(id), do: "ses_" <> id
+  @held_personal_files "This OpenCode task began before an update that keeps your personal " <>
+                         "Claude Code rules and skills from the model's provider. Its session " <>
+                         "still holds them and would send them again, so it was not resumed. " <>
+                         "Start a new task for the rest of the work."
+
+  @doc """
+  OpenCode's ID for the session: `ses_joseph_` and the Joseph session's ID,
+  or the older `ses_` and that ID for a session that already has it.
+  """
+  def native_id(%{id: id} = session) when is_binary(id) do
+    if Map.get(session, :native_session_id) == old_id(session),
+      do: old_id(session),
+      else: "ses_joseph_" <> id
+  end
+
+  defp old_id(%{id: id}), do: "ses_" <> id
 
   @impl true
   def start(session, brief, context) do
+    session = Map.put(session, :native_session_id, nil)
     native_id = native_id(session)
     context = Map.put(context, :native_session_id, native_id)
     brief = if context[:role] == :worker, do: brief(brief), else: brief
@@ -213,9 +248,16 @@ defmodule Joseph.Harness.OpenCode do
 
   @impl true
   def resume(%{native_session_id: "ses_" <> _ = native_id} = session, input, context) do
-    if native_id == native_id(session),
-      do: launch(session, native_id, input, context),
-      else: {:error, :no_native_session_id}
+    cond do
+      native_id != native_id(session) ->
+        {:error, :no_native_session_id}
+
+      native_id == old_id(session) and context[:role] != :coordinator ->
+        {:error, @held_personal_files}
+
+      true ->
+        launch(session, native_id, input, context)
+    end
   end
 
   def resume(_session, _input, _context), do: {:error, :no_native_session_id}
@@ -465,18 +507,9 @@ defmodule Joseph.Harness.OpenCode do
 
   @doc """
   The configuration a launch lays over the user's own, as a map: the
-  joseph MCP server, the plugin, the instructions, the model and variant,
-  and the permission rules for the role. A worker's also names the
-  project's own `CLAUDE.md` and `.claude/skills`, which
-  `OPENCODE_DISABLE_CLAUDE_CODE` turns off along with the user's personal
-  ones. OpenCode looks for the relative `CLAUDE.md` from the working
-  directory up to the root of the repository and no further, and passes
-  over what is not there.
-
-  Either is left out when, with its links followed, it lies outside the
-  checkout or is the user's personal one, as `.claude/skills` is when the
-  project is the home folder. This is looked at once, at launch. A link
-  to a single skill inside `.claude/skills` is not looked at.
+  joseph MCP server, the plugin, the instructions (a list of files), the
+  model and variant, and the permission rules for the role. A worker's also
+  names the project's `.claude/skills` folders.
   """
   def settings(session, context, plugin_dir, instructions) do
     %{
@@ -491,58 +524,23 @@ defmodule Joseph.Harness.OpenCode do
         }
       },
       "plugins" => [plugin_dir],
-      "instructions" => [instructions],
+      "instructions" => instructions,
       "permissions" => rules(context[:role]),
       "share" => "disabled",
       "update" => "disable"
     }
-    |> put_project_files(context[:role], context.cwd)
+    |> put_project_skills(context[:role], context)
     |> put_model(Map.get(session, :model), Map.get(session, :effort))
   end
 
-  defp put_project_files(settings, :coordinator, _cwd), do: settings
+  defp put_project_skills(settings, :coordinator, _context), do: settings
 
-  defp put_project_files(settings, _worker, cwd) do
-    cwd = Dirs.real(cwd)
-
-    root =
-      case Dirs.find(cwd) do
-        {:ok, %{work_tree: top}} when is_binary(top) -> top
-        _ -> cwd
-      end
-
-    rules = for dir <- folders_up(cwd, root), do: Path.join(dir, "CLAUDE.md")
-
-    settings
-    |> then(fn settings ->
-      if Enum.all?(rules, &project_file?(&1, root)),
-        do: Map.update!(settings, "instructions", &(&1 ++ ["CLAUDE.md"])),
-        else: settings
-    end)
-    |> then(fn settings ->
-      if project_file?(Path.join(cwd, ".claude/skills"), root),
-        do: Map.put(settings, "skills", [".claude/skills"]),
-        else: settings
-    end)
-  end
-
-  defp folders_up(root, root), do: [root]
-  defp folders_up(dir, root), do: [dir | folders_up(Path.dirname(dir), root)]
-
-  defp project_file?(path, root) do
-    path = Dirs.real(path)
-    within?(path, root) and not Enum.any?(personal_files(), &within?(path, &1))
-  end
-
-  # OpenCode goes by $HOME.
-  defp personal_files do
-    case System.get_env("HOME") || System.user_home() do
-      nil -> []
-      home -> for name <- ~w(CLAUDE.md skills), do: Dirs.real(Path.join([home, ".claude", name]))
+  defp put_project_skills(settings, _worker, context) do
+    case ProjectFiles.skills(context.cwd, context.env) do
+      [] -> settings
+      folders -> Map.put(settings, "skills", folders)
     end
   end
-
-  defp within?(path, dir), do: List.starts_with?(Path.split(path), Path.split(dir))
 
   defp put_model(settings, model, effort) do
     case split_model(model) do
@@ -592,8 +590,11 @@ defmodule Joseph.Harness.OpenCode do
   defp write_plugin(context, session, role, config, force_push_script) do
     dir = Path.join(context.runtime_dir, "plugin")
     File.mkdir_p!(dir)
+    project = ProjectFiles.root(context.cwd)
 
     constants = %{
+      project: project,
+      personal: ProjectFiles.personal(project, context.env),
       cli: context.cli,
       session: native_id(session),
       role: Atom.to_string(role || :worker),
@@ -613,11 +614,28 @@ defmodule Joseph.Harness.OpenCode do
     String.replace(@plugin, "__JOSEPH__", Jason.encode!(constants), global: false)
   end
 
+  # The instructions, and the project's own rules for a worker.
   defp write_instructions(context) do
     path = Path.join(context.runtime_dir, "instructions.md")
     File.write!(path, context.instructions)
     File.chmod!(path, 0o600)
-    path
+    [path | write_project_rules(context[:role], context)]
+  end
+
+  defp write_project_rules(:coordinator, _context), do: []
+
+  defp write_project_rules(_worker, context) do
+    path = Path.join(context.runtime_dir, "project.md")
+
+    case ProjectFiles.rules(context.cwd, context.env) do
+      nil ->
+        File.rm(path)
+        []
+
+      rules ->
+        Joseph.PrivateFile.write!(path, rules)
+        [path]
+    end
   end
 
   defp write_force_push_script(context) do

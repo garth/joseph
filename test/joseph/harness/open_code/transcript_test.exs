@@ -67,11 +67,16 @@ defmodule Joseph.Harness.OpenCode.TranscriptTest do
       %{dir: dir}
     end
 
-    test "the session is exported by the ID the adapter chose", %{dir: dir} do
-      session = %Session{id: "abc", native_session_id: "ses_abc"}
-      assert {:ok, %{total: 12, entries: entries}} = Transcript.read(session, limit: 2)
-      assert length(entries) == 2
-      assert File.read!(Path.join(dir, "args")) == "session\nexport\nses_abc\n--standalone\n"
+    test "the session is exported by the ID the adapter chose, now or before the ID changed",
+         %{dir: dir} do
+      for native_id <- ~w(ses_joseph_abc ses_abc) do
+        session = %Session{id: "abc", native_session_id: native_id}
+        assert {:ok, %{total: 12, entries: entries}} = Transcript.read(session, limit: 2)
+        assert length(entries) == 2
+
+        assert File.read!(Path.join(dir, "args")) ==
+                 "session\nexport\n#{native_id}\n--standalone\n"
+      end
     end
 
     test "a session with no ID or another one is not read", %{dir: dir} do

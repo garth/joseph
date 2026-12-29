@@ -58,20 +58,25 @@ defmodule Joseph.Workspaces.Git.Dirs do
 
   @doc """
   `path` with every symbolic link on it followed, as `realpath -m` gives
-  it: what does not exist is kept as it is.
+  it: what does not exist is kept as it is. A `..` in a link's target is
+  taken where the target has led by then, as the kernel takes it, which is
+  not the folder its text names when the part before it is a link too. A
+  `..` in `path` itself is taken from its text.
   """
   @spec real(String.t()) :: String.t()
   def real(path), do: path |> Path.expand() |> Path.split() |> follow("/", 0)
 
   defp follow([], done, _links), do: done
   defp follow(["/" | rest], _done, links), do: follow(rest, "/", links)
+  defp follow(["." | rest], done, links), do: follow(rest, done, links)
+  defp follow([".." | rest], done, links), do: follow(rest, Path.dirname(done), links)
 
   defp follow([name | rest], done, links) do
     here = Path.join(done, name)
 
     case File.read_link(here) do
       {:ok, target} when links < 40 ->
-        target |> Path.expand(done) |> Path.split() |> Kernel.++(rest) |> follow("/", links + 1)
+        follow(Path.split(target) ++ rest, done, links + 1)
 
       _ ->
         follow(rest, here, links)
