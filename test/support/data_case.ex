@@ -50,6 +50,10 @@ defmodule Joseph.DataCase do
       Joseph.SessionHelpers.stop_sessions()
       Ecto.Adapters.SQL.Sandbox.stop_owner(pid)
       await_write_lock()
+      # The claim to this folder went with the test's transaction. Left
+      # behind, it is a folder nobody claimed, which later tests are
+      # refused.
+      File.rm_rf!(Joseph.Workspaces.Copy.root())
     end)
   end
 

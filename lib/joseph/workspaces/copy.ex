@@ -318,8 +318,11 @@ defmodule Joseph.Workspaces.Copy do
     {files, errors} =
       Enum.reduce(asked, {[], []}, fn {args, file}, {files, errors} ->
         case Git.confined(path, args) do
-          {:ok, output} -> {files ++ (output |> lines() |> Enum.map(file)), errors}
-          {:error, {:git, output}} -> {files, errors ++ [failed("read", path, output)]}
+          {:ok, output} ->
+            {files ++ (output |> lines() |> Enum.map(file)), errors}
+
+          {:error, {:git, output}} ->
+            {files, errors ++ [failed("list the changed files in", path, output)]}
         end
       end)
 
@@ -777,7 +780,7 @@ defmodule Joseph.Workspaces.Copy do
           for(object <- loose, not String.starts_with?(object, "commit "), do: kind(object))
       )
     else
-      {:error, {:git, output}} -> failed("check", path, output)
+      {:error, {:git, output}} -> failed("look for work on no branch in", path, output)
     end
   end
 

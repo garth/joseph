@@ -83,6 +83,7 @@ defmodule JosephWeb.WorkspacesRemovalTest do
     for n <- 1..5, do: File.write!(Path.join(kept.path, "note-#{n}.txt"), "x\n")
     act(view, "removal", %{"id" => id})
     for n <- 1..5, do: assert(text(view, "workspaces", row <> "-loss") =~ "note-#{n}.txt")
+    assert text(view, "workspaces", row <> "-loss") =~ "changes that are not committed (6)"
     act(view, "keep", %{})
     refute found?(view, "workspaces", row <> "-removal")
     assert File.dir?(kept.path)

@@ -115,9 +115,14 @@ defmodule Joseph.SandboxTest do
 
     test "a policy that cannot be read starts nothing where a sandbox is set up" do
       write_policy("sandbox:\n  default: perhaps\n")
-      assert {:ok, :off, "no sandbox is set up"} = Sandbox.decide(task())
+      task = task()
+
+      assert capture_log(fn ->
+               assert {:ok, :off, "sandbox.default=off"} = Sandbox.decide(task)
+             end) =~ "sandbox.default must be on or off"
+
       set_up(command: "/somewhere/bwrap")
-      assert {:error, {:policy_unreadable, [problem]}} = Sandbox.decide(task())
+      assert {:error, {:policy_unreadable, [problem]}} = Sandbox.decide(task)
       assert problem =~ "sandbox.default must be on or off"
     end
   end

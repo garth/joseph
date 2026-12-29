@@ -803,7 +803,7 @@ defmodule JosephWeb.WorkspacesComponent do
         <p :if={@removal.loss.lost != []} class="font-medium">This would be lost for good:</p>
         <ul :if={@removal.loss.lost != []} class="list-disc pl-5">
           <li :for={{what, names} <- @removal.loss.lost}>
-            {what}
+            {what}{if names != [], do: " (#{length(names)})"}
             <ul :if={names != []} class="max-h-48 list-[circle] overflow-y-auto pl-5" tabindex="0">
               <li :for={name <- names}>{name}</li>
             </ul>
@@ -812,7 +812,7 @@ defmodule JosephWeb.WorkspacesComponent do
         </ul>
         <div :if={@removal.loss.unread != []} id={"workspace-#{@entry.id}-unread"}>
           <p class="font-medium">
-            The server cannot say all that would be lost. It does not know about:
+            The server could not read all of the repository, so more could be lost than it can say:
           </p>
           <ul class="list-disc pl-5">
             <li :for={what <- @removal.loss.unread}>{what}</li>
