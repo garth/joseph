@@ -121,12 +121,11 @@ window.addEventListener("joseph:task-filtered", event => {
   const close = document.getElementById("tasks-close")
   if (!panel || !close || !panel.hasAttribute("data-open")) return
   liveSocket.execJS(close, close.getAttribute("phx-click"))
-  // Closing gives the focus back to the button that opened the panel, two
-  // animation frames later; the conversation takes it after that.
-  const frame = f => window.requestAnimationFrame(f)
-  const target = () =>
-    document.getElementById(event.detail?.to) || document.getElementById("messages")
-  frame(() => frame(() => frame(() => target()?.focus())))
+  // Closing gives the focus back to the button that opened the panel, and
+  // it is moved on before the tap is over, or a phone's keyboard would
+  // close again.
+  const target = document.getElementById(event.detail?.to) || document.getElementById("messages")
+  target?.focus()
 })
 
 // A task's card was archived or unarchived from its own button. Its

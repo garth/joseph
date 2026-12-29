@@ -5,7 +5,11 @@
 // a reply, and while it is, Escape cancels the reply, as its × button
 // does, when the focus is in the message form or nowhere in particular.
 // An Escape that something else has taken (a dialog, the dictation, which
-// throws its recording away first) is left to that.
+// throws its recording away first) is left to that. The server forgets the
+// reply when the connection is lost, while the box keeps its text. So the
+// line's key is kept here, and the box asks for the reply again once the
+// page is back (restoreReply): the text never becomes an ordinary message
+// by itself.
 //
 // followReply is the click on the quote at the top of a sent reply. The
 // quote is a link to the message on the History page; when the message is
@@ -24,6 +28,12 @@ export const cancelsReply = (event, active, form) => {
   return !!form && form.contains(active)
 }
 
+let lost = null
+export const restoreReply = hook => {
+  if (lost) hook.pushEvent("reply", {key: lost})
+  lost = null
+}
+
 export const ReplyLine = {
   mounted() {
     this.keydown = event => {
@@ -33,6 +43,9 @@ export const ReplyLine = {
       cancel.click()
     }
     window.addEventListener("keydown", this.keydown)
+  },
+  disconnected() {
+    lost = this.el.dataset.key
   },
   destroyed() {
     window.removeEventListener("keydown", this.keydown)

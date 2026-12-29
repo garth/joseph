@@ -114,8 +114,8 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:last_card_action, nil)
       |> assign(:task_motion, false)
       |> assign(:message_motion, false)
-      # The message of Joseph's the next message replies to
-      # (`Joseph.Replies.resolve/2`), or nil.
+      # What the next message answers (`JosephWeb.NeedsActions.reply/3`), or
+      # nil.
       |> assign(:reply_to, nil)
       |> stream_configure(:tasks, dom_id: &task_dom_id/1)
       |> stream(:messages, [])
@@ -895,7 +895,7 @@ defmodule JosephWeb.DashboardLive do
                 motion={@needs_motion}
                 later={@needs_later}
                 later_open={@needs_later_open}
-                boxes={@needs_boxes}
+                reply={@coordinator != nil}
               />
               <%!-- While searching, app.css hides the line for an empty list:
               the one above says what there is. --%>
@@ -1024,8 +1024,9 @@ defmodule JosephWeb.DashboardLive do
   # request, because it has to say that the box is empty. Deleting takes
   # two presses, on a small button apart from the draft.
   # The line above the message box while the next message is a reply:
-  # which message it answers, and a button that makes it an ordinary
-  # message again. Escape in the box does the same (the ReplyLine hook).
+  # what it answers, and a button that makes it an ordinary message again.
+  # Escape in the box does the same (the ReplyLine hook, which also asks
+  # for the reply again, by its key, after a lost connection).
   attr :reply, :map, required: true
 
   defp reply_line(assigns) do
@@ -1034,6 +1035,7 @@ defmodule JosephWeb.DashboardLive do
       id="message-reply"
       phx-hook="ReplyLine"
       data-cancel="message-reply-cancel"
+      data-key={@reply.key}
       class="flex min-w-0 basis-full items-center gap-1.5 pl-2 text-xs text-ink-muted"
     >
       <.icon name="hero-arrow-uturn-left-micro" class="size-3.5 shrink-0" />
@@ -1675,40 +1677,23 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
-  # The key that keeps words from being sent twice is the page's, the row's
-  # and the box's, so the same words can be sent later in a new box.
-  defp answer_need(socket, id, key, words, params) do
-    {box, _words} = Map.get(socket.assigns.needs_boxes, id, {0, nil})
-    once = :crypto.hash(:sha256, words) |> Base.url_encode64(padding: false)
+  # A row's button names the matter by its key, which takes one answer, so
+  # a second tap sends nothing.
+  defp answer_need(socket, key, action) do
+    words = NeedsActions.words(action, key)
 
-    meta = %{
-      device: socket.assigns.current_device.id,
-      idempotency_key: "need:#{socket.id}:#{id}:#{box}:#{once}"
-    }
+    socket =
+      case NeedsActions.send(key, words, %{device: socket.assigns.current_device.id}) do
+        :ok -> assign(socket, :task_action_status, "Sent: #{sent_words(action, words)}")
+        {:error, message} -> put_flash(socket, :error, message)
+      end
 
-    case NeedsActions.send(key, words, meta) do
-      :ok ->
-        {:noreply,
-         socket
-         |> NeedsComponents.refill(id, nil)
-         |> NeedsComponents.load()
-         |> count_waiting()
-         |> assign(:task_action_status, "Sent: #{sent_words(params, words)}")}
-
-      # What was typed stays in the row's box. If the row has gone, it is in
-      # the notice.
-      {:error, message} ->
-        typed = params["words"]
-        socket = socket |> NeedsComponents.refill(id, typed) |> NeedsComponents.load()
-        gone? = typed && not Enum.any?(socket.assigns.needs, &(&1.id == id))
-        message = if gone?, do: "#{message} You wrote: “#{typed}”", else: message
-        {:noreply, socket |> count_waiting() |> put_flash(:error, message)}
-    end
+    {:noreply, socket |> NeedsComponents.load() |> count_waiting()}
   end
 
-  defp sent_words(%{"do" => "resume"}, _words), do: "the tasks carry on."
-  defp sent_words(%{"do" => "end"}, _words), do: "the exchange is ended."
-  defp sent_words(_params, words), do: words
+  defp sent_words("resume", _words), do: "the tasks carry on."
+  defp sent_words("end", _words), do: "the exchange is ended."
+  defp sent_words(_action, words), do: words
 
   defp card_action(socket, action, id, meta) do
     result =
@@ -1936,28 +1921,18 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
-  # The Reply button on a message of Joseph's: the next message replies to
-  # it. Only a message of Joseph's in the conversation in use can be
-  # replied to.
-  # A row of the "Needs you" list names the conversation its question is
-  # in (`session`), which may be one that has ended.
-  def handle_event("reply", %{"seq" => seq} = params, socket) do
-    seq =
-      case seq do
-        seq when is_integer(seq) -> seq
-        seq when is_binary(seq) -> with {number, ""} <- Integer.parse(seq), do: number
-        _other -> nil
-      end
+  # The Reply button: the next message answers what the button was on. A
+  # row of the "Needs you" list gives its key, and a message of Joseph's is
+  # named by one from here on, so that it stays the same message if the
+  # conversation is reset before the reply is sent.
+  def handle_event("reply", params, socket) do
+    joseph = coordinator_id(socket.assigns.coordinator)
+    key = params["key"] || "question:#{joseph}:#{params["seq"]}"
+    rows = socket.assigns.needs ++ socket.assigns.needs_later
 
-    # The reply keeps the conversation its message is in, so that it is
-    # still a reply to that message if the conversation is reset before
-    # it is sent.
-    with %Session{id: id} <- socket.assigns.coordinator,
-         session = if(is_binary(params["session"]), do: params["session"], else: id),
-         {:ok, reply} <- Replies.resolve(id, %{session: session, message: seq}) do
-      {:noreply, assign(socket, :reply_to, Map.put(reply, :session, session))}
-    else
-      _ -> {:noreply, put_flash(socket, :error, "That message cannot be replied to.")}
+    case NeedsActions.reply(key, joseph, rows) do
+      {:ok, reply} -> {:noreply, assign(socket, :reply_to, reply)}
+      :error -> {:noreply, put_flash(socket, :error, "That message cannot be replied to.")}
     end
   end
 
@@ -2093,19 +2068,10 @@ defmodule JosephWeb.DashboardLive do
   def handle_event("toggle_later", _params, socket),
     do: {:noreply, update(socket, :needs_later_open, &(not &1))}
 
-  # A button of a row, or the words typed in its box. The key names what
-  # the reader had in front of them.
-  def handle_event("answer_need", %{"need" => id, "key" => key} = params, socket)
-      when is_binary(id) and is_binary(key) do
-    words =
-      case params do
-        %{"do" => action} when action in ["merge", "fix"] -> NeedsActions.words(action, key)
-        %{"do" => action} -> action
-        %{"words" => words} -> String.trim(words)
-      end
-
-    if words == "", do: {:noreply, socket}, else: answer_need(socket, id, key, words, params)
-  end
+  # A button of a row. The key names what the reader had in front of them.
+  def handle_event("answer_need", %{"key" => key, "do" => action}, socket)
+      when is_binary(key) and is_binary(action),
+      do: answer_need(socket, key, action)
 
   def handle_event("need_arrived", %{"answer" => answer}, socket) when is_binary(answer) do
     status = if Joseph.Needs.arrived(answer) == :ok, do: "Noted: your answer arrived."
@@ -2300,12 +2266,7 @@ defmodule JosephWeb.DashboardLive do
   defp deliver_message(message, text, socket) do
     device = socket.assigns.current_device.id
     reply = socket.assigns.reply_to
-    key = message_key(message, reply && reply.message)
-
-    # The message replied to is named with its conversation, which may be
-    # an earlier one: a question that is still open, or a message whose
-    # conversation was reset while the reply was written.
-    reply_to = reply && Map.take(reply, [:session, :message])
+    key = message_key(message, reply && reply.key)
 
     # A message sent while a topic is in view is filed under it, if the
     # topic belongs to the conversation the message goes to.
@@ -2315,23 +2276,27 @@ defmodule JosephWeb.DashboardLive do
              %Topics.Topic{name: name} <- Topics.get(session.id, id),
              do: name
 
-      Coordinator.send_message(text, %{
-        device: device,
-        attachments: attachments,
-        topic: topic,
-        reply_to: reply_to,
-        idempotency_key: key
-      })
+      meta = %{device: device, attachments: attachments, topic: topic, idempotency_key: key}
+
+      if reply,
+        do: NeedsActions.deliver(reply.key, text, meta),
+        else: Coordinator.send_message(text, meta)
     end
 
-    # The files are stored for the session the message goes to, which is
-    # started first if it has gone.
+    recipient = fn ->
+      if reply, do: NeedsActions.recipient(reply.key), else: Coordinator.ensure_started()
+    end
+
+    # The files are stored for the session the message goes to: a task that
+    # waits for this answer, or Joseph, started first if it has gone.
     delivery =
-      case Sessions.answered(fn -> Coordinator.ensure_started() end) do
+      case Sessions.answered(recipient) do
         {:ok, session} ->
-          AttachmentUploads.deliver(socket, session.id, device, key, fn attachments ->
+          socket
+          |> AttachmentUploads.deliver(session.id, device, key, fn attachments ->
             Sessions.answered(fn -> send.(session, attachments) end)
           end)
+          |> told(session)
 
         {:error, :unanswered} ->
           {:held, AttachmentUploads.hold(socket)}
@@ -2347,19 +2312,18 @@ defmodule JosephWeb.DashboardLive do
       {:held, socket} ->
         {:noreply, socket}
 
-      # The question replied to has an answer or is over. The box keeps what
-      # was typed, as a message of its own, and the reader decides whether
-      # to send it.
+      # What the reply answers has an answer or is over. The box keeps what
+      # was typed, still as that reply, so that it is refused again until
+      # the reader makes it a message of its own.
       {:refused, reason, socket} ->
         {:noreply,
          socket
-         |> assign(:reply_to, nil)
          |> NeedsComponents.load()
          |> count_waiting()
          |> put_flash(
            :error,
-           "#{NeedsActions.explain(reason)} Your text is still in the box, and Send now sends " <>
-             "it as a new message."
+           "#{NeedsActions.explain(reason)} Your text is still in the box. Cancel the reply " <>
+             "to send it as a new message."
          )}
 
       {_sent_or_failed, socket} ->
@@ -2370,6 +2334,17 @@ defmodule JosephWeb.DashboardLive do
          |> push_event("composer:clear", %{})}
     end
   end
+
+  # What the page said of an earlier message goes. An answer that went to a
+  # task is not in the conversation, so the page says where it went.
+  defp told({:sent, socket}, %Session{kind: "coordinator"}), do: {:sent, clear_flash(socket)}
+
+  defp told({:sent, socket}, task) do
+    note = "Sent to the task #{task.name || "without a name"}."
+    {:sent, socket |> clear_flash() |> put_flash(:info, note)}
+  end
+
+  defp told(delivery, _session), do: delivery
 
   # The events that add a row to the "Needs you" list, take one off or
   # change one: Joseph's messages and the user's answers, an answer that
@@ -2571,7 +2546,6 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:topic, nil)
       |> assign(:unseen, %{})
       |> load_coordinator()
-      |> keep_reply()
       |> recolour_tasks()
 
     if had_topic? do
@@ -2583,20 +2557,6 @@ defmodule JosephWeb.DashboardLive do
       socket
     end
   end
-
-  # A reply the reader had begun stays a reply through a new conversation,
-  # which is given the message it answers whole (`Joseph.Replies`).
-  defp keep_reply(%{assigns: %{reply_to: %{} = reply}} = socket) do
-    case Replies.resolve(
-           coordinator_id(socket.assigns.coordinator),
-           Map.take(reply, [:session, :message])
-         ) do
-      {:ok, kept} -> assign(socket, :reply_to, Map.put(kept, :session, reply.session))
-      :error -> assign(socket, :reply_to, nil)
-    end
-  end
-
-  defp keep_reply(socket), do: socket
 
   # The messages whose topics an event changed: the user's messages a
   # message of Joseph's answers, and those a `topics_set` files.

@@ -421,8 +421,9 @@ defmodule Joseph.Coordinator do
     by itself, whether the task completed, failed or was cancelled, and takes it off when \
     GitHub says it is merged or closed, so never send a message only to say that a pull \
     request is open. A pull request that several tasks worked on is one row. The user can \
-    answer in the row with a button or in words. The message then gives the pull request and \
-    the commit the user saw: act on that commit only, and ask again if there is a newer one. \
+    answer with a button of the row or with a reply to it. The message then gives the pull \
+    request and the commit the user saw, and has no <joseph-reply-to> line unless it answers a \
+    message of yours: act on that commit only, and ask again if there is a newer one. \
     An answer that may not have reached you goes back to the user's list and the user \
     decides, so do not ask again because of it. When a question of yours closes for a reason \
     you did not give, the server tells you once.

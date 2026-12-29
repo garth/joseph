@@ -3,7 +3,7 @@
 import {withAsk} from "./widget_arrange"
 import {viewers} from "./viewers"
 import {ListMotion} from "./list_motion.js"
-import {reveal} from "./reply.js"
+import {restoreReply, reveal} from "./reply.js"
 import {heldFlag} from "./ptt.js"
 import {loginsSeen} from "./logins_seen.js"
 
@@ -771,8 +771,10 @@ export const Composer = {
 
     // "Ask Joseph about this" on a widget (assets/js/widgets.js) puts a
     // line that names it here, after anything already typed. Nothing is
-    // sent.
+    // sent. Reply on an answer that may not have arrived puts its words
+    // here only if the box is empty.
     this.el.addEventListener("joseph:insert", event => {
+      if (event.detail.if_empty && !this.empty()) return
       this.set(withAsk(this.el.value, event.detail.text))
       this.el.focus()
       const end = this.el.value.length
@@ -807,6 +809,7 @@ export const Composer = {
   // its text.
   reconnected() {
     this.changed()
+    restoreReply(this)
   },
   // White space alone is an empty box.
   empty() {

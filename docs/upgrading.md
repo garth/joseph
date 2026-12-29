@@ -4,10 +4,11 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 29 December 2026: every row in Needs you can be answered where it is
+## 29 December 2026: every row in Needs you takes an answer
 
-- Each row now has its buttons and a box to type in, on a phone too. A pull request's row has **Merge it** or **Have the checks fixed** and shows the commit it is about. Exchanges between two tasks that are paused have rows of their own, with **Let them carry on** and **End the exchange**.
+- Every row now has the buttons that fit it and **Reply**, which takes you to the message box, where the next message is the answer to that row. Until now only Joseph's questions had these. A pull request's row has **Merge it** or **Have the checks fixed** and shows the commit it is about. Exchanges between two tasks that are paused have rows of their own, with **Let them carry on** and **End the exchange**.
 - Each question, task and commit takes one answer, wherever you give it. A row stays, with what you answered, until that has been delivered.
+- A reply to something that was answered or has changed in the meantime is not sent. It stays in the box as a reply until you cancel that, where it used to become an ordinary message at the next **Send**.
 - When the server cannot tell whether an answer arrived, the row comes back and says so. It no longer sends such an answer again by itself.
 - Pull requests that are ready no longer share one row.
 - A message sent to a task while it waits for an answer now has to say which question it answers. The web app and Joseph's tools do this for you.

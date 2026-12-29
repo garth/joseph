@@ -61,7 +61,12 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "#{row}-toggle[aria-expanded=true] #{row}-title", "Which upload")
     assert has_element?(view, "#{row}-text strong", "Which")
     assert has_element?(view, "#{row}-reactions-0[phx-value-session='#{session.id}']", "32 MB")
-    assert has_element?(view, "button#{row}-reply", "Use the message box")
+
+    assert has_element?(
+             view,
+             "button#{row}-reply[aria-label='Reply to Which upload limit?']",
+             "Reply"
+           )
 
     assert has_element?(
              view,
@@ -269,7 +274,7 @@ defmodule JosephWeb.DashboardNeedsTest do
 
     assert has_element?(view, "#{row}-text strong", "branch")
     assert has_element?(view, ~s|a#{row}-task[href="/sessions/#{task.id}"]|, "Open task")
-    refute has_element?(view, "#{row}-reply")
+    assert has_element?(view, "#{row}-reply[aria-label='Reply to upload-limits']")
     assert has_element?(view, "#tasks-attention", "1")
 
     asking =
@@ -449,9 +454,14 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert html =~ "You have answered this already: 📦 32 MB for both"
     assert html =~ "Your text is still in the box"
     refute html =~ "question_settled"
-    refute has_element?(view, "#message-reply-text")
 
-    # Sent again, it is a message of its own.
+    # It is still that reply, so a second press is refused as well.
+    assert has_element?(view, "#message-reply-text", "Which should stay?")
+    view |> form("#message-form", message: %{body: "A long, careful answer"}) |> render_submit()
+    assert inputs(next) == [answer]
+
+    # Once the reply is cancelled, it is a message of its own.
+    view |> element("#message-reply-cancel") |> render_click()
     view |> form("#message-form", message: %{body: "A long, careful answer"}) |> render_submit()
     assert [^answer, %{payload: %{"body" => "A long, careful answer"} = payload}] = inputs(next)
     refute Map.has_key?(payload, "reply_to")
@@ -745,23 +755,34 @@ defmodule JosephWeb.DashboardNeedsTest do
     view
   end
 
-  # The form of the row's text box as the page has it now.
-  defp box(view, row) do
-    form = view |> element("#{row}-body form") |> render() |> LazyHTML.from_fragment()
-    value = &(form |> LazyHTML.query("input[name=#{&1}]") |> LazyHTML.attribute("value") |> hd())
-    %{"need" => value.("need"), "key" => value.("key"), "words" => value.("words")}
+  # Reply in the row, then `words` sent from the message box.
+  defp type(view, row, words) do
+    view |> element("#{row}-reply") |> render_click()
+    submit(view, words)
   end
 
-  defp type(view, row, words),
-    do: view |> element("#{row}-body form") |> render_submit(%{"words" => words})
+  defp submit(view, words),
+    do: view |> form("#message-form", message: %{body: words}) |> render_submit()
 
-  # What a page that has not heard of a change since `box` would send.
-  defp late(view, box, words),
-    do: render_hook(view, "answer_need", Map.put(box, "words", words))
+  # The words that Reply puts in an empty message box.
+  defp offered_words(view, row) do
+    [click] =
+      view
+      |> element("#{row}-reply")
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.attribute("phx-click")
+
+    [words] =
+      for ["dispatch", %{"event" => "joseph:insert"} = insert] <- Jason.decode!(click),
+          do: insert["detail"]["text"]
+
+    words
+  end
 
   defp bodies(session), do: for(%{payload: %{"body" => body}} <- inputs(session), do: body)
 
-  test "an answer typed in a question's row is sent as the reply to it, once", %{
+  test "Reply in a question's row makes the next message the answer, once", %{
     conn: conn,
     session: session
   } do
@@ -769,24 +790,26 @@ defmodule JosephWeb.DashboardNeedsTest do
     row = row("Which upload limit?")
     :ok = Sessions.signal(session.id, "turn_started")
     view = open(conn, row)
-    box = box(view, row)
+    other = open(conn, row)
 
-    type(view, row, "   ")
-    assert inputs(session) == []
+    for page <- [view, other] do
+      page |> element("#{row}-reply") |> render_click()
+      assert has_element?(page, "#message-reply-text", "Replying to: Which should stay?")
+    end
 
-    type(view, row, "Neither: 50 MB")
+    submit(view, "Neither: 50 MB")
     assert [%{payload: payload}] = inputs(session)
     assert %{"reply_to" => %{"message" => ^seq}, "answers" => %{"words" => words}} = payload
     assert words == "Neither: 50 MB"
-    assert has_element?(view, "#tasks-action-status", "Sent: Neither: 50 MB")
+    refute has_element?(view, "#message-reply")
 
     # The row keeps the answer in sight, and takes no other.
     assert has_element?(view, "#{row}[data-answered] #{row}-answer", "Neither: 50 MB")
-    refute has_element?(view, "#{row}-body form")
+    refute has_element?(view, "#{row}-reply")
     refute has_element?(view, "#{row}-reactions")
     refute has_element?(view, "#needs-count")
 
-    assert late(view, box, "Make it 20 MB") =~ "You have answered this already: Neither: 50 MB"
+    assert submit(other, "Make it 20 MB") =~ "You have answered this already: Neither: 50 MB"
     assert [_] = inputs(session)
 
     # Once Joseph has it the row goes.
@@ -794,31 +817,73 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert eventually(fn -> not has_element?(view, row) end)
   end
 
-  test "a task's question is answered in its row, and a late answer never meets the next one", %{
+  test "a task's question is answered with Reply, and a late answer never meets the next one", %{
     conn: conn,
     session: session
   } do
     task = working(session, "menu-names")
     {:ok, _} = Tasks.request_input(task, "Short names, or long?")
-    asked = Sessions.open_question(Sessions.get_session(task.id))
     row = "#need-t-#{task.id}"
     view = open(conn, row)
-    box = box(view, row)
-    assert box["key"] == "task:#{task.id}:#{asked.seq}"
+    late = open(conn, row)
+    late |> element("#{row}-reply") |> render_click()
 
-    type(view, row, "Short names")
+    assert type(view, row, "Short names") =~ "Sent to the task menu-names."
     assert [%{payload: %{"body" => body}}] = inputs(task)
     assert body == "This answers your question:\n\n> Short names, or long?\n\nShort names"
+    assert inputs(session) == []
 
     :ok = Sessions.signal(task.id, "turn_started")
     {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Delete the old names?")
-    assert has_element?(view, "#{row}-text", "Delete the old names?")
+    assert has_element?(late, "#{row}-text", "Delete the old names?")
 
-    assert late(view, box, "Yes") =~ "Not sent:"
+    # The page that was replying to the first question still is, and says so.
+    line = "Replying to: the task menu-names: Short names, or long?"
+    assert has_element?(late, "#message-reply-text", line)
+    assert submit(late, "Yes") =~ "Not sent:"
+    refute_push_event(late, "composer:clear", %{}, 50)
+    assert has_element?(late, "#message-reply-text", line)
     assert [_] = inputs(task)
-    # The words are in the row's box, which is now about the new question.
-    assert %{"words" => "Yes", "key" => key} = box(view, row)
-    assert key != box["key"]
+
+    # Cancelled, it goes to Joseph, and as nobody's answer.
+    late |> element("#message-reply-cancel") |> render_click()
+    submit(late, "Yes")
+    refute has_element?(late, "#flash-error")
+    assert bodies(session) == ["Yes"]
+    assert [_] = inputs(task)
+  end
+
+  test "files go with a reply to the session that it goes to", %{conn: conn, session: session} do
+    task = working(session, "menu-names")
+    {:ok, _} = Tasks.request_input(task, "Which font?")
+    row = "#need-t-#{task.id}"
+    view = open(conn, row)
+
+    file = %{name: "font.png", content: "not really a png", type: "image/png"}
+    view |> file_input("#attach-form", :attachments, [file]) |> render_upload("font.png")
+    type(view, row, "This one")
+
+    assert [%{payload: %{"attachments" => [%{"name" => "font.png"}]}}] = inputs(task)
+    assert [%{name: "font.png"}] = Joseph.Attachments.list(task.id)
+    assert Joseph.Attachments.list(session.id) == []
+  end
+
+  test "a reply whose row has gone by the time it is asked for says so and is refused", %{
+    conn: conn,
+    session: session
+  } do
+    task = working(session, "menu-names")
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    for key <- ["task:#{task.id}:4", "pull:https://example.com/pull/1@abc", "nonsense"] do
+      render_hook(view, "reply", %{"key" => key})
+      assert has_element?(view, "#message-reply-text", "something that has left the list")
+      submit(view, "Yes")
+      assert has_element?(view, "#flash-error", "Not sent:"), "no refusal for #{key}"
+    end
+
+    assert inputs(session) == []
+    assert inputs(task) == []
   end
 
   test "a pull request is merged or mended from its row, for the commit that is shown", %{
@@ -832,13 +897,16 @@ defmodule JosephWeb.DashboardNeedsTest do
     view = open(conn, row)
     assert has_element?(view, "#{row}-head", "a1a1a1a")
     refute has_element?(view, "#{row}-fix")
-    box = box(view, row)
+    merge = %{"key" => "pull:#{url}@#{@head}", "do" => "merge"}
+    view |> element("#{row}-reply") |> render_click()
+    assert has_element?(view, "#message-reply-text", "Pull request #12 at a1a1a1a, import-12")
 
     # Another commit is another matter: what was meant for the first is refused.
     github([url], ["failed"], @other_head)
     assert has_element?(view, "#{row}-head", "b2b2b2b")
     refute has_element?(view, "#{row}-merge")
-    assert render_hook(view, "answer_need", Map.put(box, "do", "merge")) =~ "Not sent:"
+    assert render_hook(view, "answer_need", merge) =~ "Not sent:"
+    assert submit(view, "Merge it on Monday") =~ "Not sent:"
     assert inputs(session) == []
 
     view |> element("#{row}-fix", "Have the checks fixed") |> render_click()
@@ -871,7 +939,7 @@ defmodule JosephWeb.DashboardNeedsTest do
            )
 
     assert has_element?(view, "#{row}-doubt", "Merge it on Monday")
-    assert %{"words" => ""} = box(view, row)
+    assert offered_words(view, row) == ""
   end
 
   test "a pull request whose commit is not known has no button", %{conn: conn, session: session} do
@@ -881,7 +949,9 @@ defmodule JosephWeb.DashboardNeedsTest do
     view = open(conn, row)
     assert has_element?(view, "#{row}-no-head")
     refute has_element?(view, "#{row}-merge")
-    assert has_element?(view, "#{row}-body form")
+
+    type(view, row, "Close it")
+    assert bodies(session) == ["About #{url}: Close it"]
   end
 
   test "an answer that may not have arrived comes back with its words, and is not sent again", %{
@@ -898,7 +968,7 @@ defmodule JosephWeb.DashboardNeedsTest do
 
     assert has_element?(view, "#needs-count", "1")
     assert has_element?(view, "#{row}-doubt", "may or may not have arrived: Neither: 50 MB")
-    assert %{"words" => "Neither: 50 MB"} = box(view, row)
+    assert offered_words(view, row) == "Neither: 50 MB"
     assert [_] = inputs(session)
 
     view |> element("#{row}-arrived") |> render_click()
@@ -907,15 +977,16 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert [_] = inputs(session)
   end
 
-  test "a prompt in a terminal has a way to it and no box; an ended task's words go to Joseph", %{
-    conn: conn,
-    session: session
-  } do
+  test "a prompt in a terminal has a way to it and no Reply; an ended task's words go to Joseph",
+       %{
+         conn: conn,
+         session: session
+       } do
     blocked = working(session, "menu-names")
     mark(blocked, "blocked")
     row = "#need-t-#{blocked.id}"
     view = open(conn, row)
-    refute has_element?(view, "#{row}-body form")
+    refute has_element?(view, "#{row}-reply")
     assert has_element?(view, "a#{row}-task", "Answer in its terminal")
 
     mark(blocked, "stopped_without_report")
@@ -966,10 +1037,10 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "#needs-count", "1")
     assert has_element?(view, "#{row}-text", "message each other about the names")
     assert has_element?(view, "a#{row}-other-task")
-    refute has_element?(view, "#{row}-body form")
+    refute has_element?(view, "#{row}-reply")
 
     # An End from a page that shows the pause before this one ends nothing.
-    old = %{"need" => "c-c_#{chain.id}", "key" => "chain:c_#{chain.id}:1", "do" => "end"}
+    old = %{"key" => "chain:c_#{chain.id}:1", "do" => "end"}
     assert render_hook(view, "answer_need", old) =~ "Not sent:"
     assert %{status: "paused"} = Repo.reload!(chain)
 

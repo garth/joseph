@@ -10,12 +10,13 @@ defmodule JosephWeb.NeedsComponents do
   most, and that choice stays: a row that comes later is folded, and never
   folds the one being read.
 
-  Each row is answered in place, with its buttons or in its text box
+  Each row is answered with its buttons, or in words with its Reply, which
+  makes the next message from the message box the answer
   (`JosephWeb.NeedsActions`). A row whose answer is on its way or being
   acted on says what the answer was, offers nothing more, comes after the
   others and is not in the count. When it isn't known whether an answer
-  arrived, the row is as it was, with a line that says so and the words in
-  its box.
+  arrived, the row is as it was, with a line that says so and gives the
+  words.
 
   The rows in Later (`:needs_later`, soonest first, those with no date
   last) are kept apart: they are under a line of their own, folded until
@@ -53,7 +54,7 @@ defmodule JosephWeb.NeedsComponents do
   def init(socket) do
     socket
     |> assign(needs_open: :auto, needs_collapsed: false)
-    |> assign(needs_later_open: false, needs_boxes: %{})
+    |> assign(needs_later_open: false)
     |> load(false)
   end
 
@@ -134,20 +135,6 @@ defmodule JosephWeb.NeedsComponents do
   end
 
   @doc """
-  Gives the row `id` a new text box with `words` in it: none once its
-  words have been sent, and the same ones when they were refused. The box
-  is the browser's until then, so a change in the list never touches what
-  is being typed, and what is sent names the matter the row showed when
-  the reader began.
-  """
-  def refill(socket, id, words) do
-    update(socket, :needs_boxes, fn boxes ->
-      {n, _words} = Map.get(boxes, id, {0, nil})
-      Map.put(boxes, id, {n + 1, words})
-    end)
-  end
-
-  @doc """
   The reader says that what the row `id` in Later waits for has come
   about (its Now button). The row goes back into the list. Returns `{:ok,
   title, socket}`, with the row's title for what the page reads out, or
@@ -177,10 +164,12 @@ defmodule JosephWeb.NeedsComponents do
   (`data-guard-taps`, `assets/js/tap_guard.js`).
 
   A row's heading is a button that unfolds it. Unfolded, it shows the whole
-  message or what the task asked or said last, its buttons, a box to type
-  an answer in, and a link to the message, the pull request or the task. A
-  question's own buttons send `react` as the message's do. The other
-  buttons and the box send `answer_need` with the row's key.
+  message or what the task asked or said last, its buttons, Reply, and a
+  link to the message, the pull request or the task. A question's own
+  buttons send `react` as the message's do, and the others `answer_need`
+  with the row's key. Reply sends `reply` with that key and puts the focus
+  in the message box. It is left out when the page has no such box
+  (`reply`).
 
   Under the rows is the Later line, with how many rows wait there and
   when the next one comes back or lapses. It unfolds to those rows, each
@@ -194,7 +183,7 @@ defmodule JosephWeb.NeedsComponents do
   attr :open, :any, required: true
   attr :collapsed, :boolean, required: true
   attr :motion, :boolean, required: true
-  attr :boxes, :map, default: %{}
+  attr :reply, :boolean, default: true
 
   def needs_group(assigns) do
     assigns = assign(assigns, :unfolded, opened(%{needs_open: assigns.open}))
@@ -234,7 +223,7 @@ defmodule JosephWeb.NeedsComponents do
         :for={row <- if(@collapsed, do: [], else: @rows)}
         row={row}
         open?={MapSet.member?(@unfolded, row.id)}
-        box={@boxes[row.id] || {0, nil}}
+        reply={@reply}
       />
       <h3
         :if={@later != []}
@@ -265,7 +254,7 @@ defmodule JosephWeb.NeedsComponents do
         :for={row <- if(@later_open, do: @later, else: [])}
         row={row}
         open?={MapSet.member?(@unfolded, row.id)}
-        box={@boxes[row.id] || {0, nil}}
+        reply={@reply}
       />
     </div>
     """
@@ -276,7 +265,7 @@ defmodule JosephWeb.NeedsComponents do
 
   attr :row, :map, required: true
   attr :open?, :boolean, required: true
-  attr :box, :any, required: true
+  attr :reply, :boolean, required: true
 
   defp need(%{row: row} = assigns) do
     assigns =
@@ -344,35 +333,39 @@ defmodule JosephWeb.NeedsComponents do
           <span class="font-semibold">Your answer:</span> {@row.answer.words}
         </p>
         <.doubt :if={@row.held || unclear?(@row)} id={@id} row={@row} />
-        <.reaction_options
-          :if={@row.kind == :question and @free?}
-          id={"#{@id}-reactions"}
-          message={@row.seq}
-          session={@row.session_id}
-          options={@row.options}
-          labelled
-        />
-        <div :if={@free? and offered(@row) != []} class="mt-2.5 flex flex-wrap gap-2">
+        <div
+          :if={@free? and (offered(@row) != [] or typed?(@row))}
+          class="mt-2.5 flex flex-wrap items-center gap-2 *:my-0"
+        >
+          <.reaction_options
+            :if={@row.kind == :question and @row.options != []}
+            id={"#{@id}-reactions"}
+            message={@row.seq}
+            session={@row.session_id}
+            options={@row.options}
+            labelled
+          />
           <.action
             :for={{action, label} <- offered(@row)}
             id={"#{@id}-#{action}"}
             data-need-send
-            phx-click={send_from(@id)}
-            phx-value-need={@row.id}
+            phx-click={JS.push("answer_need") |> JS.focus(to: "##{@id}-toggle")}
             phx-value-key={@key}
             phx-value-do={action}
           >
             {label}
           </.action>
+          <.action
+            :if={@reply and typed?(@row)}
+            id={"#{@id}-reply"}
+            data-need-send
+            phx-click={reply(@row)}
+            phx-value-key={@key}
+            aria-label={"Reply to #{@row.title || "Untitled task"}"}
+          >
+            <.icon name="hero-arrow-uturn-left-micro" class="size-3.5" /> Reply
+          </.action>
         </div>
-        <.reply_box
-          :if={@free? and typed?(@row)}
-          id={"#{@id}-box-#{elem(@box, 0)}-#{@row.answer && @row.answer.id}"}
-          row={@row}
-          key={@key}
-          words={elem(@box, 1) || prefilled(@row)}
-          toggle={@id}
-        />
         <div class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[color:var(--glass-line)] pt-2 text-xs text-ink-muted">
           <p id={"#{@id}-asked"} class="min-w-0 flex-[1_1_100%] break-words">
             {if @row.kind == :question, do: "Asked by Joseph at", else: "Waiting since"}
@@ -486,42 +479,23 @@ defmodule JosephWeb.NeedsComponents do
     """
   end
 
-  # The box belongs to the browser (`phx-update="ignore"`), with the key of
-  # what the row was about when it was drawn. `refill/3` puts another in its
-  # place, and so does an answer that comes or goes.
-  attr :id, :string, required: true
-  attr :row, :map, required: true
-  attr :key, :string, required: true
-  attr :words, :string, required: true
-  attr :toggle, :string, required: true
+  # The focus goes to the message box within the tap, because Safari on a
+  # phone opens its keyboard for no other, and the panel the list may be in
+  # closes. The words of an answer in doubt go into the box if it is empty.
+  # Those of a button do not, nor what was said about an earlier commit or
+  # question.
+  defp reply(row) do
+    words =
+      case row.answer do
+        %{state: "unclear", earlier: false, chosen: nil, words: words} -> words
+        _ -> ""
+      end
 
-  defp reply_box(assigns) do
-    ~H"""
-    <div id={@id} phx-update="ignore" class="mt-2.5">
-      <form id={"#{@id}-form"} phx-submit={send_from(@toggle)} class="flex items-center gap-2">
-        <input type="hidden" name="need" value={@row.id} />
-        <input type="hidden" name="key" value={@key} />
-        <input
-          type="text"
-          id={"#{@id}-words"}
-          name="words"
-          value={@words}
-          aria-label={"#{placeholder(@row)}: #{@row.title || "Untitled"}"}
-          placeholder={placeholder(@row)}
-          enterkeyhint="send"
-          autocomplete="off"
-          required
-          class="glass-field min-h-9 w-full min-w-0 flex-1 rounded-xl px-3 text-sm outline-none pointer-coarse:min-h-11 pointer-coarse:text-base"
-        />
-        <.action type="submit" class="shrink-0">Send</.action>
-      </form>
-    </div>
-    """
+    JS.push("reply")
+    |> JS.focus(to: "#message-body")
+    |> JS.dispatch("joseph:insert", to: "#message-body", detail: %{text: words, if_empty: true})
+    |> JS.dispatch("joseph:task-filtered", detail: %{to: "message-body"})
   end
-
-  # The button or the box goes with the answer, so the focus moves to the
-  # row's heading, which stays.
-  defp send_from(row), do: JS.push("answer_need") |> JS.focus(to: "##{row}-toggle")
 
   defp settle({input, hold}, action, id),
     do: resolve(%{session: input.session_id, hold: hold, action: action, focus: "##{id}-toggle"})
@@ -538,14 +512,6 @@ defmodule JosephWeb.NeedsComponents do
   defp typed?(%{kind: :task, task: %{attention: "blocked"}}), do: false
   defp typed?(_row), do: true
 
-  # The words of an answer in doubt, to be sent again as they are or
-  # changed. A button is pressed again instead, and what was said about an
-  # earlier commit or question is not offered for this one.
-  defp prefilled(%{answer: %{state: "unclear", earlier: false, chosen: nil, words: words}}),
-    do: words
-
-  defp prefilled(_row), do: ""
-
   # The buttons of a row that is no question, which has its own.
   defp offered(%{kind: :chain}),
     do: [{"resume", "Let them carry on"}, {"end", "End the exchange"}]
@@ -559,14 +525,6 @@ defmodule JosephWeb.NeedsComponents do
   end
 
   defp offered(_row), do: []
-
-  defp placeholder(%{kind: :question}), do: "Answer in words"
-  defp placeholder(%{kind: :task, waits: true}), do: "Answer the task"
-
-  defp placeholder(%{kind: :task, task: task}),
-    do: if(Sessions.Session.closed?(task), do: "Tell Joseph what to do", else: "Message the task")
-
-  defp placeholder(_row), do: "Say what to do"
 
   # Why a chain was paused, from the limit it met.
   defp limit("chain_hops"), do: "it reached the limit on replies in one exchange"
@@ -626,19 +584,6 @@ defmodule JosephWeb.NeedsComponents do
 
   defp need_links(%{row: %{kind: :question}} = assigns) do
     ~H"""
-    <button
-      :if={!Needs.answered?(@row)}
-      type="button"
-      id={"#{@id}-reply"}
-      phx-click={
-        JS.push("reply", value: %{seq: @row.seq, session: @row.session_id})
-        |> JS.focus(to: "#message-body")
-        |> JS.dispatch("joseph:task-filtered", detail: %{to: "message-body"})
-      }
-      class={link_class()}
-    >
-      <.icon name="hero-arrow-uturn-left-micro" class="size-3.5" /> Use the message box
-    </button>
     <a
       id={"#{@id}-show"}
       href={

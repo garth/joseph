@@ -1,12 +1,14 @@
 defmodule JosephWeb.NeedsActions do
   @moduledoc """
-  Sends what the user presses or types in a row of the "Needs you" list.
+  Sends the user's answer to a row of the "Needs you" list: a button of
+  the row, or a message from the message box that replies to it.
 
-  Every row has a key (`key/1`), which its buttons and its text box send
-  back. It names what the user was looking at, down to the commit, the
-  question or the pause, so the list as it stands by then is not
-  consulted. `Joseph.Needs.admit/3` refuses an answer to a matter that is
-  over or has one, in the transaction that would queue it.
+  Every row has a key (`key/1`), which its buttons send and which the
+  reply keeps while it is written (`reply/3`). It names what the user was
+  looking at, down to the commit, the question or the pause, so the list
+  as it stands by then is not consulted. `Joseph.Needs.admit/3` refuses an
+  answer to a matter that is over or has one, in the transaction that
+  would queue it.
   """
 
   import JosephWeb.JosephComponents, only: [pr_label: 1]
@@ -14,6 +16,7 @@ defmodule JosephWeb.NeedsActions do
   alias Joseph.Coordinator
   alias Joseph.Messages
   alias Joseph.Reactions
+  alias Joseph.Replies
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
 
@@ -25,10 +28,12 @@ defmodule JosephWeb.NeedsActions do
   def key(%{kind: :pull_request} = row), do: "address:#{row.url}"
 
   @doc """
-  The words that the button `action` of a pull request's row sends for it.
+  The words that the button `action` of a row sends: a pull request's says
+  what to do with it, and a paused chain's is the action itself.
   """
   def words("merge", key), do: "Merge #{pull(key)}."
   def words("fix", key), do: "Have the failed checks of #{pull(key)} fixed."
+  def words(action, _key), do: action
 
   defp pull("pull:" <> pull) do
     "P" <> label = pull |> String.split("@") |> hd() |> pr_label()
@@ -36,22 +41,67 @@ defmodule JosephWeb.NeedsActions do
   end
 
   @doc """
-  Sends `words` to whoever waits for them, or does what the button of a
-  paused chain says (`"resume"` or `"end"`). `meta` has the `:device` and an
-  `:idempotency_key`, for words that answer no matter and that nothing else
-  keeps from being sent twice. Returns `:ok`, or `{:error, message}` with
-  words for the user.
+  The reply that the message box holds while the user answers `key`, as
+  `{:ok, %{key: key, quote: text}}`, where the text says what is answered.
+  A message of Joseph's is quoted, whether or not it has a row. Anything
+  else is named from its row in `rows`, and if that has gone the text says
+  so: the send is then refused.
+  """
+  def reply("question:" <> question = key, joseph, _rows) do
+    with [id, seq] <- String.split(question, ":"),
+         {seq, ""} <- Integer.parse(seq),
+         {:ok, reply} <- Replies.resolve(joseph, %{session: id, message: seq}) do
+      {:ok, %{key: key, quote: reply.quote}}
+    else
+      _ -> :error
+    end
+  end
+
+  def reply(key, _joseph, rows) do
+    row = Enum.find(rows, &(key(&1) == key))
+    {:ok, %{key: key, quote: if(row, do: about(row), else: "something that has left the list")}}
+  end
+
+  defp about(%{kind: :pull_request} = row) do
+    commit = if row.head, do: " at #{String.slice(row.head, 0, 7)}"
+    "#{pr_label(row.url)}#{commit}, #{row.title}"
+  end
+
+  defp about(row),
+    do: Enum.join(["the task #{row.title || "without a name"}" | List.wrap(row.text)], ": ")
+
+  @doc """
+  The session that a message with the answer to `key` goes to, which its
+  files are stored for: the task that waits, or Joseph.
+  """
+  def recipient("task:" <> question), do: question |> String.split(":") |> hd() |> open_task()
+  def recipient("message:" <> id), do: open_task(id)
+  def recipient(_key), do: Coordinator.ensure_started()
+
+  defp open_task(id) do
+    task = Sessions.get_session(id)
+    if task && not Session.closed?(task), do: {:ok, task}, else: Coordinator.ensure_started()
+  end
+
+  @doc """
+  Does what a button of a row says, as `deliver/3` does with its words, or
+  with `"resume"` or `"end"` for a paused chain. Returns `:ok`, or
+  `{:error, message}` with words for the user.
   """
   def send(key, words, meta) do
-    meta = Map.put(meta, :sender, "user")
-
-    case Sessions.answered(fn -> route(key, words, meta) end) do
+    case Sessions.answered(fn -> deliver(key, words, meta) end) do
       {:ok, _sent} -> :ok
       # The same answer again, from a second tap.
       {:error, {:answered, ^words}} -> :ok
       {:error, reason} -> {:error, explain(reason)}
     end
   end
+
+  @doc """
+  Sends `words` to whoever waits for the answer to `key`. `meta` is what
+  `Joseph.Coordinator.send_message/2` takes, and so is what this returns.
+  """
+  def deliver(key, words, meta), do: route(key, words, Map.put(meta, :sender, "user"))
 
   defp route("question:" <> question, words, meta) do
     with [id, seq] <- String.split(question, ":"), {seq, ""} <- Integer.parse(seq) do
@@ -85,7 +135,7 @@ defmodule JosephWeb.NeedsActions do
     end
   end
 
-  defp route("chain:" <> pause, action, _meta) do
+  defp route("chain:" <> pause, action, _meta) when action in ["resume", "end"] do
     with [chain, number] <- String.split(pause, ":"),
          {number, ""} <- Integer.parse(number),
          {:ok, joseph} <- Coordinator.ensure_started() do
@@ -95,6 +145,9 @@ defmodule JosephWeb.NeedsActions do
       end
     end
   end
+
+  # A key that no row has.
+  defp route(_key, _words, _meta), do: {:error, :question_settled}
 
   defp to_task(task, false, words, meta),
     do: Sessions.send_input(task.id, Map.put(meta, :body, words))
@@ -107,7 +160,9 @@ defmodule JosephWeb.NeedsActions do
   Whether `reason` says that nothing was sent because of what the message
   answers, or fails to: the box keeps it then.
   """
-  def refused?(reason) when is_tuple(reason), do: elem(reason, 0) in [:answered, :question_open]
+  def refused?(reason) when is_tuple(reason),
+    do: elem(reason, 0) in [:answered, :question_open, :not_accepting_input]
+
   def refused?(reason), do: reason in [:question_settled, :unconfirmed, :no_commit]
 
   @doc "Why an answer was not sent, in words for the user."
