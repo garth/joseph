@@ -1,6 +1,7 @@
 // Written by the Joseph server for one session (see Joseph.Harness.OpenCode).
 // It tells the server where the agent's turns begin and end, and decides
-// or passes on the agent's permission questions.
+// or passes on the agent's permission questions. It also keeps every request
+// of the session, and of its subagents, on the one model it was given.
 import { spawn } from "node:child_process"
 import { resolve } from "node:path"
 
@@ -299,6 +300,222 @@ async function evaluate(event) {
   }
 }
 
+const same = (a, b) => a?.providerID === b?.providerID && a?.id === b?.id
+
+// The same model, with the effort that was asked for, if one was.
+const fits = (a, wanted) => same(a, wanted) && (!wanted.variant || a.variant === wanted.variant)
+
+// How long a message waits for its model to be there, and how long the list
+// of models must have stayed the same to be taken as complete.
+const LOAD = JOSEPH.model_load ?? 10000
+const SETTLED = JOSEPH.model_settled ?? 1000
+
+// The model every request of this session goes to. OpenCode's terminal UI
+// submits the brief as soon as it has any list of models, which may be
+// before the chosen model's provider has loaded, and then takes the first
+// model there is and keeps the session on it. So a prompt waits here for
+// its model, and the session is put on it. The model is put right again
+// when OpenCode resolves the one for a request, and OpenCode refuses a model
+// it does not have. That covers titles, summaries and subagents, for which
+// OpenCode would choose another.
+//
+// The model is the one Joseph named (`JOSEPH.model`), or else the default
+// in OpenCode's own settings: the agent's model, then the `model` setting.
+// Without either it is the model the session already had, when it is
+// resumed, or the first one of a provider the user has set up. A default
+// that is not to be had is kept, so that it fails.
+//
+// GitHub Copilot's `auto` leaves the choice to Copilot: OpenCode asks it which
+// model to use, in a hook that runs before this one, and the answer is kept for
+// that session's other requests.
+function modelGuard(ctx) {
+  let chosen = JOSEPH.model ?? null
+  let titled = false
+  const routed = new Map()
+  const auto = () => chosen.providerID === "github-copilot" && chosen.id === "auto"
+  let choosing = null
+  let waited = false
+  let prompted = false
+
+  const list = async () => (await ctx.model.list())?.data ?? []
+  const offered = async (model) => (await list()).find((one) => same(one, model))
+
+  // Waits until the list of models has models in it and stays the same.
+  async function settled() {
+    let last = null
+    let since = Date.now()
+    for (const until = Date.now() + LOAD; Date.now() < until; await sleep(100)) {
+      const now = (await list()).map((one) => `${one.providerID}/${one.id}`).join("\n")
+      if (now !== last) {
+        last = now
+        since = Date.now()
+      } else if (now && Date.now() - since >= SETTLED) return
+    }
+  }
+
+  async function settingsDefault(sessionID) {
+    await settled()
+    let configured
+    // Added only now, so that it runs after OpenCode's own transforms have
+    // put the default of the settings in.
+    const reading = await ctx.model.transform((models) => {
+      configured = models.default.get()
+    })
+    const first = (await ctx.model.default())?.data
+    await reading?.dispose?.()
+
+    // The session does not exist yet when its brief has not been submitted.
+    const session = await ctx.session.get({ sessionID }).catch(() => null)
+    const agents = (await ctx.agent.list())?.data ?? []
+    const agent = agents.find((one) => one.id === (session?.agent ?? "build"))?.model
+    if (agent) return { providerID: agent.providerID, id: agent.id, variant: agent.variant }
+    if (configured) return { providerID: configured.providerID, id: configured.modelID }
+    if (JOSEPH.resumed && session?.model && (await offered(session.model))) return session.model
+    return first ? { providerID: first.providerID, id: first.id } : null
+  }
+
+  // One choice at a time, for the task's own session: a subagent's agent may
+  // have a model of its own in the settings. Nothing to choose from is no
+  // choice, and is tried again.
+  async function choose() {
+    if (chosen) return
+    choosing ??= settingsDefault(JOSEPH.session).finally(() => (choosing = null))
+    const choice = await choosing
+    chosen ??= choice
+  }
+
+  // OpenCode sends a Copilot session's title straight to a small model of
+  // Copilot's, past the hook below, unless the title agent has a model.
+  async function title() {
+    if (titled || !chosen || auto()) return
+    titled = true
+    const { providerID, id } = chosen
+    await ctx.agent.transform((agents) => {
+      agents.update("title", (agent) => (agent.model = { providerID, id }))
+    })
+  }
+
+  // The chosen model, without a variant it does not have.
+  async function wanted() {
+    if (!chosen) return null
+    const { providerID, id, variant } = chosen
+    const known = variant && (await offered(chosen))?.variants?.some((one) => one.id === variant)
+    return known ? { providerID, id, variant } : { providerID, id }
+  }
+
+  async function put(sessionID, model) {
+    const session = await ctx.session.get({ sessionID })
+    if (!fits(session.model, model)) await ctx.session.switchModel({ sessionID, model })
+  }
+
+  // Waits for the model, and says whether OpenCode has it. A model that did
+  // not come is waited for only once.
+  async function ready() {
+    await choose()
+    if (!chosen) return false
+    for (const until = Date.now() + (waited ? 0 : LOAD); ; await sleep(100)) {
+      if (await offered(chosen)) return true
+      if (Date.now() >= until) break
+    }
+    waited = true
+    return false
+  }
+
+  return {
+    ready,
+    name: () => (chosen ? `${chosen.providerID}/${chosen.id}` : null),
+    prompted: () => prompted,
+
+    async prompt({ sessionID }) {
+      if (sessionID === JOSEPH.session) prompted = true
+      await ready()
+      await title()
+      const model = await wanted()
+      if (model) await put(sessionID, model)
+    },
+
+    async resolve(event) {
+      await choose()
+      if (!chosen) return
+      let model = await wanted()
+      if (event.kind === "title") model = { providerID: model.providerID, id: model.id }
+      if (auto()) {
+        const { sessionID, kind } = event
+        if (kind === "primary" && event.model.providerID === model.providerID) routed.set(sessionID, event.model)
+        model = routed.get(sessionID) ?? model
+      }
+      if (!fits(event.model, model)) event.model = model
+    },
+  }
+}
+
+// Why a turn did not run, when OpenCode does not have the model.
+function modelProblem(name) {
+  if (!name) {
+    return (
+      "OpenCode has no model to run this on, so nothing was sent. Choose a model in Joseph, or set " +
+      "up a provider in OpenCode. OpenCode's free models are used only when one is named in Joseph."
+    )
+  }
+  const why = JOSEPH.model ? "the model chosen for this" : "the default model in OpenCode's settings"
+  const free = JOSEPH.model ? "" : " A free model of OpenCode's is used only when it is named in Joseph."
+  return (
+    `OpenCode does not offer ${name}, ${why}, so nothing was sent, and no other model was used. ` +
+    `Check the model's name and that its provider is set up or signed in to in OpenCode, or choose ` +
+    `another model.${free}`
+  )
+}
+
+const NOT_SENT =
+  "OpenCode did not begin on this message, so nothing was sent to a model. Its terminal may say why, " +
+  "and the text may still be in the input box there."
+
+const NO_MODEL = /^(Model unavailable:|No model is available)/
+
+// Sees the first message of this launch to its turn, and says so when it
+// gets none.
+//
+// A new session's brief is submitted by the terminal UI, which does not
+// submit it when it has no model to choose from. The message to a session
+// that is resumed is sent from here, once the model is there (`message`):
+// the terminal UI would submit it once, as soon as it had any list of
+// models, and leave it in the input box for good if the session's model was
+// not in that list yet.
+//
+// OpenCode may load a plugin again while it runs, so what has been done is
+// kept outside it.
+const WAIT = JOSEPH.model_wait ?? 30000
+
+async function deliver(ctx, guard) {
+  const done = (globalThis[Symbol.for("joseph.delivered")] ??= new Set())
+  if (done.has(JOSEPH.launch)) return
+  done.add(JOSEPH.launch)
+
+  const fail = (error, message) => {
+    signal("turn_started", { session_id: JOSEPH.session })
+    signal("turn_failed", { session_id: JOSEPH.session, error, message })
+  }
+
+  if (JOSEPH.message) {
+    if (!(await guard.ready())) return fail("provider.no-route", modelProblem(guard.name()))
+    try {
+      const sessionID = JOSEPH.session
+      // OpenCode may have stopped before the first message made the session.
+      const session = await ctx.session.get({ sessionID }).catch(() => null)
+      if (!session) await ctx.session.create({ id: sessionID, location: folder ? { directory: folder } : undefined })
+      await ctx.session.prompt({ sessionID, text: JOSEPH.message })
+    } catch (error) {
+      fail("unknown", `${NOT_SENT} OpenCode said: ${error?.message ?? error}`)
+    }
+    return
+  }
+
+  await sleep(WAIT)
+  if (guard.prompted()) return
+  if (await guard.ready()) fail("unknown", NOT_SENT)
+  else fail("provider.no-route", modelProblem(guard.name()))
+}
+
 export default {
   id: "joseph",
   async setup(ctx) {
@@ -311,14 +528,26 @@ export default {
     // that ends before any step, or a tool call, signals it first, and so
     // does a step that has not come after `start_wait`, with the model
     // known so far.
+    // Only a step says what model ran. Should the first one come after the
+    // signal and name another model than it did, the signal is sent again.
     let starting = false
+    let told = null
+    let stepped = false
     const START_WAIT = JOSEPH.start_wait ?? 2000
 
+    const tell = () => {
+      told = JSON.stringify(used)
+      signal("turn_started", { session_id: JOSEPH.session, ...used })
+    }
     started = () => {
       if (!starting) return
       starting = false
-      signal("turn_started", { session_id: JOSEPH.session, ...used })
+      tell()
     }
+
+    const guard = modelGuard(ctx)
+    await ctx.session.hook("prompt", guard.prompt)
+    await ctx.session.hook("experimental.model.resolve", guard.resolve)
 
     folder = ctx.location?.directory ?? null
     if (JOSEPH.relay) await watchShell(ctx)
@@ -334,13 +563,11 @@ export default {
         if (data.sessionID !== JOSEPH.session) continue
 
         switch (event.type) {
-          case "session.created":
-            if (data.model) used = model(data.model)
-            break
-
           case "session.step.started":
             if (data.model) used = model(data.model)
             started()
+            if (!stepped && told !== JSON.stringify(used)) tell()
+            stepped = true
             break
 
           case "session.text.ended":
@@ -350,7 +577,7 @@ export default {
           case "session.execution.started":
             said = null
             started()
-            if (data.model) used = model(data.model)
+            stepped = false
             starting = true
             setTimeout(() => started(), START_WAIT)
             break
@@ -371,7 +598,9 @@ export default {
               session_id: JOSEPH.session,
               ...used,
               error: data.error?.type ?? null,
-              message: data.error?.message ?? null,
+              message: NO_MODEL.test(data.error?.message ?? "")
+                ? modelProblem(guard.name())
+                : (data.error?.message ?? null),
             })
             break
         }
@@ -380,6 +609,10 @@ export default {
 
     ctx.permission.hook("evaluate", evaluate)
 
-    return () => stop.abort()
+    if (JOSEPH.brief || JOSEPH.message) deliver(ctx, guard).catch(() => {})
+
+    return () => {
+      stop.abort()
+    }
   },
 }

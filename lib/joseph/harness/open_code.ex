@@ -36,7 +36,8 @@ defmodule Joseph.Harness.OpenCode do
   `launch.sh`, which only the owner may read, and never on tmux's command
   line. The brief is on OpenCode's own command line (`--prompt`), as the
   other harnesses have theirs, so anyone on the machine who may list its
-  processes can read it.
+  processes can read it. The message a session is resumed with is in the
+  plugin's file, and the plugin sends it (see Models, below).
 
   The adapter chooses the session ID: `ses_` and the Joseph session's
   own ID, which OpenCode takes with `--session` both to create the
@@ -83,6 +84,29 @@ defmodule Joseph.Harness.OpenCode do
   (`Joseph.Harness.OpenCode.Catalogue`): the models of the providers it
   is signed in to. An effort without a model is not passed on, as
   OpenCode only takes a variant with its model.
+
+  OpenCode's terminal UI submits a brief as soon as it has any list of
+  models, and takes the first model on it when the chosen one is not
+  there yet. That was one of its own free models, at opencode.ai. A
+  session is kept to its model in two ways, each of which holds without
+  the other:
+
+    * the plugin holds every message until the model is there, puts the
+      session on it and names it again for each request, whatever the
+      request is for (a title, a summary, a subagent). OpenCode refuses a
+      request for a model it does not have, and the plugin reports that
+      as a failed turn, in plain words
+    * the configuration allows only the model's own provider
+      (`policies`), and `OPENCODE_DISABLE_FREE_MODELS` takes the free
+      models away unless the model is one of the `opencode` or
+      `opencode-go` provider's
+
+  A session with no model takes the default of OpenCode's own settings:
+  the `model` of the agent, then `model`. Without either it keeps the
+  model it already had, when it is resumed, or takes the first one of a
+  provider the user has set up. It never takes a free one. There is no
+  provider to name in `policies` then, so only the free models are ruled
+  out in the second way.
 
   Configuration, under `config :joseph, Joseph.Harness.OpenCode`:
 
@@ -164,7 +188,7 @@ defmodule Joseph.Harness.OpenCode do
     context = Map.put(context, :native_session_id, native_id)
     brief = if context[:role] == :worker, do: brief(brief), else: brief
 
-    with :ok <- launch(session, native_id, brief, context) do
+    with :ok <- launch(session, native_id, brief, Map.put(context, :new_session, true)) do
       {:ok, native_id}
     end
   end
@@ -397,14 +421,18 @@ defmodule Joseph.Harness.OpenCode do
 
     force_push? = worker? and block_force_push?(config)
     force_push_script = if force_push?, do: write_force_push_script(context)
-    plugin_dir = write_plugin(context, session, role, config, force_push_script)
+    # The terminal UI submits a new session's brief. The plugin sends the
+    # message to a resumed one, once the session's model is there.
+    {brief, message} = if context[:new_session], do: {prompt, nil}, else: {nil, prompt}
+    first = %{brief: brief != nil, message: message, resumed: !context[:new_session]}
+    plugin_dir = write_plugin(context, session, role, config, force_push_script, first)
     instructions = write_instructions(context)
 
     argv =
       [command, "--standalone", "--session", native_id] ++
         if(worker? and permissions(config) == "auto", do: ["--auto"], else: []) ++
         Keyword.get(config, :args, []) ++
-        if(prompt, do: ["--prompt", prompt], else: [])
+        if(brief, do: ["--prompt", brief], else: [])
 
     settings = settings(session, context, plugin_dir, instructions)
 
@@ -417,6 +445,7 @@ defmodule Joseph.Harness.OpenCode do
           do: Map.merge(env, Copilot.git_hooks_env(write_git_hooks(context))),
           else: env
       end)
+      |> put_free_models(split_model(Map.get(session, :model)))
 
     Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
   end
@@ -452,12 +481,24 @@ defmodule Joseph.Harness.OpenCode do
       {provider, id} ->
         selected = %{"providerID" => provider, "model" => id}
         selected = if is_binary(effort), do: Map.put(selected, "variant", effort), else: selected
-        Map.put(settings, "model", selected)
+
+        settings
+        |> Map.put("model", selected)
+        |> Map.put("policies", [
+          %{"action" => "provider.use", "resource" => "*", "effect" => "deny"},
+          %{"action" => "provider.use", "resource" => provider, "effect" => "allow"}
+        ])
 
       nil ->
         settings
     end
   end
+
+  # OpenCode offers its own free models to anyone, signed in or not, and
+  # they are the first it lists. They are there only for a session given a
+  # model of OpenCode's own.
+  defp put_free_models(env, {provider, _id}) when provider in ["opencode", "opencode-go"], do: env
+  defp put_free_models(env, _model), do: Map.put(env, "OPENCODE_DISABLE_FREE_MODELS", "1")
 
   @doc "A model name split into OpenCode's provider and model, or `nil`."
   def split_model(model) when is_binary(model) do
@@ -492,24 +533,34 @@ defmodule Joseph.Harness.OpenCode do
   def tool_names(role),
     do: for(name <- Joseph.MCP.Tools.names(role || :worker), do: "joseph_" <> name)
 
-  defp write_plugin(context, session, role, config, force_push_script) do
+  defp write_plugin(context, session, role, config, force_push_script, first) do
     dir = Path.join(context.runtime_dir, "plugin")
     File.mkdir_p!(dir)
 
     constants = %{
+      launch: Ecto.UUID.generate(),
       cli: context.cli,
       session: native_id(session),
       role: Atom.to_string(role || :worker),
       relay: role != :coordinator and permissions(config) == "ask",
       force_push_script: force_push_script,
-      tools: tool_names(role)
+      tools: tool_names(role),
+      model: plugin_model(split_model(Map.get(session, :model)), Map.get(session, :effort))
     }
 
     path = Path.join(dir, "index.js")
-    File.write!(path, plugin_source(constants))
+    File.write!(path, plugin_source(Map.merge(constants, first)))
     File.chmod!(path, 0o600)
     dir
   end
+
+  # The model the plugin keeps every request on, or `nil` for the default in
+  # OpenCode's own settings.
+  defp plugin_model({provider, id}, effort) when is_binary(effort),
+    do: %{providerID: provider, id: id, variant: effort}
+
+  defp plugin_model({provider, id}, _effort), do: %{providerID: provider, id: id}
+  defp plugin_model(nil, _effort), do: nil
 
   @doc "The plugin's source, with `constants` filled in."
   def plugin_source(constants) do

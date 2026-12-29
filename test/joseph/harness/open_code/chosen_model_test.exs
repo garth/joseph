@@ -1,0 +1,183 @@
+defmodule Joseph.Harness.OpenCode.ChosenModelTest do
+  # The installed OpenCode, launched by the adapter, keeps to the model it
+  # was given. It runs in bubblewrap with a network of its own that has only
+  # the stand-in providers in it, so nothing can leave the machine even when
+  # the test fails, and with an invented home, so it has no login to use. It
+  # is alone with the stand-in in its process namespace, and both end when
+  # tmux ends the session.
+  use ExUnit.Case, async: false
+
+  alias Joseph.Harness.{OpenCode, Tmux}
+  alias Joseph.Sessions.Session
+
+  @moduletag :open_code
+  @moduletag timeout: 120_000
+
+  for program <- ~w(bwrap node), System.find_executable(program) == nil do
+    @moduletag skip: "#{program} is not installed"
+  end
+
+  @standin Path.expand("test/support/fixtures/open_code/provider.mjs")
+
+  setup do
+    dir = Path.join(System.tmp_dir!(), "joseph-oc-model-#{System.unique_integer([:positive])}")
+    for name <- ~w(runtime project home/run home/.config/opencode), do: mkdir(dir, name)
+
+    provider = fn name, models ->
+      %{
+        package: "@ai-sdk/openai-compatible",
+        settings: %{baseURL: "http://127.0.0.1:4100/#{name}/v1", apiKey: "made-up"},
+        models: Map.new(models, &{&1, %{name: &1}})
+      }
+    end
+
+    # The agents have models of their own, as a user's settings may.
+    config = %{
+      providers: %{
+        standin: provider.("standin", ~w(m other)),
+        second: provider.("second", ~w(x))
+      },
+      agents: %{
+        explore: %{model: "second/x"},
+        title: %{model: "standin/other"}
+      }
+    }
+
+    write(dir, "home/.config/opencode/opencode.json", Jason.encode!(config))
+
+    # `joseph signal`, which notes the signal beside the requests.
+    script(dir, "joseph", """
+    [ "$1" = signal ] || exit 0
+    printf '{"signal":"%s","data":%s}\\n' "$2" "$(cat)" >> '#{dir}/log'
+    """)
+
+    script(dir, "inside", """
+    node '#{@standin}' '#{dir}/log' &
+    exec '#{System.find_executable("opencode")}' "$@"
+    """)
+
+    # Only what is named here reaches OpenCode, and of what the adapter sets
+    # only what says which models may be used. OpenCode makes a folder named
+    # `opencode` in TMPDIR, so nothing here has that name.
+    command =
+      script(dir, "launch", """
+      exec env -i PATH="$PATH" TERM="$TERM" LANG=C.UTF-8 HOME='#{dir}/home' TMPDIR='#{dir}' \\
+        XDG_RUNTIME_DIR='#{dir}/home/run' OPENCODE_DISABLE_MODELS_FETCH=1 \\
+        NO_PROXY=127.0.0.1 HTTP_PROXY=http://127.0.0.1:4101 HTTPS_PROXY=http://127.0.0.1:4101 \\
+        OPENCODE_CONFIG_CONTENT="$OPENCODE_CONFIG_CONTENT" \\
+        ${OPENCODE_DISABLE_FREE_MODELS:+OPENCODE_DISABLE_FREE_MODELS="$OPENCODE_DISABLE_FREE_MODELS"} \\
+        '#{System.find_executable("bwrap")}' --dev-bind / / --unshare-net --unshare-pid \\
+        --proc /proc --die-with-parent '#{dir}/inside' "$@"
+      """)
+
+    Application.put_env(:joseph, OpenCode, command: command)
+    session = %Session{id: Ecto.UUID.generate(), status: "starting"}
+
+    on_exit(fn ->
+      Tmux.kill(session)
+      Application.delete_env(:joseph, OpenCode)
+      File.rm_rf!(dir)
+    end)
+
+    context = %{
+      cwd: Path.join(dir, "project"),
+      runtime_dir: Path.join(dir, "runtime"),
+      env: %{},
+      cli: Path.join(dir, "joseph"),
+      instructions: "Be brief.",
+      role: :worker
+    }
+
+    %{dir: dir, session: session, context: context}
+  end
+
+  defp mkdir(dir, name), do: File.mkdir_p!(Path.join(dir, name))
+  defp write(dir, name, text), do: File.write!(Path.join(dir, name), text)
+
+  defp script(dir, name, text) do
+    write(dir, name, "#!/bin/sh\n" <> text)
+    path = Path.join(dir, name)
+    File.chmod!(path, 0o755)
+    path
+  end
+
+  defp log(dir) do
+    case File.read(Path.join(dir, "log")) do
+      {:ok, text} -> for line <- String.split(text, "\n", trim: true), do: Jason.decode!(line)
+      _ -> []
+    end
+  end
+
+  # What was noted by the time `done?` holds for it.
+  defp log_until(dir, session, done?, attempts \\ 600) do
+    log = log(dir)
+
+    cond do
+      done?.(log) ->
+        log
+
+      attempts == 0 ->
+        flunk("Noted: #{inspect(log)}\nThe screen: #{inspect(Tmux.capture(session))}")
+
+      true ->
+        Process.sleep(100)
+        log_until(dir, session, done?, attempts - 1)
+    end
+  end
+
+  defp signals(log, name), do: for(%{"signal" => ^name, "data" => data} <- log, do: data)
+  defp models(log), do: for(%{"model" => model} <- log, uniq: true, do: model)
+  defp sent?(log, text), do: Enum.any?(log, &(&1["model"] && &1["last"] =~ text))
+  defp outside(log), do: for(%{"outside" => host} <- log, uniq: true, do: host)
+
+  test "a brief, its title and its subagent all go to the named model, and a later message to a newly chosen one",
+       %{dir: dir, session: session, context: context} do
+    session = %{session | model: "standin/m"}
+    assert {:ok, native_id} = OpenCode.start(session, "DELEGATE this.", context)
+
+    log =
+      log_until(dir, session, fn log ->
+        outside(log) != [] or
+          (signals(log, "turn_ended") != [] and sent?(log, "The subagent's work.") and
+             sent?(log, "first message"))
+      end)
+
+    assert outside(log) == []
+    assert models(log) == ["standin/m"]
+    assert Enum.all?(signals(log, "turn_started"), &(&1["model"] == "standin/m"))
+
+    :ok = OpenCode.stop(session)
+    File.rm!(Path.join(dir, "log"))
+
+    session = %{session | model: "standin/other", native_session_id: native_id}
+    assert :ok = OpenCode.resume(session, "And more.", context)
+    log = log_until(dir, session, &(outside(&1) != [] or signals(&1, "turn_ended") != []))
+
+    assert outside(log) == []
+    assert models(log) == ["standin/other"]
+    assert sent?(log, "And more.")
+    assert [%{"model" => "standin/other"}] = signals(log, "turn_started")
+  end
+
+  test "with no model named, a brief goes to a provider the user set up",
+       %{dir: dir, session: session, context: context} do
+    assert {:ok, _} = OpenCode.start(session, "Hello.", context)
+    log = log_until(dir, session, &(outside(&1) != [] or signals(&1, "turn_ended") != []))
+
+    assert outside(log) == []
+    assert [model] = models(log)
+    assert model in ~w(standin/m standin/other second/x)
+    assert [%{"model" => ^model}] = signals(log, "turn_started")
+  end
+
+  test "a model OpenCode does not have fails the turn, and nothing is sent",
+       %{dir: dir, session: session, context: context} do
+    assert {:ok, _} = OpenCode.start(%{session | model: "standin/gone"}, "Hello.", context)
+    log = log_until(dir, session, &(outside(&1) != [] or signals(&1, "turn_failed") != []))
+
+    assert outside(log) == []
+    assert models(log) == []
+    assert [%{"message" => message}] = signals(log, "turn_failed")
+    assert message =~ "OpenCode does not offer standin/gone, the model chosen for this"
+  end
+end

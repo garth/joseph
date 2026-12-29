@@ -72,8 +72,10 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
     model = %{"id" => "claude-haiku-5.5", "providerID" => "github-copilot", "variant" => "high"}
 
     events = [
-      event("session.created", %{"model" => model}),
+      # What the session was made with is not what ran.
+      event("session.created", %{"model" => %{"id" => "free", "providerID" => "opencode"}}),
       event("session.execution.started", %{}),
+      event("session.step.started", %{"model" => model}),
       event("session.text.ended", %{"text" => "Working."}),
       %{"type" => "session.execution.started", "data" => %{"sessionID" => "ses_other"}},
       event("session.text.ended", %{"text" => "All done."}),
@@ -693,5 +695,238 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
     {decided, _calls} = run(dir, constants, %{events: [], questions: questions})
 
     assert [%{"effect" => "allow"}, %{"effect" => "deny"}] = decided
+  end
+
+  # The model a request goes to. `lists` and the rest are in the driver's
+  # own notes.
+  describe "the model" do
+    @free %{"providerID" => "opencode", "id" => "free"}
+    @mine %{"providerID" => "mine", "id" => "m", "variants" => [%{"id" => "high"}]}
+    @other %{"providerID" => "mine", "id" => "other"}
+    @m Map.take(@mine, ["providerID", "id"])
+
+    defp constants(cli, more) do
+      Map.merge(
+        %{
+          cli: cli,
+          launch: "launch-1",
+          session: "ses_1",
+          role: "worker",
+          relay: false,
+          force_push_script: nil,
+          model: @m,
+          brief: false,
+          message: nil,
+          resumed: false,
+          model_load: 1000,
+          model_settled: 200,
+          model_wait: 100
+        },
+        more
+      )
+    end
+
+    defp noted(calls, what) do
+      for line <- calls, String.starts_with?(line, what <> " ") do
+        line |> String.replace_prefix(what <> " ", "") |> Jason.decode!()
+      end
+    end
+
+    defp failure(calls) do
+      assert ["ready", "turn_started", "turn_failed"] =
+               for("signal " <> rest <- calls, do: rest |> String.split(" ") |> hd())
+
+      calls |> noted("signal turn_failed") |> hd()
+    end
+
+    test "a brief waits for its model, and the session is put on it", %{dir: dir, cli: cli} do
+      opencode = %{
+        lists: [%{models: [@free]}, %{after: 400, models: [@free, @mine]}],
+        sessions: %{ses_1: %{model: @free}}
+      }
+
+      {[], calls} = run(dir, constants(cli, %{}), %{prompts: ["ses_1"], opencode: opencode})
+
+      assert noted(calls, "switched") == [%{"sessionID" => "ses_1", "model" => @m}]
+      assert noted(calls, "submitted") == [%{"sessionID" => "ses_1", "model" => @m}]
+    end
+
+    test "the title agent is given the chosen model", %{dir: dir, cli: cli} do
+      opencode = %{lists: [%{models: [@mine]}], sessions: %{ses_1: %{model: @m}}}
+      script = %{prompts: ["ses_1", "ses_1"], opencode: opencode}
+
+      {[], calls} = run(dir, constants(cli, %{}), script)
+
+      assert noted(calls, "agent") == [%{"id" => "title", "model" => @m}]
+    end
+
+    test "the model Copilot picks for `auto` is left, and used for the session's other requests",
+         %{dir: dir, cli: cli} do
+      auto = %{"providerID" => "github-copilot", "id" => "auto"}
+      picked = %{"providerID" => "github-copilot", "id" => "picked"}
+      small = %{"providerID" => "github-copilot", "id" => "small"}
+
+      resolves = [
+        %{sessionID: "ses_1", kind: "compaction", model: small},
+        %{sessionID: "ses_1", kind: "primary", model: picked},
+        %{sessionID: "ses_1", kind: "compaction", model: small},
+        %{sessionID: "ses_child", kind: "primary", model: @free}
+      ]
+
+      opencode = %{lists: [%{models: [auto]}], sessions: %{ses_1: %{model: auto}}}
+      script = %{prompts: ["ses_1"], resolves: resolves, opencode: opencode}
+
+      {[], calls} = run(dir, constants(cli, %{model: auto}), script)
+
+      assert noted(calls, "agent") == []
+      assert Enum.map(noted(calls, "resolved"), & &1["model"]) == [auto, picked, picked, auto]
+    end
+
+    test "every kind of request, a subagent's too, goes to the chosen model and effort",
+         %{dir: dir, cli: cli} do
+      resolves = [
+        %{sessionID: "ses_1", kind: "primary", model: @free},
+        %{sessionID: "ses_1", kind: "title", model: @other},
+        %{sessionID: "ses_1", kind: "compaction", model: @other},
+        %{sessionID: "ses_child", kind: "primary", model: @free}
+      ]
+
+      high = Map.put(@m, "variant", "high")
+      opencode = %{lists: [%{models: [@free, @mine, @other]}]}
+
+      {[], calls} =
+        run(dir, constants(cli, %{model: high}), %{resolves: resolves, opencode: opencode})
+
+      assert Enum.map(noted(calls, "resolved"), & &1["model"]) == [high, @m, high, high]
+    end
+
+    test "an effort the model does not have is left out", %{dir: dir, cli: cli} do
+      script = %{
+        resolves: [%{sessionID: "ses_1", kind: "primary", model: @free}],
+        opencode: %{lists: [%{models: [@mine]}]}
+      }
+
+      {[], calls} = run(dir, constants(cli, %{model: Map.put(@m, "variant", "max")}), script)
+      assert [%{"model" => @m}] = noted(calls, "resolved")
+    end
+
+    test "a model OpenCode does not have is asked for all the same, so that the turn fails",
+         %{dir: dir, cli: cli} do
+      script = %{
+        prompts: ["ses_1"],
+        resolves: [%{sessionID: "ses_1", kind: "primary", model: @free}],
+        opencode: %{lists: [%{models: [@free]}], sessions: %{ses_1: %{model: @free}}},
+        events: [
+          event("session.execution.started", %{}),
+          event("session.execution.failed", %{
+            "error" => %{"type" => "provider.no-route", "message" => "Model unavailable: mine/m"}
+          })
+        ]
+      }
+
+      {[], calls} = run(dir, constants(cli, %{brief: true}), script)
+
+      assert [%{"model" => @m}] = noted(calls, "submitted")
+      assert [%{"model" => @m}] = noted(calls, "resolved")
+      assert %{"message" => message} = failure(calls)
+      assert message =~ "OpenCode does not offer mine/m, the model chosen for this"
+      assert message =~ "nothing was sent, and no other model was used"
+    end
+
+    test "a brief OpenCode never submits is reported, once", %{dir: dir, cli: cli} do
+      opencode = %{lists: [], reload: true}
+
+      {[], calls} =
+        run(dir, constants(cli, %{brief: true, model_load: 200}), %{opencode: opencode})
+
+      assert %{"error" => "provider.no-route", "message" => message} =
+               calls |> Enum.uniq() |> failure()
+
+      assert length(noted(calls, "signal turn_failed")) == 1
+      assert message =~ "OpenCode does not offer mine/m"
+    end
+
+    test "with no model named, the default in OpenCode's settings is taken",
+         %{dir: dir, cli: cli} do
+      resolves = [%{sessionID: "ses_1", kind: "primary", model: @free}]
+      constants = constants(cli, %{model: nil})
+      opencode = %{lists: [%{models: [@mine, @other]}]}
+      setting = %{"providerID" => "mine", "modelID" => "other"}
+      agent = %{"id" => "build", "model" => Map.put(@m, "variant", "high")}
+
+      for {more, model} <- [
+            {%{}, @m},
+            {%{setting: setting}, @other},
+            {%{setting: setting, agents: [agent]}, agent["model"]},
+            # One that is not to be had is kept, and so fails.
+            {%{setting: %{"providerID" => "opencode", "modelID" => "free"}}, @free}
+          ] do
+        File.rm(Path.join(dir, "calls"))
+
+        {[], calls} =
+          run(dir, constants, %{resolves: resolves, opencode: Map.merge(opencode, more)})
+
+        assert [%{"model" => ^model}] = noted(calls, "resolved")
+      end
+    end
+
+    test "a message to a resumed session is sent once its model is there, and only once",
+         %{dir: dir, cli: cli} do
+      opencode = %{
+        lists: [%{models: [@free]}, %{after: 400, models: [@free, @mine]}],
+        sessions: %{ses_1: %{model: @free}},
+        reload: true
+      }
+
+      constants = constants(cli, %{message: "More.", resumed: true})
+      {[], calls} = run(dir, constants, %{opencode: opencode})
+
+      assert noted(calls, "prompt") == [
+               %{"sessionID" => "ses_1", "text" => "More.", "model" => @m}
+             ]
+
+      assert noted(calls, "signal turn_failed") == []
+    end
+
+    test "a message to a resumed session is not sent without its model", %{dir: dir, cli: cli} do
+      opencode = %{lists: [%{models: [@free]}], sessions: %{ses_1: %{model: @free}}}
+      constants = constants(cli, %{message: "More.", resumed: true, model_load: 200})
+      {[], calls} = run(dir, constants, %{opencode: opencode})
+
+      assert noted(calls, "prompt") == []
+      assert %{"error" => "provider.no-route", "message" => message} = failure(calls)
+      assert message =~ "OpenCode does not offer mine/m"
+    end
+
+    test "a resumed session OpenCode no longer has is made again, and a refusal is reported",
+         %{dir: dir, cli: cli} do
+      constants = constants(cli, %{message: "More.", resumed: true})
+      opencode = %{lists: [%{models: [@mine]}]}
+
+      {[], calls} = run(dir, constants, %{opencode: opencode})
+      assert noted(calls, "created") == ["ses_1"]
+      assert [%{"text" => "More.", "model" => @m}] = noted(calls, "prompt")
+
+      File.rm!(Path.join(dir, "calls"))
+      {[], calls} = run(dir, constants, %{opencode: Map.put(opencode, :refuses, "Not now.")})
+      assert %{"error" => "unknown", "message" => message} = failure(calls)
+      assert message =~ "nothing was sent to a model"
+      assert message =~ "Not now."
+    end
+
+    test "a step that names another model than the turn's start is signalled again",
+         %{dir: dir, cli: cli} do
+      script = %{
+        events: [
+          event("session.execution.started", %{}),
+          event("session.text.ended", %{"text" => "…"}),
+          event("session.step.started", %{"model" => @m})
+        ]
+      }
+
+      {[], calls} = run(dir, constants(cli, %{start_wait: 5}), script)
+      assert [%{} = first, %{"model" => "mine/m"}] = noted(calls, "signal turn_started")
+      refute Map.has_key?(first, "model")
+    end
   end
 end

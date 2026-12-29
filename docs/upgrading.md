@@ -4,6 +4,14 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 29 December 2026: OpenCode tasks use only the model they are given
+
+- An OpenCode task could start on a model nobody chose. OpenCode took the first model it had loaded when the chosen one was not ready, and that was usually one of its own free models, so the brief went to opencode.ai. It happened at new launches, whether or not a model was named, and to Joseph itself when it runs on OpenCode. A task that started that way stayed on the wrong model when it was resumed.
+- Every request now goes to the chosen model, those for titles, summaries and subagents included. If OpenCode does not offer it, nothing is sent and the task stops on an error that says why. A task that is on the wrong model moves to its own when it is next resumed.
+- A task that names no model takes the default in your OpenCode settings, or else the first model of a provider you have set up. It no longer takes a free model of OpenCode's. If you want one, name it, such as `opencode/big-pickle`, in the request or under **Settings**. See [OpenCode](harnesses.md#opencode).
+- Models your OpenCode settings give to single agents no longer apply in Joseph's sessions.
+- The update needs no step. To see where earlier OpenCode tasks ran, look at the model on the task's page, or in OpenCode with `opencode --session <id>`.
+
 ## 28 December 2026: OpenCode's models and effort levels are offered again
 
 - With OpenCode 2.4.1 the server read an empty list of models, so it refused every OpenCode task that named a model or an effort. The update needs no step.

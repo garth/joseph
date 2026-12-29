@@ -94,6 +94,13 @@ defmodule Joseph.Harness.OpenCodeTest do
     end)
   end
 
+  # What the server wrote in the plugin for this launch.
+  defp constants(context) do
+    source = File.read!(Path.join([context.runtime_dir, "plugin", "index.js"]))
+    [_, json] = Regex.run(~r/^const JOSEPH = (.*)$/m, source)
+    Jason.decode!(json)
+  end
+
   defp config(dir) do
     # The stand-in writes its arguments first and this after them.
     wait_for(fn ->
@@ -226,6 +233,27 @@ defmodule Joseph.Harness.OpenCodeTest do
              "variant" => "high"
            }
 
+    # Only the model's own provider may be used, and none of OpenCode's free
+    # models, whatever happens to the plugin that keeps to the model.
+    assert config(dir)["policies"] == [
+             %{"action" => "provider.use", "resource" => "*", "effect" => "deny"},
+             %{"action" => "provider.use", "resource" => "github-copilot", "effect" => "allow"}
+           ]
+
+    assert read(dir, "env") =~ "OPENCODE_DISABLE_FREE_MODELS=1"
+
+    assert %{
+             "model" => %{
+               "providerID" => "github-copilot",
+               "id" => "claude-haiku-5.5",
+               "variant" => "high"
+             },
+             "brief" => true,
+             "message" => nil,
+             "resumed" => false,
+             "launch" => launch
+           } = constants(context)
+
     :ok = OpenCode.stop(session)
     File.rm!(Path.join(dir, "args"))
 
@@ -237,8 +265,11 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert :ok = OpenCode.resume(%{session | native_session_id: native_id}, "More.", context)
     args = read(dir, "args")
     assert args =~ ~r/\A--standalone\n--session\n#{native_id}\n/
-    # A later message gets no footer: only the brief does.
-    assert String.ends_with?(args, "--prompt\nMore.\n")
+    # The plugin sends a later message, once the model is there. It gets no
+    # footer: only the brief does.
+    refute args =~ "--prompt"
+    assert %{"brief" => false, "message" => "More.", "resumed" => true} = constants(context)
+    refute constants(context)["launch"] == launch
   end
 
   test "an effort without a model is not passed on", %{
@@ -248,6 +279,21 @@ defmodule Joseph.Harness.OpenCodeTest do
   } do
     assert {:ok, _} = OpenCode.start(%{session | effort: "high"}, nil, context)
     refute Map.has_key?(config(dir), "model")
+    assert constants(context)["model"] == nil
+  end
+
+  test "a session with no model is left to OpenCode's settings, without its free models",
+       %{dir: dir, session: session, context: context} do
+    assert {:ok, _} = OpenCode.start(session, nil, context)
+    refute Map.has_key?(config(dir), "policies")
+    assert read(dir, "env") =~ "OPENCODE_DISABLE_FREE_MODELS=1"
+  end
+
+  test "OpenCode's free models are there for a session that names one",
+       %{dir: dir, session: session, context: context} do
+    assert {:ok, _} = OpenCode.start(%{session | model: "opencode/big-pickle"}, nil, context)
+    assert %{"resource" => "opencode", "effect" => "allow"} = List.last(config(dir)["policies"])
+    refute read(dir, "env") =~ "OPENCODE_DISABLE_FREE_MODELS"
   end
 
   test "send types a message in and presses Enter",

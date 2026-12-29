@@ -198,7 +198,7 @@ None of Copilot's hooks, log, screen or headless methods is a stable interface, 
 
 `Joseph.Harness.OpenCode`: OpenCode (`opencode`, opencode.ai) as the harness `opencode`, for workers and for Joseph.
 `config/runtime.exs` registers it when `JOSEPH_OPENCODE_COMMAND` names the command or `opencode` is on the `PATH`, unless `JOSEPH_OPENCODE=0` (`services.joseph.opencode` in `nix/module.nix`).
-It runs OpenCode's terminal UI in tmux as `opencode --standalone --session ses_<id>`, with `--auto` for a worker in the `auto` mode and `--prompt` for the brief.
+It runs OpenCode's terminal UI in tmux as `opencode --standalone --session ses_<id>`, with `--auto` for a worker in the `auto` mode and `--prompt` for the brief of a new session (the plugin sends the message to a resumed one, below).
 `--standalone` runs a private OpenCode server inside the UI's process, so the session has its own environment (the token in it), plugin and MCP server, and never shares a background OpenCode service a person may run.
 The adapter picks the ID (`native_id/1`, `ses_` and the Joseph session's ID), and `--session` both creates and resumes the session, so there is no provisional ID; `resume/3` takes only that ID.
 The sessions are kept in OpenCode's usual database, where a person can open one with `opencode --session <id>`.
@@ -212,7 +212,7 @@ An effort without a model is not passed on, since OpenCode takes a variant only 
 ### The plugin
 
 The plugin follows the session's events through `ctx.event.subscribe` and runs `joseph signal`, one signal at a time and in order: `ready` when it loads, `turn_started` at `session.execution.started`, `turn_ended` at `session.execution.succeeded` (with the agent's last text as `last_assistant_message`) and at `session.execution.interrupted`, and `turn_failed` at `session.execution.failed` (with OpenCode's error type and message, which `turn_failure/2` passes on). A signal whose `joseph signal` fails (the server restarting for longer than the command waits, say) is tried again after 2, 10 and 30 seconds and then every 30 seconds until it goes through (`signal_retry` in the constants, which tests shorten), and the signals after it wait for it. None is ever given up, since a lost `turn_ended` would leave the session `running`: while the server cannot be reached the session's stall check (`:stall_after`) is the backstop, and the signals arrive, in order, once it can. Only OpenCode exiting loses them, and then `status/1` finds the agent gone.
-`turn_started` is held until the turn's first `session.step.started`, which names the model the turn runs with (the execution starts before it, so a model chosen since the last turn is not known then). It goes out at once if the turn ends or a tool is called before any step, or after `start_wait` (2 s) with the model known so far.
+`turn_started` is held until the turn's first `session.step.started`, which names the model the turn runs with (the execution starts before it, so the model is not known then). It goes out at once if the turn ends or a tool is called before any step, or after `start_wait` (2 s) with the model known so far.
 Each signal carries the model (`provider/model`) and variant the turn ran with, which `in_use/2` records; a model run with no variant reports `default`, which is not recorded as an effort.
 `native_session_id/2` always gives the adapter's ID, whatever the plugin sends.
 Its permission hook, `evaluate`, runs before every tool call and first waits for the signals of the turn so far to reach the server, so a `turn_started` still on its way cannot arrive after a `request_input` in the same turn and take the session out of `waiting_input`. It waits at most `signal_settle` (45 s, about as long as a signal's first tries), so a signal the server will not take does not hold every tool call for ever.
@@ -222,6 +222,42 @@ For a shell command OpenCode's question carries only the commands it parsed out 
 The request then has one of these beside `tool_input`: `whole: true` when the command shown is the one that will run, with `requested` when the agent asked for a different one and `requested_cwd` when it asked for a different folder; `evaluated`, the parts OpenCode checked, when the plugin has only the agent's command, because the hook is missing or more than one running command fits; or `partial: true` with the parsed parts when it has neither. The page shows each of them and says in a note where they may differ, and all of them can be answered there.
 `cwd` is the folder the command runs in, sent only with `whole`, or the session's folder for another tool. The tool's own `metadata` always wins over the call's input.
 `test/joseph/harness/open_code/plugin_test.exs` runs the plugin under node with `test/support/fixtures/open_code/plugin_driver.mjs` standing in for OpenCode, and is skipped without node.
+
+### Which model runs
+
+The fault this guards against, seen with OpenCode 2.4.1: the terminal UI submits `--prompt` once, as soon as the list of models has anything in it, and creates the session on the first model of that list when the chosen one is missing.
+Providers load one after another, and OpenCode's own `opencode` provider, whose free models need no sign-in, was always there first, so a new session's brief went to opencode.ai whether or not a model was named, for Joseph's own session as for a worker's.
+With a signed-in provider it could be another model of that provider, taken before the full list was in.
+A session keeps the model it was created with, so a resume stayed on the wrong one and ignored a model changed since.
+The UI also left a resumed session's message in the composer for good when the session's model was not on that first list.
+
+The plugin's `modelGuard` is the first guard.
+Its `prompt` hook holds each message until `ctx.model.list` has the model (`model_load`, 10 s, once), then puts the session on it with `switchModel`.
+Its `experimental.model.resolve` hook sets the model of every request, by any session in the process, for every kind (`primary`, `title`, `compaction` and so on; a title is asked for with no variant).
+A model that is not on the list is set all the same, because OpenCode then fails the request with "Model unavailable" and sends nothing; the plugin replaces that text with `modelProblem`.
+With no model in the constants, `settingsDefault` finds one after the list has been unchanged for a second (`model_settled`): the agent's `model`, then the settings' `model`, then the model a resumed session has, then `ctx.model.default`. Nothing is chosen while the list is empty.
+
+Two things in OpenCode's GitHub Copilot provider go past that hook or run before it.
+A title is sent straight to one of Copilot's small models unless the `title` agent has a model, so the plugin gives that agent the chosen one.
+With `github-copilot/auto`, a hook of OpenCode's own puts the model Copilot picked in place of `auto` first, so the plugin leaves it, uses it for that session's other requests, and leaves the title to the small model.
+`generate_image` and `generate_video` pass no hook at all, so only the second guard holds them.
+
+`put_model/3` and `put_free_models/2` are the second guard, and were checked with no plugin: `policies` deny `provider.use` for `*` and allow it for the model's provider, and `OPENCODE_DISABLE_FREE_MODELS=1` is set unless that provider is `opencode` or `opencode-go`.
+OpenCode ranks the user's own policies above these, so one that allows everything defeats this guard and leaves the first.
+
+`deliver` in the plugin sees a launch's first message to its turn.
+For a resumed session it sends the message itself (`message` in the constants) with `ctx.session.prompt`, once the model is there, and creates the session first if OpenCode has none by that ID.
+The message therefore goes as plain text: one that begins with `/` is not run as a command of the terminal's.
+For a new session it waits (`model_wait`, 30 s) for the UI to submit the brief, which it never does while it has no models at all.
+When a message cannot be sent it signals `turn_started` and `turn_failed`, since the server takes a failure only from a running session.
+OpenCode can load a plugin again while it runs, so what has been delivered is kept on `globalThis` under the launch's own ID (`launch`).
+
+Only `session.step.started` says which model ran. The model in `session.created` is not reported, and a turn whose start was signalled before its first step is signalled again if the step names another.
+
+`test/joseph/harness/open_code/chosen_model_test.exs` runs the installed OpenCode in bubblewrap, with no network but its own loopback, against `test/support/fixtures/open_code/provider.mjs`, which stands in for two providers and for the internet. It is skipped without OpenCode, tmux, bubblewrap or node, as on GitHub.
+Checked by hand on 2026-12-29 with 2.4.1 in the same way: new and resumed sessions with the model right, wrong, changed, gone and not named, an effort added, changed and not supported, subagents and compaction with models of their own in the settings, a policy of the user's that allows every provider, a free model named on purpose, and Joseph's own session.
+Signed-in providers were only imitated, with invented credentials: OpenAI's requests went as far as the proxy that stood in for the internet, and Copilot's to a stand-in that listed models, routed `auto` and answered.
+No real account has been tried.
 
 ### Permissions and the force-push guard
 

@@ -5,11 +5,39 @@
 // beside the plugin. `shells` are the shell commands about to run, each
 // with the `session` that OpenCode names once every plugin has seen it and
 // the `change` a later plugin made to it.
+//
+// `opencode` is what the stand-in has, all of it optional:
+//   lists    the lists of models, each with the time (`after`, in ms) from
+//            which OpenCode gives it
+//   default  the model OpenCode takes when nothing names one
+//   setting  the `model` of OpenCode's own settings
+//   agents   OpenCode's agents
+//   sessions the sessions OpenCode has, by ID
+//   refuses  what OpenCode says to a prompt sent to it
+//   reload   whether OpenCode loads the plugin a second time
+// `prompts` are the sessions a message is submitted to, and `resolves` the
+// models OpenCode is about to use. What the plugin does about them is noted
+// in `calls` as well.
 import { appendFileSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 const [plugin, script] = process.argv.slice(2)
-const { events, questions, shells = [], directory } = JSON.parse(readFileSync(script, "utf8"))
+const {
+  events = [],
+  questions = [],
+  shells = [],
+  prompts = [],
+  resolves = [],
+  opencode = {},
+  directory,
+} = JSON.parse(readFileSync(script, "utf8"))
+
+const began = Date.now()
+const note = (what, data) =>
+  appendFileSync(join(dirname(plugin), "calls"), `${what} ${JSON.stringify(data)}\n`)
+const models = () =>
+  (opencode.lists ?? []).filter(({ after = 0 }) => Date.now() - began >= after).at(-1)?.models ?? []
+const sessions = opencode.sessions ?? {}
 
 const queue = []
 let waiting = null
@@ -30,6 +58,45 @@ const ctx = {
   permission: { hook: (name, fn) => (hooks[name] = fn) },
   shell: { hook: (name, fn) => (hooks[name] = fn) },
   location: directory && { directory },
+  session: {
+    hook: (name, fn) => (hooks[name] = fn),
+    get: async ({ sessionID }) => {
+      if (!sessions[sessionID]) throw new Error("Session not found")
+      return { ...sessions[sessionID] }
+    },
+    create: async ({ id }) => {
+      sessions[id] = {}
+      note("created", id)
+    },
+    switchModel: async ({ sessionID, model }) => {
+      sessions[sessionID].model = model
+      note("switched", { sessionID, model })
+    },
+    prompt: async ({ sessionID, text }) => {
+      if (opencode.refuses) throw new Error(opencode.refuses)
+      await hooks.prompt({ sessionID })
+      note("prompt", { sessionID, text, model: sessions[sessionID].model })
+    },
+  },
+  model: {
+    list: async () => ({ data: models() }),
+    default: async () => ({ data: opencode.default ?? models()[0] }),
+    transform: async (change) => {
+      change({ default: { get: () => opencode.setting } })
+      return { dispose: async () => {} }
+    },
+  },
+  agent: {
+    list: async () => ({ data: opencode.agents ?? [] }),
+    transform: async (change) =>
+      change({
+        update: (id, update) => {
+          const agent = {}
+          update(agent)
+          note("agent", { id, ...agent })
+        },
+      }),
+  },
 }
 
 function emit(event) {
@@ -42,6 +109,17 @@ function emit(event) {
 
 const { default: definition } = await import(plugin)
 await definition.setup(ctx)
+if (opencode.reload) await definition.setup(ctx)
+
+for (const sessionID of prompts) {
+  await hooks.prompt({ sessionID })
+  note("submitted", { sessionID, model: sessions[sessionID]?.model })
+}
+
+for (const event of resolves) {
+  await hooks["experimental.model.resolve"](event)
+  note("resolved", event)
+}
 
 for (const event of events) {
   emit(event)
