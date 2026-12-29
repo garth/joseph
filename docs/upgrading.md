@@ -4,6 +4,11 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 28 December 2026: OpenCode's models and effort levels are offered again
+
+- With OpenCode 2.4.1 the server read an empty list of models, so it refused every OpenCode task that named a model or an effort. The update needs no step.
+- The list can be shorter than what `opencode models` prints, as it is now read after OpenCode has asked your provider which models the account may use.
+
 ## 28 December 2026: Erlang 29.2.1, and all four coding agents pinned
 
 - The flake now builds the server with Erlang 29.2.1 (29.1.3 before), which fixes eight vulnerabilities. One of them can reach Joseph when it sends notifications to browsers: a push service, or someone who can intercept the connection to one, could send a certificate chain that keeps a processor core busy for minutes ([CVE-2026-123639](https://github.com/erlang/otp/security/advisories/GHSA-2h93-86rm-vw2c)).
