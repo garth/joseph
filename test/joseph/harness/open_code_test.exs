@@ -5,6 +5,7 @@ defmodule Joseph.Harness.OpenCodeTest do
   @moduletag :tmux
 
   alias Joseph.Harness.{Copilot, OpenCode, Tmux}
+  alias Joseph.Paths
   alias Joseph.Sessions.Session
 
   @stand_in """
@@ -19,7 +20,6 @@ defmodule Joseph.Harness.OpenCodeTest do
   setup do
     dir = Path.join(System.tmp_dir!(), "joseph-opencode-#{System.unique_integer([:positive])}")
     File.mkdir_p!(Path.join(dir, "cwd"))
-    File.mkdir_p!(Path.join(dir, "runtime"))
 
     command = Path.join(dir, "opencode")
     File.write!(command, @stand_in)
@@ -38,11 +38,13 @@ defmodule Joseph.Harness.OpenCodeTest do
       Application.delete_env(:joseph, OpenCode)
       Tmux.kill(session)
       File.rm_rf!(dir)
+      File.rm_rf!(Paths.session_dir(:runtime, session.id))
     end)
 
     context = %{
       cwd: Path.join(dir, "cwd"),
-      runtime_dir: Path.join(dir, "runtime"),
+      # Where `send/3` looks for the launch's first message.
+      runtime_dir: Paths.session_dir(:runtime, session.id),
       env: %{"OUT" => dir, "JOSEPH_MCP_TOKEN" => "the-token"},
       cli: "/opt/joseph/bin/joseph",
       instructions: "Be a \"worker\".\nReport back.",
@@ -94,6 +96,19 @@ defmodule Joseph.Harness.OpenCodeTest do
     end)
   end
 
+  # What the server wrote in the plugin for this launch.
+  defp constants(context) do
+    source = File.read!(Path.join([context.runtime_dir, "plugin", "index.js"]))
+    [_, json] = Regex.run(~r/^const JOSEPH = (.*)$/m, source)
+    Jason.decode!(json)
+  end
+
+  # The first message of this launch, which the plugin sends.
+  defp first_message(context), do: File.read!(Path.join(context.runtime_dir, "first-message"))
+
+  # What the plugin, which the stand-in does not run, does in the end.
+  defp plugin_done(context), do: File.rm!(Path.join(context.runtime_dir, "first-message"))
+
   defp config(dir) do
     # The stand-in writes its arguments first and this after them.
     wait_for(fn ->
@@ -104,7 +119,7 @@ defmodule Joseph.Harness.OpenCodeTest do
     end)
   end
 
-  test "start launches opencode with the joseph MCP server, plugin, instructions and brief",
+  test "start launches opencode with the joseph MCP server, plugin and instructions, and the brief in the plugin",
        %{dir: dir, session: session, context: context} do
     assert {:ok, native_id} = OpenCode.start(session, "Fix it.\nThen test it.", context)
     assert native_id == "ses_joseph_" <> session.id
@@ -112,11 +127,16 @@ defmodule Joseph.Harness.OpenCodeTest do
 
     args = read(dir, "args")
     runtime = context.runtime_dir
-    assert args =~ ~r/\A--standalone\n--session\n#{native_id}\n--auto\n--extra\n--prompt\n/
-    # A worker's brief is followed by the rule on how to report.
-    assert args =~ "--prompt\nFix it.\nThen test it.\n\n---\nFrom the Joseph server:"
-    assert args =~ "joseph_complete_task"
-    refute args =~ "the-token"
+    assert args == "--standalone\n--session\n#{native_id}\n--auto\n--extra\n"
+
+    # The plugin sends the brief. A worker's is followed by the rule on how
+    # to report.
+    first = Path.join(runtime, "first-message")
+    assert %{"first" => ^first, "resumed" => false} = constants(context)
+    assert Bitwise.band(File.stat!(first).mode, 0o777) == 0o600
+    brief = first_message(context)
+    assert brief =~ "Fix it.\nThen test it.\n\n---\nFrom the Joseph server:"
+    assert brief =~ "joseph_complete_task"
 
     env = read(dir, "env")
     assert env =~ "JOSEPH_MCP_TOKEN=the-token"
@@ -145,7 +165,15 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert plugin =~ ~s("relay":false)
     assert plugin =~ ~s("force_push_script":"#{runtime}/force-push.sh")
     refute plugin =~ "__JOSEPH__"
-    assert File.stat!(Path.join([runtime, "plugin", "index.js"])).mode |> Bitwise.band(0o077) == 0
+
+    screen = File.read!(Path.join([runtime, "plugin", "tui.js"]))
+    assert screen =~ ~s(const sessionID = "#{native_id}")
+    refute screen =~ "__SESSION__"
+
+    for name <- ~w(index.js tui.js) do
+      mode = File.stat!(Path.join([runtime, "plugin", name])).mode
+      assert Bitwise.band(mode, 0o777) == 0o600
+    end
 
     # The worker's git uses Joseph's hooks, which refuse forced updates.
     assert env =~ ~r/^GIT_CONFIG_KEY_\d+=core.hooksPath$/m
@@ -201,7 +229,7 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert :ok = OpenCode.resume(old, "More.", %{context | role: :coordinator})
     assert read(dir, "args") =~ ~r/\A--standalone\n--session\nses_#{session.id}\n/
 
-    assert File.read!(Path.join(dir, "runtime/plugin/index.js")) =~
+    assert File.read!(Path.join(context.runtime_dir, "plugin/index.js")) =~
              ~s("session":"ses_#{session.id}")
   end
 
@@ -225,7 +253,7 @@ defmodule Joseph.Harness.OpenCodeTest do
     args = read(dir, "args")
     refute args =~ "--auto"
     # Only a worker's brief gets the footer.
-    assert String.ends_with?(args, "--prompt\nHello.\n")
+    assert first_message(context) == "Hello."
 
     env = read(dir, "env")
     assert env =~ ~r/^OPENCODE_DISABLE_CLAUDE_CODE=1$/m
@@ -261,7 +289,7 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert {:ok, _} = OpenCode.start(session, nil, context)
     args = read(dir, "args")
     refute args =~ "--auto"
-    refute args =~ "--prompt"
+    assert first_message(context) == ""
 
     plugin = File.read!(Path.join([context.runtime_dir, "plugin", "index.js"]))
     assert plugin =~ ~s("relay":true)
@@ -292,6 +320,27 @@ defmodule Joseph.Harness.OpenCodeTest do
              "variant" => "high"
            }
 
+    # Only the model's own provider may be used, and none of OpenCode's free
+    # models, whatever happens to the plugin that keeps to the model.
+    assert config(dir)["policies"] == [
+             %{"action" => "provider.use", "resource" => "*", "effect" => "deny"},
+             %{"action" => "provider.use", "resource" => "github-copilot", "effect" => "allow"}
+           ]
+
+    assert read(dir, "env") =~ "OPENCODE_DISABLE_FREE_MODELS=1"
+
+    assert %{
+             "model" => %{
+               "providerID" => "github-copilot",
+               "id" => "claude-haiku-5.5",
+               "variant" => "high"
+             },
+             "resumed" => false,
+             "launch" => launch
+           } = constants(context)
+
+    assert "Fix it." <> _ = first_message(context)
+
     :ok = OpenCode.stop(session)
     File.rm!(Path.join(dir, "args"))
 
@@ -304,7 +353,10 @@ defmodule Joseph.Harness.OpenCodeTest do
     args = read(dir, "args")
     assert args =~ ~r/\A--standalone\n--session\n#{native_id}\n/
     # A later message gets no footer: only the brief does.
-    assert String.ends_with?(args, "--prompt\nMore.\n")
+    refute args =~ "More."
+    assert %{"resumed" => true} = constants(context)
+    assert first_message(context) == "More."
+    refute constants(context)["launch"] == launch
   end
 
   test "an effort without a model is not passed on", %{
@@ -314,22 +366,67 @@ defmodule Joseph.Harness.OpenCodeTest do
   } do
     assert {:ok, _} = OpenCode.start(%{session | effort: "high"}, nil, context)
     refute Map.has_key?(config(dir), "model")
+    assert constants(context)["model"] == nil
+  end
+
+  test "a session with no model is left to OpenCode's settings, without its free models",
+       %{dir: dir, session: session, context: context} do
+    assert {:ok, _} = OpenCode.start(session, nil, context)
+    refute Map.has_key?(config(dir), "policies")
+    assert read(dir, "env") =~ "OPENCODE_DISABLE_FREE_MODELS=1"
+  end
+
+  test "OpenCode's free models are there for a session that names one",
+       %{dir: dir, session: session, context: context} do
+    assert {:ok, _} = OpenCode.start(%{session | model: "opencode/big-pickle"}, nil, context)
+    assert %{"resource" => "opencode", "effect" => "allow"} = List.last(config(dir)["policies"])
+    refute read(dir, "env") =~ "OPENCODE_DISABLE_FREE_MODELS"
   end
 
   test "send types a message in and presses Enter",
        %{dir: dir, session: session, context: context} do
     put_screen(dir, "empty")
     assert {:ok, _} = OpenCode.start(session, nil, context)
+    plugin_done(context)
     read(dir, "args")
     assert wait_for(fn -> drawn?(session) end)
     assert :ok = OpenCode.send(session, "Next step.")
     assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "Next step.\n"} end)
   end
 
+  test "nothing is typed until the plugin has dealt with the launch's first message, if there is one",
+       %{dir: dir, session: session, context: context} do
+    put_screen(dir, "empty")
+    assert {:ok, native_id} = OpenCode.start(session, nil, context)
+    session = %{session | native_session_id: native_id}
+
+    assert_nothing_typed(dir, session)
+    plugin_done(context)
+    assert :ok = OpenCode.send(session, "Next step.")
+    assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "Next step.\n"} end)
+
+    assert JosephWeb.JosephComponents.waiting_reason("first_message") =~ "OpenCode"
+
+    # The same for the message a session is resumed with.
+    :ok = OpenCode.stop(session)
+    assert :ok = OpenCode.resume(session, "More.", context)
+    assert_nothing_typed(dir, session)
+  end
+
+  defp assert_nothing_typed(dir, session) do
+    assert wait_for(fn -> drawn?(session) end)
+    assert {:hold, :first_message} = OpenCode.send(session, "Next step.")
+    assert {:hold, :first_message} = OpenCode.send(session, "Next step.", check: true)
+    assert {:hold, :first_message} = OpenCode.interject(session, "Next step.")
+    Process.sleep(200)
+    assert File.read!(Path.join(dir, "input")) == ""
+  end
+
   test "send holds a message while a dialog is on the screen",
        %{dir: dir, session: session, context: context} do
     put_screen(dir, "permission")
     assert {:ok, _} = OpenCode.start(session, nil, context)
+    plugin_done(context)
     read(dir, "args")
     assert wait_for(fn -> drawn?(session) end)
     assert {:hold, :dialog} = OpenCode.send(session, "Next step.")
@@ -341,6 +438,7 @@ defmodule Joseph.Harness.OpenCodeTest do
        %{dir: dir, session: session, context: context} do
     put_screen(dir, "permission")
     assert {:ok, _} = OpenCode.start(session, nil, context)
+    plugin_done(context)
     read(dir, "args")
     assert wait_for(fn -> drawn?(session) end)
 

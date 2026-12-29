@@ -4,8 +4,9 @@ defmodule Joseph.Harness.OpenCode.Transcript do
 
   OpenCode keeps its sessions in its own database, and gives one out as
   JSON with `opencode session export <id> --standalone`, which works from
-  any folder; it runs in `Joseph.Harness.OpenCode.command_dir/0`. The ID is the one the adapter chose (`ses_` and the Joseph
-  session's ID), so nothing an agent wrote is ever passed to the command.
+  any folder; it runs in `Joseph.Harness.OpenCode.command_dir/0`. The ID is
+  the one the adapter chose (`ses_joseph_` and the Joseph session's ID), so
+  nothing an agent wrote is ever passed to the command.
 
   The format is not a documented interface. This is what OpenCode 2.3
   writes: `info`, the session, and `messages`, in order, each with a

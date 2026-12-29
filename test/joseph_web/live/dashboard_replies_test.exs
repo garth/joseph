@@ -10,6 +10,7 @@ defmodule JosephWeb.DashboardRepliesTest do
   alias Joseph.Tasks
 
   setup do
+    Joseph.AttachmentFixtures.clear_uploads_on_exit()
     {:ok, session} = Coordinator.ensure_started()
     :ok = Sessions.signal(session.id, "ready")
     %{session: Sessions.get_session(session.id)}
