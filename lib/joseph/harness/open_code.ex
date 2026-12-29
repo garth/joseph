@@ -18,9 +18,14 @@ defmodule Joseph.Harness.OpenCode do
       `session.execution.started`, `turn_ended` at `.succeeded` and
       `.interrupted`, and `turn_failed` at `.failed`, each with the model
       and variant the turn ran with and, at the end, the agent's last
-      text. Its permission hook (`evaluate`) refuses a force push and,
+      text. It also sends the launch's first message (see Models, below).
+      Its permission hook (`evaluate`) refuses a force push and,
       when asked to, passes OpenCode's permission questions to the server
       (below)
+    * a second plugin beside it, `plugin/tui.js`, from
+      `priv/opencode/tui.js`, which OpenCode loads into its terminal UI.
+      It opens a new session on the screen once the first plugin has
+      created it
     * `instructions.md`, the instructions, which OpenCode adds to the
       system prompt
     * `project.md`, the text of the project's `CLAUDE.md` files, for a
@@ -36,10 +41,8 @@ defmodule Joseph.Harness.OpenCode do
   puts an MCP server's tools by default. The tool names in the
   instructions and the permission rules depend on that. The environment is in the launcher script,
   `launch.sh`, which only the owner may read, and never on tmux's command
-  line. The brief is on OpenCode's own command line (`--prompt`), as the
-  other harnesses have theirs, so anyone on the machine who may list its
-  processes can read it. The message a session is resumed with is in the
-  plugin's file, and the plugin sends it (see Models, below).
+  line. The brief of a new session, or the message one is resumed with, is
+  in the plugin's file, which only the owner may read either.
 
   The adapter chooses the session ID: `ses_joseph_` and the Joseph
   session's own ID, which OpenCode takes with `--session` both to create
@@ -122,25 +125,31 @@ defmodule Joseph.Harness.OpenCode do
   is signed in to. An effort without a model is not passed on, as
   OpenCode only takes a variant with its model.
 
-  OpenCode's terminal UI submits a brief as soon as it has any list of
-  models, and takes the first model on it when the chosen one is not
-  there yet. That was one of its own free models, at opencode.ai. A
-  session is kept to its model in two ways, each of which holds without
+  OpenCode's terminal UI takes the first model on its list when the
+  chosen one is not there yet, and that is usually one of its own free
+  models, at opencode.ai. So the UI is never given a message to submit.
+  The plugin sends the brief of a new session as it sends the message to a
+  resumed one, and if the plugin does not load, nothing is sent. The
+  session then sits at OpenCode's home page, where `send/3` holds every
+  message, until the server's stall check reports it.
+
+  A session is kept to its model in two ways, each of which holds without
   the other:
 
     * the plugin holds every message until the model is there, puts the
       session on it and names it again for each request, whatever the
-      request is for (a title, a summary, a subagent). OpenCode refuses a
-      request for a model it does not have, and the plugin reports that
-      as a failed turn, in plain words
+      request is for (a title, a summary, a subagent). When OpenCode does
+      not have the model, the plugin sends nothing and reports a failed
+      turn, in plain words
     * the configuration allows only the model's own provider
       (`policies`), and `OPENCODE_DISABLE_FREE_MODELS` takes the free
       models away unless the model is one of the `opencode` or
       `opencode-go` provider's
 
   A session with no model takes the default of OpenCode's own settings:
-  the `model` of the agent, then `model`. Without either it keeps the
-  model it already had, when it is resumed, or takes the first one of a
+  the `model` of its agent, then `model`. Without either it keeps the
+  model it already had, when it is resumed, and is stopped if that one is
+  gone. A new one takes the first model of a
   provider the user has set up. It never takes a free one. There is no
   provider to name in `policies` then, so only the free models are ruled
   out in the second way.
@@ -176,6 +185,9 @@ defmodule Joseph.Harness.OpenCode do
 
   @external_resource Path.expand("../../../priv/opencode/plugin.js", __DIR__)
   @plugin File.read!(Path.expand("../../../priv/opencode/plugin.js", __DIR__))
+
+  @external_resource Path.expand("../../../priv/opencode/tui.js", __DIR__)
+  @tui File.read!(Path.expand("../../../priv/opencode/tui.js", __DIR__))
 
   @worker_opening """
   Nobody reads this terminal: not the user and not Joseph. A reply you write here is seen \
@@ -505,18 +517,17 @@ defmodule Joseph.Harness.OpenCode do
 
     force_push? = worker? and block_force_push?(config)
     force_push_script = if force_push?, do: write_force_push_script(context)
-    # The terminal UI submits a new session's brief. The plugin sends the
-    # message to a resumed one, once the session's model is there.
-    {brief, message} = if context[:new_session], do: {prompt, nil}, else: {nil, prompt}
-    first = %{brief: brief != nil, message: message, resumed: !context[:new_session]}
+    # The plugin sends the first message, once the session's model is there.
+    # The terminal UI is not given it: it would submit the message without
+    # the plugin, and on another model.
+    first = %{message: prompt, resumed: !context[:new_session]}
     plugin_dir = write_plugin(context, session, role, config, force_push_script, first)
     instructions = write_instructions(context)
 
     argv =
       [command, "--standalone", "--session", native_id] ++
         if(worker? and permissions(config) == "auto", do: ["--auto"], else: []) ++
-        Keyword.get(config, :args, []) ++
-        if(brief, do: ["--prompt", brief], else: [])
+        Keyword.get(config, :args, [])
 
     settings = settings(session, context, plugin_dir, instructions)
 
@@ -646,9 +657,15 @@ defmodule Joseph.Harness.OpenCode do
       model: plugin_model(split_model(Map.get(session, :model)), Map.get(session, :effort))
     }
 
-    path = Path.join(dir, "index.js")
-    File.write!(path, plugin_source(Map.merge(constants, first)))
-    File.chmod!(path, 0o600)
+    screen = String.replace(@tui, "__SESSION__", Jason.encode!(native_id(session)))
+
+    for {name, source} <- [
+          {"index.js", plugin_source(Map.merge(constants, first))},
+          {"tui.js", screen}
+        ] do
+      Joseph.PrivateFile.write!(Path.join(dir, name), source)
+    end
+
     dir
   end
 

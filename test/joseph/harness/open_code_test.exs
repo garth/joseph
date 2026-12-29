@@ -111,7 +111,7 @@ defmodule Joseph.Harness.OpenCodeTest do
     end)
   end
 
-  test "start launches opencode with the joseph MCP server, plugin, instructions and brief",
+  test "start launches opencode with the joseph MCP server, plugin and instructions, and the brief in the plugin",
        %{dir: dir, session: session, context: context} do
     assert {:ok, native_id} = OpenCode.start(session, "Fix it.\nThen test it.", context)
     assert native_id == "ses_joseph_" <> session.id
@@ -119,11 +119,13 @@ defmodule Joseph.Harness.OpenCodeTest do
 
     args = read(dir, "args")
     runtime = context.runtime_dir
-    assert args =~ ~r/\A--standalone\n--session\n#{native_id}\n--auto\n--extra\n--prompt\n/
-    # A worker's brief is followed by the rule on how to report.
-    assert args =~ "--prompt\nFix it.\nThen test it.\n\n---\nFrom the Joseph server:"
-    assert args =~ "joseph_complete_task"
-    refute args =~ "the-token"
+    assert args == "--standalone\n--session\n#{native_id}\n--auto\n--extra\n"
+
+    # The plugin sends the brief. A worker's is followed by the rule on how
+    # to report.
+    assert %{"message" => brief, "resumed" => false} = constants(context)
+    assert brief =~ "Fix it.\nThen test it.\n\n---\nFrom the Joseph server:"
+    assert brief =~ "joseph_complete_task"
 
     env = read(dir, "env")
     assert env =~ "JOSEPH_MCP_TOKEN=the-token"
@@ -152,7 +154,15 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert plugin =~ ~s("relay":false)
     assert plugin =~ ~s("force_push_script":"#{runtime}/force-push.sh")
     refute plugin =~ "__JOSEPH__"
-    assert File.stat!(Path.join([runtime, "plugin", "index.js"])).mode |> Bitwise.band(0o077) == 0
+
+    screen = File.read!(Path.join([runtime, "plugin", "tui.js"]))
+    assert screen =~ ~s(const sessionID = "#{native_id}")
+    refute screen =~ "__SESSION__"
+
+    for name <- ~w(index.js tui.js) do
+      mode = File.stat!(Path.join([runtime, "plugin", name])).mode
+      assert Bitwise.band(mode, 0o777) == 0o600
+    end
 
     # The worker's git uses Joseph's hooks, which refuse forced updates.
     assert env =~ ~r/^GIT_CONFIG_KEY_\d+=core.hooksPath$/m
@@ -232,7 +242,7 @@ defmodule Joseph.Harness.OpenCodeTest do
     args = read(dir, "args")
     refute args =~ "--auto"
     # Only a worker's brief gets the footer.
-    assert String.ends_with?(args, "--prompt\nHello.\n")
+    assert constants(context)["message"] == "Hello."
 
     env = read(dir, "env")
     assert env =~ ~r/^OPENCODE_DISABLE_CLAUDE_CODE=1$/m
@@ -268,7 +278,7 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert {:ok, _} = OpenCode.start(session, nil, context)
     args = read(dir, "args")
     refute args =~ "--auto"
-    refute args =~ "--prompt"
+    assert constants(context)["message"] == nil
 
     plugin = File.read!(Path.join([context.runtime_dir, "plugin", "index.js"]))
     assert plugin =~ ~s("relay":true)
@@ -314,8 +324,7 @@ defmodule Joseph.Harness.OpenCodeTest do
                "id" => "claude-haiku-5.5",
                "variant" => "high"
              },
-             "brief" => true,
-             "message" => nil,
+             "message" => "Fix it." <> _,
              "resumed" => false,
              "launch" => launch
            } = constants(context)
@@ -331,10 +340,9 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert :ok = OpenCode.resume(%{session | native_session_id: native_id}, "More.", context)
     args = read(dir, "args")
     assert args =~ ~r/\A--standalone\n--session\n#{native_id}\n/
-    # The plugin sends a later message, once the model is there. It gets no
-    # footer: only the brief does.
-    refute args =~ "--prompt"
-    assert %{"brief" => false, "message" => "More.", "resumed" => true} = constants(context)
+    # A later message gets no footer: only the brief does.
+    refute args =~ "More."
+    assert %{"message" => "More.", "resumed" => true} = constants(context)
     refute constants(context)["launch"] == launch
   end
 

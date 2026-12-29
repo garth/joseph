@@ -432,32 +432,31 @@ const fits = (a, wanted) => same(a, wanted) && (!wanted.variant || a.variant ===
 const LOAD = JOSEPH.model_load ?? 10000
 const SETTLED = JOSEPH.model_settled ?? 1000
 
-// The model every request of this session goes to. OpenCode's terminal UI
-// submits the brief as soon as it has any list of models, which may be
-// before the chosen model's provider has loaded, and then takes the first
-// model there is and keeps the session on it. So a prompt waits here for
-// its model, and the session is put on it. The model is put right again
-// when OpenCode resolves the one for a request, and OpenCode refuses a model
-// it does not have. That covers titles, summaries and subagents, for which
-// OpenCode would choose another.
+// The model every request of this session goes to. Providers load one after
+// another, and OpenCode puts a session on the first model there is when the
+// chosen one has not loaded yet. So a prompt waits here for its model, and
+// the session is put on it. The model is put right again when OpenCode
+// resolves the one for a request, and OpenCode refuses a model it does not
+// have. That covers titles, summaries and subagents, for which OpenCode
+// would choose another.
 //
 // The model is the one Joseph named (`JOSEPH.model`), or else the default
 // in OpenCode's own settings: the agent's model, then the `model` setting.
 // Without either it is the model the session already had, when it is
-// resumed, or the first one of a provider the user has set up. A default
-// that is not to be had is kept, so that it fails.
+// resumed, or the first one of a provider the user has set up. One of the
+// first three that is not to be had is kept, so that it fails.
 //
 // GitHub Copilot's `auto` leaves the choice to Copilot: OpenCode asks it which
 // model to use, in a hook that runs before this one, and the answer is kept for
 // that session's other requests.
 function modelGuard(ctx) {
   let chosen = JOSEPH.model ?? null
-  let titled = false
+  let kept = false
+  let named = false
   const routed = new Map()
   const auto = () => chosen.providerID === "github-copilot" && chosen.id === "auto"
   let choosing = null
   let waited = false
-  let prompted = false
 
   const list = async () => (await ctx.model.list())?.data ?? []
   const offered = async (model) => (await list()).find((one) => same(one, model))
@@ -486,13 +485,16 @@ function modelGuard(ctx) {
     const first = (await ctx.model.default())?.data
     await reading?.dispose?.()
 
-    // The session does not exist yet when its brief has not been submitted.
+    // OpenCode lists the agent that a session without one runs with first.
     const session = await ctx.session.get({ sessionID }).catch(() => null)
     const agents = (await ctx.agent.list())?.data ?? []
-    const agent = agents.find((one) => one.id === (session?.agent ?? "build"))?.model
+    const agent = (session?.agent ? agents.find((one) => one.id === session.agent) : agents[0])?.model
     if (agent) return { providerID: agent.providerID, id: agent.id, variant: agent.variant }
     if (configured) return { providerID: configured.providerID, id: configured.modelID }
-    if (JOSEPH.resumed && session?.model && (await offered(session.model))) return session.model
+    if (JOSEPH.resumed && session?.model) {
+      kept = true
+      return session.model
+    }
     return first ? { providerID: first.providerID, id: first.id } : null
   }
 
@@ -506,15 +508,22 @@ function modelGuard(ctx) {
     chosen ??= choice
   }
 
-  // OpenCode sends a Copilot session's title straight to a small model of
-  // Copilot's, past the hook below, unless the title agent has a model.
-  async function title() {
-    if (titled || !chosen || auto()) return
-    titled = true
+  // Gives the chosen model to each agent that the settings give one of its
+  // own, such as a subagent or the one that writes summaries: OpenCode's
+  // Copilot provider sees an agent's model before the hook below does, and
+  // asks Copilot what to use in place of `auto`. The title agent gets it in
+  // any case, because OpenCode sends a Copilot session's title straight to a
+  // small model of Copilot's, past the hook, unless that agent has a model.
+  async function agents() {
+    if (named || !chosen) return
     const { providerID, id } = chosen
     await ctx.agent.transform((agents) => {
-      agents.update("title", (agent) => (agent.model = { providerID, id }))
+      for (const agent of agents.list()) {
+        if (agent.id === "title" ? auto() : !agent.model) continue
+        agents.update(agent.id, (agent) => (agent.model = { providerID, id }))
+      }
     })
+    named = true
   }
 
   // The chosen model, without a variant it does not have.
@@ -545,13 +554,16 @@ function modelGuard(ctx) {
 
   return {
     ready,
-    name: () => (chosen ? `${chosen.providerID}/${chosen.id}` : null),
-    prompted: () => prompted,
+
+    // Why a turn did not run, when OpenCode does not have the model.
+    problem() {
+      if (!chosen) return NO_CHOICE
+      return modelProblem(`${chosen.providerID}/${chosen.id}`, kept)
+    },
 
     async prompt({ sessionID }) {
-      if (sessionID === JOSEPH.session) prompted = true
       await ready()
-      await title()
+      await agents()
       const model = await wanted()
       if (model) await put(sessionID, model)
     },
@@ -571,15 +583,17 @@ function modelGuard(ctx) {
   }
 }
 
-// Why a turn did not run, when OpenCode does not have the model.
-function modelProblem(name) {
-  if (!name) {
-    return (
-      "OpenCode has no model to run this on, so nothing was sent. Choose a model in Joseph, or set " +
-      "up a provider in OpenCode. OpenCode's free models are used only when one is named in Joseph."
-    )
-  }
-  const why = JOSEPH.model ? "the model chosen for this" : "the default model in OpenCode's settings"
+const NO_CHOICE =
+  "OpenCode has no model to run this on, so nothing was sent. Choose a model in Joseph, or set " +
+  "up a provider in OpenCode. OpenCode's free models are used only when one is named in Joseph."
+
+// `kept` is whether the model is the one the session already had.
+function modelProblem(name, kept) {
+  const why = JOSEPH.model
+    ? "the model chosen for this"
+    : kept
+      ? "the model this session has used so far"
+      : "the default model in OpenCode's settings"
   const free = JOSEPH.model ? "" : " A free model of OpenCode's is used only when it is named in Joseph."
   return (
     `OpenCode does not offer ${name}, ${why}, so nothing was sent, and no other model was used. ` +
@@ -588,54 +602,43 @@ function modelProblem(name) {
   )
 }
 
-const NOT_SENT =
-  "OpenCode did not begin on this message, so nothing was sent to a model. Its terminal may say why, " +
-  "and the text may still be in the input box there."
-
 const NO_MODEL = /^(Model unavailable:|No model is available)/
 
-// Sees the first message of this launch to its turn, and says so when it
-// gets none.
+// Sends the first message of this launch, a new session's brief or the
+// message to a resumed one, and says so when it could not be sent. The
+// terminal UI is not given it: it would submit the message by itself, on
+// another model if the right one was not there yet, and also when this plugin
+// had not loaded.
 //
-// A new session's brief is submitted by the terminal UI, which does not
-// submit it when it has no model to choose from. The message to a session
-// that is resumed is sent from here, once the model is there (`message`):
-// the terminal UI would submit it once, as soon as it had any list of
-// models, and leave it in the input box for good if the session's model was
-// not in that list yet.
+// The session is made before anything else, so that the UI has it open, and
+// takes later messages, even when this one fails. A resumed session may be
+// missing too, if OpenCode stopped before it was made.
 //
 // OpenCode may load a plugin again while it runs, so what has been done is
 // kept outside it.
-const WAIT = JOSEPH.model_wait ?? 30000
-
 async function deliver(ctx, guard) {
   const done = (globalThis[Symbol.for("joseph.delivered")] ??= new Set())
   if (done.has(JOSEPH.launch)) return
   done.add(JOSEPH.launch)
 
+  // The server takes a failure only of a turn that has begun.
   const fail = (error, message) => {
     signal("turn_started", { session_id: JOSEPH.session })
     signal("turn_failed", { session_id: JOSEPH.session, error, message })
   }
 
-  if (JOSEPH.message) {
-    if (!(await guard.ready())) return fail("provider.no-route", modelProblem(guard.name()))
-    try {
-      const sessionID = JOSEPH.session
-      // OpenCode may have stopped before the first message made the session.
-      const session = await ctx.session.get({ sessionID }).catch(() => null)
-      if (!session) await ctx.session.create({ id: sessionID, location: folder ? { directory: folder } : undefined })
-      await ctx.session.prompt({ sessionID, text: JOSEPH.message })
-    } catch (error) {
-      fail("unknown", `${NOT_SENT} OpenCode said: ${error?.message ?? error}`)
-    }
-    return
+  try {
+    const sessionID = JOSEPH.session
+    const session = await ctx.session.get({ sessionID }).catch(() => null)
+    if (!session) await ctx.session.create({ id: sessionID, location: folder ? { directory: folder } : undefined })
+    if (!(await guard.ready())) return fail("provider.no-route", guard.problem())
+    await ctx.session.prompt({ sessionID, text: JOSEPH.message })
+  } catch (error) {
+    fail(
+      "unknown",
+      `OpenCode did not take this message, so nothing was sent to a model. It said: ${error?.message ?? error}`,
+    )
   }
-
-  await sleep(WAIT)
-  if (guard.prompted()) return
-  if (await guard.ready()) fail("unknown", NOT_SENT)
-  else fail("provider.no-route", modelProblem(guard.name()))
 }
 
 export default {
@@ -722,7 +725,7 @@ export default {
               ...used,
               error: data.error?.type ?? null,
               message: NO_MODEL.test(data.error?.message ?? "")
-                ? modelProblem(guard.name())
+                ? guard.problem()
                 : (data.error?.message ?? null),
             })
             break
@@ -730,9 +733,9 @@ export default {
       }
     })().catch(() => {})
 
-    ctx.permission.hook("evaluate", evaluate)
+    await ctx.permission.hook("evaluate", evaluate)
 
-    if (JOSEPH.brief || JOSEPH.message) deliver(ctx, guard).catch(() => {})
+    if (JOSEPH.message) deliver(ctx, guard)
 
     return () => {
       stop.abort()

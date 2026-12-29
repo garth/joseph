@@ -715,12 +715,10 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
           relay: false,
           force_push_script: nil,
           model: @m,
-          brief: false,
           message: nil,
           resumed: false,
           model_load: 1000,
-          model_settled: 200,
-          model_wait: 100
+          model_settled: 200
         },
         more
       )
@@ -739,7 +737,8 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       calls |> noted("signal turn_failed") |> hd()
     end
 
-    test "a brief waits for its model, and the session is put on it", %{dir: dir, cli: cli} do
+    test "a message typed in the terminal waits for its model, and the session is put on it",
+         %{dir: dir, cli: cli} do
       opencode = %{
         lists: [%{models: [@free]}, %{after: 400, models: [@free, @mine]}],
         sessions: %{ses_1: %{model: @free}}
@@ -788,13 +787,29 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       assert [%{"text" => ^left_out}] = title["system"]
     end
 
-    test "the title agent is given the chosen model", %{dir: dir, cli: cli} do
-      opencode = %{lists: [%{models: [@mine]}], sessions: %{ses_1: %{model: @m}}}
-      script = %{prompts: ["ses_1", "ses_1"], opencode: opencode}
+    test "the title agent, and each agent with a model of its own, is given the chosen model",
+         %{dir: dir, cli: cli} do
+      auto = %{"providerID" => "github-copilot", "id" => "auto"}
 
-      {[], calls} = run(dir, constants(cli, %{}), script)
+      opencode = %{
+        lists: [%{models: [@mine]}],
+        sessions: %{ses_1: %{model: @m}},
+        agents: [
+          %{id: "build"},
+          %{id: "title"},
+          %{id: "compaction", model: auto},
+          %{id: "explore", model: auto}
+        ]
+      }
 
-      assert noted(calls, "agent") == [%{"id" => "title", "model" => @m}]
+      for model <- [@m, nil] do
+        File.rm(Path.join(dir, "calls"))
+        script = %{prompts: ["ses_1", "ses_1"], opencode: opencode}
+        {[], calls} = run(dir, constants(cli, %{model: model}), script)
+
+        assert noted(calls, "agent") ==
+                 for(id <- ~w(title compaction explore), do: %{"id" => id, "model" => @m})
+      end
     end
 
     test "the model Copilot picks for `auto` is left, and used for the session's other requests",
@@ -810,7 +825,12 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
         %{sessionID: "ses_child", kind: "primary", model: @free}
       ]
 
-      opencode = %{lists: [%{models: [auto]}], sessions: %{ses_1: %{model: auto}}}
+      opencode = %{
+        lists: [%{models: [auto]}],
+        sessions: %{ses_1: %{model: auto}},
+        agents: [%{id: "title"}]
+      }
+
       script = %{prompts: ["ses_1"], resolves: resolves, opencode: opencode}
 
       {[], calls} = run(dir, constants(cli, %{model: auto}), script)
@@ -861,7 +881,7 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
         ]
       }
 
-      {[], calls} = run(dir, constants(cli, %{brief: true}), script)
+      {[], calls} = run(dir, constants(cli, %{}), script)
 
       assert [%{"model" => @m}] = noted(calls, "submitted")
       assert [%{"model" => @m}] = noted(calls, "resolved")
@@ -870,17 +890,59 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       assert message =~ "nothing was sent, and no other model was used"
     end
 
-    test "a brief OpenCode never submits is reported, once", %{dir: dir, cli: cli} do
-      opencode = %{lists: [], reload: true}
+    test "a brief is sent to a new session once its model is there, and only once",
+         %{dir: dir, cli: cli} do
+      opencode = %{
+        lists: [%{models: [@free]}, %{after: 400, models: [@free, @mine]}],
+        reload: true
+      }
 
-      {[], calls} =
-        run(dir, constants(cli, %{brief: true, model_load: 200}), %{opencode: opencode})
+      {[], calls} = run(dir, constants(cli, %{message: "Do it."}), %{opencode: opencode})
 
-      assert %{"error" => "provider.no-route", "message" => message} =
-               calls |> Enum.uniq() |> failure()
+      assert noted(calls, "created") == ["ses_1"]
 
-      assert length(noted(calls, "signal turn_failed")) == 1
-      assert message =~ "OpenCode does not offer mine/m"
+      assert noted(calls, "prompt") == [
+               %{"sessionID" => "ses_1", "text" => "Do it.", "model" => @m}
+             ]
+
+      assert noted(calls, "signal turn_failed") == []
+    end
+
+    # The session is there all the same, for the terminal UI to show and for
+    # the messages that follow.
+    test "a brief is not sent without its model, which is reported once", %{dir: dir, cli: cli} do
+      for {model, said} <- [
+            {@m, "OpenCode does not offer mine/m"},
+            {nil, "OpenCode has no model to run this on"}
+          ] do
+        File.rm(Path.join(dir, "calls"))
+        constants = constants(cli, %{message: "Do it.", model: model, model_load: 200})
+        {[], calls} = run(dir, constants, %{opencode: %{lists: [], reload: true}})
+
+        assert noted(calls, "created") == ["ses_1"]
+        assert noted(calls, "prompt") == []
+
+        assert %{"error" => "provider.no-route", "message" => message} =
+                 calls |> Enum.uniq() |> failure()
+
+        assert length(noted(calls, "signal turn_failed")) == 1
+        assert message =~ said
+      end
+    end
+
+    test "a first message is reported when OpenCode cannot list its models",
+         %{dir: dir, cli: cli} do
+      for {model, resumed} <- [{@m, false}, {@m, true}, {nil, false}, {nil, true}] do
+        File.rm(Path.join(dir, "calls"))
+        opencode = %{unlisted: "Not today.", sessions: %{ses_1: %{model: @m}}}
+        constants = constants(cli, %{message: "Do it.", model: model, resumed: resumed})
+        {[], calls} = run(dir, constants, %{opencode: opencode})
+
+        assert noted(calls, "prompt") == []
+        assert %{"error" => "unknown", "message" => message} = failure(calls)
+        assert message =~ "nothing was sent to a model"
+        assert message =~ "Not today."
+      end
     end
 
     test "with no model named, the default in OpenCode's settings is taken",
@@ -890,11 +952,19 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       opencode = %{lists: [%{models: [@mine, @other]}]}
       setting = %{"providerID" => "mine", "modelID" => "other"}
       agent = %{"id" => "build", "model" => Map.put(@m, "variant", "high")}
+      plan = %{"id" => "plan", "model" => @m}
 
       for {more, model} <- [
             {%{}, @m},
             {%{setting: setting}, @other},
             {%{setting: setting, agents: [agent]}, agent["model"]},
+            # The agent of the session, or else the one OpenCode lists first.
+            {%{setting: setting, agents: [plan, agent]}, @m},
+            {%{
+               setting: setting,
+               agents: [plan, agent],
+               sessions: %{ses_1: %{agent: "build"}}
+             }, agent["model"]},
             # One that is not to be had is kept, and so fails.
             {%{setting: %{"providerID" => "opencode", "modelID" => "free"}}, @free}
           ] do
@@ -923,6 +993,25 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
              ]
 
       assert noted(calls, "signal turn_failed") == []
+    end
+
+    test "with no model named, a resumed session keeps the model it had",
+         %{dir: dir, cli: cli} do
+      constants = constants(cli, %{message: "More.", resumed: true, model: nil})
+      sessions = %{ses_1: %{model: @m}}
+
+      # It is waited for, even when the list has not changed for a while.
+      late = [%{models: [@other]}, %{after: 600, models: [@other, @mine]}]
+      {[], calls} = run(dir, constants, %{opencode: %{lists: late, sessions: sessions}})
+      assert [%{"text" => "More.", "model" => @m}] = noted(calls, "prompt")
+
+      # Without it, nothing is sent.
+      File.rm!(Path.join(dir, "calls"))
+      gone = %{lists: [%{models: [@other]}], sessions: sessions}
+      {[], calls} = run(dir, constants, %{opencode: gone})
+      assert noted(calls, "prompt") == []
+      assert %{"error" => "provider.no-route", "message" => message} = failure(calls)
+      assert message =~ "OpenCode does not offer mine/m, the model this session has used so far"
     end
 
     test "a message to a resumed session is not sent without its model", %{dir: dir, cli: cli} do

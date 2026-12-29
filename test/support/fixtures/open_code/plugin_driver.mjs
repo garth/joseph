@@ -11,9 +11,10 @@
 //            which OpenCode gives it
 //   default  the model OpenCode takes when nothing names one
 //   setting  the `model` of OpenCode's own settings
-//   agents   OpenCode's agents
+//   agents   OpenCode's agents, the one a session runs with by default first
 //   sessions the sessions OpenCode has, by ID
 //   refuses  what OpenCode says to a prompt sent to it
+//   unlisted what OpenCode says when it cannot list its models
 //   reload   whether OpenCode loads the plugin a second time
 // `prompts` are the sessions a message is submitted to, and `resolves` the
 // models OpenCode is about to use. `skills` are those OpenCode has found by
@@ -102,7 +103,10 @@ const ctx = {
     },
   },
   model: {
-    list: async () => ({ data: models() }),
+    list: async () => {
+      if (opencode.unlisted) throw new Error(opencode.unlisted)
+      return { data: models() }
+    },
     default: async () => ({ data: opencode.default ?? models()[0] }),
     transform: async (change) => {
       change({ default: { get: () => opencode.setting } })
@@ -113,6 +117,7 @@ const ctx = {
     list: async () => ({ data: opencode.agents ?? [] }),
     transform: async (change) =>
       change({
+        list: () => (opencode.agents ?? []).map((agent) => ({ ...agent })),
         update: (id, update) => {
           const agent = {}
           update(agent)

@@ -8,6 +8,7 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
   use ExUnit.Case, async: false
 
   alias Joseph.Harness.{OpenCode, Tmux}
+  alias Joseph.Harness.OpenCode.Screen
   alias Joseph.Sessions.Session
 
   @moduletag :open_code
@@ -242,5 +243,81 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
     assert models(log) == []
     assert [%{"message" => message}] = signals(log, "turn_failed")
     assert message =~ "OpenCode does not offer standin/gone, the model chosen for this"
+
+    # Nor is anything sent for a message typed after it.
+    session = %{session | model: "standin/gone"}
+    until_state(session, :prompt)
+    assert :ok = OpenCode.send(session, "And now?")
+    log = log_until(dir, session, &(outside(&1) != [] or length(signals(&1, "turn_failed")) == 2))
+
+    assert outside(log) == []
+    assert models(log) == []
+    assert %{"message" => ^message} = List.last(signals(log, "turn_failed"))
+  end
+
+  test "the terminal shows the new session, and a message typed there goes to it and to its model",
+       %{dir: dir, session: session, context: context} do
+    session = %{session | model: "standin/m"}
+    assert {:ok, native_id} = OpenCode.start(session, "Hello.", context)
+    log_until(dir, session, &(signals(&1, "turn_ended") != []))
+
+    # OpenCode's home page has no composer that `Screen` takes for one.
+    until_state(session, :prompt)
+    assert :ok = OpenCode.send(session, "And more.")
+    log = log_until(dir, session, &(length(signals(&1, "turn_ended")) == 2))
+
+    assert outside(log) == []
+    assert models(log) == ["standin/m"]
+    assert sent?(log, "And more.")
+    assert Enum.all?(signals(log, "turn_started"), &(&1["session_id"] == native_id))
+  end
+
+  test "without the plugin nothing is sent, not even what is typed for the task",
+       %{dir: dir, session: session, context: context} do
+    # OpenCode finds a plugin that cannot be loaded.
+    plugin = Path.join(context.runtime_dir, "plugin/index.js")
+    "#!/bin/sh\n" <> inside = File.read!(Path.join(dir, "inside"))
+    script(dir, "inside", "echo 'throw new Error()' > '#{plugin}'\n" <> inside)
+
+    session = %{session | model: "standin/gone"}
+    assert {:ok, _} = OpenCode.start(session, "Hello.", context)
+    assert "" <> _ = until_screen(session, &(&1 =~ "plugin failed"))
+
+    # Longer than the UI takes to have its models.
+    Process.sleep(3000)
+    assert {:hold, :dialog} = OpenCode.send(session, "And more.")
+    assert log(dir) == []
+
+    # The screen comes to rest, so the server's stall check reports the task.
+    assert still?(session, 300)
+  end
+
+  defp still?(_session, 0), do: false
+
+  defp still?(session, attempts) do
+    if DateTime.diff(DateTime.utc_now(), OpenCode.last_output(session)) >= 5 do
+      true
+    else
+      Process.sleep(100)
+      still?(session, attempts - 1)
+    end
+  end
+
+  defp until_state(session, state), do: until_screen(session, &(Screen.state(&1) == state))
+
+  defp until_screen(session, done?, attempts \\ 300) do
+    {:ok, screen} = Tmux.capture(session, escapes: true)
+
+    cond do
+      done?.(screen) ->
+        screen
+
+      attempts == 0 ->
+        flunk("The screen: #{Screen.plain(screen)}")
+
+      true ->
+        Process.sleep(100)
+        until_screen(session, done?, attempts - 1)
+    end
   end
 end
