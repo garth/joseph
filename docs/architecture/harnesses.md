@@ -251,6 +251,11 @@ The screen fixtures are in `test/support/fixtures/open_code/`.
 The server is run as `--standalone` runs it (`opencode serve --stdio --port 0`, with a password of its own in `OPENCODE_PASSWORD`), asked for `/api/plugin` until that lists something, and then for `/api/model` until the list has stayed the same for three seconds (`:settle_ms`), everything within 30 seconds (`:timeout_ms`).
 The second wait is for the account's own list, which a provider fetches after the plugins have loaded and for which OpenCode gives no signal: with GitHub Copilot, `opencode models` prints the list from before it, which names models the account may not use (41 against 25 when checked with 2.4.1).
 An empty list, like no answer, is a failure: a warning is logged, the last good list stands and it is asked for again after five minutes, not six hours.
+A list that has not settled by the deadline, or when a read fails, is used with a warning and asked for again after five minutes too, but never takes the place of a settled one.
+Each answer is read in a process of its own, ended at the deadline (the last read has a second at least), and may be 16 MiB at most (`:max_bytes`).
+The address the server prints is taken only as plain HTTP to 127.0.0.1 with a port and no user part.
+The server is not started without GNU `timeout`, what it prints after its address is dropped, and nothing raised while an answer is handled crashes a process.
+Checked by hand on 2026-12-28 with 2.4.1: the private server listens on 127.0.0.1 only and answers 401 without the password on every `/api` path tried (`/` and `/doc` give its web page to anyone on the machine).
 A call that finds that time over with no list to give waits for the new one.
 The list is kept six hours in `:persistent_term`, refreshed in the background, and asked for again after five minutes when OpenCode does not answer.
 The answer holds each provider's settings, keys among them, so `Catalogue.parse/1` reads only the ID, name and variants, and nothing the server writes or sends is logged.

@@ -19,7 +19,9 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
   for it. When OpenCode cannot be read, or gives no model at all, a
   warning is logged, the last list stands (empty when there is none) and
   it is asked for again after `@retry_after`. A call that then has no
-  list to give waits for that.
+  list to give waits for that. A list that had not settled is used, with a
+  warning, and asked for again after `@retry_after` too, but never takes
+  the place of one that had.
   """
 
   alias Joseph.Harness.OpenCode.Server
@@ -42,13 +44,13 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
     now = System.monotonic_time(:millisecond)
 
     case :persistent_term.get(key, nil) do
-      {at, models, ttl} when now - at < ttl ->
+      {at, models, ttl, _settled?} when now - at < ttl ->
         models
 
-      {at, [], _ttl} ->
+      {at, [], _ttl, _settled?} ->
         fetch_once(key, at)
 
-      {at, models, _ttl} ->
+      {at, models, _ttl, _settled?} ->
         Task.start(fn -> refresh(key, at) end)
         models
 
@@ -73,7 +75,7 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
       {{__MODULE__, :fetch}, self()},
       fn ->
         case :persistent_term.get(key, nil) do
-          {at, models, _ttl} when at != seen -> models
+          {at, models, _ttl, _settled?} when at != seen -> models
           _none_or_seen -> store(key, fetch())
         end
       end,
@@ -88,7 +90,7 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
     if :global.set_lock(lock, [node()], 0) do
       try do
         case :persistent_term.get(key, nil) do
-          {^seen, _models, _ttl} -> store(key, fetch())
+          {^seen, _models, _ttl, _settled?} -> store(key, fetch())
           _newer_or_none -> :ok
         end
       after
@@ -99,20 +101,26 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
     :ok
   end
 
-  defp store(key, {:ok, models}) do
-    :persistent_term.put(key, {System.monotonic_time(:millisecond), models, @fresh_for})
-    models
+  # What is kept: when, the list, for how long, and whether it had settled.
+  defp store(key, {:ok, models}), do: keep(key, models, @fresh_for, true)
+
+  defp store(key, {:unsettled, models}) do
+    case :persistent_term.get(key, nil) do
+      {_at, [_ | _] = settled, _ttl, true} -> keep(key, settled, @retry_after, true)
+      _none_settled -> keep(key, models, @retry_after, false)
+    end
   end
 
   defp store(key, :error) do
-    last =
-      case :persistent_term.get(key, nil) do
-        {_at, models, _ttl} -> models
-        nil -> []
-      end
+    case :persistent_term.get(key, nil) do
+      {_at, models, _ttl, settled?} -> keep(key, models, @retry_after, settled?)
+      nil -> keep(key, [], @retry_after, false)
+    end
+  end
 
-    :persistent_term.put(key, {System.monotonic_time(:millisecond), last, @retry_after})
-    last
+  defp keep(key, models, ttl, settled?) do
+    :persistent_term.put(key, {System.monotonic_time(:millisecond), models, ttl, settled?})
+    models
   end
 
   defp fetch do
@@ -124,6 +132,8 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
         case Server.models(command, dir, &listed/1) do
           {:ok, [_ | _] = models} -> {:ok, models}
           {:ok, []} -> unread("the list was empty")
+          {:unsettled, [_ | _] = models, reason} -> unsettled(models, reason)
+          {:unsettled, [], _reason} -> unread("the list was empty")
           {:error, reason} -> unread(reason)
         end
 
@@ -131,6 +141,11 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
       {:error, _reason} ->
         :error
     end
+  end
+
+  defp unsettled(models, reason) do
+    Logger.warning("OpenCode's model list had not settled (#{reason}); it is read again soon")
+    {:unsettled, models}
   end
 
   defp unread(reason) do
