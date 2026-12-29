@@ -50,6 +50,7 @@ Build notes for people and agents changing the code, one file for each area in [
 | [android.md](architecture/android.md) | The Android app and the connection it keeps to the server |
 | [usage.md](architecture/usage.md) | Plan usage |
 | [messages.md](architecture/messages.md) | Messages between linked tasks: links, chains, limits, delivery |
+| [sandbox.md](architecture/sandbox.md) | The sandbox a task's agent can run in: who is sandboxed, what it sees, how it is started |
 
 ## Plans and research
 

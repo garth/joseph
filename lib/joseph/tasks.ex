@@ -87,7 +87,7 @@ defmodule Joseph.Tasks do
   # clean-up, or relabelled by another request, before the task is created
   # in it (`create_in/2`). The next try looks again.
   defp delegate(caller, attrs, tries) do
-    case delegate_once(caller, attrs) do
+    case caller |> delegate_once(attrs) |> sandbox_ignored() do
       {:error, reason} when reason in [:workspace_removed, :workspace_changed] and tries > 1 ->
         delegate(caller, attrs, tries - 1)
 
@@ -106,11 +106,13 @@ defmodule Joseph.Tasks do
          peers = List.wrap(attrs[:peers]),
          :ok <-
            check_peers(caller, peers, peer_target(spec, policy, attrs), attrs[:peer_purpose]),
+         {:ok, sandbox} <- sandbox(spec, settings.harness),
          {:ok, workspace} <-
            Workspaces.create(spec,
              name: attrs[:name],
              scratch_ttl: policy.scratch_ttl,
-             git_mode: policy.git_mode
+             git_mode: policy.git_mode,
+             sandbox: sandbox != nil
            ) do
       occupant = Workspaces.active_session(workspace)
 
@@ -153,6 +155,11 @@ defmodule Joseph.Tasks do
           }
 
           session_attrs =
+            if sandbox,
+              do: Map.merge(session_attrs, %{sandbox: true, sandbox_rule: sandbox}),
+              else: session_attrs
+
+          session_attrs =
             with true <- attrs[:after_reset] == true,
                  {:ok, at} <- Resets.start_after(settings.harness, settings.model) do
               Map.merge(session_attrs, %{wait_for: settings.harness, wait_until: at})
@@ -177,6 +184,29 @@ defmodule Joseph.Tasks do
       end
     end
   end
+
+  # Whether the new task is to run in the sandbox, settled before its
+  # workspace is made: the setting that decided, or `nil` for a task
+  # outside it. A sandboxed task on a repository gets a repository of its
+  # own, so the workspace has to be made for the answer, and a task that
+  # must be sandboxed and cannot be, with this harness or on this
+  # server, is refused before anything is made or changed for it.
+  defp sandbox(spec, harness) when is_map(spec) do
+    type = spec[:type] || "none"
+
+    with {:ok, :on, rule} <- Joseph.Sandbox.wanted(type, if(type == "repo", do: spec[:repo])),
+         {:ok, adapter} <- Harness.fetch(harness),
+         :ok <- Joseph.Sandbox.able(adapter, harness, type, spec[:lane]) do
+      {:ok, rule}
+    else
+      {:ok, :off, _rule} -> {:ok, nil}
+      :error -> {:error, {:sandbox, {:harness, harness}}}
+      {:error, reason} -> {:error, {:sandbox, reason}}
+    end
+  end
+
+  # What is no workspace at all is refused where workspaces are made.
+  defp sandbox(_spec, _harness), do: {:ok, nil}
 
   # A brief has a key, so that one a slow session gave no answer to can be
   # sent again and is still queued once.
@@ -204,6 +234,20 @@ defmodule Joseph.Tasks do
       _none -> spec
     end
   end
+
+  # A section of the policy that was left out for a mistake in it
+  # (`Joseph.Policy.load/0`) is no secret: Joseph is told with the task.
+  defp sandbox_ignored({:ok, %{decision: decision} = result}) when decision != "ask" do
+    case Policy.load() do
+      {:ok, %Policy{sandbox_problem: problem}} when is_binary(problem) ->
+        {:ok, Map.put(result, :sandbox_ignored, Joseph.Sandbox.ignored(problem))}
+
+      _ ->
+        {:ok, result}
+    end
+  end
+
+  defp sandbox_ignored(result), do: result
 
   # A refusal of the peers `start_task` named says so, so that Joseph is
   # told which peer and which rule, and that no task was started.

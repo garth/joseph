@@ -186,6 +186,47 @@ let
       ok = (environment { services.joseph.environment.JOSEPH_GIT_JAIL = ""; }).JOSEPH_GIT_JAIL == "";
     }
     {
+      name = "no task sandbox unless turned on";
+      ok =
+        !(environment { } ? JOSEPH_TASK_SANDBOX) && !(environment { } ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE);
+    }
+    {
+      # Turning the sandbox off leaves the homes of earlier tasks, which
+      # the server can remove only where it is told they are.
+      name = "the homes' folder is named with the sandbox off too";
+      ok =
+        (environment { }).JOSEPH_SANDBOXES_DIR or null == "/var/lib/joseph/sandboxes"
+        &&
+          (environment { services.joseph.paths.sandboxes = "/srv/homes"; }).JOSEPH_SANDBOXES_DIR or null
+          == "/srv/homes";
+    }
+    {
+      name = "sandbox.enable names bubblewrap and the homes' folder";
+      ok =
+        let
+          env = environment { services.joseph.sandbox.enable = true; };
+        in
+        env.JOSEPH_TASK_SANDBOX == "${pkgs.bubblewrap}/bin/bwrap"
+        && env.JOSEPH_SANDBOXES_DIR == "/var/lib/joseph/sandboxes"
+        && !(env ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)
+        && !(env ? JOSEPH_CLAUDE_LOGIN_DIR);
+    }
+    {
+      name = "the sandbox's settings reach the server";
+      ok =
+        let
+          env = environment {
+            services.joseph.sandbox = {
+              enable = true;
+              claudeTokenFile = "/run/keys/claude-token";
+            };
+            services.joseph.claude.loginDir = "/var/lib/joseph/claude-login";
+          };
+        in
+        env.JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE == "/run/keys/claude-token"
+        && env.JOSEPH_CLAUDE_LOGIN_DIR == "/var/lib/joseph/claude-login";
+    }
+    {
       name = "claude.package names the command";
       ok = (environment withClaude).JOSEPH_CLAUDE_COMMAND == "${claude}/bin/claude";
     }
@@ -713,6 +754,19 @@ pkgs.runCommand "joseph-module-check" { nativeBuildInputs = [ pkgs.nginx ]; } (
       for line in 'proxy_pass http://127.0.0.1:4000;' 'access_log off;' 'error_log /dev/null;'; do
         grep -qF "$line" links || { echo "the login links' location has no $line" >&2; exit 1; }
       done
+
+      # The folder of the sandboxes' homes is made at the start only with
+      # the sandbox on.
+      if grep -qF /var/lib/joseph/sandboxes ${(service { }).serviceConfig.ExecStart}; then
+        echo "the start makes the sandboxes' folder with the sandbox off" >&2
+        exit 1
+      fi
+      grep -q "mkdir -p -m 0700 .*/var/lib/joseph/sandboxes" ${
+        (service { services.joseph.sandbox.enable = true; }).serviceConfig.ExecStart
+      } || {
+        echo "the start does not make the sandboxes' folder with the sandbox on" >&2
+        exit 1
+      }
 
       [ "$(${bothCodexes}/bin/codex)" = "from the host" ] || {
         echo "the module's Codex takes the place of the host's" >&2

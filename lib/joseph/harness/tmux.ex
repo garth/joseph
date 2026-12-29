@@ -36,6 +36,63 @@ defmodule Joseph.Harness.Tmux do
   @delete_buffer_retry_ms 10_000
 
   @launcher "launch.sh"
+  # The options of a sandboxed launch, which hold the session's token.
+  @sandbox_args "sandbox.args"
+  # Where a sandboxed launch says, from inside, that the sandbox is there.
+  # It is empty until then.
+  @sandbox_inside "sandbox.inside"
+  # Where bubblewrap says how the command it ran ended, as JSON.
+  @sandbox_status "sandbox.status"
+
+  # What bubblewrap runs in the sandbox: a shell that first compares each
+  # folder of the task's with the one the server checked, by device and
+  # inode. The mounts can no longer change, so what passes here is what
+  # the agent has. The arguments before `--` are the program that reads
+  # them and then each folder with what it has to be.
+  #
+  # After that the shell makes sure the
+  # agent's command is there and becomes the agent. A shell cannot say that
+  # it has become something else, and an `exec` can still fail, for one
+  # when the interpreter a script names is missing. So a process beside it
+  # watches its command line, which changes only once the `exec` has
+  # worked, and says so on the descriptor the launcher opened for it. While
+  # the shell is ending the line reads as empty. Some shells read it a byte
+  # at a time and get only its beginning when the shell ends or changes
+  # meanwhile, so a changed line counts once it can be read again: after
+  # the shell's end it never can. The watcher is the
+  # sandbox's own child and not the agent's, and ends when it has spoken.
+  # When the `exec` fails the shell ends, and the sandbox and the watcher
+  # with it.
+  @inside_shell "/bin/sh"
+  @inside """
+  stat=$1
+  shift
+  while [ "$1" != "--" ]; do
+    [ "$("$stat" -c %d:%i -- "$1" 2>/dev/null)" = "$2" ] || {
+      echo "joseph: $1 is not the folder that was checked" >&2
+      exit 70
+    }
+    shift 2
+  done
+  shift
+  command -v "$1" >/dev/null 2>&1 || { echo "joseph: $1 is not in the sandbox" >&2; exit 127; }
+  IFS= read -r was </proc/$$/cmdline
+  [ -n "$was" ] || { echo "joseph: the agent's start could not be watched" >&2; exit 70; }
+  (
+    while [ -d "/proc/$$" ]; do
+      now=
+      IFS= read -r now </proc/$$/cmdline
+      if [ -n "$now" ] && [ "$now" != "$was" ]; then
+        now=
+        IFS= read -r now </proc/$$/cmdline
+        [ -z "$now" ] || { echo inside >&8; exit; }
+      fi
+      sleep 0.02
+    done </dev/null >/dev/null 2>&1 &
+  )
+  exec 8>&-
+  exec "$@"
+  """
 
   @doc "The tmux session name for a Joseph session."
   def name(%Session{id: id}), do: "joseph-" <> id
@@ -64,6 +121,11 @@ defmodule Joseph.Harness.Tmux do
   A session of that name that is there already is settled in the same way,
   and is never killed: it is the shell of an earlier start that is about
   to end, or this launcher's own agent.
+
+  For a session in the sandbox the launcher having run is not enough,
+  since bubblewrap may still fail: the start is `:ok` only once the
+  sandbox has said from inside that it is there (`launcher/4`). One that
+  does not is ended and is `{:error, {:sandbox, :not_entered}}`.
   """
   def start(%Session{} = session, argv, cwd) do
     args =
@@ -138,15 +200,13 @@ defmodule Joseph.Harness.Tmux do
 
     case if(gone?, do: :gone, else: {claim, presence(session)}) do
       :gone ->
-        :ok
+        entered(session, path, wait)
 
       {{:ran, _note}, presence} when presence != :gone ->
-        :ok
+        entered(session, path, wait)
 
       {claim, presence} ->
-        kill_session(session, 2)
-        give_up(Path.dirname(path))
-        discard(path)
+        end_launch(session, path)
 
         if claim == :void and presence != :gone do
           {:error, :timeout}
@@ -158,6 +218,62 @@ defmodule Joseph.Harness.Tmux do
           {:error, :launcher_left}
         end
     end
+  end
+
+  # How often the terminal is asked whether it is still there while a
+  # sandbox is being made.
+  @enter_poll_ms 50
+
+  # A launcher that has gone has run the agent, except for a session in
+  # the sandbox: that one runs bubblewrap, which may still fail to make
+  # the sandbox or to find the agent's command in it. So a sandboxed start
+  # counts only once the shell that bubblewrap runs inside has become the
+  # agent, which is when the file the launcher opened is written to
+  # (`sandboxed/4`), or once bubblewrap has said that what it ran ended
+  # with status 0: an agent can be over before anybody looks, and a shell
+  # that did not become the agent never ends that way. A terminal that
+  # ends without that started no agent, and neither did one that has not
+  # written it by the end of the wait, which is ended.
+  defp entered(%Session{sandbox: true} = session, path, wait) do
+    dir = Path.dirname(path)
+    within?(fn -> entered?(dir) or presence(session) == :gone end, wait, @enter_poll_ms)
+
+    if entered?(dir) do
+      :ok
+    else
+      end_launch(session, path)
+
+      Logger.error(
+        "Bubblewrap did not start the agent of #{name(session)} in its sandbox, so no agent runs"
+      )
+
+      {:error, {:sandbox, :not_entered}}
+    end
+  end
+
+  defp entered(_session, _path, _wait), do: :ok
+
+  defp entered?(runtime_dir) do
+    case File.lstat(Path.join(runtime_dir, @sandbox_inside)) do
+      {:ok, %File.Stat{type: :regular, size: size}} when size > 0 -> true
+      _ -> ended_well?(Path.join(runtime_dir, @sandbox_status))
+    end
+  end
+
+  defp ended_well?(path) do
+    case File.read(path) do
+      {:ok, text} -> text =~ ~r/"exit-code"\s*:\s*0\s*[,}]/
+      _ -> false
+    end
+  end
+
+  # Ends a start that failed: its shell, its claim, and the files that
+  # hold the session's token.
+  defp end_launch(session, path) do
+    kill_session(session, 2)
+    give_up(Path.dirname(path))
+    discard(Path.join(Path.dirname(path), @sandbox_args))
+    discard(path)
   end
 
   # A launcher's claim is a file `launch-<id>.waiting`. Whoever renames it
@@ -229,15 +345,22 @@ defmodule Joseph.Harness.Tmux do
   A session with an agent and no claim at all was started by a server that
   wrote none. That agent is healthy, so it is `{:ran, note}` too, with
   nothing in the note.
+
+  For a session in the sandbox a launcher that ran started the agent only
+  if the sandbox said so from inside, as for `start/3`. Without that, a
+  terminal that has gone started none (`:none`), and one that is still
+  there may yet: `{:error, :sandbox_not_entered}`, to be asked again.
   """
   def last_launch(%Session{id: id} = session) do
-    case void(Path.join(Joseph.Paths.get(:runtime), id)) do
+    dir = Path.join(Joseph.Paths.get(:runtime), id)
+
+    case void(dir) do
       {:ran, note} ->
-        {:ran, note}
+        ran(session, dir, note)
 
       :none ->
         case presence(session) do
-          :alive -> {:ran, %{native_session_id: nil, input_seq: nil}}
+          :alive -> ran(session, dir, %{native_session_id: nil, input_seq: nil})
           :gone -> :none
           error -> error
         end
@@ -246,6 +369,26 @@ defmodule Joseph.Harness.Tmux do
         :none
     end
   end
+
+  defp ran(%Session{sandbox: true} = session, dir, note) do
+    if entered?(dir) do
+      {:ran, note}
+    else
+      case presence(session) do
+        :alive ->
+          {:error, :sandbox_not_entered}
+
+        :gone ->
+          give_up(dir)
+          :none
+
+        error ->
+          error
+      end
+    end
+  end
+
+  defp ran(_session, _dir, note), do: {:ran, note}
 
   # Removes a file with a session's token in it. In a folder that lets
   # nothing be removed the file can still be emptied, and one that cannot
@@ -335,16 +478,39 @@ defmodule Joseph.Harness.Tmux do
   Git's numbered settings are exported afresh when the operator has made
   one of them the server's alone (`Joseph.ServerEnv.git_env/1`), unless
   `env` has a set of its own.
+
+  When `note` has a `:sandbox` (`Joseph.Sandbox`, as a launch context of
+  a sandboxed session does), the script runs `argv` inside it and exports
+  nothing. Bubblewrap is started with an empty environment and given, in
+  this order: the variables the sandbox passes on, each only if the tmux
+  server has it; then its options, with `env` and the sandbox's own
+  variables among them, which it reads from a file the script has opened
+  and removed (`sandbox.args`, written as the launcher is). So the agent
+  has exactly the variables that are named, and the session's token is
+  on no command line, in no process outside the sandbox and in no file
+  once the agent runs.
+
+  Bubblewrap does not run `argv` itself. It runs a shell (`/bin/sh`)
+  that checks the command is there and becomes the agent. A process it
+  leaves beside it writes to `sandbox.inside`, a file beside the
+  launcher that the script opened for it and that is empty until then,
+  once the shell has become the agent. Nothing outside the sandbox writes
+  there and a failed `exec` leaves it empty, so `start/3` and
+  `last_launch/1` take a sandboxed agent to have started only once the
+  file holds something, or once bubblewrap has written to
+  `sandbox.status` that the agent ended with status 0.
+
+  First of all the shell looks at each of the sandbox's `:pins`, and ends
+  when a folder mounted there is not the one the server checked.
   """
   def launcher(runtime_dir, argv, env, note \\ %{}) do
     path = Path.join(runtime_dir, @launcher)
     claim = claim!(runtime_dir, note)
-    env = if env["GIT_CONFIG_COUNT"], do: env, else: Map.merge(Joseph.ServerEnv.git_env(), env)
 
-    exports =
-      for {key, value} <- Enum.sort(env), value != nil do
-        unless key =~ ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, do: raise(ArgumentError, "bad name #{key}")
-        ["export ", key, "=", shell_quote(to_string(value)), "\n"]
+    run =
+      case note[:sandbox] do
+        %Joseph.Sandbox{} = sandbox -> sandboxed(runtime_dir, sandbox, argv, env)
+        _none -> [exports(env), "exec ", Enum.map_join(argv, " ", &shell_quote/1), "\n"]
       end
 
     Joseph.PrivateFile.write!(path, [
@@ -353,13 +519,74 @@ defmodule Joseph.Harness.Tmux do
       ~s( || { echo "joseph: this start was given up" >&2; exit 70; }\n),
       ~s(rm -f -- "$0" && ! [ -e "$0" ] || ),
       ~s({ echo "joseph: the launcher could not remove itself" >&2; exit 70; }\n),
-      exports,
-      "exec ",
-      Enum.map_join(argv, " ", &shell_quote/1),
-      "\n"
+      run
     ])
 
     [System.find_executable("sh") || "/bin/sh", path]
+  end
+
+  @name ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/
+
+  defp exports(env) do
+    env = if env["GIT_CONFIG_COUNT"], do: env, else: Map.merge(Joseph.ServerEnv.git_env(), env)
+
+    for {key, value} <- Enum.sort(env), value != nil do
+      unless key =~ @name, do: raise(ArgumentError, "bad name #{key}")
+      ["export ", key, "=", shell_quote(to_string(value)), "\n"]
+    end
+  end
+
+  # Bubblewrap reads its options from the file as they are, each ended by
+  # a zero byte, so no value needs quoting and none can hold that byte.
+  defp sandboxed(runtime_dir, %Joseph.Sandbox{} = sandbox, argv, env) do
+    file = Path.join(runtime_dir, @sandbox_args)
+    env = Map.merge(sandbox.env, env)
+
+    settings =
+      for {key, value} <- Enum.sort(env), value != nil do
+        unless key =~ @name, do: raise(ArgumentError, "bad name #{key}")
+        ["--setenv", key, to_string(value)]
+      end
+
+    options = sandbox.args ++ List.flatten(settings)
+
+    if Enum.any?(options, &String.contains?(&1, <<0>>)),
+      do: raise(ArgumentError, "a zero byte in the sandbox's options")
+
+    Joseph.PrivateFile.write!(file, Enum.map(options, &[&1, 0]))
+
+    # Written anew and empty for each launch, so that what an earlier one
+    # said counts for nothing.
+    marker = Path.join(runtime_dir, @sandbox_inside)
+    status = Path.join(runtime_dir, @sandbox_status)
+    for path <- [marker, status], do: Joseph.PrivateFile.write!(path, "")
+
+    pass =
+      for name <- sandbox.pass, name =~ @name, not Map.has_key?(env, name) do
+        ~s(if [ "${#{name}+x}" ]; then set -- "$@" --setenv #{name} "$#{name}"; fi\n)
+      end
+
+    [
+      ["exec 9< ", shell_quote(file)],
+      ~s( || { echo "joseph: the sandbox's options could not be read" >&2; exit 70; }\n),
+      ["rm -f -- ", shell_quote(file), " && ! [ -e ", shell_quote(file), " ] || "],
+      ~s({ echo "joseph: the sandbox's options could not be removed" >&2; exit 70; }\n),
+      ["exec 8> ", shell_quote(marker), " 7> ", shell_quote(status)],
+      ~s( || { echo "joseph: the sandbox's start could not be recorded" >&2; exit 70; }\n),
+      "set --\n",
+      pass,
+      [
+        "exec ",
+        shell_quote(sandbox.command),
+        ~s( --clearenv "$@" --json-status-fd 7 --args 9 -- )
+      ],
+      [@inside_shell, " -c ", shell_quote(@inside), " sh "],
+      [shell_quote(sandbox.stat || ""), " "],
+      for({folder, identity} <- sandbox.pins, do: [shell_quote(folder), " ", identity, " "]),
+      "-- ",
+      Enum.map_join(argv, " ", &shell_quote/1),
+      "\n"
+    ]
   end
 
   defp claim!(runtime_dir, note) do
@@ -375,6 +602,7 @@ defmodule Joseph.Harness.Tmux do
   @doc "Removes the launcher in `runtime_dir` if it is still there."
   def remove_launcher(runtime_dir) do
     void(runtime_dir)
+    discard(Path.join(runtime_dir, @sandbox_args))
     discard(Path.join(runtime_dir, @launcher))
   end
 

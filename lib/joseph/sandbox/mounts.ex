@@ -1,0 +1,112 @@
+defmodule Joseph.Sandbox.Mounts do
+  @moduledoc """
+  The options that tell bubblewrap what a sandboxed task can see
+  (`Joseph.Sandbox`). Nothing is there unless it is named here.
+
+  `args/1` takes what belongs to the task:
+
+    * `:home`, the task's own home folder, which goes where the server's
+      user has theirs, so that every program finds its settings in the
+      place it expects and finds only the task's own
+    * `:tmp`, the task's own temporary folder, which goes at `/tmp`
+    * `:write`, the folders the task may change
+    * `:read`, the folders and files it may only read
+    * `:write_at` and `:read_at`, the same as `{from, to}` pairs, for a
+      folder or file that is mounted at another path than its own: the
+      task's view of the attachments, and a folder of the policy's, which
+      is taken from where it really is and put at the path the policy
+      names
+    * `:cwd`, where its agent starts
+
+  and adds what every task gets from the system, read-only: the Nix
+  store, `/bin` and `/usr` where they exist, and the entries of `/etc` in
+  `@etc`. An entry of `/etc` that is a link into the Nix store, as most
+  are on NixOS, is made again as a link, so that it stays right when the
+  system is rebuilt while the task runs; any other is mounted as the file
+  or folder it is now. `/run` is empty apart from `/run/current-system`,
+  `/proc` shows the task's own processes and `/dev` is a small one of its
+  own.
+
+  Every other path is mounted where it is outside, so a path in a brief,
+  a log or an error means the same inside. What the task writes to is mounted
+  as a folder and never as a single file in it that a program replaces by
+  renaming, since the mount would go on showing the old file. A single
+  file it only reads, such as the user's settings, shows what the file
+  held when the agent started.
+
+  The folders are sorted so that one inside another comes after it, and
+  a folder the task may write to that lies inside a read-only one stays
+  writable.
+  """
+
+  # Each task has its own process IDs, System V IPC, host name and
+  # control groups. The network is the machine's own in this phase.
+  @namespaces ~w(--die-with-parent --unshare-user --unshare-pid --unshare-ipc --unshare-uts
+                 --unshare-cgroup)
+
+  @system ~w(/nix/store /bin /usr /lib /lib64)
+
+  # What programs read in /etc to find users, hosts, certificates, time
+  # zones, shells' and tools' settings. Nothing here is a secret.
+  @etc ~w(passwd group nsswitch.conf resolv.conf hosts hostname localtime zoneinfo ssl pki
+          ca-certificates nix os-release profile bashrc zshrc zshenv zprofile zinputrc inputrc
+          terminfo fonts mime.types services protocols shells login.defs gitconfig ld.so.cache
+          ld.so.conf ld.so.conf.d alternatives set-environment profiles static claude-code)
+
+  @doc "The namespaces a sandbox has of its own, as bubblewrap's options."
+  def namespaces, do: @namespaces
+
+  @doc "Bubblewrap's options for a task, as above."
+  def args(%{home: {home, at}, tmp: tmp, cwd: cwd} = spec) do
+    folders =
+      [{:write, home, at}, {:write, tmp, "/tmp"}] ++
+        for(path <- Map.get(spec, :write, []), do: {:write, path, path}) ++
+        for({from, to} <- Map.get(spec, :write_at, []), do: {:write, from, to}) ++
+        for(path <- Map.get(spec, :read, []), do: {:read, path, path}) ++
+        for({from, to} <- Map.get(spec, :read_at, []), do: {:read, from, to})
+
+    @namespaces ++
+      ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/run"] ++
+      Enum.flat_map(@system, &["--ro-bind-try", &1, &1]) ++
+      etc() ++
+      current_system() ++
+      binds(folders) ++
+      ["--chdir", cwd]
+  end
+
+  # A folder inside another is mounted after it, or it would be hidden.
+  # Sorting by the number of parts does that, and the sort is stable, so
+  # of two entries for one place the later one counts: `:write` is put
+  # last.
+  defp binds(folders) do
+    folders
+    |> Enum.uniq()
+    |> Enum.sort_by(fn {mode, _from, to} -> {length(Path.split(to)), mode == :write} end)
+    |> Enum.flat_map(fn
+      {:read, from, to} -> ["--ro-bind", from, to]
+      {:write, from, to} -> ["--bind", from, to]
+    end)
+  end
+
+  defp etc do
+    Enum.flat_map(@etc, fn name ->
+      path = Path.join("/etc", name)
+      real = Joseph.Workspaces.Git.Dirs.real(path)
+
+      cond do
+        not File.exists?(real) -> []
+        String.starts_with?(real, "/nix/store/") -> ["--symlink", real, path]
+        true -> ["--ro-bind", real, path]
+      end
+    end)
+  end
+
+  # NixOS keeps the running system's programs behind this link, and PATH
+  # names it.
+  defp current_system do
+    case File.read_link("/run/current-system") do
+      {:ok, "/nix/store/" <> _ = target} -> ["--symlink", target, "/run/current-system"]
+      _ -> []
+    end
+  end
+end

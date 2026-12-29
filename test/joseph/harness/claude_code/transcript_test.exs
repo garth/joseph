@@ -234,6 +234,25 @@ defmodule Joseph.Harness.ClaudeCode.TranscriptTest do
       assert {:error, :missing} = Transcript.read(session)
     end
 
+    test "a sandboxed agent's transcript is one in its own home alone",
+         %{session: session, dir: dir} do
+      session = %{session | sandbox: true}
+      projects = Transcript.projects_dir(session)
+      on_exit(fn -> Joseph.Sandbox.remove(session.id) end)
+      name = session.native_session_id <> ".jsonl"
+
+      # A folder of transcripts that is a link out of the home is not read.
+      File.mkdir_p!(Path.join(dir, "elsewhere"))
+      File.cp!(@fixture, Path.join([dir, "elsewhere", name]))
+      File.mkdir_p!(projects)
+      File.ln_s!(Path.join(dir, "elsewhere"), Path.join(projects, "linked"))
+      assert {:error, :missing} = Transcript.read(session)
+
+      File.mkdir_p!(Path.join(projects, "own"))
+      File.cp!(@fixture, Path.join([projects, "own", name]))
+      assert {:ok, %{total: 11}} = Transcript.read(session)
+    end
+
     test "the latest is read when two folders hold one", %{session: session, path: path, dir: dir} do
       File.cp!(@fixture, path)
       File.touch!(path, System.os_time(:second) - 60)
@@ -247,6 +266,153 @@ defmodule Joseph.Harness.ClaudeCode.TranscriptTest do
       )
 
       assert {:ok, %{entries: [%{text: "The newer one."}], total: 1}} = Transcript.read(session)
+    end
+  end
+
+  # An agent in the sandbox can put anything where its transcript is, at
+  # any moment, so the server reads only the file it has opened and
+  # checked.
+  describe "a sandboxed agent's transcript" do
+    setup %{session: session} do
+      session = %{session | sandbox: true}
+      project = Path.join(Transcript.projects_dir(session), "-srv-work-export")
+      File.mkdir_p!(project)
+      on_exit(fn -> Joseph.Sandbox.remove(session.id) end)
+      path = Path.join(project, session.native_session_id <> ".jsonl")
+      File.cp!(@fixture, path)
+      %{session: session, path: path}
+    end
+
+    # Puts `this` in the transcript's place once the server has looked at
+    # it and before it opens it.
+    defp swap(this), do: Process.put({Transcript, :before_open}, this)
+
+    defp said(text, model \\ "claude-opus-5-5") do
+      line(%{
+        type: "assistant",
+        message: %{role: "assistant", model: model, content: [%{type: "text", text: text}]}
+      })
+    end
+
+    test "reads as the same file does outside the sandbox",
+         %{session: session, path: path, project: project} do
+      # Lines of many lengths, longer together than what is read at once.
+      lines =
+        for n <- 1..400 do
+          said(String.duplicate("line #{n} ", rem(n * 37, 211) + 1))
+        end
+
+      text = File.read!(@fixture) <> Enum.join(lines) <> String.trim_trailing(said("the end"))
+      assert byte_size(text) > 3 * 64 * 1024
+      File.write!(path, text)
+      File.write!(Path.join(project, Path.basename(path)), text)
+
+      assert {:ok, %{total: 412, skipped: 1} = inside} = Transcript.read(session, limit: 500)
+      assert Transcript.read(%{session | sandbox: false}, limit: 500) == {:ok, inside}
+      assert List.last(inside.entries).text == "the end"
+
+      assert {:ok, %{entries: [%{n: 411}], earlier: true}} =
+               Transcript.read(session, limit: 1, before: 412)
+    end
+
+    test "is not read through a link put in its place after the look",
+         %{session: session, path: path, dir: dir} do
+      elsewhere = Path.join(dir, "elsewhere.jsonl")
+      File.write!(elsewhere, said("Something of the user's."))
+
+      swap(fn path ->
+        File.rm!(path)
+        File.ln_s!(elsewhere, path)
+      end)
+
+      for {read, refused} <- [
+            {fn -> Transcript.read(session) end, {:error, :missing}},
+            {fn -> Transcript.tail(session, 1024) end, {:error, :missing}},
+            {fn -> ClaudeCode.in_use(session, %{}) end, %{}}
+          ] do
+        # The transcript is a plain file again each time the server looks.
+        File.rm!(path)
+        File.write!(path, said("Its own."))
+        assert read.() == refused
+        assert File.read_link!(path) == elsewhere
+      end
+    end
+
+    test "is not read through a folder that became a link after the look",
+         %{session: session, path: path, dir: dir} do
+      elsewhere = Path.join(dir, "elsewhere")
+      File.mkdir_p!(elsewhere)
+      File.write!(Path.join(elsewhere, Path.basename(path)), said("Something of the user's."))
+
+      swap(fn path ->
+        File.rm_rf!(Path.dirname(path))
+        File.ln_s!(elsewhere, Path.dirname(path))
+      end)
+
+      assert Transcript.read(session) == {:error, :missing}
+      assert ClaudeCode.in_use(session, %{}) == %{}
+    end
+
+    test "is not waited for when a FIFO is put in its place", %{session: session, path: path} do
+      swap(fn path ->
+        File.rm!(path)
+        {_, 0} = System.cmd("mkfifo", [path])
+      end)
+
+      # A read of a FIFO with no writer would wait for ever. The server
+      # gives the open up after `Joseph.VerifiedFile`'s time for it.
+      assert Transcript.read(session) == {:error, :missing}
+      assert File.lstat!(path).type == :other
+    end
+
+    test "is not read when the file has another name somewhere",
+         %{session: session, path: path, dir: dir} do
+      elsewhere = Path.join(dir, "elsewhere.jsonl")
+      File.write!(elsewhere, said("Something of the user's."))
+      File.rm!(path)
+      File.ln!(elsewhere, path)
+
+      assert Transcript.read(session) == {:error, :missing}
+      assert ClaudeCode.in_use(session, %{}) == %{}
+    end
+
+    test "gives the model of its last reply from its end", %{session: session, path: path} do
+      File.write!(path, said("One.", "claude-haiku-5-5") <> said("Two.", "claude-opus-5-5"))
+
+      assert ClaudeCode.in_use(session, %{"effort" => %{"level" => "high"}}) ==
+               %{model: "claude-opus-5-5", effort: "high"}
+
+      text = File.read!(path)
+      assert Transcript.tail(session, 10) == {:ok, binary_part(text, byte_size(text) - 10, 10)}
+      assert Transcript.tail(session, 1_000_000) == {:ok, text}
+
+      # The path a hook gives is never read for it.
+      File.rm!(path)
+      assert ClaudeCode.in_use(session, %{"transcript_path" => @fixture}) == %{}
+    end
+
+    test "skips a line that is too long to hold, and reads the rest",
+         %{session: session, path: path} do
+      File.write!(path, said("Before."))
+      long = String.duplicate("A", 1024 * 1024)
+
+      File.open!(path, [:append], fn file ->
+        IO.binwrite(file, ~s({"type":"assistant","padding":"))
+        for _ <- 1..65, do: IO.binwrite(file, long)
+        IO.binwrite(file, ~s("}\n) <> said("After."))
+      end)
+
+      assert {:ok, %{entries: [%{text: "Before."}, %{text: "After."}], total: 2, skipped: 1}} =
+               Transcript.read(session)
+    end
+
+    test "is too large beyond the limit, and is not read", %{session: session, path: path} do
+      # The file is as long as that without holding anything.
+      File.open!(path, [:write], fn file ->
+        :ok = :file.pwrite(file, 256 * 1024 * 1024, "\n")
+      end)
+
+      assert Transcript.read(session) == {:error, :too_large}
     end
   end
 end

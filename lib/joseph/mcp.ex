@@ -20,6 +20,7 @@ defmodule Joseph.MCP do
   a bridge connects and again on every request.
   """
 
+  alias Joseph.MCP.TasksSocket
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
 
@@ -33,6 +34,23 @@ defmodule Joseph.MCP do
     Application.get_env(:joseph, __MODULE__, [])[:socket] || nil
   end
 
+  @doc """
+  The path of the tasks' socket, or `nil` when the server has none: no
+  sandbox is set up on it (`Joseph.Sandbox.command/0`), it has no main
+  socket, or the tasks' socket could not be opened
+  (`Joseph.MCP.TasksSocket`).
+
+  It is the one socket a task in the sandbox (`Joseph.Sandbox`) can
+  reach, and it is in a folder of its own beside the main socket, so that
+  the folder can be mounted there with nothing else in it. It serves only
+  a session that runs in the sandbox, with its token: a caller with no
+  token, which the main socket takes for the `joseph` command of the
+  server's own user, is refused here.
+  """
+  def tasks_socket_path do
+    if Joseph.Sandbox.command(), do: TasksSocket.path()
+  end
+
   @doc "Issues the token that lets an agent connect as `session_id`."
   def token(session_id) when is_binary(session_id) do
     Phoenix.Token.sign(secret(), @salt, session_id)
@@ -44,14 +62,37 @@ defmodule Joseph.MCP do
   `{:error, :ended}` for one that is archived and `{:error,
   :unauthorised}` for a token that was never good.
   """
-  def authenticate(token) when is_binary(token) do
-    case Phoenix.Token.verify(secret(), @salt, token, max_age: :infinity) do
-      {:ok, session_id} -> session_id |> Sessions.get_session() |> in_time()
-      _ -> {:error, :unauthorised}
+  def authenticate(token) do
+    case session(token) do
+      {:ok, session} -> standing(session)
+      :error -> {:error, :unauthorised}
     end
   end
 
-  def authenticate(_token), do: {:error, :unauthorised}
+  @doc """
+  The session a token was issued for, whether or not the token still
+  works: `{:ok, session}`, or `:error` for a token that was never good.
+  It only reads, so a caller can decide whether to serve the session
+  before anything is done in its name. `standing/1` says whether the
+  token still works.
+  """
+  def session(token) when is_binary(token) do
+    with {:ok, id} <- Phoenix.Token.verify(secret(), @salt, token, max_age: :infinity),
+         %Session{} = session <- Sessions.get_session(id) do
+      {:ok, session}
+    else
+      _ -> :error
+    end
+  end
+
+  def session(_token), do: :error
+
+  @doc """
+  Whether the token of `session`, as it was just read, still works:
+  `{:ok, session}`, `{:error, {:ended, session_id}}` or `{:error,
+  :ended}`, as for `authenticate/1`.
+  """
+  def standing(%Session{} = session), do: in_time(session)
 
   @doc """
   Whether a connection may still act as `session`, which it presented the

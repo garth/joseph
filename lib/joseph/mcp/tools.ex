@@ -88,7 +88,9 @@ defmodule Joseph.MCP.Tools do
           "waits, queued, and starts by itself once the limit has reset; the result's " <>
           "task then has wait_until. Use it when the user asks for work to start when " <>
           "a harness is back. A brief that joins a task already open is sent to it at " <>
-          "once, and the result says so in after_reset_ignored.",
+          "once, and the result says so in after_reset_ignored. " <>
+          "A sandbox_ignored in the result says that AGENTS.md has a mistake in its " <>
+          "sandbox section and the task runs without one; tell the user.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -935,6 +937,36 @@ defmodule Joseph.MCP.Tools do
       }
     },
     %{
+      name: "push_branch",
+      roles: [:worker],
+      description:
+        "Have the server push your task's branch and open its pull request. You run in a " <>
+          "sandbox with no sign-in for the remote, so this is the only way your commits " <>
+          "leave the machine. Commit first. Only your task's own branch is pushed, never " <>
+          "with force and never the default branch. Call it again after later commits: " <>
+          "the pull request stays the same. The answer has the pull request's address, " <>
+          "which you give to complete_task as pr_url.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          title: %{type: "string", description: "The pull request's title."},
+          body: %{type: "string", description: "The pull request's text, in Markdown."}
+        },
+        required: ["title"]
+      }
+    },
+    %{
+      name: "fetch_remote",
+      roles: [:worker],
+      description:
+        "Have the server fetch from the repository's remote and bring what is new into " <>
+          "your repository, in place of git fetch. You run in a sandbox with no sign-in " <>
+          "for the remote, so git fetch and git pull fail there. Afterwards the remote's " <>
+          "branches are in your repository under the remote's name, such as origin/main, " <>
+          "to merge or rebase on, with the tags on them.",
+      inputSchema: %{type: "object", properties: %{}}
+    },
+    %{
       name: "fail_task",
       roles: [:worker],
       description: "End your task as failed, with the reason.",
@@ -981,6 +1013,12 @@ defmodule Joseph.MCP.Tools do
   # The memory tool is there only while memory is on, and for a worker
   # only on a repository.
   defp available?(%{name: "memory"}, caller, role), do: MemoryTools.available?(caller, role)
+  # A task outside the sandbox pushes for itself.
+  # One in it on a repository has a repository of its own, which the
+  # server pushes from and fetches for.
+  defp available?(%{name: name}, caller, _role) when name in ~w(push_branch fetch_remote),
+    do: caller.sandbox == true and is_binary(caller.branch)
+
   defp available?(_tool, _caller, _role), do: true
 
   # The harnesses are configuration, so what start_task may be given is
@@ -1251,6 +1289,15 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "fail_task", args), do: Tasks.fail_task(caller, args["reason"])
 
+  defp run(caller, "push_branch", args) do
+    with {:ok, pushed} <- Joseph.Workspaces.Push.run(caller, args["title"], args["body"]),
+         do: {:ok, {:pushed, pushed}}
+  end
+
+  defp run(caller, "fetch_remote", _args) do
+    with {:ok, fetched} <- Joseph.Workspaces.Push.fetch(caller), do: {:ok, {:fetched, fetched}}
+  end
+
   defp run(caller, "memory", args) do
     with {:ok, text} <- MemoryTools.run(caller, MCP.role(caller), args),
          do: {:ok, {:memory, text}}
@@ -1419,6 +1466,9 @@ defmodule Joseph.MCP.Tools do
     # A brief that asked to wait for a reset and joined an open task.
     result = Map.merge(result, Map.take(delegated, [:after_reset_ignored]))
 
+    # A task started outside a sandbox the policy may have meant for it.
+    result = Map.merge(result, Map.take(delegated, [:sandbox_ignored]))
+
     case delegated do
       %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
       _ -> {:ok, result}
@@ -1470,6 +1520,24 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, {:needs, list}}), do: {:ok, %{list: list}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
+
+  defp result({:ok, {:pushed, pushed}}) do
+    {:ok,
+     %{pushed: true, branch: pushed.branch, remote: pushed.remote}
+     |> then(&if(pushed.pr_url, do: Map.put(&1, :pr_url, pushed.pr_url), else: &1))
+     |> then(&if(pushed.note, do: Map.put(&1, :note, pushed.note), else: &1))}
+  end
+
+  defp result({:ok, {:fetched, %{remote: remote, asked: asked}}}) do
+    note =
+      if asked,
+        do: "Your repository has the remote's branches as they are now, under #{remote}/.",
+        else:
+          "The server asked the remote moments ago and did not ask again. Your " <>
+            "repository has the remote's branches as they were then, under #{remote}/."
+
+    {:ok, %{fetched: true, remote: remote, note: note}}
+  end
 
   defp result({:ok, {:phone_location, fix}}) do
     {:ok,
@@ -1905,6 +1973,8 @@ defmodule Joseph.MCP.Tools do
     do: "a workspace for #{branch} in #{repo} was created at the same moment; try again"
 
   defp message({:git, output}), do: "git failed: #{output}"
+  defp message({:push, reason}), do: "the branch was not pushed: #{reason}"
+  defp message({:fetch, reason}), do: "nothing was fetched: #{reason}"
   defp message(:already_delivered), do: "the input has already been delivered"
 
   defp message(:unanswered),

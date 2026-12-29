@@ -44,6 +44,9 @@ defmodule Joseph.Workspaces.Git.Hosts do
   @url ~r/\A(?<scheme>ssh|git\+ssh|ssh\+git|git):\/\/(?:(?<user>#{@name})@)?(?<host>#{@host})(?::(?<port>[1-9][0-9]{0,4}))?(?<path>\/#{@path})\z/
   @short ~r/\A(?:(?<user>#{@name})@)?(?<host>#{@host}):(?<path>\/?#{@path})\z/
 
+  @web ~r/\Ahttps:\/\/#{@host}(?::[1-9][0-9]{0,4})?\/#{@path}\z/
+  @folder ~r/\A\/#{@path}\z/
+
   @longest 1_024
 
   @doc "The hosts on the list: the forges and those the operator added."
@@ -88,6 +91,46 @@ defmodule Joseph.Workspaces.Git.Hosts do
       other -> other
     end
   end
+
+  @doc """
+  `url` when it is of one of the few forms that hold no sign-in and that
+  every program reads in the same way, and `nil` for any other. It is what
+  the server writes into a task's repository. The forms are the SSH ones
+  above, with the user's name and never a password, `https://host[:port]/path`
+  with nothing else in it, and the path of a folder on this machine, written
+  in full. `http://` and `git://` are not among them, since nothing on the
+  way proves which server answers.
+  """
+  @spec plain(String.t()) :: String.t() | nil
+  def plain(url) when is_binary(url) do
+    with {:remote, address, _host} <- address(url),
+         true <- Enum.any?([@web, ~r{\Assh://}, @short], &(address =~ &1)) do
+      address
+    else
+      :local -> if url =~ @folder, do: url
+      _other -> nil
+    end
+  end
+
+  def plain(_url), do: nil
+
+  @doc """
+  The folder that git reads at a `:local` address, relative ones from
+  `from`. In a `file://` address git decodes the escapes, and leaves out
+  what stands in the place of a host.
+  """
+  @spec folder(String.t(), String.t()) :: String.t()
+  def folder("file://" <> rest, from) do
+    path =
+      Regex.replace(~r/%(?!00)([0-9A-Fa-f]{2})/, rest, fn _all, code ->
+        <<String.to_integer(code, 16)>>
+      end)
+
+    [_host, path] = String.split(path <> "/", "/", parts: 2)
+    Path.absname("/" <> path, from)
+  end
+
+  def folder(path, from), do: Path.absname(path, from)
 
   @doc """
   What `url` is: `{:remote, address, host}`, with the address written out

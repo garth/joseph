@@ -18,6 +18,9 @@ defmodule Joseph.Workspaces.Workspace do
     field :repo, :string
     field :branch, :string
     field :lane, :string
+    # Whether a task branch's workspace is a repository of the task's own
+    # (`Joseph.Workspaces.Copy`) and not a worktree of the listed checkout.
+    field :copy, :boolean, default: false
     field :vault_path, :string
     field :ttl, :integer
     field :promoted_at, :utc_datetime_usec

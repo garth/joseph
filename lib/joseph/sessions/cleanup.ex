@@ -22,6 +22,11 @@ defmodule Joseph.Sessions.Cleanup do
   checkout. The session's files area is kept too: the conversation may
   still show what is in it.
 
+  The folders of the session's sandbox (`Joseph.Sandbox.remove/1`) go
+  with its files, whatever kind of workspace it had. The files are not
+  marked gone while any of those folders is left, and each sweep tries
+  again.
+
   ## What may delete
 
   Deletion fails safe. Files go only on a check made just before they go,
@@ -165,15 +170,37 @@ defmodule Joseph.Sessions.Cleanup do
   # A scratch area or a task branch's worktree that is no longer there, or
   # the directory a task with no workspace started in. A named workspace
   # and the direct lane's checkout are never the clean-up's to remove.
+  # The folders of the session's sandbox are files of its own as well, so
+  # while they are there the clean-up still has them to remove.
   defp files_gone?(session) do
     case Workspaces.get(session.workspace_id) do
-      %Workspace{lane: "direct"} -> false
-      %Workspace{type: "named"} -> false
-      %Workspace{type: type, removed_at: %DateTime{}} when type in ~w(scratch repo) -> true
-      %Workspace{type: type} when type in ~w(scratch repo) -> false
-      _none -> not File.exists?(Workspaces.private_dir(session.id))
+      %Workspace{lane: "direct"} ->
+        false
+
+      %Workspace{type: "named"} ->
+        false
+
+      %Workspace{type: type, removed_at: %DateTime{}} when type in ~w(scratch repo) ->
+        no_sandbox?(session)
+
+      %Workspace{type: type} when type in ~w(scratch repo) ->
+        false
+
+      _none ->
+        not File.exists?(Workspaces.private_dir(session.id)) and no_sandbox?(session)
     end
   end
+
+  defp no_sandbox?(session) do
+    folder = Path.dirname(Joseph.Sandbox.home(session.id))
+    not sandboxed?(session) or match?({:error, :enoent}, File.lstat(folder))
+  end
+
+  # Whether the session ever had a sandbox, by its row, which says so
+  # before the sandbox's folders are made and is never set back. What is
+  # at their path for any other session is not the server's to remove.
+  defp sandboxed?(%Session{id: id}),
+    do: Repo.exists?(from s in Session, where: s.id == ^id and s.sandbox)
 
   @doc """
   Run after a session is archived, with the session as the archive left
@@ -630,10 +657,22 @@ defmodule Joseph.Sessions.Cleanup do
   end
 
   # Marks the files gone, for the archive the removal is for, with a
-  # `files_removed` event when something was there to remove.
+  # `files_removed` event when something was there to remove. The folders
+  # of the session's sandbox go with its files. While something of them
+  # is left the files are not marked gone, so the clean-up keeps the
+  # session and the next sweep tries again.
   defp files_removed(session, event?) do
-    if Sessions.files_removed(session.id, session.archived_at, event?) and event? do
-      Logger.info("Removed the files of archived session #{session.id}")
+    case if(sandboxed?(session), do: Joseph.Sandbox.remove(session.id), else: :ok) do
+      :ok ->
+        if Sessions.files_removed(session.id, session.archived_at, event?) and event? do
+          Logger.info("Removed the files of archived session #{session.id}")
+        end
+
+      {:error, reason} ->
+        Logger.warning(
+          "Could not remove the sandbox's folders of archived session #{session.id}, " <>
+            "and will try again: #{Joseph.Failure.name(reason)}"
+        )
     end
   end
 

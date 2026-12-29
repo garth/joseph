@@ -112,6 +112,15 @@ if config_env() != :test do
     command when command in [nil, ""] -> :ok
     command -> config :joseph, Joseph.Harness.ClaudeCode, command: command
   end
+
+  # The folder Claude Code keeps its sign-in in, when that is a folder of
+  # its own (Joseph.Harness.ClaudeCode.login_dir/0). Every agent the
+  # server starts is told to use it, and a sandboxed one is given it and
+  # nothing else of Claude Code's folder.
+  case System.get_env("JOSEPH_CLAUDE_LOGIN_DIR") do
+    dir when dir in [nil, ""] -> :ok
+    dir -> config :joseph, :claude_login_dir, dir
+  end
 end
 
 # OpenAI's Codex CLI, GitHub Copilot CLI and OpenCode as harnesses beside
@@ -242,7 +251,22 @@ if config_env() != :test do
     config:
       System.get_env("JOSEPH_CONFIG_DIR") ||
         Path.join([System.get_env("XDG_CONFIG_HOME") || Path.expand("~/.config"), name]),
-    vault: System.get_env("JOSEPH_VAULT_DIR") || Path.join([data_dir, name, "vault"])
+    vault: System.get_env("JOSEPH_VAULT_DIR") || Path.join([data_dir, name, "vault"]),
+    # The home folders of tasks that run in the sandbox. It must stay
+    # outside every other location, so that no task has another's home.
+    sandboxes: System.get_env("JOSEPH_SANDBOXES_DIR") || Path.join([data_dir, name, "sandboxes"])
+
+  # The sandbox for tasks (Joseph.Sandbox). JOSEPH_TASK_SANDBOX is the path
+  # of bubblewrap: without it no task can be sandboxed, and one that the
+  # policy says must be does not start. The policy's `sandbox` section says
+  # which tasks.
+  #
+  # JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE names the file that holds the token a
+  # sandboxed Claude Code signs in with (`claude setup-token` makes one)
+  # when its sign-in has no folder of its own (JOSEPH_CLAUDE_LOGIN_DIR).
+  config :joseph, Joseph.Sandbox,
+    command: System.get_env("JOSEPH_TASK_SANDBOX"),
+    claude_token_file: System.get_env("JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE")
 
   if repos = System.get_env("JOSEPH_REPOS") do
     modes =

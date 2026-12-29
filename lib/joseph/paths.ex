@@ -16,10 +16,14 @@ defmodule Joseph.Paths do
       `AGENTS.md` that holds Joseph's policy. The server only reads it.
     * `:vault` holds what is worth keeping: named workspaces, artefacts,
       schedules and the like, each in a folder of its own (`Joseph.Vault`).
+    * `:sandboxes` holds the home folder of each task that runs in the
+      sandbox (`Joseph.Sandbox`). It is apart from every other location,
+      and nothing in it is worth keeping once the task is archived.
   """
 
   @doc "The configured directory for `key`."
-  def get(key) when key in [:runtime, :scratch, :workspaces, :files, :uploads, :config, :vault] do
+  def get(key)
+      when key in [:runtime, :scratch, :workspaces, :files, :uploads, :config, :vault, :sandboxes] do
     :joseph |> Application.fetch_env!(:paths) |> Keyword.fetch!(key)
   end
 
