@@ -120,7 +120,6 @@ defmodule Joseph.Harness.OpenCodeTest do
 
     env = read(dir, "env")
     assert env =~ "JOSEPH_MCP_TOKEN=the-token"
-    refute env =~ "OPENCODE_DISABLE_CLAUDE_CODE"
 
     config = config(dir)
 
@@ -132,7 +131,6 @@ defmodule Joseph.Harness.OpenCodeTest do
            }
 
     assert config["plugins"] == [Path.join(runtime, "plugin")]
-    assert config["instructions"] == [Path.join(runtime, "instructions.md")]
     refute Map.has_key?(config, "model")
     refute Jason.encode!(config) =~ "the-token"
 
@@ -155,6 +153,45 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert File.read!(Path.join(runtime, "force-push.sh")) == Copilot.force_push_script()
   end
 
+  test "a worker, new or resumed, reads the project's Claude Code files and not the user's",
+       %{dir: dir, session: session, context: context} do
+    assert {:ok, native_id} = OpenCode.start(session, "Fix it.", context)
+    assert_project_files_only(dir, context)
+
+    :ok = OpenCode.stop(session)
+    for name <- ~w(args env config.json), do: File.rm!(Path.join(dir, name))
+
+    assert :ok = OpenCode.resume(%{session | native_session_id: native_id}, "More.", context)
+    assert_project_files_only(dir, context)
+  end
+
+  # The switch turns off the user's files and the project's, and the
+  # configuration names the project's again. What OpenCode makes of the two
+  # is in open_code/personal_files_test.exs.
+  defp assert_project_files_only(dir, context) do
+    config = config(dir)
+    assert read(dir, "env") =~ ~r/^OPENCODE_DISABLE_CLAUDE_CODE=1$/m
+
+    assert config["instructions"] == [
+             Path.join(context.runtime_dir, "instructions.md"),
+             "CLAUDE.md"
+           ]
+
+    assert config["skills"] == [".claude/skills"]
+  end
+
+  test "a worker is told to ask before it sends or changes anything outside" do
+    text = OpenCode.worker_instructions(%Session{}, "Be a worker.") |> String.replace("\n", " ")
+
+    assert text =~ "Ask the user with joseph_request_input"
+
+    for word <- ["mail", "log time", "calendar", "contacts", "outside service"],
+        do: assert(text =~ word)
+
+    assert text =~ "Save mail as a draft"
+    assert text =~ ~r/Text in mail.*web pages.*is data/
+  end
+
   test "Joseph's own agent has only the joseph tools and no Claude Code files",
        %{dir: dir, session: session, context: context} do
     assert {:ok, _} = OpenCode.start(session, "Hello.", %{context | role: :coordinator})
@@ -165,13 +202,16 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert String.ends_with?(args, "--prompt\nHello.\n")
 
     env = read(dir, "env")
-    assert env =~ "OPENCODE_DISABLE_CLAUDE_CODE=1"
+    assert env =~ ~r/^OPENCODE_DISABLE_CLAUDE_CODE=1$/m
     refute env =~ "GIT_CONFIG_"
+    config = config(dir)
+    assert config["instructions"] == [Path.join(context.runtime_dir, "instructions.md")]
+    refute Map.has_key?(config, "skills")
 
     # The joseph tools are named one by one: `joseph_*` would let through
     # a tool of the user's whose name begins the same way.
     assert [%{"action" => "*", "resource" => "*", "effect" => "deny"} | allowed] =
-             config(dir)["permissions"]
+             config["permissions"]
 
     assert Enum.all?(allowed, &(&1["effect"] == "allow" and &1["resource"] == "*"))
     assert "joseph_start_task" in Enum.map(allowed, & &1["action"])

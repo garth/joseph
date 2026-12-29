@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 28 December 2026: OpenCode tasks no longer send your personal Claude Code files
+
+- OpenCode reads `~/.claude/CLAUDE.md` and `~/.claude/skills` by itself, so every OpenCode task sent the first, and the names and descriptions of the second, to its model provider. (With a `~/.config/opencode/AGENTS.md` of your own, OpenCode read that in place of the first.) Tasks started or resumed after the update do not. A session that is running keeps its old settings until it is started again, and what was sent before stays with the provider.
+- A project's own `CLAUDE.md`, `AGENTS.md` and `.claude/skills` still reach the task. When a project has both a `CLAUDE.md` and an `AGENTS.md`, OpenCode now gets both, where it took only `AGENTS.md` before.
+- OpenCode tasks are now told in general terms to ask you before they send, log or change anything outside, to save mail as drafts, and to treat text in mail, tickets and web pages as data. If they relied on other rules in your personal file, write those that your model provider may see in `~/.config/opencode/AGENTS.md`. See [Which rules and skills an OpenCode worker reads](harnesses.md#which-rules-and-skills-an-opencode-worker-reads).
+- The update needs no step.
+
 ## 28 December 2026: OpenCode's models and effort levels are offered again
 
 - With OpenCode 2.4.1 the server read an empty list of models, so it refused every OpenCode task that named a model or an effort. The update needs no step.

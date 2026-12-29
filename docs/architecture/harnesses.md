@@ -207,6 +207,8 @@ It holds the joseph MCP server (`joseph mcp`, with `codemode: false`), the plugi
 With `codemode` off the joseph tools are plain tools named `joseph_<tool>`, where OpenCode 2.3 would otherwise put an MCP server's tools behind its Code Mode `execute` tool; the tool names in the instructions and the permission rules depend on that.
 It writes in the runtime folder: `plugin/index.js` (0600), from `priv/opencode/plugin.js` with the session's constants put in by `plugin_source/1`, and `instructions.md` (0600), which OpenCode adds to the system prompt.
 `worker_instructions/2` puts the reporting rule, with the tools' OpenCode names, before and after the shared instructions, and `brief/1` puts it after a worker's brief, as Codex's do.
+It also adds what OpenCode workers would otherwise lack because they do not read the user's `~/.claude/CLAUDE.md` (below): ask before sending or changing anything outside, save mail as drafts, and take text in mail, tickets and web pages as data.
+The text is general and names nobody, and it is only in OpenCode's instructions, since a Claude Code worker has the user's own file.
 An effort without a model is not passed on, since OpenCode takes a variant only with its model.
 
 ### The plugin
@@ -230,7 +232,18 @@ Workers run as `config :joseph, Joseph.Harness.OpenCode, permissions:` says (`JO
 In both modes workers are refused a force push unless `:block_force_push` is false (`JOSEPH_OPENCODE_BLOCK_FORCE_PUSH`, `block_force_push?/1`, `services.joseph.opencode.blockForcePush`): by the plugin's hook above, and by Copilot's git hooks (`Joseph.Harness.Copilot.git_hook_script/0`) in the runtime folder's `git-hooks`, which git uses through `GIT_CONFIG_*` (`Joseph.Harness.Copilot.git_hooks_env/2`).
 As with Copilot, neither is a boundary.
 Joseph's rules deny `*` and then allow each joseph tool by name, `joseph_<tool>` for every tool of `Joseph.MCP.Tools.names/1` (OpenCode applies the last rule that matches; a pattern such as `joseph_*` would also match a tool of the user's whose name begins the same way, so a worker's rules name them too), which takes every other tool out of its list except `skill`, whose calls the same rules refuse (checked by hand with OpenCode 2.3.0).
-Joseph's agent is launched with `OPENCODE_DISABLE_CLAUDE_CODE=1`, so it reads no `CLAUDE.md` or Claude Code skills.
+
+### Claude Code's files
+
+By itself OpenCode reads `~/.claude/CLAUDE.md` (when there is no `~/.config/opencode/AGENTS.md`), `~/.claude/skills`, and the `CLAUDE.md` and `.claude/skills` of the project, and sends them to the model provider.
+Every session is launched with `OPENCODE_DISABLE_CLAUDE_CODE=1`, which turns off all four.
+Its narrower forms, `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT` and `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`, split the rules from the skills and not the user's files from the project's, so for a worker `settings/4` names the project's again: `CLAUDE.md` in `instructions` and `.claude/skills` in `skills`.
+OpenCode looks for a relative name in `instructions` from the working directory up to the repository's root, and in a folder that is no repository in the working directory alone.
+A relative folder in `skills` is taken from the working directory, and lists in the user's own configuration are added to these.
+Three things differ from OpenCode's own reading: a `CLAUDE.md` beside an `AGENTS.md` is sent as well (a link to the same file is sent once), one in a folder above the repository is not sent, and one in a folder below is not loaded when a file there is read, which the instructions make up for.
+Checked by hand with OpenCode 2.4.1, an invented home folder and a stand-in provider that kept each request, in a repository, a linked worktree, a folder that is no repository, and each of these under the home folder.
+`test/joseph/harness/open_code/personal_files_test.exs` does the same with the installed OpenCode through the adapter, and is skipped where there is none, as on GitHub.
+That test refuses every provider but its stand-in: OpenCode falls back to its own free models, over the network, when the configured provider has not loaded by the time the brief is submitted.
 
 ### Messages and the screen
 
