@@ -239,6 +239,9 @@ By itself OpenCode reads `~/.claude/CLAUDE.md` (when there is no `~/.config/open
 Every session is launched with `OPENCODE_DISABLE_CLAUDE_CODE=1`, which turns off all four.
 Its narrower forms, `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT` and `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`, split the rules from the skills and not the user's files from the project's, so for a worker `settings/4` names the project's again: `CLAUDE.md` in `instructions` and `.claude/skills` in `skills`.
 OpenCode looks for a relative name in `instructions` from the working directory up to the repository's root, and in a folder that is no repository in the working directory alone.
+`settings/4` leaves out either name when it leads, with its links followed (`Joseph.Workspaces.Git.Dirs.real/1`), out of the checkout or to the user's personal file; for `CLAUDE.md` it looks in each folder OpenCode would, and one bad link leaves out the name.
+It looks once, at launch, and not at the project's `opencode.json`, its `AGENTS.md` or the single skills in `.claude/skills`.
+`OPENCODE_DISABLE_PROJECT_CONFIG` in the server's environment turns off the project's rules, these included, and is passed on as the operator set it, so the instructions say only that a worker is normally given them.
 A relative folder in `skills` is taken from the working directory, and lists in the user's own configuration are added to these.
 Three things differ from OpenCode's own reading: a `CLAUDE.md` beside an `AGENTS.md` is sent as well (a link to the same file is sent once), one in a folder above the repository is not sent, and one in a folder below is not loaded when a file there is read, which the instructions make up for.
 Checked by hand with OpenCode 2.4.1, an invented home folder and a stand-in provider that kept each request, in a repository, a linked worktree, a folder that is no repository, and each of these under the home folder.

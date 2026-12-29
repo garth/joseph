@@ -1000,7 +1000,7 @@ defmodule Joseph.ServerEnvTest do
     # harness keeps its login, the standard folders and `gh`'s host.
     @shared ~w(
       CLAUDE_CONFIG_DIR CODEX_HOME COPILOT_HOME COPILOT_CUSTOM_INSTRUCTIONS_DIRS
-      XDG_RUNTIME_DIR XDG_DATA_HOME XDG_CONFIG_HOME
+      HOME XDG_RUNTIME_DIR XDG_DATA_HOME XDG_CONFIG_HOME
       MIX_ESBUILD_PATH MIX_TAILWIND_PATH GH_HOST
     )
 

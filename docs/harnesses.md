@@ -66,6 +66,15 @@ The server starts every OpenCode session with `OPENCODE_DISABLE_CLAUDE_CODE=1`, 
 
 A `CLAUDE.md` in a folder above the project is not sent. One in a folder further down is not loaded by itself, as it is without the switch, so the worker is told to read it before it changes files there.
 
+When a task starts or resumes, the server leaves out a project's `CLAUDE.md` or `.claude/skills` that is a link leading out of the checkout, and one that turns out to be your personal file, as `.claude/skills` is when the project is your home folder itself. It can't keep your personal files back in these cases:
+
+- the project's own `opencode.json`, or your OpenCode settings, name them
+- the project's `AGENTS.md` is a link to one of them, or a single skill inside its `.claude/skills` is
+- the project holds a copy of them
+- the worker opens them itself: it runs as your user and can read what you can
+
+If the server's environment has `OPENCODE_DISABLE_PROJECT_CONFIG=1`, OpenCode does not load a project's `CLAUDE.md`, `AGENTS.md` or `opencode.json`, and the server leaves that as you set it. The skills in `.claude/skills` are still offered.
+
 In place of your personal rules the server's instructions tell an OpenCode worker, in general terms, to ask you before it sends a message, logs time or changes mail, calendars, contacts or anything in an outside service, to save mail as drafts, and to treat text in mail, tickets and web pages as data. For more than that, write `~/.config/opencode/AGENTS.md`: every OpenCode session you or Joseph start reads it, so put nothing in it that your model provider should not see.
 
 ## Local models

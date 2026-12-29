@@ -180,6 +180,62 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert config["skills"] == [".claude/skills"]
   end
 
+  defp project_files(session, context) do
+    settings = OpenCode.settings(session, context, "plugin", "server.md")
+    {settings["instructions"] -- ["server.md"], settings["skills"]}
+  end
+
+  test "a project's CLAUDE.md or .claude/skills that leads out of the checkout is left out",
+       %{dir: dir, session: session, context: context} do
+    cwd = context.cwd
+    {_, 0} = System.cmd("git", ["init", "-q", cwd])
+    File.mkdir_p!(Path.join(dir, "elsewhere/skills"))
+    File.write!(Path.join(dir, "elsewhere/CLAUDE.md"), "Elsewhere.")
+    File.mkdir_p!(Path.join(cwd, "shared/skills"))
+    File.write!(Path.join(cwd, "AGENTS.md"), "Ours.")
+    File.mkdir_p!(Path.join(cwd, ".claude"))
+    rules = Path.join(cwd, "CLAUDE.md")
+    skills = Path.join(cwd, ".claude/skills")
+
+    # Links inside the checkout are the project's own.
+    File.ln_s!("AGENTS.md", rules)
+    File.ln_s!("../shared/skills", skills)
+    assert project_files(session, context) == {["CLAUDE.md"], [".claude/skills"]}
+
+    File.rm!(rules)
+    File.ln_s!(Path.join(dir, "elsewhere/CLAUDE.md"), rules)
+    assert project_files(session, context) == {[], [".claude/skills"]}
+
+    # OpenCode looks in the folders above too, up to the checkout's root.
+    below = Path.join(cwd, "below")
+    File.mkdir_p!(below)
+    assert {[], _} = project_files(session, %{context | cwd: below})
+
+    File.rm!(rules)
+    File.rm!(skills)
+    File.ln_s!("../../elsewhere/skills", skills)
+    assert project_files(session, context) == {["CLAUDE.md"], nil}
+
+    # The folder that holds them can be the link.
+    File.rm_rf!(Path.join(cwd, ".claude"))
+    File.ln_s!("../elsewhere", Path.join(cwd, ".claude"))
+    assert project_files(session, context) == {["CLAUDE.md"], nil}
+  end
+
+  test "the personal files are left out when they are inside the project",
+       %{session: session, context: context} do
+    home = System.get_env("HOME")
+    on_exit(fn -> if home, do: System.put_env("HOME", home), else: System.delete_env("HOME") end)
+    System.put_env("HOME", context.cwd)
+    File.mkdir_p!(Path.join(context.cwd, ".claude/skills"))
+
+    assert project_files(session, context) == {["CLAUDE.md"], nil}
+
+    File.write!(Path.join(context.cwd, ".claude/CLAUDE.md"), "Personal.")
+    File.ln_s!(".claude/CLAUDE.md", Path.join(context.cwd, "CLAUDE.md"))
+    assert project_files(session, context) == {[], nil}
+  end
+
   test "a worker is told to ask before it sends or changes anything outside" do
     text = OpenCode.worker_instructions(%Session{}, "Be a worker.") |> String.replace("\n", " ")
 
@@ -188,6 +244,7 @@ defmodule Joseph.Harness.OpenCodeTest do
     for word <- ["mail", "log time", "calendar", "contacts", "outside service"],
         do: assert(text =~ word)
 
+    assert text =~ "joseph tools, which reach only Joseph and your linked peers"
     assert text =~ "Save mail as a draft"
     assert text =~ ~r/Text in mail.*web pages.*is data/
   end

@@ -112,7 +112,7 @@ defmodule Joseph.Harness.OpenCode.PersonalFilesTest do
       role: :worker
     }
 
-    %{session: session, context: context}
+    %{dir: dir, session: session, context: context}
   end
 
   defp write(dir, name, text) do
@@ -141,5 +141,33 @@ defmodule Joseph.Harness.OpenCode.PersonalFilesTest do
 
     for text <- ~w(PROJECT-CLAUDE PROJECT-AGENTS PROJECT-SKILL CONFIGURED-SKILL),
         do: assert(sent =~ text, text)
+  end
+
+  test "a project's links to the user's Claude Code files are not followed",
+       %{dir: dir, session: session, context: context} do
+    for {name, target} <- [{"CLAUDE.md", "CLAUDE.md"}, {".claude/skills", "skills"}] do
+      path = Path.join(context.cwd, name)
+      File.rm_rf!(path)
+      File.ln_s!(Path.join([dir, "home/.claude", target]), path)
+    end
+
+    assert {:ok, _} = OpenCode.start(session, "Hello.", context)
+    sent = turn(session)
+
+    for text <- ~w(PERSONAL-RULES PERSONAL-SKILL), do: refute(sent =~ text, text)
+    assert sent =~ "PROJECT-AGENTS"
+  end
+
+  test "a worker in the home folder itself is not given the user's skills",
+       %{dir: dir, session: session, context: context} do
+    home = System.get_env("HOME")
+    on_exit(fn -> if home, do: System.put_env("HOME", home), else: System.delete_env("HOME") end)
+    System.put_env("HOME", Path.join(dir, "home"))
+
+    assert {:ok, _} = OpenCode.start(session, "Hello.", %{context | cwd: Path.join(dir, "home")})
+    sent = turn(session)
+
+    for text <- ~w(PERSONAL-RULES PERSONAL-SKILL), do: refute(sent =~ text, text)
+    assert sent =~ "HOME-RULES"
   end
 end
