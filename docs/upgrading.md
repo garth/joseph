@@ -15,6 +15,10 @@ The notes are kept as they were written, so an older one can name a page that ha
 - Two tasks whose messages are paused share one row. Joseph now has to say when its question takes the place of another row, be it that of a task that waits for your answer, a task that stopped, a paused exchange or a pull request. Until its agent has the new instructions you can see both rows. Deal with either one.
 - On a phone the list begins with a line for each permission request, which takes you to its card.
 - The update adds a table for what was decided from the list, and needs no step. Joseph's open questions stay, also where two of them wait for the same task's answer: answer either. An answer that is on its way to Joseph or to a task during the update is still counted. Pull requests are back in the list once the server has asked GitHub about them again, which takes about a minute. The Android app needs no new version. Joseph's instructions say what the new buttons mean, and its agent has them the next time it is started, by **Reset conversation** or by the server. The buttons work before that too, since what they send is an ordinary message.
+## 28 December 2026: OpenCode's models and effort levels are offered again
+
+- With OpenCode 2.4.1 the server read an empty list of models, so it refused every OpenCode task that named a model or an effort. The update needs no step.
+- The list can be shorter than what `opencode models` prints, as it is now read after OpenCode has asked your provider which models the account may use.
 
 ## 28 December 2026: Erlang 29.2.1, and all four coding agents pinned
 
