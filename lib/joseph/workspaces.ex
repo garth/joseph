@@ -819,7 +819,7 @@ defmodule Joseph.Workspaces do
       %Workspace{copy: true, removed_at: nil} = workspace ->
         cond do
           in_use?(workspace) -> {:kept, :in_use}
-          not there?(workspace) -> {:ok, workspace}
+          not there?(workspace) -> nowhere(workspace)
           match?({:error, _}, placed(workspace)) -> {:kept, {:copy_outside, workspace.path}}
           true -> {:ok, workspace}
         end
@@ -829,6 +829,15 @@ defmodule Joseph.Workspaces do
 
       _gone ->
         {:kept, :already_removed}
+    end
+  end
+
+  # A repository that is not at its path is gone only when it does not wait
+  # to be put back there either.
+  defp nowhere(workspace) do
+    case Copy.put_back(workspace.path) do
+      :ok -> {:ok, workspace}
+      {:error, reason} -> {:kept, reason}
     end
   end
 
@@ -930,11 +939,15 @@ defmodule Joseph.Workspaces do
   # A worktree that git still holds after the prune, as it does a locked
   # one (on a disk that is not mounted, say), may come back, and its branch
   # cannot have another worktree meanwhile, so its row stays as it is:
-  # `{:error, {:worktree_held, path, branch}}`.
+  # `{:error, {:worktree_held, path, branch}}`. So does the row of a task's
+  # own repository that could not be put back (`Copy.put_back/1`).
   defp put_right_missing(%Workspace{} = workspace) do
     case forget_worktree(workspace) do
       {:error, {:worktree_held, _path, _branch}} = held ->
         held
+
+      {:error, _reason} = not_back when workspace.copy ->
+        not_back
 
       _forgotten ->
         {:removed, workspace} = mark_removed(workspace)
@@ -945,8 +958,12 @@ defmodule Joseph.Workspaces do
 
   # Removes a worktree and git's record of it, and checks that git has let
   # go of its branch.
-  # A task's own repository is not on git's list of worktrees.
-  defp forget_worktree(%Workspace{type: "repo", copy: true}), do: :ok
+  # A task's own repository is not on git's list of worktrees, but it may
+  # wait to be put back. One that is back now was not missing after all.
+  defp forget_worktree(%Workspace{type: "repo", copy: true, path: path}) do
+    with :ok <- Copy.put_back(path),
+         do: if(File.dir?(path), do: {:error, :workspace_changed}, else: :ok)
+  end
 
   defp forget_worktree(%Workspace{type: "repo", repo: repo, path: path, branch: branch}) do
     with {:ok, source} <- source(repo),

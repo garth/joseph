@@ -4,7 +4,7 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 29 December 2026: small fixes to the sandbox and to fetches
+## 30 December 2026: small fixes to the sandbox and to fetches
 
 - When the server fetches or pushes over HTTPS and the remote redirects it to a plain `http://` address, it now stops and says so. Redirects to another `https://` address still work, and so do fetches from a remote whose own address is `http://`. If a repository stops fetching after the update, give its remote the address the redirect led to.
 - On a server with no sandbox, a key written twice in the `sandbox` section of `AGENTS.md`, or a repository there that is not listed, now gets the same warning as a misspelt key: the section is left out, tasks start, and Joseph tells you.

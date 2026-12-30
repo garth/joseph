@@ -269,7 +269,7 @@ Every deletion goes through `Copy.delete/2`, which is given the check that has t
 So what is deleted is what was checked, with nothing left that could write to it in between.
 When the second answer is no, the folder goes back.
 `Copy.put_back/1` does that too after a server that stopped halfway, the next time anything takes the workspace's lock.
-When a deletion fails halfway, what is left goes back as well. The server can usually no longer read it as a repository, so it stays until the user removes it with the button below. When a repository cannot go back, `release/1` says so and the row stays as it is.
+When a deletion fails halfway, what is left goes back as well. The server can usually no longer read it as a repository, so it stays until the user removes it with the button below. When a repository cannot go back, or the server cannot look whether one waits in `.removing`, the row stays as it is. `release/1`, `would_lose/1`, `discard/3` and `occupy/2` then give the reason, and the sweep for folders that are gone passes it over.
 
 `Joseph.Workspaces.release/1` gives it a check made of `Copy.settled/3`, and `Copy.record/4` to move the checkout's branch on. A branch that could not move keeps the repository.
 A kept one is tried again at every sweep, like a worktree with unsaved work.

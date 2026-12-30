@@ -486,6 +486,49 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       refute File.exists?(aside)
     end
 
+    test "never takes a repository that waits to be put back for one that is gone" do
+      assert {:ok, mine} = own("task-one")
+      root = Copy.root()
+      parent = Path.dirname(mine.path)
+      removing = Path.join([root, ".removing", "app"])
+      aside = Path.join(removing, Path.basename(mine.path))
+      File.mkdir_p!(removing)
+
+      on_exit(fn ->
+        File.chmod(root, 0o700)
+        File.chmod(removing, 0o700)
+      end)
+
+      assert {:ok, gone} = own("task-two")
+      File.rm_rf!(gone.path)
+      assert {:ok, nothing} = Workspaces.would_lose(gone)
+      assert {:removed, _} = Workspaces.discard(gone, nothing)
+
+      # Its folder cannot be made again, or nobody can see what waits.
+      for {shut, mode, parent?} <- [{root, 0o500, false}, {removing, 0o000, true}] do
+        for end_of <- ["", ".given"], do: File.rename!(mine.path <> end_of, aside <> end_of)
+        unless parent?, do: File.rm_rf!(parent)
+        File.chmod!(shut, mode)
+
+        answers = [
+          Workspaces.would_lose(mine),
+          Workspaces.discard(mine, nothing),
+          Workspaces.release(mine),
+          Workspaces.occupy(mine, fn _ -> :used end),
+          own("task-one")
+        ]
+
+        assert Workspaces.sweep_missing() == []
+        File.chmod!(shut, 0o700)
+
+        for {_, {:git, reason}} <- answers, do: assert(reason =~ "could not be put back")
+        assert [{:kept, _}, {:kept, _}, {:kept, _}, {:error, _}, {:error, _}] = answers
+        assert Workspaces.get(mine.id).removed_at == nil
+        assert Workspaces.occupy(mine, fn _ -> :used end) == :used
+        assert File.dir?(mine.path)
+      end
+    end
+
     test "leaves a repository that a task uses, and any other workspace", context do
       stop_sessions_on_exit()
       assert {:ok, mine} = own("task-one")

@@ -871,6 +871,20 @@ defmodule Joseph.Workspaces.CopyTest do
       assert File.exists?(path <> ".given")
     end
 
+    test "says so when it cannot tell whether one was moved aside", %{path: path} do
+      aside = Path.join([Copy.root(), ".removing", "app"])
+      File.mkdir_p!(aside)
+      File.rename!(path, Path.join(aside, Path.basename(path)))
+      File.chmod!(aside, 0o000)
+      on_exit(fn -> File.chmod(aside, 0o700) end)
+      put_back = Copy.put_back(path)
+      File.chmod!(aside, 0o700)
+      assert {:error, {:git, reason}} = put_back
+      assert reason =~ "could not be put back"
+      assert :ok = Copy.put_back(path)
+      assert File.ls!(path) == ["work.txt"]
+    end
+
     test "deletes folders that are read-only, and changes nothing that a link leads to",
          context do
       %{path: path, base: base} = context

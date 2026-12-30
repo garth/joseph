@@ -1097,7 +1097,7 @@ defmodule Joseph.Workspaces.Git.Call do
     allowed = variable("GIT_ALLOW_PROTOCOL") || @protocols
 
     if url =~ ~r/\Ahttps:/i,
-      do: allowed |> String.split(":") |> List.delete("http") |> Enum.join(":"),
+      do: allowed |> String.split(":") |> Enum.reject(&(&1 == "http")) |> Enum.join(":"),
       else: allowed
   end
 

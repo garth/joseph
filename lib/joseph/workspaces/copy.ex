@@ -833,7 +833,7 @@ defmodule Joseph.Workspaces.Copy do
   # leave theirs. Only folders are changed, and no link is followed.
   defp all_writable(path) do
     with :ok <- writable(path), {:ok, names} <- :file.list_dir_all(path) do
-      for name <- names, do: all_writable(Path.join(path, raw(name)))
+      Enum.each(names, &all_writable(Path.join(path, raw(&1))))
     end
   end
 
@@ -906,16 +906,29 @@ defmodule Joseph.Workspaces.Copy do
   Puts a repository back at `path` that the server had moved aside to
   delete (`delete/2`), as after a stop in the middle of that. It does
   nothing when there is none, or when something is at `path`. The answer
-  is an error when there was one and it could not be put back.
+  is an error when there was one and it could not be put back, or when the
+  server cannot tell whether there is one.
   """
   def put_back(path) do
     for end_of <- ["", ".given"],
-        match?({:ok, _}, File.lstat(aside(path) <> end_of)),
         File.lstat(path <> end_of) == {:error, :enoent},
-        File.mkdir_p(Path.dirname(path)),
-        {:error, reason} <- [File.rename(aside(path) <> end_of, path <> end_of)],
+        {:error, reason} <- [restore(aside(path) <> end_of, path <> end_of)],
         reduce: :ok,
         do: (_ -> {:error, {:git, "its folder could not be put back: #{reason}"}})
+  end
+
+  defp restore(aside, path) do
+    case File.lstat(aside) do
+      {:ok, _} ->
+        File.mkdir_p(Path.dirname(path))
+        File.rename(aside, path)
+
+      {:error, :enoent} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   @doc """

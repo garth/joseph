@@ -631,7 +631,7 @@ defmodule Joseph.Workspaces.Git.CallTest do
       from = listener(redirect("http://127.0.0.1:#{plain}"), tls())
       url = "https://127.0.0.1:#{from}/a.git"
 
-      for allowed <- [nil, "http:https"] do
+      for allowed <- [nil, "http:https", "http:https:http"] do
         put_env("GIT_ALLOW_PROTOCOL", allowed)
         fetched = asked.(url)
         assert_received {:served, ^from}
