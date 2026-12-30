@@ -49,13 +49,14 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     %{dir: dir, real: real, personal: personal, constants: constants}
   end
 
-  defp screened(dir, constants, script) do
+  defp screened(dir, constants, script, env \\ []) do
     plugin = Path.join(dir, "index.mjs")
     File.write!(plugin, OpenCode.plugin_source(constants))
     script_file = Path.join(dir, "script.json")
     File.write!(script_file, Jason.encode!(script))
     driver = Path.expand("test/support/fixtures/open_code/request_driver.mjs")
-    {output, 0} = System.cmd(@node, [driver, plugin, script_file, Path.join(dir, "store.json")])
+    args = [driver, plugin, script_file, Path.join(dir, "store.json")]
+    {output, 0} = System.cmd(@node, args, env: env)
     Jason.decode!(output)
   end
 
@@ -101,7 +102,16 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
         system: [%{type: "text", text: "You are an agent."}, %{type: "text", text: text}],
         messages: parts.(text),
         options: %{copy: text, maxTokens: 5},
-        tools: %{read: %{description: text}}
+        tools: %{
+          read: %{
+            description: text,
+            input: %{
+              type: "object",
+              properties: %{path: %{type: "string", description: text}},
+              required: ["path"]
+            }
+          }
+        }
       }
     end
 
@@ -224,6 +234,166 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     assert system == "#{first}\nBetween.\n#{@left_out}"
   end
 
+  test "a heading that the user's own rules for OpenCode have too does not hide the rest of a file",
+       %{dir: dir, real: real, personal: personal, constants: constants} do
+    rule = words(@mine, 20)
+    File.write!(personal, rule)
+    rules = Path.join(real, "home/.config/opencode")
+    File.mkdir_p!(rules)
+    File.write!(Path.join(rules, "AGENTS.md"), words(@mine, 8) <> "\n\nAnswer briefly.")
+    env = [{"XDG_CONFIG_HOME", Path.join(real, "home/.config")}, {"OPENCODE_CONFIG_DIR", nil}]
+
+    said = fn text ->
+      request = %{kind: "context", system: [], messages: [%{role: "user", content: text}]}
+
+      %{"requests" => [%{"messages" => [%{"content" => said}]}]} =
+        screened(dir, constants, %{requests: [request]}, env)
+
+      said
+    end
+
+    # The first run that is not shared begins at the second word.
+    assert said.("Is this right?\n#{rule}") == "Is this right?\n#{words(rule, 1)} #{@left_out}"
+
+    # The part that is shared stays, and so does a quote of a longer file.
+    assert said.(words(rule, 8)) == words(rule, 8)
+    # With no record of the file as it was.
+    File.rm!(Path.join(dir, "store.json"))
+    File.write!(personal, @mine)
+    assert said.(words(@mine, 39)) == words(@mine, 39)
+  end
+
+  test "a passage stays only while the project's file still has it",
+       %{dir: dir, real: real, constants: constants} do
+    ours = Path.join(real, "project/AGENTS.md")
+    File.write!(ours, "Ours. " <> @mine)
+    {_, 0} = System.cmd("git", ["add", "AGENTS.md"], cd: Path.dirname(ours))
+    request = %{kind: "context", system: [%{type: "text", text: @mine}], messages: []}
+
+    requests = [
+      request,
+      Map.put(request, :write, %{ours => "Ours."}),
+      Map.put(request, :write, %{ours => @mine})
+    ]
+
+    %{"requests" => requests} = screened(dir, constants, %{requests: requests})
+
+    assert for(%{"system" => [%{"text" => text}]} <- requests, do: text) ==
+             [@mine, @left_out, @mine]
+  end
+
+  test "a figure beside a rule goes with it, and other figures stay",
+       %{dir: dir, personal: personal, constants: constants} do
+    rule = "Use this account number for all internal invoices: 12345678"
+    phone = "020 7946 0958\nis the number to give to every caller who asks"
+    File.write!(personal, "# Rules\n\n1. #{rule}\n2. #{phone}")
+
+    for {text, kept} <- [
+          {rule, @left_out},
+          {"9: #{rule}\n10: 7 of ours.", "9: #{@left_out}\n10: 7 of ours."},
+          {"9: Use this account number for all internal invoices:\n10: 12345678\n11: Ours.",
+           "9: #{@left_out}\n11: Ours."},
+          {"CLAUDE.md:3:1. #{rule}", "CLAUDE.md:3:#{@left_out}"},
+          {"Call 020 7946 0958 is the number to give to every caller who asks.",
+           "Call #{@left_out}."},
+          {"Use this account number for all internal invoices: 5550199", "#{@left_out}: 5550199"}
+        ] do
+      assert {^kept, _} = left(dir, constants, text)
+    end
+
+    # A later launch knows the figure too, and the store does not have it.
+    File.write!(personal, "Other rules, with nothing of the old ones.")
+    assert {@left_out, _} = left(dir, constants, rule)
+    refute File.read!(Path.join(dir, "store.json")) =~ "12345678"
+  end
+
+  test "a short rule that a longer file of the project has too stays",
+       %{dir: dir, real: real, personal: personal, constants: constants} do
+    File.write!(personal, "Always answer in Welsh.")
+    text = "This is what we ask of everyone: always answer in Welsh. Thank you."
+    File.write!(Path.join(real, "project/AGENTS.md"), text)
+    {_, 0} = System.cmd("git", ["add", "AGENTS.md"], cd: Path.join(real, "project"))
+    assert left(dir, constants, text) == {text, text}
+  end
+
+  test "the project's Markdown files count by any of their endings",
+       %{dir: dir, real: real, constants: constants} do
+    for name <- ~w(a.markdown B.MD c.mdc) do
+      project = Path.join(real, "project")
+      File.write!(Path.join(project, name), @mine)
+      assert left(dir, constants, @mine) == {@left_out, @left_out}
+      {_, 0} = System.cmd("git", ["add", name], cd: project)
+      assert left(dir, constants, @mine) == {@mine, @mine}
+      {_, 0} = System.cmd("git", ["rm", "-qf", name], cd: project)
+    end
+  end
+
+  describe "when git" do
+    setup %{real: real} do
+      ours = Path.join(real, "project/AGENTS.md")
+      File.write!(ours, @mine)
+      {_, 0} = System.cmd("git", ["add", "AGENTS.md"], cd: Path.dirname(ours))
+      edit = %{action: "edit", effect: "allow", resources: [ours]}
+      minus = @mine |> String.split("\n") |> Enum.map_join("\n", &"-#{&1}")
+
+      request = %{
+        kind: "context",
+        fails: true,
+        system: [%{type: "text", text: @mine}],
+        messages: []
+      }
+
+      %{
+        script: %{
+          requests: [request],
+          questions: [Map.put(edit, :metadata, %{files: [%{patch: minus}]})]
+        }
+      }
+    end
+
+    defp git(real, text) do
+      File.mkdir_p!(Path.join(real, "bin"))
+      File.write!(Path.join(real, "bin/git"), "#!/bin/sh\n" <> text)
+      File.chmod!(Path.join(real, "bin/git"), 0o755)
+      [{"PATH", Path.join(real, "bin") <> ":" <> System.get_env("PATH")}]
+    end
+
+    defp assert_stopped(%{"requests" => [request], "questions" => [question]}, why) do
+      assert request["fails"] =~ "so nothing was sent to a model"
+      assert request["fails"] =~ why
+      assert request["system"] == [%{"type" => "text", "text" => @mine}]
+      assert %{"effect" => "deny", "message" => message} = question
+      assert message =~ "could not check"
+    end
+
+    test "fails, nothing is sent, whatever it said before that",
+         %{dir: dir, real: real, constants: constants, script: script} do
+      env = git(real, "printf 'other.md\\0'\necho 'fatal: index file corrupt' >&2\nexit 128\n")
+      assert_stopped(screened(dir, constants, script, env), "fatal: index file corrupt")
+    end
+
+    test "takes too long, nothing is sent",
+         %{dir: dir, real: real, constants: constants, script: script} do
+      env = git(real, "printf 'other.md\\0'\nexec sleep 60\n")
+      constants = Map.put(constants, :git_timeout, 300)
+      assert_stopped(screened(dir, constants, script, env), "ETIMEDOUT")
+    end
+
+    test "has lost a linked worktree's repository, nothing is sent",
+         %{dir: dir, real: real, constants: constants, script: script} do
+      File.rm_rf!(Path.join(real, "project/.git"))
+      File.write!(Path.join(real, "project/.git"), "gitdir: #{real}/gone/.git/worktrees/one\n")
+      assert_stopped(screened(dir, constants, script), "git could not list the project's files")
+    end
+
+    test "has no repository for the folder, the comparison goes on without one",
+         %{dir: dir, real: real, constants: constants} do
+      File.rm_rf!(Path.join(real, "project/.git"))
+      text = "Ours. #{@mine}"
+      assert left(dir, constants, text) == {"Ours. #{@left_out}", "Ours. #{@left_out}"}
+    end
+  end
+
   test "a file that a personal one includes is personal too, and so is each in its folders",
        %{dir: dir, real: real, personal: personal, constants: constants} do
     File.mkdir_p!(Path.join(real, "home/notes"))
@@ -311,6 +481,8 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     note = "The Joseph server left out text here"
     wrapped = String.replace(@left_out, "personal Claude", "personal\nClaude")
 
+    early = String.replace(@left_out, "server left", "server\nleft")
+
     edit = fn path, patch ->
       %{action: "edit", effect: "allow", resources: [path], metadata: %{files: [%{patch: patch}]}}
     end
@@ -318,6 +490,11 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     shell = &%{action: "shell", effect: "allow", resources: [&1]}
 
     refused = [
+      edit.(Path.join(real, "project/new.md"), "+" <> String.replace(early, "\n", "\n+")),
+      edit.(copy, "-#{words(@mine, 24)}\n+(The Joseph server\n+left out text here.)"),
+      shell.("cat > new.md <<'END'\n#{early}\nEND"),
+      shell.("cat > #{personal} <<'END'\n(The Joseph server\n  left out text here.)\nEND"),
+      shell.("printf '(The Joseph server\\nleft out text here.)' > #{personal}"),
       edit.(copy, "-#{words(@mine, 24)}\n+(#{note}.)"),
       edit.(Path.join(real, "project/new.md"), "+#{@left_out}"),
       shell.("echo '(#{note}.)' > #{personal}"),
@@ -340,9 +517,9 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
       screened(dir, constants, %{requests: [request], questions: refused ++ allowed})
 
     assert Enum.map(questions, & &1["effect"]) ==
-             List.duplicate("deny", 6) ++ List.duplicate("allow", 5)
+             List.duplicate("deny", 11) ++ List.duplicate("allow", 5)
 
-    for question <- Enum.take(questions, 6),
+    for question <- Enum.take(questions, 11),
         do: assert(question["message"] =~ "could put the note in place of that text")
   end
 

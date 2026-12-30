@@ -322,21 +322,36 @@ function unprefixed(text) {
   })
 }
 
+function hash(word) {
+  let code = 0x811c9dc5
+  for (const char of word) code = Math.imul(code ^ char.codePointAt(0), 0x01000193)
+  return code
+}
+
 // The words of a text, as numbers, and where each begins and ends. An escape
-// such as \n, in JSON inside a text, is no part of a word. Figures are left
-// out, because OpenCode numbers the lines of a file it reads.
+// such as \n, in JSON inside a text, is no part of a word. Figures are kept
+// apart, by the number of words before them, because OpenCode numbers the
+// lines of a file it reads.
 function words(text) {
-  const found = { codes: [], from: [], to: [] }
+  const found = { codes: [], from: [], to: [], figures: new Map() }
   for (const { 0: word, index } of unprefixed(text).matchAll(/\\[nrt]|[\p{L}\p{N}]+/gu)) {
-    if (word[0] === "\\" || /^\p{N}+$/u.test(word)) continue
-    let code = 0x811c9dc5
-    for (const char of word.toLowerCase()) code = Math.imul(code ^ char.codePointAt(0), 0x01000193)
-    found.codes.push(code)
+    if (word[0] === "\\") continue
+    if (/^\p{N}+$/u.test(word)) {
+      const place = found.codes.length
+      if (!found.figures.has(place)) found.figures.set(place, [])
+      found.figures.get(place).push({ word, from: index, to: index + word.length })
+      continue
+    }
+    found.codes.push(hash(word.toLowerCase()))
     found.from.push(index)
     found.to.push(index + word.length)
   }
   return found
 }
+
+// A figure as it is kept: which side of a run it is on, and what it is.
+const leading = ({ word }) => hash("<" + word)
+const trailing = ({ word }) => hash(">" + word)
 
 function print(codes, start, length) {
   let [a, b] = [length, 0]
@@ -347,14 +362,16 @@ function print(codes, start, length) {
   return (a >>> 0) * 0x200000 + (b >>> 11)
 }
 
-// Every run of a text, with its length and how many words of the text make
-// more than a quote.
+// Every run of a text, with its length, how many words of the text make more
+// than a quote, and the figures right before and after it.
 function* runs(text) {
-  const { codes } = words(text)
+  const { codes, figures } = words(text)
   const length = Math.min(RUN, codes.length)
   if (length < SHORT) return
-  for (let i = 0; i + length <= codes.length; i++)
-    yield [print(codes, i, length), length, Math.min(QUOTE, codes.length)]
+  for (let i = 0; i + length <= codes.length; i++) {
+    const beside = [...(figures.get(i) ?? []).map(leading), ...(figures.get(i + length) ?? []).map(trailing)]
+    yield [print(codes, i, length), length, Math.min(QUOTE, codes.length), beside]
+  }
 }
 
 // A file that is gone, or that this user cannot read, OpenCode cannot read
@@ -368,19 +385,13 @@ function unlessGone(read, otherwise) {
   }
 }
 
-const seen = new Map()
-
-// The text of a file when it is new or has changed since it was last asked
-// for by this `reader`, and otherwise null.
-function news(path, reader) {
+// What tells one state of a file from another, or null when it is no file.
+function stamp(path) {
   const stat = unlessGone(() => statSync(path), null)
-  if (!stat?.isFile()) return null
-  const [key, mark] = [reader + path, `${stat.ino} ${stat.size} ${stat.mtimeMs} ${stat.ctimeMs}`]
-  if (seen.get(key) === mark) return null
-  const text = unlessGone(() => readFileSync(path, "utf8"), null)
-  seen.set(key, mark)
-  return text
+  return stat?.isFile() ? `${stat.ino} ${stat.size} ${stat.mtimeMs} ${stat.ctimeMs}` : null
 }
+
+const contents = (path) => unlessGone(() => readFileSync(path, "utf8"), "")
 
 // Every Markdown file in a folder, and in the folders in it. A folder with a
 // dot before its name holds no skill or rule in use.
@@ -399,23 +410,41 @@ function markdown(path, above = []) {
 // session may hold the text as it was.
 const known = new Map()
 const lengths = new Set([RUN])
+const figuresBeside = new Map()
 
-function know(key, length, need) {
+function know(key, length, need, beside = []) {
   known.set(key, Math.min(need, known.get(key) ?? need))
   lengths.add(length)
+  if (beside.length) figuresBeside.set(key, new Set([...(figuresBeside.get(key) ?? []), ...beside]))
+}
+
+// The runs of a text that a personal file has too, and where each begins.
+function matches(codes) {
+  const found = []
+  for (let i = 0; i < codes.length; i++) {
+    for (const length of lengths) {
+      if (i + length > codes.length) continue
+      const key = print(codes, i, length)
+      if (known.has(key)) found.push([key, i, length])
+    }
+  }
+  return found
 }
 
 // The files each personal file names with @, which Claude Code reads as part
 // of it. They can change when the file that names them does not.
 const imports = new Map()
+const learnt = new Map()
 
 function learn(paths) {
   const all = new Set(paths)
   for (let depth = 0, next = paths; depth <= 5 && next.length; depth++) {
     next = next.flatMap((path) => {
-      const text = news(path, "personal ")
-      if (text !== null) {
-        for (const [key, length, need] of runs(text)) know(key, length, need)
+      const mark = stamp(path)
+      if (mark !== null && learnt.get(path) !== mark) {
+        const text = contents(path)
+        learnt.set(path, mark)
+        for (const run of runs(text)) know(...run)
         const names = [...text.matchAll(/(?:^|\s)@((?:~\/|\.{0,2}\/)?[\w./-]*\w)/g)].map(([, name]) => name)
         imports.set(
           path,
@@ -427,83 +456,103 @@ function learn(paths) {
   }
 }
 
+// The project's Markdown files in git, or none when the project is in no
+// repository. Git failing in any other way stops the request: without the list,
+// the project's own instructions could be taken out as personal text.
+function tracked(project) {
+  const endings = [":(icase)*.md", ":(icase)*.mdc", ":(icase)*.markdown"]
+  const git = spawnSync("git", ["-c", "core.fsmonitor=false", "ls-files", "-z", "--", ...endings], {
+    cwd: project,
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: JOSEPH.git_timeout ?? 10_000,
+  })
+  const said = (git.stderr ?? "").trim()
+  if (git.error || git.status !== 0) {
+    if (!git.error && /not a git repository \(or any|must be run in a work tree/.test(said)) return []
+    throw new Error(`git could not list the project's files (${git.error?.message ?? (said || git.signal || git.status)})`)
+  }
+  return git.stdout
+    .split("\0")
+    .filter(Boolean)
+    .map((name) => unlessGone(() => realpathSync(join(project, name)), null))
+    .filter((path) => path && inside(path, project))
+}
+
 // What a personal file shares with one that is for OpenCode to read is not
 // taken out: the Markdown files the project has in git, the skills on offer,
-// the user's own rules for OpenCode and the server's instructions.
-const shared = new Set()
+// the user's own rules for OpenCode and the server's instructions. What counts
+// is what those files say now. Of each, only the runs a personal file has too
+// are kept, so it is read again when it changes and when more runs are known.
 let offered = []
-let compared = 0
+let allowed = new Map()
 
 function share() {
-  // Only the runs that are in a personal file too are kept, so more of those
-  // means reading the shared files again.
-  if (known.size !== compared) for (const key of [...seen.keys()]) if (key.startsWith("shared ")) seen.delete(key)
-  compared = known.size
   const { OPENCODE_CONFIG_DIR: own, XDG_CONFIG_HOME: base } = process.env
   const rules = join(own || join(base || join(homedir(), ".config"), "opencode"), "AGENTS.md")
   const paths = [rules, ...offered]
   if (JOSEPH.first) paths.push(join(dirname(JOSEPH.first), "instructions.md"))
-  if (JOSEPH.project) {
-    const git = spawnSync("git", ["-c", "core.fsmonitor=false", "ls-files", "-z", "--", "*.md", "*.mdc"], {
-      cwd: JOSEPH.project,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 10_000,
-    })
-    for (const name of (git.stdout ?? "").split("\0").filter(Boolean)) {
-      const path = real(join(JOSEPH.project, name))
-      if (path && inside(path, JOSEPH.project)) paths.push(path)
-    }
-  }
+  if (JOSEPH.project) paths.push(...tracked(JOSEPH.project))
+
+  const now = new Map()
   for (const path of paths) {
-    if (isPersonal(path)) continue
-    for (const [key] of runs(news(path, "shared ") ?? "")) if (known.has(key)) shared.add(key)
+    const mark = isPersonal(path) ? null : stamp(path)
+    if (mark === null) continue
+    const last = allowed.get(path)
+    const same = last?.mark === mark && last.size === known.size
+    const keys = same ? last.keys : matches(words(contents(path)).codes).map(([key]) => key)
+    now.set(path, { mark, size: known.size, keys })
   }
+  allowed = now
+  return new Set([...now.values()].flatMap(({ keys }) => keys))
 }
 
 // What one check needs: the runs it has taken out, and those that are shared,
 // which are looked up only when a run is found.
 function comparison() {
-  let looked = false
-  return {
-    found: new Map(),
-    shared() {
-      if (!looked) share()
-      looked = true
-      return shared
-    },
-  }
+  let shared = null
+  return { found: new Map(), shared: () => (shared ??= share()) }
 }
 
 // Takes the text of the personal files out of a text: all of it when
-// `strict`, and otherwise what is more than a quote. `cut` is told the runs.
+// `strict`, and otherwise what is more than a quote. What is shared counts
+// towards that, and stays. The figures a personal file has right before or
+// after what is cut go too. `cut` is told the runs.
 function without(text, strict, cut) {
-  const { codes, from, to } = words(text)
+  const { codes, from, to, figures } = words(text)
   const spans = []
-  for (let i = 0; i < codes.length; i++) {
-    for (const length of lengths) {
-      if (i + length > codes.length) continue
-      const key = print(codes, i, length)
-      if (!known.has(key) || cut.shared().has(key)) continue
-      let last = spans.at(-1)
-      if (!last || i > last.end) {
-        const stretch = last && i - last.end <= RUN ? last.stretch : { words: 0 }
-        spans.push((last = { start: i, end: i, need: QUOTE, runs: [], stretch }))
-      }
-      const end = Math.max(last.end, i + length)
-      last.stretch.words += end - last.end
-      last.end = end
-      last.need = Math.min(last.need, known.get(key))
-      last.runs.push([key, length, known.get(key)])
+  for (const [key, start, length] of matches(codes)) {
+    let last = spans.at(-1)
+    if (!last || start > last.end) {
+      const stretch = last && start - last.end <= RUN ? last.stretch : { words: 0 }
+      spans.push((last = { start, end: start, need: QUOTE, parts: [], stretch }))
     }
+    const end = Math.max(last.end, start + length)
+    last.stretch.words += end - last.end
+    last.end = end
+    if (cut.shared().has(key)) continue
+
+    last.need = Math.min(last.need, known.get(key))
+    let part = last.parts.at(-1)
+    if (!part || start > part.end) last.parts.push((part = { start, end: start, runs: [] }))
+    part.end = Math.max(part.end, start + length)
+    part.runs.push({ key, start, length })
   }
 
   let [kept, at] = ["", 0]
-  for (const { start, end, need, runs, stretch } of spans) {
+  for (const { start, end, need, parts, stretch } of spans) {
     if (!strict && stretch.words < QUOTE && end - start < need) continue
-    for (const found of runs) cut.found.set(found[0], found)
-    kept += text.slice(at, from[start]) + LEFT_OUT
-    at = to[end - 1]
+    for (const part of parts) {
+      const beside = (place, side, runs) =>
+        (figures.get(place) ?? []).filter((figure) => runs.some(({ key }) => figuresBeside.get(key)?.has(side(figure))))
+      const first = beside(part.start, leading, part.runs.filter((run) => run.start === part.start))[0]
+      const last = beside(part.end, trailing, part.runs.filter((run) => run.start + run.length === part.end)).at(-1)
+      for (const { key, length } of part.runs)
+        cut.found.set(key, [key, length, known.get(key), [...(figuresBeside.get(key) ?? [])]])
+      kept += text.slice(at, Math.max(at, first?.from ?? from[part.start])) + LEFT_OUT
+      at = last?.to ?? to[part.end - 1]
+    }
   }
   return kept + text.slice(at)
 }
@@ -552,12 +601,10 @@ async function screen(ctx, event) {
   // A provider that takes the instructions apart from the messages may have
   // its own copy of them here.
   for (const [name, value] of Object.entries(event.options ?? {})) event.options[name] = each(value, strict)
-  for (const [name, tool] of Object.entries(event.tools ?? {})) {
-    const description = each(tool.description, strict)
-    if (description !== tool.description) event.tools[name] = { ...tool, description }
-  }
+  // A tool's arguments have descriptions of their own.
+  for (const [name, tool] of Object.entries(event.tools ?? {})) event.tools[name] = each(tool, strict)
 
-  const more = [...cut.found.values()].filter(([key]) => !removed.has(key))
+  const more = [...cut.found.values()].filter(([key, , , beside]) => beside.length > (removed.get(key)?.[3]?.length ?? -1))
   if (more.length === 0) return
   for (const found of more) removed.set(found[0], found)
   await ctx.storage.set(RECORD, [...removed.values()])
@@ -613,8 +660,11 @@ async function keepPersonal(ctx) {
   })
 }
 
-// Whether a text holds all of the note, however its lines are broken.
-const noted = (text) => text.replace(/\s+/g, " ").includes(LEFT_OUT)
+// Whether a text holds the note's first words, or all of it, however its lines
+// are broken.
+const flat = (text) => text.replace(/(?:\\[nrt]|\s)+/g, " ")
+const begun = (text) => flat(text).includes(NOTE)
+const noted = (text) => flat(text).includes(LEFT_OUT)
 const hides = (text, strict = false) => without(text, strict, comparison()) !== text
 
 // The files a command names that hold such text. A name is taken from the folder
@@ -628,7 +678,7 @@ function hiding(text, from) {
   }
   const folders = [from, ...names.map((name) => resolve(from, name)).filter((path) => stat(path)?.isDirectory())]
   const paths = new Set(folders.flatMap((folder) => names.map((name) => resolve(folder, name))))
-  return [...paths].some((path) => stat(path)?.isFile() && hides(unlessGone(() => readFileSync(path, "utf8"), "")))
+  return [...paths].some((path) => stat(path)?.isFile() && hides(contents(path)))
 }
 
 // An agent that was not shown all of a file must not write what it saw back
@@ -643,7 +693,7 @@ function overwrites(event) {
   if (event.action === "shell") {
     const { command = "", workdir } = commandOf(event) ?? {}
     const text = [...(event.resources ?? []), command].join("\n")
-    if (!text.includes(NOTE)) return null
+    if (!begun(text)) return null
     return noted(text) || hiding(text, resolved(workdir) ?? "/") ? refused("command") : null
   }
   if (event.action !== "edit") return null
@@ -652,8 +702,17 @@ function overwrites(event) {
   const [before, after] = [changed("-"), changed("+")]
   if ((event.resources ?? []).some((path) => real(resolved(path)) && isPersonal(resolved(path))) || hides(before))
     return "This file holds text from the personal files of the user, which OpenCode tasks are not shown, so the edit was refused and the file is unchanged. Tell the user that it needs another harness."
-  const added = after.includes(NOTE) && ((noted(after) && !noted(before)) || hides(before, true))
+  const added = begun(after) && ((noted(after) && !noted(before)) || hides(before, true))
   return added ? refused("edit") : null
+}
+
+// A check that fails refuses what was asked, as it stops a request.
+function refusalOf(event) {
+  try {
+    return overwrites(event)
+  } catch (error) {
+    return `The Joseph server could not check this for text from the user's personal files, so it was refused: ${error?.message ?? error}`
+  }
 }
 
 async function evaluate(event) {
@@ -670,7 +729,7 @@ async function evaluate(event) {
   // Taken whatever the answer will be, so that a command that needs no
   // question is not kept.
   const final = event.action === "shell" ? take(event) : null
-  const refusal = overwrites(event) ?? (await forcePush(event))
+  const refusal = refusalOf(event) ?? (await forcePush(event))
 
   if (refusal) {
     event.effect = "deny"

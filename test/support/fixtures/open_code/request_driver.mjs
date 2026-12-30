@@ -1,11 +1,11 @@
 // Loads a plugin written by Joseph.Harness.OpenCode with a stand-in for
 // OpenCode's plugin context, and prints what the plugin leaves of the
 // `requests` about to be sent, each with the `kind` its hook is named after and
-// the files to `write` first, by their paths,
-// and of the `skills` OpenCode has found by the time a second message comes,
-// from the JSON file named second. It asks the plugin about each of the
-// `questions` after that. What the plugin keeps is in the file named third,
-// for the next run.
+// the files to `write` first, by their paths, and of the `skills` OpenCode has
+// found by the time a second message comes, from the JSON file named second. A
+// request with `fails` may be stopped by the plugin, and gets the reason there.
+// It asks the plugin about each of the `questions` after that. What the plugin
+// keeps is in the file named third, for the next run.
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 
 const [plugin, script, store] = process.argv.slice(2)
@@ -37,7 +37,9 @@ await definition.setup(ctx)
 
 for (const request of requests) {
   for (const [path, text] of Object.entries(request.write ?? {})) writeFileSync(path, text)
-  await hooks[request.kind](request)
+  const sent = hooks[request.kind](request)
+  if (request.fails) request.fails = await sent.then(() => "It was sent.", (error) => error.message)
+  else await sent
 }
 
 const offered = new Map(skills.map((skill) => [skill.id, skill]))
