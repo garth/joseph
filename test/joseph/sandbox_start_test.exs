@@ -98,6 +98,34 @@ defmodule Joseph.SandboxStartTest do
       refute Map.has_key?(result, :sandbox_ignored)
     end
 
+    test "is a key that is there twice too, or a repository that is not listed", %{
+      joseph: joseph
+    } do
+      for {yaml, named} <- [
+            {"sandbox:\n  default: on\n  default: off", ~s("default" is there twice)},
+            {"sandbox:\n  default: on\nsandbox:\n  default: on", ~s("sandbox" is there twice)},
+            {"sandbox:\n  default: on\n  repos:\n    ap: on", ~s(sandbox.repos names "ap")},
+            {"sandbox:\n  no_push: [ap]", ~s(sandbox.no_push names "ap")}
+          ] do
+        write_policy(yaml <> "\ndelegation:\n  max_concurrent: 3\n  max_concurrent: 3")
+        log = capture_log(fn -> send(self(), Tasks.delegate(joseph, %{brief: "the brief"})) end)
+        assert_received {:ok, %{task: task, sandbox_ignored: told}}
+        refute settled(task).sandbox
+        assert told =~ named
+        assert log =~ told
+        assert {:ok, %Joseph.Policy{max_concurrent: 3}} = Joseph.Policy.load()
+      end
+
+      # A key that is twice elsewhere takes nothing from a plain `on`.
+      write_policy("sandbox:\n  default: on\ndelegation:\n  reuse: new\n  reuse: new")
+      assert {:error, {:sandbox, :not_set_up}} = Tasks.delegate(joseph, %{brief: "b"})
+
+      for text <- ["", "# Guidance\n", "---\n\n---\n", "---\n# sandbox:\n---\n"] do
+        File.write!(Joseph.Policy.path(), text)
+        assert {:ok, %Joseph.Policy{sandbox_problem: nil}} = Joseph.Policy.load()
+      end
+    end
+
     test "still stops every task on a server with one", %{joseph: joseph} do
       set_up()
       Fake.sandbox(true)

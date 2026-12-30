@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 30 December 2026: small fixes to the sandbox and to fetches
+
+- When the server fetches or pushes over HTTPS and the remote redirects it to a plain `http://` address, it now stops and says so. Redirects to another `https://` address still work, and so do fetches from a remote whose own address is `http://`. If a repository stops fetching after the update, give its remote the address the redirect led to.
+- On a server with no sandbox, a key written twice in the `sandbox` section of `AGENTS.md`, or a repository there that is not listed, now gets the same warning as a misspelt key: the section is left out, tasks start, and Joseph tells you.
+- A sandboxed task's repository with read-only folders in it can now be deleted.
+- The update needs no step.
+
 ## 29 December 2026: every row in Needs you takes an answer
 
 - Every row now has the buttons that fit it and **Reply**, which takes you to the message box, where the next message is the answer to that row. Until now only Joseph's questions had these. A pull request's row has **Merge it** or **Have the checks fixed** and shows the commit it is about. Exchanges between two tasks that are paused have rows of their own, with **Let them carry on** and **End the exchange**.

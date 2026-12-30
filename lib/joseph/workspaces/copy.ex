@@ -71,7 +71,7 @@ defmodule Joseph.Workspaces.Copy do
       with false <- claimed?(),
            :ok <- made(root),
            {:ok, %File.Stat{type: :directory}} <- File.lstat(root),
-           {:ok, []} <- File.ls(root),
+           {:ok, []} <- :file.list_dir_all(root),
            :ok <- File.chmod(root, 0o700) do
         Repo.insert!(%Preference{key: @claim, value: root},
           on_conflict: {:replace, [:value, :updated_at]},
@@ -506,8 +506,8 @@ defmodule Joseph.Workspaces.Copy do
 
     case File.lstat(path, time: :posix) do
       {:ok, stat} ->
-        # Moving the folder sets its own times and nothing else's.
-        stat = if name == ".", do: %{stat | mtime: 0, ctime: 0}, else: stat
+        # Moving the folder sets its own times and mode and nothing else's.
+        stat = if name == ".", do: %{stat | mtime: 0, ctime: 0, mode: 0}, else: stat
         seen = {name, stat.type, stat.size, stat.mode, stat.inode, stat.mtime, stat.ctime}
         found = {add(hash, seen), max(newest, stat.ctime), closed}
         if stat.type == :directory, do: inside(root, name, found), else: found
@@ -821,10 +821,25 @@ defmodule Joseph.Workspaces.Copy do
 
   @doc "Deletes the task's repository at `path`, with the server's record of it."
   def delete(path) do
+    all_writable(path)
+
     with {:ok, _} = done <- File.rm_rf(path) do
       File.rm(path <> ".given")
       done
     end
+  end
+
+  # Nothing can be deleted from a folder that is read-only, as some tools
+  # leave theirs. Only folders are changed, and no link is followed.
+  defp all_writable(path) do
+    with :ok <- writable(path), {:ok, names} <- :file.list_dir_all(path) do
+      Enum.each(names, &all_writable(Path.join(path, raw(&1))))
+    end
+  end
+
+  defp writable(path) do
+    with {:ok, %File.Stat{type: :directory, mode: mode}} <- File.lstat(path),
+         do: File.chmod(path, Bitwise.bor(mode, 0o700))
   end
 
   @doc """
@@ -870,6 +885,8 @@ defmodule Joseph.Workspaces.Copy do
 
   defp move_aside(path) do
     aside = aside(path)
+    # A folder that is read-only itself cannot be moved.
+    writable(path)
 
     # The record goes first and comes back last, so wherever the server
     # stops, `put_back/1` finds the rest.
@@ -888,15 +905,30 @@ defmodule Joseph.Workspaces.Copy do
   @doc """
   Puts a repository back at `path` that the server had moved aside to
   delete (`delete/2`), as after a stop in the middle of that. It does
-  nothing when there is none, or when something is at `path`.
+  nothing when there is none, or when something is at `path`. The answer
+  is an error when there was one and it could not be put back, or when the
+  server cannot tell whether there is one.
   """
   def put_back(path) do
     for end_of <- ["", ".given"],
-        match?({:ok, _}, File.lstat(aside(path) <> end_of)),
         File.lstat(path <> end_of) == {:error, :enoent},
-        do: File.rename(aside(path) <> end_of, path <> end_of)
+        {:error, reason} <- [restore(aside(path) <> end_of, path <> end_of)],
+        reduce: :ok,
+        do: (_ -> {:error, {:git, "its folder could not be put back: #{reason}"}})
+  end
 
-    :ok
+  defp restore(aside, path) do
+    case File.lstat(aside) do
+      {:ok, _} ->
+        File.mkdir_p(Path.dirname(path))
+        File.rename(aside, path)
+
+      {:error, :enoent} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   @doc """

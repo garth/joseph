@@ -102,8 +102,14 @@ defmodule Joseph.Workspaces.Push do
            Workspaces.occupy(workspace, fun) do
       {:refused, "the task's repository is gone"}
     else
-      nil -> own(nil)
-      result -> result
+      nil ->
+        own(nil)
+
+      {:error, {:git, reason}} ->
+        {:refused, "the task's repository is not in its place: #{reason}"}
+
+      result ->
+        result
     end
   end
 
