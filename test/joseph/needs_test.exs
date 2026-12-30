@@ -26,6 +26,8 @@ defmodule Joseph.NeedsTest do
     %{joseph: Sessions.get_session(session.id)}
   end
 
+  @head String.duplicate("a1", 20)
+
   defp ask(joseph, text, opts \\ %{}, about \\ []) do
     {:ok, event} = Tasks.notify_user(joseph, text, about, @options, nil, opts)
     event.seq
@@ -88,12 +90,18 @@ defmodule Joseph.NeedsTest do
       assert row.conversation == nil
       assert Needs.count() == 1
 
+      :ok = Sessions.signal(joseph.id, "turn_started")
       {:ok, _input} = Reactions.choose(joseph, seq, "📦")
 
-      assert Needs.list() == []
-      assert Needs.count() == 0
+      # It is there, answered, until the answer has reached Joseph.
+      assert [%{seq: ^seq, answer: %{state: "answered", words: "📦 32 MB for both"}}] =
+               Needs.list()
 
-      assert %{settled: %{settled_how: "answered", answer: "32 MB for both", chosen: "📦"}} =
+      assert Needs.count() == 0
+      :ok = Sessions.signal(joseph.id, "turn_ended")
+      assert Needs.list() == []
+
+      assert %{settled: %{settled_how: "answered", answer: "📦 32 MB for both", chosen: "📦"}} =
                Needs.get(joseph.id, seq)
     end
 
@@ -111,7 +119,7 @@ defmodule Joseph.NeedsTest do
 
       {:ok, _input} = Coordinator.send_message("Neither, use 64 MB", %{reply_to: seq})
 
-      assert Needs.list() == []
+      assert Needs.count() == 0
 
       assert %{settled: %{settled_how: "replied", answer: "Neither, use 64 MB"}} =
                Needs.get(joseph.id, seq)
@@ -195,12 +203,14 @@ defmodule Joseph.NeedsTest do
       seq = ask(joseph, "Which limit?", %{}, [task.id])
       {:ok, _} = Reactions.choose(joseph, seq, "📦")
 
-      # The answer is on its way to the task, which is no row meanwhile.
+      # The answer is on its way to the task, which has no row beside it.
       assert Sessions.get_session(task.id).status == "waiting_input"
-      assert Needs.list() == []
+      assert [%{kind: :question, answer: %{state: "answered"}}] = Needs.list()
       assert Needs.count() == 0
 
-      {:ok, _} = Sessions.send_input(task.id, %{body: "32 MB", sender: "session/#{joseph.id}"})
+      # Joseph has it, and passes it on.
+      :ok = Sessions.signal(joseph.id, "turn_ended")
+      {:ok, _} = Tasks.send_to_task(joseph, task.id, "32 MB", %{question: 9})
       :ok = Sessions.signal(task.id, "turn_started")
       {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "And the other limit?")
       :ok = Sessions.signal(task.id, "turn_ended")
@@ -213,7 +223,7 @@ defmodule Joseph.NeedsTest do
       task = waiting_task(joseph, "upload-limits")
       seq = ask(joseph, "Which limit?", %{}, [task.id])
 
-      {:ok, _} = Sessions.send_input(task.id, %{body: "32 MB", sender: "session/#{joseph.id}"})
+      {:ok, _} = Tasks.send_to_task(joseph, task.id, "32 MB", %{question: 9})
       :ok = Sessions.signal(task.id, "turn_started")
 
       assert Needs.list() == []
@@ -258,14 +268,14 @@ defmodule Joseph.NeedsTest do
 
       assert input.body ==
                ~s(<joseph-reply-to message_id="#{seq}" conversation="earlier">) <>
-                 "Two limits differ. Which should stay? Choices offered: 📦 32 MB for both; " <>
+                 "Two limits differ.\n\nWhich should stay? Choices offered: 📦 32 MB for both; " <>
                  "📎 20 MB</joseph-reply-to>\n\n📦 32 MB for both"
 
-      assert Needs.list() == []
+      assert Needs.count() == 0
       assert %{settled: %{settled_how: "answered", chosen: "📦"}} = Needs.get(earlier.id, seq)
 
       # A second tap, from a page that still shows the row, sends nothing.
-      assert {:error, {:already_answered, _}} = Reactions.choose(earlier, seq, "📎")
+      assert {:error, {:answered, "📦 32 MB for both"}} = Reactions.choose(earlier, seq, "📎")
 
       inputs =
         for %{type: "input_queued", sender: "user"} = event <- Sessions.list_events(next.id),
@@ -417,19 +427,6 @@ defmodule Joseph.NeedsTest do
   end
 
   describe "the timed look" do
-    test "gives a task its row back when Joseph did not pass the answer on", %{joseph: joseph} do
-      task = waiting_task(joseph, "upload-limits")
-      seq = ask(joseph, "Which limit?", %{}, [task.id])
-      {:ok, _} = Reactions.choose(joseph, seq, "📦")
-
-      check(DateTime.add(DateTime.utc_now(), 5, :minute))
-      assert Needs.list() == []
-
-      check(DateTime.add(DateTime.utc_now(), 11, :minute))
-      assert [%{kind: :task, text: "Which limit should stay?"}] = Needs.list()
-      assert told(joseph.id) == []
-    end
-
     test "reminds Joseph once a week of rows older than two weeks", %{joseph: joseph} do
       ask(joseph, "Which limit?", %{title: "Which upload limit?"})
       ask(joseph, "Which blue?", %{title: "Which blue?", later: %{"when" => "you are back"}})
@@ -540,7 +537,9 @@ defmodule Joseph.NeedsTest do
 
     Needs.pull_requests(DateTime.utc_now(), opts, fn url ->
       send(test, {:asked, url})
-      Map.get(answers, url, :unknown)
+
+      # The commit matters to few tests.
+      with {:open, state} <- Map.get(answers, url, :unknown), do: {:open, state, @head}
     end)
   end
 
@@ -637,27 +636,22 @@ defmodule Joseph.NeedsTest do
     end
 
     test "has no row of its own beside a question or a task that covers it", %{joseph: joseph} do
-      task = task_with_pr(joseph, "song-import")
+      task_with_pr(joseph, "song-import")
       github(%{@pr => {:open, "passed"}})
-
-      # A question about the task, then for ten minutes its answer.
-      seq = ask(joseph, "Merge it?", %{title: "Merge the song import?"}, [task.id])
-      assert titles() == ["Merge the song import?"]
-      assert Needs.count() == 1
-      {:ok, _input} = Reactions.choose(joseph, seq, "📦")
-      assert Needs.list() == []
-      assert [%{kind: :pull_request}] = Needs.list(DateTime.add(DateTime.utc_now(), 11, :minute))
 
       # A question with the address in it, and not one with a longer number.
       ask(joseph, "Merge #{@pr}3?", %{title: "Another"})
       named = ask(joseph, "Merge #{@pr}/files? It is reviewed.", %{title: "Merge?"})
-      later = DateTime.add(DateTime.utc_now(), 11, :minute)
-      assert Enum.sort(Enum.map(Needs.list(later), & &1.title)) == ["Another", "Merge?"]
+      assert Enum.sort(titles()) == ["Another", "Merge?"]
 
-      # Its answer stands for the pull request for ten minutes as well.
+      # Its answer is the answer to the pull request, which has its row
+      # again and asks nothing.
       {:ok, _input} = Reactions.choose(joseph, named, "📦")
-      assert titles() == ["Another"]
-      assert Enum.sort(Enum.map(Needs.list(later), & &1.title)) == ["Another", "song-import"]
+
+      assert [%{kind: :pull_request, answer: %{state: "answered", words: "📦 32 MB for both"}}] =
+               Enum.reject(Needs.list(), &(&1.title == "Another"))
+
+      assert Needs.count() == 1
 
       # A task that waits for an answer is its own row.
       waiting = waiting_task(joseph, "limits")
@@ -666,7 +660,7 @@ defmodule Joseph.NeedsTest do
       github(%{url => {:open, "passed"}})
 
       assert [%{kind: :task, title: "limits"}] =
-               Enum.reject(Needs.list(), &(&1.kind == :question))
+               Enum.reject(Needs.list(), &(&1.kind == :question or Needs.answered?(&1)))
     end
 
     test "is moved to Later by Joseph, and its merge brings another row back", %{joseph: joseph} do
@@ -724,8 +718,8 @@ defmodule Joseph.NeedsTest do
       assert {:ok, %{list: list}} = Tools.call(joseph, "needs_you", %{})
       assert [_, _] = String.split(list, "pull request #{@pr} of task")
 
-      # A question covers it whichever of the tasks it is about.
-      ask(joseph, "Merge it?", %{title: "Merge the import?"}, [first.id])
+      # A question with its address is the same matter.
+      ask(joseph, "Merge #{@pr}?", %{title: "Merge the import?"}, [first.id])
       assert [%{kind: :question, id: question}] = Needs.list()
       withdrawn = %{"id" => question, "settle" => "asked too early"}
       assert {:ok, _} = Tools.call(joseph, "needs_you", withdrawn)
@@ -791,7 +785,7 @@ defmodule Joseph.NeedsTest do
       later = %{"id" => id, "later" => %{"task" => review.id}}
       assert {:ok, _} = Tools.call(joseph, "needs_you", later)
 
-      ask(joseph, "Merge it?", %{title: "Merge the import?"}, [task.id])
+      ask(joseph, "Merge #{@pr}?", %{title: "Merge the import?"}, [task.id])
       {:ok, _} = Tasks.cancel_task(joseph, review.id)
       check(DateTime.utc_now())
       assert titles() == ["Merge the import?"]
@@ -831,23 +825,25 @@ defmodule Joseph.NeedsTest do
       run = ~s({"status":"COMPLETED","conclusion":"SUCCESS"})
 
       for {answer, review} <- [
-            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[#{run}]}),
-             {:open, "passed"}},
-            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[#{run},{"status":"IN_PROGRESS","conclusion":""}]}),
-             {:open, "pending"}},
-            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[#{run},{"state":"FAILURE"}]}),
-             {:open, "failed"}},
-            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[{"state":"PENDING"}]}),
-             {:open, "pending"}},
-            {~s({"state":"OPEN","isDraft":true,"statusCheckRollup":[]}), {:open, "draft"}},
-            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[]}), {:open, "open"}},
+            {~s({"state":"OPEN","headRefOid":"#{@head}","isDraft":false,"statusCheckRollup":[#{run}]}),
+             {:open, "passed", @head}},
+            {~s({"state":"OPEN","headRefOid":"#{@head}","isDraft":false,"statusCheckRollup":[#{run},{"status":"IN_PROGRESS","conclusion":""}]}),
+             {:open, "pending", @head}},
+            {~s({"state":"OPEN","headRefOid":"#{@head}","isDraft":false,"statusCheckRollup":[#{run},{"state":"FAILURE"}]}),
+             {:open, "failed", @head}},
+            {~s({"state":"OPEN","headRefOid":"#{@head}","isDraft":false,"statusCheckRollup":[{"state":"PENDING"}]}),
+             {:open, "pending", @head}},
+            {~s({"state":"OPEN","headRefOid":"#{@head}","isDraft":true,"statusCheckRollup":[]}),
+             {:open, "draft", @head}},
+            {~s({"state":"OPEN","headRefOid":"#{@head}","isDraft":false,"statusCheckRollup":[]}),
+             {:open, "open", @head}},
             {~s({"state":"MERGED","isDraft":false,"statusCheckRollup":[#{run}]}), :merged},
             {~s({"state":"CLOSED","isDraft":false,"statusCheckRollup":null}), :closed},
             # A run that waits for an approval is not one that still runs.
-            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[#{run},{"status":"WAITING"}]}),
-             {:open, "passed"}},
-            {~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[{"status":"WAITING"}]}),
-             {:open, "open"}},
+            {~s({"state":"OPEN","headRefOid":"#{@head}","isDraft":false,"statusCheckRollup":[#{run},{"status":"WAITING"}]}),
+             {:open, "passed", @head}},
+            {~s({"state":"OPEN","headRefOid":"#{@head}","isDraft":false,"statusCheckRollup":[{"status":"WAITING"}]}),
+             {:open, "open", @head}},
             # gh can print a hint before the answer.
             {~s(A hint from gh, on a line of its own.\n{"state":"MERGED"}), :merged},
             {"error connecting to api.github.com", :unknown}
@@ -858,7 +854,7 @@ defmodule Joseph.NeedsTest do
 
       # With the host, so that gh asks github.com whatever GH_HOST says.
       assert File.read!(Path.join(dir, "args")) =~
-               "pr view 12 --repo github.com/example/songs --json state,isDraft,statusCheckRollup\n"
+               "pr view 12 --repo github.com/example/songs --json state,isDraft,statusCheckRollup,headRefOid\n"
 
       File.rm!(Path.join(dir, "args"))
       elsewhere = "https://git.example.com/example/songs/pull/3"
@@ -991,21 +987,22 @@ defmodule Joseph.NeedsTest do
       task = waiting_task(joseph, "upload-limits")
       seq = ask(joseph, "Which limit?", %{}, [task.id])
       {:ok, _} = Reactions.choose(joseph, seq, "📦")
-      assert Needs.list() == []
+      assert Needs.count() == 0
 
       {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "And which timeout?")
 
       assert Sessions.get_session(task.id).status == "waiting_input"
-      assert [%{kind: :task, text: "And which timeout?", waits: true}] = Needs.list()
+      open = fn -> Enum.reject(Needs.list(), &Needs.answered?/1) end
+      assert [%{kind: :task, text: "And which timeout?", waits: true}] = open.()
       assert Needs.count() == 1
 
       # An open question that stood for the first one is over with it.
       again = ask(joseph, "Which timeout?", %{}, [task.id])
-      assert [%{kind: :question, seq: ^again, waits: true}] = Needs.list()
+      assert [%{kind: :question, seq: ^again, waits: true}] = open.()
       {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "And which port?")
 
       assert %{settled: %{settled_how: "task"}} = Needs.get(joseph.id, again)
-      assert [%{kind: :task, text: "And which port?"}] = Needs.list()
+      assert [%{kind: :task, text: "And which port?"}] = open.()
     end
 
     # Findings 4 and 15.
@@ -1052,8 +1049,8 @@ defmodule Joseph.NeedsTest do
     } do
       replied = ask(joseph, "Merge it?")
       {:ok, _} = Coordinator.send_message("No, do not", %{reply_to: replied})
-      assert {:error, {:already_answered, nil} = reason} = Reactions.choose(joseph, replied, "📦")
-      assert Reactions.explain(reason) == "This message has already been answered."
+      assert {:error, {:answered, "No, do not"} = reason} = Reactions.choose(joseph, replied, "📦")
+      assert Reactions.explain(reason) == "You have answered this already: No, do not"
 
       withdrawn = ask(joseph, "Merge the other one?")
       {:ok, _} = Tasks.notify_user(joseph, "No need.", nil, nil, nil, %{replaces: withdrawn})
@@ -1104,7 +1101,8 @@ defmodule Joseph.NeedsTest do
       :ok = Sessions.signal(joseph.id, "turn_started")
       {:ok, input} = Reactions.choose(joseph, seq, "📦")
       assert input.state == "queued"
-      assert Needs.list() == []
+      assert [%{answer: %{state: "answered", words: "📦 32 MB for both"}}] = Needs.list()
+      assert Needs.count() == 0
       assert %{^seq => %{emoji: "📦"}} = Reactions.of(Sessions.list_events(joseph.id))
 
       {:ok, next} = Coordinator.restart()
@@ -1112,7 +1110,8 @@ defmodule Joseph.NeedsTest do
 
       # The answer went nowhere, so the question is asked again.
       assert queued(next) == []
-      assert [%{kind: :question, seq: ^seq, settled: nil}] = Needs.list()
+      assert [%{kind: :question, seq: ^seq, settled: nil, answer: answer}] = Needs.list()
+      assert %{state: "unclear", words: "📦 32 MB for both", held: false} = answer
       assert Needs.count() == 1
       assert Reactions.of(Sessions.list_events(joseph.id)) == %{}
 
@@ -1173,7 +1172,7 @@ defmodule Joseph.NeedsTest do
       {:ok, input} =
         Coordinator.send_message("No", %{reply_to: %{session: earlier.id, message: seq}})
 
-      assert input.body =~ "Use this key? [private key redacted] Choices offered: "
+      assert input.body =~ "Use this key?\n[private key redacted] Choices offered: "
       for line <- body, do: refute(input.body =~ String.slice(line, 0, 16))
     end
 
@@ -1240,41 +1239,32 @@ defmodule Joseph.NeedsTest do
     end
   end
 
-  describe "a lapse Joseph cannot be told of" do
-    # Finding 2.
-    test "waits until a conversation is in use", %{joseph: joseph} do
+  describe "a closing Joseph cannot be told of" do
+    test "is told once a conversation is in use", %{joseph: joseph} do
       seq = ask(joseph, "Which blue?", %{title: "Which blue?", default: "It stays as it is."})
       {:ok, _} = Sessions.set_status(joseph.id, "failed")
       assert Sessions.coordinator() == nil
 
       check(days(8))
-      assert Needs.closed(joseph.id, seq) == nil
-      assert [%{later: %{default: "It stays as it is."}}] = Needs.list()
+      assert %{settled_how: "lapsed"} = Needs.closed(joseph.id, seq)
 
       {:ok, next} = Coordinator.ensure_started()
       :ok = Sessions.signal(next.id, "ready")
       check(days(8))
-      assert %{settled_how: "lapsed"} = Needs.closed(joseph.id, seq)
+      check(days(8))
       assert [text] = Enum.filter(told(next.id), &(&1 =~ "Go on with its default"))
       assert text =~ "Which blue?"
     end
 
-    # Finding 2.
-    test "is tried again when the message could not be queued, and is told once", %{
-      joseph: joseph
-    } do
+    test "is told again when the message could not be queued, and once", %{joseph: joseph} do
       seq = ask(joseph, "Which blue?", %{default: "It stays as it is."})
       # Joseph's session is held still, as a slow disk holds it.
       pid = GenServer.whereis(Sessions.Server.via(joseph.id))
       :sys.suspend(pid)
       Application.put_env(:joseph, Sessions, call_timeout: 100)
       on_exit(fn -> Application.delete_env(:joseph, Sessions) end)
-
-      Needs.subscribe()
       check(days(8))
-      assert Needs.closed(joseph.id, seq) == nil
-      assert [%{later: %{default: "It stays as it is."}}] = Needs.list()
-      refute_received {:needs_changed, _}
+      assert %{settled_how: "lapsed"} = Needs.closed(joseph.id, seq)
 
       # The session takes the message it was sent after all. The next
       # look sends it under the same key, so it is there once.
@@ -1282,7 +1272,6 @@ defmodule Joseph.NeedsTest do
       :sys.resume(pid)
       :sys.get_state(pid)
       check(days(8))
-      assert %{settled_how: "lapsed"} = Needs.closed(joseph.id, seq)
       assert [_] = told(joseph.id)
     end
   end
@@ -1302,7 +1291,7 @@ defmodule Joseph.NeedsTest do
       assert Needs.open?(joseph.id, reminder)
 
       # The task has its answer and goes on: that question is over.
-      {:ok, _} = Sessions.send_input(task.id, %{body: "32 MB", sender: "session/#{joseph.id}"})
+      {:ok, _} = Tasks.send_to_task(joseph, task.id, "32 MB", %{question: 9})
       :ok = Sessions.signal(task.id, "turn_started")
       assert %{settled: %{settled_how: "task"}} = Needs.get(joseph.id, question)
       assert Needs.open?(joseph.id, reminder)
@@ -1363,21 +1352,12 @@ defmodule Joseph.NeedsTest do
       assert listed.() == [:pull_request]
       assert Needs.count() == 1
 
-      # A question about the task is the one row while it is in the list.
-      # Put off, it may be about something else, and the pull request has
-      # its row again.
-      ask(joseph, "Shall the import run every night?", %{title: "Every night?"}, [task.id])
+      # A question with its address is the same matter, and still stands
+      # for it from Later.
+      ask(joseph, "Merge #{@pr}?", %{title: "Merge?"})
       assert [%{kind: :question, id: id}] = Enum.filter(Needs.list(), &(&1.later == nil))
       put_off = %{"id" => id, "later" => %{"when" => "it is Monday"}}
       assert {:ok, _} = Tools.call(joseph, "needs_you", put_off)
-      assert listed.() == [:pull_request]
-      assert Needs.count() == 1
-
-      # One with the address in its text is about the pull request, and
-      # still stands for it from Later.
-      ask(joseph, "Merge #{@pr}?", %{title: "Merge?"})
-      assert [%{kind: :question, id: id}] = Enum.filter(Needs.list(), &(&1.later == nil))
-      assert {:ok, _} = Tools.call(joseph, "needs_you", %{put_off | "id" => id})
       assert listed.() == []
       assert Needs.count() == 0
     end
@@ -1588,7 +1568,12 @@ defmodule Joseph.NeedsTest do
     test "asks GitHub about the pull requests at each look", %{joseph: joseph, tmp_dir: dir} do
       task_with_pr(joseph, "song-import")
       run = ~s({"status":"COMPLETED","conclusion":"SUCCESS"})
-      stand_in_gh(dir, ~s({"state":"OPEN","isDraft":false,"statusCheckRollup":[#{run}]}))
+
+      stand_in_gh(
+        dir,
+        ~s({"state":"OPEN","headRefOid":"#{@head}","isDraft":false,"statusCheckRollup":[#{run}]})
+      )
+
       assert Needs.list() == []
 
       Application.put_env(:joseph, :needs_watch, 60_000)

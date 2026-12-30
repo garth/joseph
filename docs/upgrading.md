@@ -13,6 +13,16 @@ The notes are kept as they were written, so an older one can name a page that ha
 - A task is now told when a project's `CLAUDE.md` is over 1,000,000 bytes and was left out. Before, only the server's log said so.
 - The update needs no step. A running OpenCode task gets the new filter when it is next resumed. [Which rules and skills an OpenCode worker reads](harnesses.md#which-rules-and-skills-an-opencode-worker-reads) lists what the comparison does not catch.
 
+## 29 December 2026: every row in Needs you takes an answer
+
+- Every row now has the buttons that fit it and **Reply**, which takes you to the message box, where the next message is the answer to that row. Until now only Joseph's questions had these. A pull request's row has **Merge it** or **Have the checks fixed** and shows the commit it is about. Exchanges between two tasks that are paused have rows of their own, with **Let them carry on** and **End the exchange**.
+- Each question, task and commit takes one answer, wherever you give it. A row stays, with what you answered, until that has been delivered.
+- A reply to something that was answered or has changed in the meantime is not sent. It stays in the box as a reply until you cancel that, where it used to become an ordinary message at the next **Send**.
+- When the server cannot tell whether an answer arrived, the row comes back and says so. It no longer sends such an answer again by itself.
+- Pull requests that are ready no longer share one row.
+- A message sent to a task while it waits for an answer now has to say which question it answers. The web app and Joseph's tools do this for you.
+- The update needs no step. Open questions and answers that are still queued are carried over. If you go back to an earlier version and update again, an open question about a pull request takes the commit the pull request has by then. Joseph's running conversation learns its new instructions at its next start, so **Reset conversation** if you want them at once.
+
 ## 29 December 2026: OpenCode tasks use only the model they are given
 
 - An OpenCode task could start on a model nobody chose. OpenCode took the first model it had loaded when the chosen one was not ready, and that was usually one of its own free models, so the brief went to opencode.ai. It happened at new launches, whether or not a model was named, and to Joseph itself when it runs on OpenCode. A task that started that way stayed on the wrong model when it was resumed.

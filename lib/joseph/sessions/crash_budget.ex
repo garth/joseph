@@ -573,8 +573,12 @@ defmodule Joseph.Sessions.CrashBudget do
     {failed, event}
   end
 
-  defp insert_event!(session_id, seq, attrs),
-    do: session_id |> Event.changeset(seq, attrs) |> Repo.insert!()
+  defp insert_event!(session_id, seq, attrs) do
+    event = session_id |> Event.changeset(seq, attrs) |> Repo.insert!()
+    # As the session's own process does for each event it writes.
+    Joseph.Needs.project(event, Repo.get!(Session, session_id))
+    event
+  end
 
   defp next_seq(session_id) do
     (Repo.one(from e in Event, where: e.session_id == ^session_id, select: max(e.seq)) || 0) + 1

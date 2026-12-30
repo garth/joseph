@@ -412,8 +412,10 @@ defmodule Joseph.MessagesTest do
       assert ref == answer.message
 
       # The answer goes first, and the peer's message after it.
-      {:ok, _} = Sessions.send_input(author.id, %{body: "main", sender: "user"})
-      assert given(author) == "main"
+      %{seq: asked} = author.id |> Sessions.get_session() |> Sessions.open_question()
+      answer = %{body: "main", sender: "user", question: asked}
+      {:ok, _} = Sessions.send_input(author.id, answer)
+      assert given(author) =~ ~r/Which branch\?.*main\z/s
       :ok = Sessions.signal(author.id, "turn_started")
       :ok = Sessions.signal(author.id, "turn_ended")
       assert given(author) =~ "Found it."
@@ -568,6 +570,27 @@ defmodule Joseph.MessagesTest do
 
       assert {:error, {:chain_not_paused, ^chain, "active"}} =
                Messages.resume_chain(joseph, chain)
+    end
+
+    test "a decision about an earlier pause changes nothing", %{joseph: joseph, a: a, b: b} do
+      first = send!(a, b, "Done.")
+      second = send!(a, b, "Done.", %{reply_to: first.message})
+      send!(a, b, "Done.", %{reply_to: second.message})
+      assert [%{chain: chain, pauses: pause}] = Messages.paused()
+
+      for decide <- [
+            &Messages.resume_chain(joseph, chain, nil, &1),
+            &Messages.end_chain(joseph, chain, "enough", &1)
+          ] do
+        assert {:error, {:pause_changed, ^chain}} = decide.(pause - 1)
+        assert %{status: "paused"} = Repo.get(Chain, chain_id(chain))
+      end
+
+      assert {:ok, _} = Messages.resume_chain(joseph, chain, nil, pause)
+
+      # An End that comes after the exchange went on.
+      assert {:error, _} = Messages.end_chain(joseph, chain, "enough", pause)
+      assert %{status: "active"} = Repo.get(Chain, chain_id(chain))
     end
 
     test "pauses as a loop when a task sends the same thing three times, and Joseph can end it",

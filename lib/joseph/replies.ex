@@ -18,7 +18,8 @@ defmodule Joseph.Replies do
 
   `message_id` is the seq that `notify_user` returned for the message, as
   in a `user_reaction`, and the text is how the message began, on one
-  line, cut to 200 characters. The message is stored text that the reply
+  line, cut to 200 characters. A question is carried whole, with the
+  choices its buttons offered. The message is stored text that the reply
   brings back into the agent's context, maybe long after it was written,
   so it is masked whole (`Joseph.Secrets`) before it is cut. The `input_queued` event keeps the
   reference as `reply_to` (`payload/2`), which the conversation draws on
@@ -30,8 +31,7 @@ defmodule Joseph.Replies do
   of its buttons (`Joseph.Reactions.choose/4`). The conversation it was
   asked in takes no more input, so the answer goes to the one in use,
   whose agent never saw the question. The line then carries the question
-  itself, up to 2,000 characters of it, then the choices its buttons
-  offered, and says where it is from:
+  itself and the choices, and says where it is from:
 
       <joseph-reply-to message_id="57" conversation="earlier">The question Choices offered: 👍 Yes; 👎 No</joseph-reply-to>
 
@@ -44,7 +44,6 @@ defmodule Joseph.Replies do
   alias Joseph.Sessions.Session
 
   @quote_length 200
-  @question_length 2000
   @snippet_length 60
 
   @doc "The most characters of a message's opening that a reply keeps."
@@ -58,7 +57,14 @@ defmodule Joseph.Replies do
   def resolve(session_id, seq) when is_integer(seq) do
     case Sessions.get_event(session_id, seq) do
       %Event{type: "user_notified", payload: payload} ->
-        {:ok, %{message: seq, quote: payload["message"] |> masked() |> opening()}}
+        text = masked(payload["message"])
+        reply = %{message: seq, quote: opening(text)}
+
+        {:ok,
+         if(match?([_ | _], payload["reactions"]),
+           do: Map.put(reply, :question, whole(text, payload)),
+           else: reply
+         )}
 
       _other ->
         :error
@@ -66,13 +72,12 @@ defmodule Joseph.Replies do
   end
 
   # A message named with its session: one of the conversation in use, or
-  # an open question of a conversation that has ended.
+  # one of a conversation that has ended, which is carried whole.
   def resolve(session_id, %{session: session_id, message: seq}), do: resolve(session_id, seq)
 
   def resolve(_session_id, %{session: earlier, message: seq} = reference)
       when is_binary(earlier) and is_integer(seq) do
-    with true <- Joseph.Needs.open?(earlier, seq),
-         %Session{kind: "coordinator"} = session <- Sessions.get_session(earlier),
+    with %Session{kind: "coordinator"} = session <- Sessions.get_session(earlier),
          true <- Session.closed?(session),
          %Event{type: "user_notified", payload: payload} <- Sessions.get_event(earlier, seq) do
       text = masked(payload["message"])
@@ -81,7 +86,7 @@ defmodule Joseph.Replies do
        %{
          message: seq,
          quote: opening(text),
-         question: opening(text, @question_length) <> choices(payload["reactions"]),
+         question: whole(text, payload),
          session: earlier,
          conversation: session.conversation,
          chosen: reference[:chosen]
@@ -92,6 +97,8 @@ defmodule Joseph.Replies do
   end
 
   def resolve(_session_id, _seq), do: :error
+
+  defp whole(text, payload), do: text <> choices(payload["reactions"])
 
   # The choices the question's buttons offered, which the agent that
   # reads the answer never saw either. Labels are stored text, so they
@@ -149,13 +156,11 @@ defmodule Joseph.Replies do
   def payload(payload, _attrs), do: payload
 
   @doc "The line that tells Joseph's agent which message a reply answers."
-  def line(%{message: seq, question: question}) when is_binary(question) do
-    ~s(<joseph-reply-to message_id="#{seq}" conversation="earlier">) <>
-      escape_tags(question) <> "</joseph-reply-to>"
-  end
+  def line(%{message: seq, quote: quote} = reply) do
+    earlier = if reply[:session], do: ~s( conversation="earlier"), else: ""
 
-  def line(%{message: seq, quote: quote}) do
-    ~s(<joseph-reply-to message_id="#{seq}">) <> escape_tags(quote) <> "</joseph-reply-to>"
+    ~s(<joseph-reply-to message_id="#{seq}"#{earlier}>) <>
+      escape_tags(reply[:question] || quote) <> "</joseph-reply-to>"
   end
 
   @doc """

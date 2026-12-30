@@ -16,6 +16,7 @@ defmodule JosephWeb.SessionLive do
   alias Joseph.Workspaces.Icons
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
+  alias JosephWeb.NeedsActions
   alias JosephWeb.TerminalChannel
   alias JosephWeb.TerminalComponents
 
@@ -241,9 +242,9 @@ defmodule JosephWeb.SessionLive do
         >
           <p class="flex items-center gap-2 font-semibold text-warning">
             <.icon name="hero-exclamation-triangle-mini" class="size-4 shrink-0" />
-            {attention_heading(@session.attention)}
+            {JosephWeb.Attention.heading(@session.attention)}
           </p>
-          <p class="mt-1 text-ink">{attention_advice(@session.attention)}</p>
+          <p class="mt-1 text-ink">{JosephWeb.Attention.advice(@session.attention)}</p>
           <pre
             :if={@attention_message}
             id="attention-message"
@@ -429,7 +430,26 @@ defmodule JosephWeb.SessionLive do
                 aria-label="Message to the agent"
                 aria-describedby="input-help"
                 placeholder="Message the agent: logged, and delivered when it is ready"
-              />
+              >
+                <%!-- A message to a task that waits at a question is its
+                answer, and names the question. The box sends the one that
+                was here when its text was begun (Composer in hooks.js). --%>
+                <:above>
+                  <input
+                    type="hidden"
+                    name="message[question]"
+                    value={@question && @question.seq}
+                    data-question={if @question, do: @question.seq, else: ""}
+                  />
+                  <p
+                    :if={@question}
+                    id="input-question"
+                    class="line-clamp-3 basis-full px-1.5 text-xs break-words text-ink-muted"
+                  >
+                    Answering: <span class="text-ink">{@question.payload["question"]}</span>
+                  </p>
+                </:above>
+              </.composer>
               <p id="input-help" class="px-1.5 pb-0.5 text-xs text-ink-muted">
                 A message here is queued, recorded in the log and dropped only if you say so. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
               </p>
@@ -603,20 +623,39 @@ defmodule JosephWeb.SessionLive do
       device = socket.assigns.current_device.id
       key = message_key(message)
 
+      # The question the page showed when the message was begun.
+      question =
+        with number when is_binary(number) <- message["question"],
+             {seq, ""} <- Integer.parse(number),
+             do: seq,
+             else: (_ -> nil)
+
       send = fn attachments ->
         Sessions.send_input(id, %{
           body: text,
           sender: "user",
           device: device,
           idempotency_key: key,
-          attachments: attachments
+          attachments: attachments,
+          question: question
         })
       end
 
-      case AttachmentUploads.deliver(socket, id, device, key, send) do
+      admit = fn ->
+        Joseph.Needs.admit(Sessions.get_session(id), "user", %{body: text, question: question})
+      end
+
+      case AttachmentUploads.deliver(socket, id, device, key, send, admit) do
         # Nothing was sent, and the box keeps what was typed.
         {:held, socket} ->
           {:noreply, socket}
+
+        {:refused, reason, socket} ->
+          {:noreply,
+           socket
+           |> load(Sessions.get_session(id))
+           |> push_event("composer:refused", %{})
+           |> put_flash(:error, "#{NeedsActions.explain(reason)} Your text is still in the box.")}
 
         {_sent_or_failed, socket} ->
           {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
@@ -761,7 +800,7 @@ defmodule JosephWeb.SessionLive do
     |> assign(:session, session)
     |> assign(:terminal?, session.status in @live and session.harness != nil)
     |> assign(:accepts_input?, session.status not in ~w(completed failed cancelled archived))
-    |> assign(:attention_message, attention_message(session))
+    |> assign(:attention_message, JosephWeb.Attention.message(session))
     |> assign(:wait, Sessions.waits([session])[session.id])
     |> assign(:note, latest_note(session))
     |> assign(:quiet_since, session_quiet_since(session))
@@ -770,6 +809,7 @@ defmodule JosephWeb.SessionLive do
     |> assign_topics(session)
     |> assign(:permissions, permissions)
     |> assign(:permission_views, JosephWeb.PermissionComponents.views(permissions, known))
+    |> assign(:question, Joseph.Needs.unanswered(session))
     |> assign(:unconfirmed, Sessions.unconfirmed_input(session.id))
     |> assign(:waiting, Sessions.waiting_message(session))
     |> assign(:peers, Messages.page_links(session.id))
@@ -815,78 +855,6 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp session_quiet_since(_session), do: nil
-
-  # What a worker that stopped without a report wrote last, which is what
-  # the person looking at it most wants to read.
-  defp attention_message(%Session{attention: "stopped_without_report", id: id}) do
-    id
-    |> Sessions.recent_events(20)
-    |> Enum.reverse()
-    |> Enum.find_value(fn
-      %{type: "stopped_without_report"} = event -> get(event, "last_message")
-      _ -> nil
-    end)
-  end
-
-  # The error a turn ended in.
-  defp attention_message(%Session{attention: "turn_failed", id: id}) do
-    last_event(id, "turn_failed", fn event ->
-      [get(event, "error"), get(event, "message")] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
-    end)
-  end
-
-  # The end of the agent's screen, where the prompt it waits at is.
-  defp attention_message(%Session{attention: "blocked", id: id}) do
-    last_event(id, "blocked", fn event -> get(event, "screen") || get(event, "message") end)
-  end
-
-  defp attention_message(_session), do: nil
-
-  defp last_event(id, type, fun) do
-    id
-    |> Sessions.recent_events(20)
-    |> Enum.reverse()
-    |> Enum.find_value(fn
-      %{type: ^type} = event -> fun.(event)
-      _ -> nil
-    end)
-  end
-
-  defp attention_heading("stopped_without_report"), do: "Stopped without a report"
-  defp attention_heading("stalled"), do: "Running, but gone quiet"
-  defp attention_heading("turn_failed"), do: "Stopped on an error"
-  defp attention_heading("blocked"), do: "Waiting at a prompt in its terminal"
-  defp attention_heading("peer_no_reply"), do: "No reply from its peer"
-  defp attention_heading(_attention), do: "Needs a look"
-
-  defp attention_advice("stopped_without_report"),
-    do:
-      "The task's turn ended and it neither asked for input nor finished. " <>
-        "Joseph has been told. The task does nothing until it gets a message."
-
-  defp attention_advice("stalled"),
-    do:
-      "The task is in a turn, but its log and its terminal have shown nothing new " <>
-        "for a long time. It may be stuck at a prompt. Look at the terminal."
-
-  defp attention_advice("turn_failed"),
-    do:
-      "The task's turn ended in an error, so it reported nothing. Joseph has been told. " <>
-        "The task does nothing until it gets a message, and a message makes it try again."
-
-  defp attention_advice("blocked"),
-    do:
-      "The task's agent put up a prompt that only someone at its terminal can answer. " <>
-        "Joseph has been told. Answer it in the terminal. This note stays until the turn " <>
-        "ends, even after the prompt has been answered."
-
-  defp attention_advice("peer_no_reply"),
-    do:
-      "The task sent another task a question and stopped to wait for the reply, which " <>
-        "did not come in time. Joseph has been told. The task does nothing until it gets " <>
-        "a message."
-
-  defp attention_advice(_attention), do: nil
 
   # The kind of session, shown before its harness, model and effort. The
   # kind of Joseph's own session is left out, because the heading already
@@ -1199,7 +1167,7 @@ defmodule JosephWeb.SessionLive do
   defp peer_where(%{type: type}), do: "#{type} workspace"
 
   defp chain_title(%{status: "paused", paused_reason: reason}),
-    do: "Paused by #{reason}. Joseph decides whether it goes on."
+    do: "Paused by #{reason}. You or Joseph can let it go on or end it."
 
   defp chain_title(%{status: "ended", ended_reason: reason}), do: "Ended: #{reason}"
   defp chain_title(_chain), do: nil

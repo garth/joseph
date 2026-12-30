@@ -350,7 +350,8 @@ defmodule Joseph.TaskWaitTest do
     assert %Session{status: "waiting_input"} = get(task)
     assert events(task, "wait_over") == []
 
-    {:ok, _} = Tasks.send_to_task(coordinator, task.id, "The first one")
+    %{seq: asked} = Sessions.open_question(get(task))
+    {:ok, _} = Tasks.send_to_task(coordinator, task.id, "The first one", %{question: asked})
     :ok = stop(task)
     refute get(task).attention == "waiting"
   end

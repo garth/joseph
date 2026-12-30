@@ -127,7 +127,8 @@ defmodule Joseph.QuestionWaitTest do
     {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Which branch?")
     :ok = Sessions.signal(task.id, "turn_ended")
     Process.sleep(5)
-    {:ok, _} = Sessions.send_input(task.id, %{body: "main", sender: "user"})
+    %{seq: asked} = Sessions.open_question(Sessions.get_session(task.id))
+    {:ok, _} = Sessions.send_input(task.id, %{body: "main", sender: "user", question: asked})
     assert wait_for(fn -> status(task) == "running" end)
 
     answered = Sessions.turn_started_at(task.id)

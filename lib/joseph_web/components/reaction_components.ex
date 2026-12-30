@@ -100,8 +100,10 @@ defmodule JosephWeb.ReactionComponents do
 
   A row of the "Needs you" list (`JosephWeb.NeedsComponents`) shows the
   same buttons. It has no bubble with a corner, so it asks for the layout
-  under the text whatever the options (`labelled`), and it names the
-  conversation the message is in (`session`), which `react` is sent with.
+  under the text whatever the options, and `react` says that it came from
+  there (`listed`). `react` is also sent with the conversation the message
+  is in (`session`), because Joseph may have a new one by the time the
+  answer arrives.
   """
   attr :id, :string, required: true
   attr :message, :integer, required: true
@@ -110,12 +112,12 @@ defmodule JosephWeb.ReactionComponents do
   attr :readonly, :boolean, default: false
   attr :closed, :boolean, default: false
   attr :session, :string, default: nil
-  attr :labelled, :boolean, default: false
+  attr :listed, :boolean, default: false
 
   def reaction_options(assigns) do
     assigns =
       assigns
-      |> assign(:labelled, assigns.labelled or labelled?(assigns.options))
+      |> assign(:labelled, assigns.listed or labelled?(assigns.options))
       |> assign(:readonly, assigns.readonly or assigns.closed)
 
     ~H"""
@@ -144,6 +146,7 @@ defmodule JosephWeb.ReactionComponents do
         phx-click={!@readonly && "react"}
         phx-value-message={@message}
         phx-value-session={@session}
+        phx-value-listed={@listed}
         phx-value-emoji={option.emoji}
         disabled={@chosen != nil or @readonly}
         aria-pressed={to_string(@chosen == option.emoji)}

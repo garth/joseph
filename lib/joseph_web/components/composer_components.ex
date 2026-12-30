@@ -201,9 +201,10 @@ defmodule JosephWeb.ComposerComponents do
   The idempotency key for a message from the box, from the form's params.
   The `Composer` hook gives a message one key and sends it again with the
   same one while its text is unchanged, so `Joseph.Sessions.send_input/2`
-  queues it once. The message a reply answers (`reply_to`, its number) is
-  part of the key, so the same words sent as another reply are another
-  message. A key that is not the hook's is replaced with a new one.
+  queues it once. What a reply answers (`reply_to`, a key of
+  `JosephWeb.NeedsActions`) is part of the key, so the same words sent as
+  another reply are another message. A key that is not the hook's is
+  replaced with a new one.
   """
   def message_key(params, reply_to \\ nil) do
     key =

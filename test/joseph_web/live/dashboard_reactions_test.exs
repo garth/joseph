@@ -295,7 +295,7 @@ defmodule JosephWeb.DashboardReactionsTest do
       view |> element("#messages-#{question}-reactions-0") |> render_click()
       html = render_hook(view, "react", %{"message" => "#{question}", "emoji" => "👎"})
 
-      assert html =~ "already been answered with 👍"
+      assert html =~ "You have answered this already: 👍"
       assert [_] = Sessions.list_inputs(session.id)
       assert has_element?(view, "button#messages-#{question}-reactions-0[aria-pressed=true]")
     end
