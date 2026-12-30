@@ -71,6 +71,17 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
 
   defp worktree(branch), do: Workspaces.create(%{type: "repo", repo: "app", branch: branch})
 
+  # The server's record of the repository, left behind by a deletion that
+  # was cut short, in a folder that cannot be read until its mode is 0o700.
+  defp strand_record(mine) do
+    removing = Path.join([Copy.root(), ".removing", "app"])
+    File.mkdir_p!(removing)
+    on_exit(fn -> File.chmod(removing, 0o700) end)
+    File.rename!(mine.path <> ".given", Path.join(removing, Path.basename(mine.path) <> ".given"))
+    File.chmod!(removing, 0o000)
+    removing
+  end
+
   defp registered(source), do: git!(source, ["worktree", "list", "--porcelain"])
 
   describe "create/2" do
@@ -521,12 +532,41 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
         assert Workspaces.sweep_missing() == []
         File.chmod!(shut, 0o700)
 
-        for {_, {:git, reason}} <- answers, do: assert(reason =~ "could not be put back")
         assert [{:kept, _}, {:kept, _}, {:kept, _}, {:error, _}, {:error, _}] = answers
+
+        for {_, reason} <- answers do
+          assert {:git, text} = reason
+          assert text =~ "could not be put back"
+        end
+
         assert Workspaces.get(mine.id).removed_at == nil
         assert Workspaces.occupy(mine, fn _ -> :used end) == :used
         assert File.dir?(mine.path)
       end
+    end
+
+    test "does not use a repository whose record waits to be put back" do
+      assert {:ok, mine} = own("task-one")
+      assert {:ok, %{lost: [], unread: []} = shown} = Workspaces.would_lose(mine)
+      removing = strand_record(mine)
+
+      answers = [
+        Workspaces.would_lose(mine),
+        Workspaces.discard(mine, shown),
+        Workspaces.release(mine),
+        Workspaces.occupy(mine, fn _ -> :used end)
+      ]
+
+      File.chmod!(removing, 0o700)
+      assert [{:kept, reason}, {:kept, reason}, {:kept, reason}, {:error, reason}] = answers
+      assert {:git, text} = reason
+      assert text =~ "could not be put back"
+      assert File.dir?(mine.path)
+      assert Workspaces.get(mine.id).removed_at == nil
+
+      assert Workspaces.would_lose(mine) == {:ok, shown}
+      assert Workspaces.occupy(mine, fn _ -> :used end) == :used
+      assert {:removed, _} = Workspaces.discard(mine, shown)
     end
 
     test "leaves a repository that a task uses, and any other workspace", context do
@@ -637,6 +677,47 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       spec = %{type: "repo", repo: "app", branch: "task-one"}
       assert {:ok, task} = Tasks.start_task(joseph, %{brief: "the brief", workspace: spec})
       assert %Workspace{copy: true, branch: "task-one"} = Workspaces.get(task.workspace_id)
+    end
+
+    test "leaves a repository it could not take, though it could be put back a moment later",
+         %{joseph: joseph} do
+      assert {:ok, mine} = own("task-one")
+      removing = strand_record(mine)
+      handler = "clears-#{mine.id}"
+
+      # `Workspaces.release/1` asks whether a session uses the workspace
+      # before it deletes anything. The fault is over by then.
+      :telemetry.attach(
+        handler,
+        [:joseph, :repo, :query],
+        fn _event, _times, %{query: query}, _config ->
+          if query =~ "cleaned_up_at\" IS NULL", do: File.chmod!(removing, 0o700)
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      spec = %{type: "repo", repo: "app", branch: "task-one"}
+      answer = Tasks.start_task(joseph, %{brief: "the brief", workspace: spec})
+      :telemetry.detach(handler)
+
+      assert {:error, {:git, reason}} = answer
+      assert reason =~ "could not be put back"
+      assert File.dir?(mine.path)
+      assert Workspaces.get(mine.id).removed_at == nil
+    end
+
+    test "leaves no repository behind when the task itself cannot be made", %{joseph: joseph} do
+      spec = %{type: "repo", repo: "app", branch: "task-one"}
+
+      assert {:error, %Ecto.Changeset{}} =
+               Tasks.start_task(joseph, %{brief: "the brief", name: 1, workspace: spec})
+
+      assert [%Workspace{removed_at: %DateTime{}, path: path}] =
+               Joseph.Repo.all(Workspace) |> Enum.filter(&(&1.branch == "task-one"))
+
+      refute File.exists?(path)
     end
 
     test "is refused on a server whose git has no sandbox, with nothing made",

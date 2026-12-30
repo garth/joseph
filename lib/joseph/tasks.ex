@@ -432,27 +432,25 @@ defmodule Joseph.Tasks do
   # holding it, and with the branch it asked for, which the worktree's row
   # may not name by the time the task starts.
   defp create_in(%Workspace{} = workspace, session_attrs) do
-    result =
+    taken =
       Workspaces.occupy(workspace, fn workspace ->
-        session_attrs
-        |> Map.merge(%{workspace_id: workspace.id, branch: Workspaces.task_branch(workspace)})
-        |> Sessions.create_session()
+        {:taken,
+         session_attrs
+         |> Map.merge(%{workspace_id: workspace.id, branch: Workspaces.task_branch(workspace)})
+         |> Sessions.create_session()}
       end)
 
-    case result do
-      # The workspace was not taken, so it is not this request's to release.
-      {:error, reason} when reason in [:workspace_removed, :workspace_changed] ->
-        result
+    case taken do
+      {:taken, {:ok, session}} ->
+        {:ok, session}
 
-      {:error, {:worktree_held, _path, _branch}} ->
-        result
-
-      {:error, reason} ->
+      {:taken, {:error, reason}} ->
         Workspaces.release(workspace)
         {:error, reason}
 
-      ok ->
-        ok
+      # The workspace was not taken, so it is not this request's to release.
+      {:error, _reason} = not_taken ->
+        not_taken
     end
   end
 
