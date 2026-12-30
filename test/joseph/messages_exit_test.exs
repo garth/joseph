@@ -204,7 +204,11 @@ defmodule Joseph.MessagesExitTest do
     chain = report["payload"]["chain"]
 
     assert {:ok, %{cancelled: 1}} =
-             Tools.call(joseph, "end_chain", %{"chain" => chain, "reason" => "a loop of thanks"})
+             Tools.call(joseph, "end_chain", %{
+               "chain" => chain,
+               "pause" => report["payload"]["pause"],
+               "reason" => "a loop of thanks"
+             })
 
     for task <- [a, b] do
       assert given(task) =~ "a loop of thanks"

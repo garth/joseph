@@ -281,16 +281,15 @@ defmodule Joseph.Reactions do
   to Joseph's session as an input from the user. `meta` may carry the
   `:device` it came from.
 
-  Only an emoji that message offers is taken, and a message is answered
-  this way once. Returns `{:ok, input}`. A repeat of the choice already
-  made returns the same input and sends nothing more. Otherwise
+  Only an emoji that message offers is taken, and a question has one
+  answer (`Joseph.Needs.admit/3`, which decides it where the answer is
+  queued). Returns `{:ok, input}`. A repeat of the choice already made
+  returns the same input and sends nothing more. Otherwise
   `{:error, reason}`, where `reason` is `:not_offered`,
-  `{:already_answered, emoji}` (with `nil` for an answer in words),
-  `:closed` for a question that Joseph withdrew or asked again or that its
-  task settled, or a reason `Joseph.Sessions.send_input/2` gives, and
-  `explain/1` has words for each. Whether the question is still open is
-  decided where the answer is queued (`Joseph.Needs.admit/3`), so a
-  button pressed after a reply, or twice at once, sends nothing.
+  `{:answered, words}` with the answer the question has, `:closed` for a
+  question that Joseph withdrew or asked again or that its task settled,
+  or a reason `Joseph.Sessions.send_input/2` gives, and `explain/1` has
+  words for each.
 
   A conversation that has ended takes no input. A question of such a
   conversation that is still open in the "Needs you" list
@@ -314,74 +313,52 @@ defmodule Joseph.Reactions do
       text =
         [option["emoji"], masked(option["label"])] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
 
-      case Joseph.Coordinator.send_message(text, %{
-             device: meta[:device],
-             idempotency_key: key("reaction:#{id}:#{message}"),
-             reply_to: %{session: id, message: message, chosen: option["emoji"]}
-           }) do
-        {:error, :question_settled} -> {:error, settled(id, message)}
-        other -> other
-      end
+      text
+      |> Joseph.Coordinator.send_message(%{
+        device: meta[:device],
+        reply_to: %{session: id, message: message, chosen: option["emoji"]}
+      })
+      |> outcome(id, message, emoji)
     end
   end
 
   defp choose_now(id, message, emoji, meta) do
     with {:ok, event, option} <- find_option(id, message, emoji) do
       reaction = %{emoji: option["emoji"], label: option["label"], message: message}
-      body = body(reaction, event.payload["message"])
 
-      attrs = %{
-        body: body,
+      id
+      |> Sessions.send_input(%{
+        body: body(reaction, event.payload["message"]),
         sender: "user",
         device: meta[:device],
-        idempotency_key: key("reaction:#{message}"),
+        # A message from before the list was kept has no row there, and
+        # only this key lets it be answered once.
+        idempotency_key: if(Joseph.Needs.get(id, message), do: nil, else: "reaction:#{message}"),
         reaction: reaction
-      }
-
-      case Sessions.send_input(id, attrs) do
-        {:ok, %Input{body: ^body} = input} -> {:ok, input}
-        # The key was used before, by another choice for the same message.
-        {:ok, %Input{}} -> {:error, {:already_answered, chosen(id, message)}}
-        # The question was settled another way: with a reply, or by Joseph.
-        {:error, :question_settled} -> {:error, settled(id, message)}
-        {:error, reason} -> {:error, reason}
-      end
+      })
+      |> outcome(id, message, emoji)
     end
   end
 
-  # The key of the answer to a question, which is what lets a choice be
-  # sent once. An answer that was cancelled, dropped or left undelivered
-  # before Joseph had it leaves its question open (`Joseph.Needs`), and
-  # its key is used up, so the next answer takes the key with a number
-  # after it: how many answers to the question were lost that way.
-  defp key(base) do
-    lost =
-      Repo.aggregate(
-        from(i in Input,
-          where:
-            i.sender == "user" and i.state in ["cancelled", "dropped", "undelivered"] and
-              (i.idempotency_key == ^base or like(i.idempotency_key, ^"#{base}:%"))
-        ),
-        :count
-      )
+  defp outcome({:error, {:answered, _words}} = refused, id, message, emoji) do
+    case Joseph.Needs.answer(id, message) do
+      %{chosen: ^emoji, session_id: session, input_seq: seq} ->
+        {:ok, Repo.get_by!(Input, session_id: session, seq: seq)}
 
-    if lost == 0, do: base, else: "#{base}:#{lost}"
-  end
-
-  # Why a settled question takes no answer: the user answered it, with a
-  # button or in words, it lapsed, or it was closed with no answer.
-  defp settled(session_id, message) do
-    case Joseph.Needs.get(session_id, message) do
-      %{settled: %{settled_how: how, chosen: emoji}} when how in ["answered", "replied"] ->
-        {:already_answered, emoji}
-
-      %{settled: %{settled_how: "lapsed"}} ->
-        :lapsed
-
-      _other ->
-        :closed
+      _another ->
+        refused
     end
   end
+
+  # Why a settled question takes no answer: it lapsed, or it was closed.
+  defp outcome({:error, :question_settled}, id, message, _emoji) do
+    case Joseph.Needs.closed(id, message) do
+      %{settled_how: "lapsed"} -> {:error, :lapsed}
+      _other -> {:error, :closed}
+    end
+  end
+
+  defp outcome(result, _id, _message, _emoji), do: result
 
   defp find_option(session_id, message, emoji) do
     with %Event{type: "user_notified"} = event <- Sessions.get_event(session_id, message),
@@ -393,18 +370,6 @@ defmodule Joseph.Reactions do
     end
   end
 
-  defp chosen(session_id, message) do
-    Repo.all(
-      from e in Event,
-        where: e.session_id == ^session_id and e.type == "input_queued" and e.sender == "user",
-        order_by: [desc: e.seq],
-        select: e.payload
-    )
-    |> Enum.find_value(fn payload ->
-      with %{"message" => ^message, "emoji" => emoji} <- payload["reaction"], do: emoji
-    end)
-  end
-
   # What Joseph's agent reads. Reports from tasks reach it as JSON objects
   # with a type, and so does this, with the type first.
   defp body(reaction, text) do
@@ -413,7 +378,7 @@ defmodule Joseph.Reactions do
       emoji: reaction.emoji,
       label: masked(reaction.label),
       message_id: reaction.message,
-      message: text |> masked() |> opening()
+      message: masked(text)
     ]
     |> Enum.reject(fn {_key, value} -> value == nil end)
     |> Jason.OrderedObject.new()
@@ -449,10 +414,19 @@ defmodule Joseph.Reactions do
   @doc "Why `choose/4` refused, in words for the user."
   def explain(:not_offered), do: "That reaction is not one of the choices for this message."
 
-  def explain({:already_answered, emoji}) when is_binary(emoji),
-    do: "This message has already been answered with #{emoji}."
+  def explain({:answered, words}) when is_binary(words),
+    do: "You have answered this already: #{words}"
 
-  def explain({:already_answered, _emoji}), do: "This message has already been answered."
+  def explain({:answered, _words}), do: "You have answered this already."
+
+  def explain(:unconfirmed) do
+    "Your first answer may have arrived. Say first whether it should be sent again or dropped."
+  end
+
+  def explain(:no_commit) do
+    "GitHub has not said yet which commit the pull request is at. Try again in a minute, or " <>
+      "answer in words."
+  end
 
   def explain(:closed),
     do: "This question is no longer open, so the answer was not sent."
@@ -466,7 +440,7 @@ defmodule Joseph.Reactions do
     do: "Joseph's conversation has ended, so the reaction was not sent."
 
   def explain(:unanswered),
-    do: "Joseph's session is slow to answer. Press the reaction again: it is sent once at most."
+    do: "Joseph's session is slow to answer. If your answer does not show, press it again."
 
   def explain(_other), do: "The reaction could not be sent."
 

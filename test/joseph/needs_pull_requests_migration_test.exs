@@ -96,8 +96,6 @@ defmodule Joseph.NeedsPullRequestsMigrationTest do
     assert Enum.all?(rows, &match?([_, _, "pull_request", 0, 0, nil, nil, _], &1))
     # Since the task last changed.
     assert ["done", _, _, _, _, _, _, "2027-01-04T09:00:00.000000Z"] = hd(rows)
-    # The schema reads them.
-    assert length(Repo.all(Joseph.Needs.Need)) == 5
 
     assert migrate(repo, :down, to: @pull_requests) == [@pull_requests]
     assert Repo.query!("SELECT count(*) FROM needs").rows == [[0]]

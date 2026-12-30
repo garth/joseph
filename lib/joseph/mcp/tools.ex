@@ -370,12 +370,20 @@ defmodule Joseph.MCP.Tools do
           "names it. A call with the same idempotency_key sends nothing more and " <>
           "returns the message's present state. The result does not repeat the body. " <>
           "To send files the user attached, give " <>
-          "their ids in attachments and say in the body what each file is for.",
+          "their ids in attachments and say in the body what each file is for. " <>
+          "A task that waits for an answer takes only the answer: give question.",
       inputSchema: %{
         type: "object",
         properties: %{
           task_id: @string,
           body: @string,
+          question: %{
+            type: "integer",
+            description:
+              "The number of the task's question this answers, from its input_requested " <>
+                "report. The call is refused when the task has asked another since, or when " <>
+                "the question has an answer."
+          },
           attachments: @attachments,
           idempotency_key: @key
         },
@@ -1170,7 +1178,10 @@ defmodule Joseph.MCP.Tools do
       caller,
       args["task_id"],
       args["body"],
-      Map.put(opts(args), :attachments, args["attachments"])
+      Map.merge(opts(args), %{
+        attachments: args["attachments"],
+        question: number(args["question"])
+      })
     )
   end
 
@@ -1784,7 +1795,35 @@ defmodule Joseph.MCP.Tools do
   defp echoed(%Input{} = i),
     do: i |> input() |> Map.delete(:body) |> Secrets.masked_strings()
 
+  # An integer an agent may have written as text.
+  defp number(text) when is_binary(text) do
+    case Integer.parse(String.trim(text)) do
+      {number, ""} -> number
+      _ -> 0
+    end
+  end
+
+  defp number(given), do: given
+
   defp message(:not_found), do: "no such task"
+
+  defp message({:question_open, seq, question}) do
+    "the task waits for the answer to its question #{seq}, so nothing was sent. If this is the " <>
+      "answer, send it again with question #{seq}. The question: #{Secrets.masked(question)}"
+  end
+
+  defp message(:question_settled) do
+    "the task no longer waits for the answer to that question, so nothing was sent. get_task " <>
+      "shows what it asks now"
+  end
+
+  defp message({:answered, words}),
+    do: "that question has an answer, so nothing was sent: #{Secrets.masked(words)}"
+
+  defp message(:unconfirmed) do
+    "an answer was typed into the task's terminal and may have arrived, so nothing was sent. " <>
+      "The user settles it in their Needs you list"
+  end
 
   defp message(:question_open),
     do:

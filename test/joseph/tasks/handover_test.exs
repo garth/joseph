@@ -20,6 +20,12 @@ defmodule Joseph.Tasks.HandoverTest do
   end
 
   # Makes `what`, such as "INSERT ON inputs", fail until `mend/0`.
+  # Sends `body` as the answer to the question `task` waits at.
+  defp answer(caller, task, body) do
+    %{seq: asked} = task.id |> Sessions.get_session() |> Sessions.open_question()
+    Tasks.send_to_task(caller, task.id, body, %{question: asked})
+  end
+
   defp break(what, condition \\ "1") do
     Repo.query!("""
     CREATE TRIGGER broken BEFORE #{what} WHEN #{condition}
@@ -285,7 +291,7 @@ defmodule Joseph.Tasks.HandoverTest do
     test "that was answered is not told", %{old: old} do
       asking = task(old, "asking")
       {:ok, _} = Tasks.request_input(asking, "Which branch?")
-      {:ok, _} = Tasks.send_to_task(old, asking.id, "master")
+      {:ok, _} = answer(old, asking, "master")
       assert [_] = of_type(old, "input_requested")
 
       {:ok, next} = Coordinator.restart()
@@ -419,7 +425,7 @@ defmodule Joseph.Tasks.HandoverTest do
     checking = Elixir.Task.async(fn -> Endings.check() end)
     Process.sleep(500)
     assert owed() == ["handover"]
-    {:ok, _} = Tasks.send_to_task(next, asking.id, "master")
+    {:ok, _} = answer(next, asking, "master")
     release.()
 
     assert Elixir.Task.await(checking) == %{}

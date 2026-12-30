@@ -42,6 +42,7 @@ const PAGE = `<!doctype html>
 <form id="message-form">
   <div><textarea id="message-body" name="message[body]" data-keep="joseph:message"></textarea>
   <input type="hidden" name="message[key]" data-message-key></div>
+  <input type="hidden" name="message[question]" data-question="">
   <button type="submit">Send</button>
 </form>
 <script type="module">
@@ -60,6 +61,7 @@ const PAGE = `<!doctype html>
   composer.pushEvent = () => {}
   composer.mounted()
   window.sent = () => composer.handlers["composer:clear"]()
+  window.refused = () => composer.handlers["composer:refused"]()
   window.ready = true
 </script>
 </body></html>`
@@ -181,4 +183,36 @@ test("files alone can be sent again, and an empty box cannot", {skip}, async t =
 
   await mark(page, "data-unconfirmed", true)
   assert.equal(await key(page), first)
+})
+
+test("the words go with the question that was asked when they were begun", {skip}, async t => {
+  const page = await open(t)
+  const asks = number =>
+    page.evaluate(number => (document.querySelector("[data-question]").dataset.question = number), number)
+  const question = async () => (await send(page))["message[question]"]
+  const refused = () => page.evaluate(() => window.refused())
+
+  await asks("4")
+  await type(page, "Keep")
+  await type(page, "Keep the old one")
+  await asks("9")
+  assert.equal(await question(), "4")
+  // No answer, so it is the same message again.
+  assert.equal(await question(), "4")
+
+  // The page has said that another question is open now.
+  await refused()
+  assert.equal(await question(), "9")
+  await sent(page)
+
+  // A question that came while a message was being written is not answered
+  // by it, nor is the one that is over by then.
+  await asks("")
+  await type(page, "One more thing")
+  await asks("12")
+  assert.equal(await question(), "")
+  await type(page, "")
+  await type(page, "Yes")
+  await asks("")
+  assert.equal(await question(), "12")
 })
