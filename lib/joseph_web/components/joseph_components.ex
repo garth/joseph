@@ -1346,12 +1346,18 @@ defmodule JosephWeb.JosephComponents do
     """
   end
 
-  # The buttons go with the card, so the focus moves to `message_status/1`,
-  # and not to a box, which would open a phone's keyboard.
-  defp settle(session_id, hold, action) do
+  defp settle(session_id, hold, action),
+    do: resolve(%{session: session_id, hold: hold, action: action, focus: "#message-status"})
+
+  @doc """
+  What a button that settles a held message does. The buttons go with the
+  answer, so the keyboard's focus moves to `focus`, which is no box, since
+  that would open a phone's keyboard.
+  """
+  def resolve(%{focus: focus} = message) do
     "resolve_message"
-    |> JS.push(value: %{session: session_id, hold: hold, action: action})
-    |> JS.focus(to: "#message-status")
+    |> JS.push(value: Map.delete(message, :focus))
+    |> JS.focus(to: focus)
   end
 
   @doc """

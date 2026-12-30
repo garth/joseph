@@ -14,13 +14,14 @@ defmodule JosephWeb.AttachmentUploads do
   Until then it is held in a directory that only the server's user can
   read (`JosephWeb.AttachmentWriter`).
 
-  `deliver/5` is for the LiveView's own `send` event.
+  `deliver/6` is for the LiveView's own `send` event.
   """
 
   import Phoenix.Component, only: [assign: 2, assign: 3, upload_errors: 1]
   import Phoenix.LiveView
 
   alias Joseph.Attachments
+  alias JosephWeb.NeedsActions
 
   @upload :attachments
 
@@ -79,18 +80,20 @@ defmodule JosephWeb.AttachmentUploads do
   attachments to a message for the session `session_id`, and `send` is
   called with them (an empty list when there are none). It returns what
   `Joseph.Sessions.send_input/2` does. `key` is the message's idempotency
-  key.
+  key. `admit` says whether the message would be taken, as
+  `Joseph.Needs.admit/3` does. It is asked before uploaded files are
+  stored, so that the files of an answer that is refused stay in the box.
 
   Returns `{:sent, socket}`, or `{:held, socket}` when nothing was sent and
-  the message should stay in its box: a file is still uploading, or one
-  cannot be sent and has to be removed first. The socket then says why, in
-  `attachment_notice`. `{:failed, socket}` means the files were ready and
-  the message was refused all the same. The socket has the reason as a
-  flash, and the files are deleted again. `{:settled, socket}` is such a
-  refusal of a reply whose question was settled as it was sent
-  (`{:error, :question_settled}`): the caller keeps the text and says
-  why, and `attachment_notice` says that the files have to be attached
-  again.
+  the message should stay in its box: a file is still uploading, cannot be
+  sent and has to be removed first, or could not be stored. The socket then
+  says why, in `attachment_notice`. `{:failed, socket}` means the files were
+  ready and the message was refused all the same. The socket has the reason
+  as a flash, and the files are deleted again. `{:refused, reason, socket}`
+  is such a refusal of an answer (`JosephWeb.NeedsActions.refused?/1`),
+  because its question has one or is over: the caller keeps the text and
+  says why. If that came about only after `admit` was asked, the files are
+  gone, and `attachment_notice` says that they have to be attached again.
 
   A session that gives no answer (`{:error, :unanswered}`) may still take
   the message, so that is `:held` too. The box keeps its text and the key
@@ -102,14 +105,14 @@ defmodule JosephWeb.AttachmentUploads do
   deleted if the repeat is refused, because the first may have arrived
   with them.
   """
-  def deliver(socket, session_id, device, key, send) when is_function(send, 1) do
+  def deliver(socket, session_id, device, key, send, admit) when is_function(send, 1) do
     if socket.assigns.unconfirmed_files != [] and socket.assigns.unconfirmed_key != key,
       do: {:held, assign(socket, :attachment_notice, notice(:other_message))},
-      else: deliver_with_files(socket, session_id, device, key, send)
+      else: deliver_with_files(socket, session_id, device, key, send, admit)
   end
 
-  defp deliver_with_files(socket, session_id, device, key, send) do
-    case take(socket, session_id, device) do
+  defp deliver_with_files(socket, session_id, device, key, send, admit) do
+    case take(socket, session_id, device, admit) do
       {:ok, attachments} ->
         case send.(socket.assigns.unconfirmed_files ++ attachments) do
           {:ok, _input} ->
@@ -121,45 +124,40 @@ defmodule JosephWeb.AttachmentUploads do
              |> wait_with(socket.assigns.unconfirmed_files ++ attachments, key)
              |> assign(:attachment_notice, notice(:unanswered))}
 
-          # The question the message replied to was settled as it was
-          # sent. The caller keeps what was typed; the files went with
-          # the attempt and have to be attached again.
-          {:error, :question_settled} ->
-            Attachments.discard(attachments)
-
-            {:settled,
-             socket
-             |> wait_with([], nil)
-             |> assign(
-               :attachment_notice,
-               if(attachments != [],
-                 do: "The files were not sent. Attach them again to send them."
-               )
-             )}
-
           {:error, reason} ->
             Attachments.discard(attachments)
+            socket = wait_with(socket, [], nil)
 
-            {:failed,
-             socket
-             |> wait_with([], nil)
-             |> assign(:attachment_notice, nil)
-             |> put_flash(:error, "Not sent: #{inspect(reason)}")}
+            # The files went with the attempt, and what was typed stays.
+            if NeedsActions.refused?(reason) do
+              notice =
+                if attachments != [],
+                  do: "The files were not sent. Attach them again to send them."
+
+              {:refused, reason, assign(socket, :attachment_notice, notice)}
+            else
+              {:failed,
+               socket
+               |> assign(:attachment_notice, nil)
+               |> put_flash(:error, "Not sent: #{inspect(reason)}")}
+            end
         end
 
       {:error, reason} when reason in [:uploading, :invalid] ->
         {:held, assign(socket, :attachment_notice, notice(reason))}
 
       {:error, reason} ->
-        {:failed, put_flash(socket, :error, "Not sent: #{notice(reason)}")}
+        if NeedsActions.refused?(reason),
+          do: {:refused, reason, assign(socket, :attachment_notice, nil)},
+          else: {:held, assign(socket, :attachment_notice, "Not sent: #{notice(reason)}")}
     end
   end
 
   @doc "Holds a message that never got as far as a session, which was slow to answer."
   def hold(socket), do: assign(socket, :attachment_notice, notice(:not_started))
 
-  # Stores the uploaded files, all or none.
-  defp take(socket, session_id, device) do
+  # Stores the uploaded files, all or none, if the message would be taken.
+  defp take(socket, session_id, device, admit) do
     config = socket.assigns.uploads[@upload]
 
     cond do
@@ -173,7 +171,8 @@ defmodule JosephWeb.AttachmentUploads do
         {:error, :uploading}
 
       true ->
-        with :ok <- Attachments.check_count(length(config.entries)) do
+        with {:ok, _answers} <- admit.(),
+             :ok <- Attachments.check_count(length(config.entries)) do
           # The files keep the order they were chosen in, whichever way
           # LiveView hands them over.
           results =
@@ -226,7 +225,9 @@ defmodule JosephWeb.AttachmentUploads do
   defp notice({:uploads_inside, dir}),
     do: "the uploads folder is inside #{dir}, where it must not be. Move it in the configuration."
 
-  defp notice({:file, reason}), do: "a file could not be stored (#{reason})"
+  defp notice({:file, reason}),
+    do: "a file could not be stored (#{reason}). Attach the files again to send them."
+
   defp notice(other), do: inspect(other)
 
   @doc """

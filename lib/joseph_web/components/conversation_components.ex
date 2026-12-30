@@ -116,6 +116,7 @@ defmodule JosephWeb.ConversationComponents do
   defp closed_label("replaced"), do: "Asked again"
   defp closed_label("settled"), do: "Closed by Joseph"
   defp closed_label("lapsed"), do: "Lapsed"
+  defp closed_label("pull_request"), do: "Closed when its pull request changed"
   defp closed_label(_task), do: "Closed when its task moved on"
 
   # How a question was settled with none of its buttons: with a reply, or
@@ -186,16 +187,18 @@ defmodule JosephWeb.ConversationComponents do
   the answers a message offered without letting them be chosen, for a
   conversation that has ended.
 
-  `reply` puts a Reply button on a message of Joseph's, which sends the
-  `reply` event with its seq and puts the focus in the message box. A
-  message of the user's that replies to one of Joseph's (`reply_to`)
-  begins with a line that quotes it and leads to it: in the page when it
-  is there, otherwise to it on the History page of `conversation`.
+  `session` is the ID of the conversation the message is in. It goes with
+  an answer to the message, and puts a Reply button on a message of
+  Joseph's, which sends the `reply` event with the message's key
+  (`Joseph.Needs`) and puts the focus in the message box. A message of the
+  user's that replies to one of Joseph's (`reply_to`) begins with a line
+  that quotes it and leads to it: in the page when it is there, otherwise
+  to it on the History page of `conversation`.
   """
   attr :id, :string, required: true
   attr :message, :map, required: true
   attr :readonly, :boolean, default: false
-  attr :reply, :boolean, default: false
+  attr :session, :string, default: nil
   attr :conversation, :integer, default: nil
 
   def bubble(assigns) do
@@ -267,6 +270,7 @@ defmodule JosephWeb.ConversationComponents do
         :if={@message.options != []}
         id={"#{@id}-reactions"}
         message={@message.id}
+        session={@session}
         options={@message.options}
         chosen={@message.reaction}
         readonly={@readonly}
@@ -305,10 +309,13 @@ defmodule JosephWeb.ConversationComponents do
         is over the message or the focus is on it, and on a touch screen
         it is always there, with a larger target that takes no more room. --%>
         <button
-          :if={@reply and @message.who == :joseph}
+          :if={@session && @message.who == :joseph}
           type="button"
           id={"#{@id}-reply"}
-          phx-click={JS.push("reply", value: %{seq: @message.id}) |> JS.focus(to: "#message-body")}
+          phx-click={
+            JS.push("reply", value: %{key: "question:#{@session}:#{@message.id}"})
+            |> JS.focus(to: "#message-body")
+          }
           aria-label="Reply"
           title="Reply"
           class={[

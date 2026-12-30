@@ -674,6 +674,9 @@ defmodule Joseph.Tasks do
   A repeat with the same `:idempotency_key` sends nothing and returns the
   input as it is now.
 
+  A task that waits for an answer takes only the answer, with the number
+  of its question in `opts[:question]` (`Joseph.Needs.admit/3`).
+
   `opts[:attachments]` is a list of the ids of files the user attached to
   a message to the caller, which go to the task as they do with
   `delegate/2`. An id that did not is an error, and nothing is sent.
@@ -685,7 +688,8 @@ defmodule Joseph.Tasks do
         body: body,
         sender: sender(caller),
         idempotency_key: opts[:idempotency_key],
-        attachments: attachments
+        attachments: attachments,
+        question: opts[:question]
       })
     end
   end
@@ -802,11 +806,18 @@ defmodule Joseph.Tasks do
       payload = if replaces, do: Map.put(payload, :replaces, replaces), else: payload
       payload = if later, do: Map.put(payload, :later, later), else: payload
 
-      Sessions.append_event(caller.id, %{
-        type: "user_notified",
-        sender: sender(caller),
-        payload: payload
-      })
+      # GitHub says which commit a question about a pull request is about.
+      if options != [], do: Joseph.Needs.pull_requests(DateTime.utc_now(), named: message)
+
+      stored = Map.new(payload, fn {key, value} -> {to_string(key), value} end)
+
+      with :ok <- Joseph.Needs.askable(caller, stored) do
+        Sessions.append_event(caller.id, %{
+          type: "user_notified",
+          sender: sender(caller),
+          payload: payload
+        })
+      end
     end
   end
 
@@ -1056,6 +1067,9 @@ defmodule Joseph.Tasks do
   @report_tries 3
 
   defp report_question(session, event, payload, tries \\ @report_tries) do
+    # The number the answer names (`send_to_task`).
+    payload = payload |> Map.new() |> Map.put("question_seq", event.seq)
+
     case notify_upstream(session, "input_requested", payload, question_key(session, event)) do
       {:error, reason} when tries > 1 ->
         Logger.info(
