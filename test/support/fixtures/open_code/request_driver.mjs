@@ -2,18 +2,25 @@
 // OpenCode's plugin context, and prints what the plugin leaves of the
 // `requests` about to be sent, each with the `kind` its hook is named after,
 // and of the `skills` OpenCode has found by the time a second message comes,
-// from the JSON file named second.
-import { readFileSync } from "node:fs"
+// from the JSON file named second. It asks the plugin about each of the
+// `questions` after that. What the plugin keeps is in the file named third,
+// for the next run.
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 
-const [plugin, script] = process.argv.slice(2)
-const { requests = [], skills = [] } = JSON.parse(readFileSync(script, "utf8"))
+const [plugin, script, store] = process.argv.slice(2)
+const { requests = [], skills = [], questions = [] } = JSON.parse(readFileSync(script, "utf8"))
 
 const hooks = {}
 const transforms = new Set()
 
+const kept = existsSync(store) ? JSON.parse(readFileSync(store, "utf8")) : {}
 const ctx = {
   event: { subscribe: async function* () {} },
-  permission: { hook: () => {} },
+  permission: { hook: (name, fn) => (hooks[name] = fn) },
+  storage: {
+    get: async (key) => kept[key],
+    set: async (key, value) => writeFileSync(store, JSON.stringify({ ...kept, [key]: value })),
+  },
   session: { hook: async (name, fn) => (hooks[name] = fn) },
   skill: {
     transform: async (fn) => {
@@ -35,5 +42,7 @@ await hooks.prompt({})
 const editor = { list: () => [...offered.values()], remove: (id) => offered.delete(id) }
 for (const { fn } of transforms) fn(editor)
 
-console.log(JSON.stringify({ requests, skills: [...offered.keys()], transforms: transforms.size }))
+for (const question of questions) await hooks.evaluate(question)
+
+console.log(JSON.stringify({ requests, questions, skills: [...offered.keys()], transforms: transforms.size }))
 process.exit(0)

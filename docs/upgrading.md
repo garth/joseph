@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 30 December 2026: OpenCode tasks recognise your personal files by their text
+
+- OpenCode tasks already left out your personal Claude Code files (`~/.claude/CLAUDE.md`, and the `skills` and `rules` beside it) when OpenCode loaded them under their own name. Now the server's plugin compares the text of every request with those files and takes out what matches, whatever name it came under.
+- This covers the whole conversation. A long piece of a personal file that you paste into a message to an OpenCode task does not reach the model, and a task that opens one of the files sees a note in place of the text. A quote of fewer than 40 words stays.
+- OpenCode tasks can't usefully read or edit those files any more, and their edits to them are refused. Give that work to a task in another harness.
+- If the comparison fails, nothing is sent, and the task stops on an error that says so.
+- A task is now told when a project's `CLAUDE.md` is over 1,000,000 bytes and was left out. Before, only the server's log said so.
+- The update needs no step. A running OpenCode task gets the new filter when it is next resumed. [Which rules and skills an OpenCode worker reads](harnesses.md#which-rules-and-skills-an-opencode-worker-reads) lists what the comparison does not catch.
+
 ## 29 December 2026: OpenCode tasks use only the model they are given
 
 - An OpenCode task could start on a model nobody chose. OpenCode took the first model it had loaded when the chosen one was not ready, and that was usually one of its own free models, so the brief went to opencode.ai. It happened at new launches, whether or not a model was named, and to Joseph itself when it runs on OpenCode. A task that started that way stayed on the wrong model when it was resumed.

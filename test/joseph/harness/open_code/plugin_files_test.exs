@@ -8,7 +8,15 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
   alias Joseph.Workspaces.Git.Dirs
 
   @node System.find_executable("node")
-  @left_out "(The Joseph server left out one of the user's personal files here.)"
+  @left_out "(The Joseph server left out text here because it comes from the personal Claude Code " <>
+              "files of the user, which OpenCode tasks do not send to a model. The file itself is " <>
+              "unchanged. Reading or editing that text needs another harness.)"
+
+  # Made-up rules: 60 words, none twice, twelve to a line.
+  @mine 1..60
+        |> Enum.map(&"mine#{<<rem(&1, 26) + ?a, div(&1, 26) + ?a>>}")
+        |> Enum.chunk_every(12)
+        |> Enum.map_join("\n", &Enum.join(&1, " "))
 
   if @node == nil do
     @moduletag skip: "node is not installed"
@@ -24,8 +32,9 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     on_exit(fn -> File.rm_rf!(dir) end)
     real = Dirs.real(dir)
     personal = Path.join(real, "home/.claude/CLAUDE.md")
-    File.write!(personal, "Mine.")
+    File.write!(personal, @mine)
     File.write!(Path.join(real, "project/AGENTS.md"), "Ours.")
+    {_, 0} = System.cmd("git", ["init", "-q", Path.join(real, "project")])
 
     constants = %{
       cli: System.find_executable("true"),
@@ -46,97 +55,174 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     script_file = Path.join(dir, "script.json")
     File.write!(script_file, Jason.encode!(script))
     driver = Path.expand("test/support/fixtures/open_code/request_driver.mjs")
-    {output, 0} = System.cmd(@node, [driver, plugin, script_file])
+    {output, 0} = System.cmd(@node, [driver, plugin, script_file, Path.join(dir, "store.json")])
     Jason.decode!(output)
   end
 
   defp from(path, text), do: "Instructions from: #{path}\n#{text}"
+  defp words(text, count), do: text |> String.split() |> Enum.take(count) |> Enum.join(" ")
 
-  test "personal files are cut from the instructions of every kind of request, and nothing else is",
+  # What is left of a text in the instructions, and of the same text in a
+  # message of the user's.
+  defp left(dir, constants, text) do
+    request = %{
+      kind: "context",
+      system: [%{type: "text", text: text}],
+      messages: [%{role: "user", content: [%{type: "text", text: text}]}]
+    }
+
+    %{"requests" => [%{"system" => [%{"text" => system}], "messages" => [message]}]} =
+      screened(dir, constants, %{requests: [request]})
+
+    %{"content" => [%{"text" => said}]} = message
+    {system, said}
+  end
+
+  test "personal text is cut from every part of every kind of request, and nothing else is",
        %{dir: dir, real: real, personal: personal, constants: constants} do
     ours = from("#{real}/project/AGENTS.md", "Ours.\n\nMore of ours.")
-    # The file has changed since OpenCode read it.
-    mine = from(personal, "Mine, as it was.\n\nMore of mine.")
-    last = from("/run/instructions.md", "The server's.")
-    files = Enum.join([ours, mine, last], "\n\n")
-    # The last of the files, with another source's text after it.
-    ends = Enum.join([ours, mine], "\n\n")
+    text = Enum.join([ours, from(personal, @mine), "Today."], "\n\n")
+    kept = Enum.join([ours, from(personal, @left_out), "Today."], "\n\n")
+    call = %{type: "tool-call", id: "1", name: "write", input: %{path: "a", content: text}}
+    result = %{type: "tool-result", id: "1", result: %{type: "text", value: text}}
 
-    requests =
-      for kind <- ~w(context compaction generate title), text <- [files, ends] do
-        sources = [%{key: "core/instructions", text: text}, %{key: "core/date", text: "Today."}]
+    parts = fn text ->
+      [
+        %{role: "system", content: [%{type: "text", text: text}]},
+        %{role: "user", content: [%{type: "text", text: text}]},
+        %{role: "assistant", content: [put_in(call.input.content, text)]},
+        %{role: "tool", content: [put_in(result.result.value, text)]}
+      ]
+    end
 
-        %{
-          kind: kind,
-          system: [
-            %{type: "text", text: "You are an agent."},
-            %{
-              type: "text",
-              text: text <> "\n\nToday.",
-              metadata: %{experimental: %{instructions: sources}}
-            }
-          ],
-          messages: [],
-          options: %{copy: text <> "\n\nToday.", maxTokens: 5}
-        }
-      end
+    request = fn kind, text ->
+      %{
+        kind: kind,
+        system: [%{type: "text", text: "You are an agent."}, %{type: "text", text: text}],
+        messages: parts.(text),
+        options: %{copy: text, maxTokens: 5},
+        tools: %{read: %{description: text}}
+      }
+    end
 
-    %{"requests" => requests} = screened(dir, constants, %{requests: requests})
+    kinds = ~w(context compaction generate title)
 
-    for [first, second] <- Enum.chunk_every(requests, 2),
-        {request, rest} <- [{first, [last, "Today."]}, {second, ["Today."]}] do
-      kept = Enum.join([ours, @left_out | rest], "\n\n")
-      assert [%{"text" => "You are an agent."}, %{"text" => ^kept}] = request["system"]
-      assert request["options"] == %{"copy" => kept, "maxTokens" => 5}
+    %{"requests" => requests} =
+      screened(dir, constants, %{requests: for(kind <- kinds, do: request.(kind, text))})
+
+    assert requests ==
+             for(kind <- kinds, do: request.(kind, kept) |> Jason.encode!() |> Jason.decode!())
+  end
+
+  test "text is known without its spacing, line ends, case, marks and line numbers",
+       %{dir: dir, constants: constants} do
+    lines = String.split(@mine, "\n")
+
+    for text <- [
+          String.replace(@mine, "\n", "\r\n"),
+          String.replace(@mine, " ", "\n  "),
+          String.upcase(@mine),
+          Enum.map_join(lines, "\n", &"+> * #{&1}"),
+          Jason.encode!(@mine),
+          lines |> Enum.with_index(1) |> Enum.map_join("\n", fn {line, n} -> "#{n}: #{line}" end),
+          Enum.map_join(lines, "\n", &"notes/rules.md:12:#{&1}")
+        ] do
+      {system, said} = left(dir, constants, text)
+      assert system =~ @left_out
+      refute system =~ ~r/mine\w/i, text
+      refute said =~ ~r/mine\w/i, text
     end
   end
 
-  test "personal files are cut from the news of changed instructions, and what the agent read is left alone",
-       %{dir: dir, real: real, personal: personal, constants: constants} do
-    ours = from("#{real}/project/AGENTS.md", "Ours.")
-    mine = from(personal, "Mine.")
-    diff = &"The instructions from #{&1} changed. Here's the diff:\n```diff\n-Old.\n+New.\n```"
-
-    texts = %{
-      "New instructions apply from:\n#{mine}\n\n#{ours}" =>
-        "New instructions apply from:\n#{@left_out}\n\n#{ours}",
-      "The instructions changed:\n#{mine}" => "The instructions changed:\n#{@left_out}",
-      (diff.(personal) <> "\n\n" <> diff.("/srv/AGENTS.md") <> "\n\nToday.") =>
-        @left_out <> "\n\n" <> diff.("/srv/AGENTS.md") <> "\n\nToday."
-    }
-
-    news =
-      for {text, _} <- texts, do: %{role: "system", content: [%{type: "text", text: text}]}
-
-    loaded = %{
-      role: "user",
-      content: [%{type: "text", text: mine}],
-      metadata: %{instruction: %{paths: [personal]}}
-    }
-
-    read = %{role: "user", content: [%{type: "text", text: mine}]}
-    request = %{kind: "context", system: [], messages: news ++ [loaded, read]}
-
-    %{"requests" => [%{"messages" => messages}]} =
-      screened(dir, constants, %{requests: [request]})
-
-    assert for(%{"content" => [%{"text" => text}]} <- messages, do: text) ==
-             Enum.map(texts, &elem(&1, 1)) ++ [@left_out, mine]
+  test "a quoted rule stays in the conversation, and is cut from the instructions",
+       %{dir: dir, constants: constants} do
+    quoted = "Why does it say: #{words(@mine, 39)}?"
+    assert left(dir, constants, quoted) == {"Why does it say: #{@left_out}?", quoted}
+    long = "Why does it say: #{words(@mine, 40)}?"
+    assert {cut, cut} = left(dir, constants, long)
+    refute cut =~ "mine"
   end
 
-  test "a link to a personal file counts as the file", %{
-    dir: dir,
-    real: real,
-    personal: personal,
-    constants: constants
-  } do
-    link = Path.join(real, "project/link.md")
-    File.ln_s!(personal, link)
-    system = [%{type: "text", text: from(link, "Mine.")}]
-    request = %{kind: "context", system: system, messages: []}
+  test "a short file is cut whole, and one of three words is not told from other text",
+       %{dir: dir, personal: personal, constants: constants} do
+    File.write!(personal, "Always answer in Welsh.")
+    text = "Rules: always answer in Welsh. Ours."
+    cut = "Rules: #{@left_out}. Ours."
+    assert left(dir, constants, text) == {cut, cut}
 
-    assert %{"requests" => [%{"system" => [%{"text" => @left_out}]}]} =
-             screened(dir, constants, %{requests: [request]})
+    File.write!(personal, "Answer in Welsh.")
+    assert left(dir, constants, "Answer in Welsh.") == {"Answer in Welsh.", "Answer in Welsh."}
+  end
+
+  test "what the project's own files say too stays, unless git does not have the file",
+       %{dir: dir, real: real, constants: constants} do
+    [first | rest] = String.split(@mine, "\n")
+    project = Path.join(real, "project")
+    File.write!(Path.join(project, "AGENTS.md"), "Ours. " <> first)
+    text = Enum.join([first, "Between."] ++ rest, "\n")
+    {system, _} = left(dir, constants, text)
+    refute system =~ first
+
+    {_, 0} = System.cmd("git", ["add", "AGENTS.md"], cd: project)
+    {system, _} = left(dir, constants, text)
+    assert system == "#{first}\nBetween.\n#{@left_out}"
+  end
+
+  test "a file that a personal one includes is personal too, and so is each in its folders",
+       %{dir: dir, real: real, personal: personal, constants: constants} do
+    File.mkdir_p!(Path.join(real, "home/notes"))
+    File.write!(Path.join(real, "home/notes/more.md"), @mine)
+    File.write!(personal, "See @../notes/more.md for the rest of it.")
+    assert left(dir, constants, @mine) == {@left_out, @left_out}
+
+    File.write!(personal, "Nothing in here.")
+    File.write!(Path.join(real, "home/.claude/skills/mine/extra.md"), @mine)
+    assert left(dir, constants, @mine) == {@left_out, @left_out}
+  end
+
+  test "text that was cut once is cut at a later launch, when the file has changed",
+       %{dir: dir, personal: personal, constants: constants} do
+    assert left(dir, constants, @mine) == {@left_out, @left_out}
+    File.write!(personal, "Other rules, with nothing of the old ones.")
+    assert left(dir, constants, @mine) == {@left_out, @left_out}
+    assert File.read!(Path.join(dir, "store.json")) =~ "personal/ses_1"
+    refute File.read!(Path.join(dir, "store.json")) =~ "mine"
+  end
+
+  test "an edit is refused where the agent was not shown what it takes away",
+       %{dir: dir, real: real, personal: personal, constants: constants} do
+    minus = @mine |> String.split("\n") |> Enum.map_join("\n", &"-#{&1}")
+    ours = Path.join(real, "project/AGENTS.md")
+
+    edit = fn path, patch ->
+      %{action: "edit", effect: "allow", resources: [path], metadata: %{files: [%{patch: patch}]}}
+    end
+
+    shell = &%{action: "shell", effect: "allow", resources: [&1]}
+
+    refused = [
+      edit.(personal, "-a\n+b"),
+      edit.(ours, minus <> "\n+Short."),
+      edit.(ours, "-Ours.\n+#{@left_out}"),
+      shell.("echo '#{@left_out}' > #{personal}")
+    ]
+
+    allowed = [
+      edit.(ours, "-Ours.\n+Ours, changed."),
+      edit.(ours, " #{@left_out}\n-Ours.\n+Changed."),
+      edit.(Path.join(real, "home/.claude/skills/new/SKILL.md"), "+A new skill."),
+      shell.("cat #{personal}")
+    ]
+
+    request = %{kind: "context", system: [], messages: []}
+
+    %{"questions" => questions} =
+      screened(dir, constants, %{requests: [request], questions: refused ++ allowed})
+
+    assert Enum.map(questions, & &1["effect"]) ==
+             List.duplicate("deny", 4) ++ List.duplicate("allow", 4)
+
+    assert hd(questions)["message"] =~ "another harness"
   end
 
   test "personal skills and a project's skills that lead out of it are not offered",

@@ -2,9 +2,10 @@
 // It tells the server where the agent's turns begin and end, and decides
 // or passes on the agent's permission questions. It also keeps every request
 // of the session, and of its subagents, on the one model it was given.
-import { spawn } from "node:child_process"
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs"
-import { resolve } from "node:path"
+import { spawn, spawnSync } from "node:child_process"
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 
 const JOSEPH = __JOSEPH__
 
@@ -263,10 +264,10 @@ async function watchShell(ctx) {
 }
 
 // The user's personal Claude Code files (`JOSEPH.personal`, files and
-// folders), which no request may hold. OpenCode is told not to read them, but
-// a setting or a link can still lead it to one. A link can change while the
-// session runs, so each is followed again at every look, and what it led to
-// before is remembered.
+// folders), whose text no request may hold. OpenCode is told not to read
+// them, but a setting or a link can still lead it to one, and what it read
+// once it keeps in its database and sends again. So a request is compared
+// with the text of the files, whatever is around it.
 const personal = new Set(JOSEPH.personal ?? [])
 
 function real(path) {
@@ -288,62 +289,248 @@ function isPersonal(path) {
   return names.some((name) => [...personal].some((own) => inside(name, own)))
 }
 
-const LEFT_OUT = "(The Joseph server left out one of the user's personal files here.)"
+// It has no quotes in it, so that it stays as it is inside a shell command.
+const NOTE = "The Joseph server left out text here"
+const LEFT_OUT = `(${NOTE} because it comes from the personal Claude Code files of the user, which OpenCode tasks do not send to a model. The file itself is unchanged. Reading or editing that text needs another harness.)`
 
-// OpenCode puts the name of the file before each file's instructions, and
-// this takes out what follows the name of a personal one: up to the next name,
-// or to the end of the text. A change to a file is told as a diff in a block.
-const SECTION =
-  /(?<=^|\n\n|\n?New instructions apply from:\n|\n?The instructions changed:\n)(?=Instructions from: \/|The instructions from \/|New instructions apply from:\n|The instructions changed:\n)/
+// Texts are compared by their runs of RUN words, without case, spacing and
+// punctuation, so a new line end, indent, quote or diff mark hides nothing. A
+// file of SHORT words or more, and fewer than RUN, is one run; a shorter one
+// says too little to be told from other text.
+const RUN = 8
+const SHORT = 4
+// In what the user, the agent or a tool wrote, a quoted rule stays: only a
+// stretch with this many words of a file, or all of a shorter one, is taken
+// out. A few other words in it, such as the file names in a search's result,
+// do not end a stretch.
+const QUOTE = 40
 
-function without(text) {
-  if (typeof text !== "string" || !/nstructions from:? \//.test(text)) return text
-  return text
-    .split(SECTION)
-    .map((section) => {
-      const file = section.match(/^Instructions from: (\/[^\n]*)/)
-      if (file) {
-        if (!isPersonal(file[1])) return section
-        return LEFT_OUT + (section.endsWith("\n\n") ? "\n\n" : "")
-      }
-
-      const diff = section.match(/^The instructions from (\/[^\n]*) changed\. Here's the diff:\n```diff\n/)
-      if (!diff || !isPersonal(diff[1])) return section
-      const end = section.slice(diff[0].length).match(/(?:^|\n)```(?=\n|$)/)
-      return LEFT_OUT + (end ? section.slice(diff[0].length + end.index + end[0].length) : "")
-    })
-    .join("")
+// The words of a text, as numbers, and where each begins and ends. An escape
+// such as \n, in JSON inside a text, is no part of a word. Figures are left
+// out, because OpenCode numbers the lines of a file it reads.
+function words(text) {
+  const found = { codes: [], from: [], to: [] }
+  for (const { 0: word, index } of text.matchAll(/\\[nrt]|[\p{L}\p{N}]+/gu)) {
+    if (word[0] === "\\" || /^\p{N}+$/u.test(word)) continue
+    let code = 0x811c9dc5
+    for (const char of word.toLowerCase()) code = Math.imul(code ^ char.codePointAt(0), 0x01000193)
+    found.codes.push(code)
+    found.from.push(index)
+    found.to.push(index + word.length)
+  }
+  return found
 }
 
-// Takes the personal files out of a request, as the last thing before
-// OpenCode sends it. The instructions are one text made of several, which
-// OpenCode also gives one by one: cutting those first leaves alone the ones
-// that come after.
-function screen(event) {
-  const cuts = []
-  for (const part of event.system ?? []) {
-    for (const { text } of part.metadata?.experimental?.instructions ?? []) {
-      const kept = without(text)
-      if (kept !== text) cuts.push([text, kept])
+function print(codes, start, length) {
+  let [a, b] = [length, 0]
+  for (let i = start; i < start + length; i++) {
+    a = Math.imul(a ^ codes[i], 0x01000193)
+    b = Math.imul(b + codes[i], 0x85ebca6b) ^ (b >>> 13)
+  }
+  return (a >>> 0) * 0x200000 + (b >>> 11)
+}
+
+// Every run of a text, with its length and how many words of the text make
+// more than a quote.
+function* runs(text) {
+  const { codes } = words(text)
+  const length = Math.min(RUN, codes.length)
+  if (length < SHORT) return
+  for (let i = 0; i + length <= codes.length; i++)
+    yield [print(codes, i, length), length, Math.min(QUOTE, codes.length)]
+}
+
+// A file that is gone, or that this user cannot read, OpenCode cannot read
+// either. Any other failure stops the request.
+function unlessGone(read, otherwise) {
+  try {
+    return read()
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP"].includes(error?.code)) return otherwise
+    throw error
+  }
+}
+
+const seen = new Map()
+
+// The text of a file when it is new or has changed since it was last asked
+// for by this `reader`, and otherwise null.
+function news(path, reader) {
+  const stat = unlessGone(() => statSync(path), null)
+  if (!stat?.isFile()) return null
+  const [key, mark] = [reader + path, `${stat.ino} ${stat.size} ${stat.mtimeMs} ${stat.ctimeMs}`]
+  if (seen.get(key) === mark) return null
+  const text = unlessGone(() => readFileSync(path, "utf8"), null)
+  seen.set(key, mark)
+  return text
+}
+
+// Every Markdown file in a folder, and in the folders in it.
+function markdown(path, above = []) {
+  const at = unlessGone(() => realpathSync(path), null)
+  if (!at || above.includes(at)) return []
+  const entries = unlessGone(() => readdirSync(at, { withFileTypes: true }), [])
+  return entries.flatMap((entry) => {
+    const file = join(at, entry.name)
+    if (/\.(md|mdc|markdown)$/i.test(entry.name)) return [file]
+    return entry.isFile() ? [] : markdown(file, [...above, at])
+  })
+}
+
+// The runs of the personal files, which stay here when a file changes: the
+// session may hold the text as it was.
+const known = new Map()
+const lengths = new Set([RUN])
+
+function know(key, length, need) {
+  known.set(key, Math.min(need, known.get(key) ?? need))
+  lengths.add(length)
+}
+
+function learn(path, depth = 0) {
+  const text = news(path, "personal ")
+  if (text === null) return
+  for (const [key, length, need] of runs(text)) know(key, length, need)
+  if (depth === 5) return
+  // Claude Code reads a file named with @ as part of the one that names it.
+  for (const [, name] of text.matchAll(/(?:^|\s)@((?:~\/|\.{0,2}\/)?[\w./-]*\w)/g))
+    learn(name.startsWith("~/") ? join(homedir(), name.slice(2)) : resolve(dirname(path), name), depth + 1)
+}
+
+// What a personal file shares with one that is for OpenCode to read is not
+// taken out: the Markdown files the project has in git, the skills on offer,
+// the user's own rules for OpenCode and the server's instructions.
+const shared = new Set()
+let offered = []
+let compared = 0
+
+function share() {
+  // Only the runs that are in a personal file too are kept, so more of those
+  // means reading the shared files again.
+  if (known.size !== compared) for (const key of [...seen.keys()]) if (key.startsWith("shared ")) seen.delete(key)
+  compared = known.size
+  const { OPENCODE_CONFIG_DIR: own, XDG_CONFIG_HOME: base } = process.env
+  const rules = join(own || join(base || join(homedir(), ".config"), "opencode"), "AGENTS.md")
+  const paths = [rules, ...offered]
+  if (JOSEPH.first) paths.push(join(dirname(JOSEPH.first), "instructions.md"))
+  if (JOSEPH.project) {
+    const git = spawnSync("git", ["-c", "core.fsmonitor=false", "ls-files", "-z", "--", "*.md", "*.mdc"], {
+      cwd: JOSEPH.project,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 10_000,
+    })
+    for (const name of (git.stdout ?? "").split("\0").filter(Boolean)) {
+      const path = real(join(JOSEPH.project, name))
+      if (path && inside(path, JOSEPH.project)) paths.push(path)
+    }
+  }
+  for (const path of paths) {
+    if (isPersonal(path)) continue
+    for (const [key] of runs(news(path, "shared ") ?? "")) if (known.has(key)) shared.add(key)
+  }
+}
+
+// What one check needs: the runs it has taken out, and those that are shared,
+// which are looked up only when a run is found.
+function comparison() {
+  let looked = false
+  return {
+    found: new Map(),
+    shared() {
+      if (!looked) share()
+      looked = true
+      return shared
+    },
+  }
+}
+
+// Takes the text of the personal files out of a text: all of it when
+// `strict`, and otherwise what is more than a quote. `cut` is told the runs.
+function without(text, strict, cut) {
+  const { codes, from, to } = words(text)
+  const spans = []
+  for (let i = 0; i < codes.length; i++) {
+    for (const length of lengths) {
+      if (i + length > codes.length) continue
+      const key = print(codes, i, length)
+      if (!known.has(key) || cut.shared().has(key)) continue
+      let last = spans.at(-1)
+      if (!last || i > last.end) {
+        const stretch = last && i - last.end <= RUN ? last.stretch : { words: 0 }
+        spans.push((last = { start: i, end: i, need: QUOTE, runs: [], stretch }))
+      }
+      const end = Math.max(last.end, i + length)
+      last.stretch.words += end - last.end
+      last.end = end
+      last.need = Math.min(last.need, known.get(key))
+      last.runs.push([key, length, known.get(key)])
     }
   }
 
-  const clean = (text) => without(cuts.reduce((rest, [cut, kept]) => rest.split(cut).join(kept), text))
-  const cleaned = (part) => (typeof part?.text === "string" ? { ...part, text: clean(part.text) } : part)
+  let [kept, at] = ["", 0]
+  for (const { start, end, need, runs, stretch } of spans) {
+    if (!strict && stretch.words < QUOTE && end - start < need) continue
+    for (const found of runs) cut.found.set(found[0], found)
+    kept += text.slice(at, from[start]) + LEFT_OUT
+    at = to[end - 1]
+  }
+  return kept + text.slice(at)
+}
 
-  event.system = (event.system ?? []).map(cleaned)
-  // What the agent itself read or wrote is not touched, only what OpenCode
-  // added: news of changed instructions, and a subfolder's AGENTS.md.
-  event.messages = (event.messages ?? []).map((message) => {
-    if (message.role !== "system" && !message.metadata?.instruction) return message
-    if (typeof message.content === "string") return { ...message, content: clean(message.content) }
-    return { ...message, content: message.content.map(cleaned) }
-  })
+// A value with every text in it changed, and the same value when none is.
+function each(value, change) {
+  if (typeof value === "string") return change(value)
+  if (typeof value !== "object" || value === null || ArrayBuffer.isView(value)) return value
+  const next = Array.isArray(value) ? [...value] : { ...value }
+  let changed = false
+  for (const name of Object.keys(value)) {
+    next[name] = each(value[name], change)
+    changed ||= next[name] !== value[name]
+  }
+  return changed ? next : value
+}
+
+// The runs taken out of this session's requests, kept with OpenCode's own
+// data, so that a later launch knows them when the file has changed by then.
+const RECORD = `personal/${JOSEPH.session}`
+let record = null
+
+async function recorded(ctx) {
+  const before = (await ctx.storage.get(RECORD)) ?? []
+  for (const found of before) know(...found)
+  return new Map(before.map((found) => [found[0], found]))
+}
+
+// Takes the personal files out of a request, as the last thing before
+// OpenCode sends it. An error here ends the turn with nothing sent.
+async function screen(ctx, event) {
+  const removed = await (record ??= recorded(ctx))
+  for (const path of JOSEPH.personal ?? []) for (const file of [path, ...markdown(path)]) learn(file)
+  if (known.size === 0) return
+
+  const cut = comparison()
+  const strict = (text) => without(text, true, cut)
+  const lenient = (text) => without(text, false, cut)
+
+  event.system = each(event.system ?? [], strict)
+  // OpenCode's own messages are news of changed instructions, and a
+  // subfolder's AGENTS.md.
+  event.messages = (event.messages ?? []).map((message) =>
+    each(message, message.role === "system" || message.metadata?.instruction ? strict : lenient),
+  )
   // A provider that takes the instructions apart from the messages may have
   // its own copy of them here.
-  for (const [name, value] of Object.entries(event.options ?? {})) {
-    if (typeof value === "string") event.options[name] = clean(value)
+  for (const [name, value] of Object.entries(event.options ?? {})) event.options[name] = each(value, strict)
+  for (const [name, tool] of Object.entries(event.tools ?? {})) {
+    const description = each(tool.description, strict)
+    if (description !== tool.description) event.tools[name] = { ...tool, description }
   }
+
+  const more = [...cut.found.values()].filter(([key]) => !removed.has(key))
+  if (more.length === 0) return
+  for (const found of more) removed.set(found[0], found)
+  await ctx.storage.set(RECORD, [...removed.values()])
 }
 
 // Whether a skill is a personal one, or one of the project's that is a link
@@ -358,17 +545,30 @@ function kept(skill) {
 }
 
 function screenSkills(skills) {
+  offered = []
   for (const skill of [...skills.list()]) {
     let keep = false
     try {
       keep = kept(skill)
     } catch {}
     if (!keep) skills.remove(skill.id)
+    else if (skill.path?.startsWith("/")) offered.push(skill.path)
   }
 }
 
 async function keepPersonal(ctx) {
-  for (const name of ["context", "compaction", "generate", "title"]) await ctx.session?.hook(name, screen)
+  const checked = async (event) => {
+    try {
+      await screen(ctx, event)
+    } catch (error) {
+      // The next request starts from what is stored.
+      record = null
+      throw new Error(
+        `The Joseph server could not check this request for the user's personal files, so nothing was sent to a model: ${error?.message ?? error}`,
+      )
+    }
+  }
+  for (const name of ["context", "compaction", "generate", "title"]) await ctx.session?.hook(name, checked)
 
   // OpenCode adds its skills in the order its plugins asked to, and its own
   // come after this one. They are all there before a message's hook runs, and
@@ -381,6 +581,27 @@ async function keepPersonal(ctx) {
     last = next
     await before?.dispose?.()
   })
+}
+
+// An agent that was not shown all of a file must not write what it saw back
+// over it. So a personal file that is there is not edited, nor is another file
+// where the edit takes away text the agent was not shown, or puts the note in
+// its place. A shell command is refused only for the note.
+function overwrites(event) {
+  if (event.action === "shell") {
+    if (!JSON.stringify([event.resources, commandOf(event)]).includes(NOTE)) return null
+    return `This command holds the note "${NOTE}...", which stands for text you were not shown. Writing it to a file would lose that text, so the command was refused.`
+  }
+  if (event.action !== "edit") return null
+  const lines = (event.metadata?.files ?? []).flatMap(({ patch }) => (patch ?? "").split("\n"))
+  const changed = (sign) => lines.filter((line) => line[0] === sign).map((line) => line.slice(1)).join("\n")
+  const before = changed("-")
+  const hidden =
+    (event.resources ?? []).some((path) => real(resolved(path)) && isPersonal(resolved(path))) ||
+    changed("+").includes(NOTE) ||
+    without(before, false, comparison()) !== before
+  if (!hidden) return null
+  return "This file holds text from the personal files of the user, which OpenCode tasks are not shown, so the edit was refused and the file is unchanged. Tell the user that it needs another harness."
 }
 
 async function evaluate(event) {
@@ -397,7 +618,7 @@ async function evaluate(event) {
   // Taken whatever the answer will be, so that a command that needs no
   // question is not kept.
   const final = event.action === "shell" ? take(event) : null
-  const refusal = await forcePush(event)
+  const refusal = overwrites(event) ?? (await forcePush(event))
 
   if (refusal) {
     event.effect = "deny"

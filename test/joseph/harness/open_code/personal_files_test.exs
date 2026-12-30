@@ -288,4 +288,125 @@ defmodule Joseph.Harness.OpenCode.PersonalFilesTest do
     assert_none(sent, ~w(PERSONAL-RULES PERSONAL-SKILL))
     assert sent =~ "HOME-RULES"
   end
+
+  test "a personal file in a summary's recent messages is not sent",
+       %{dir: dir, session: session, context: context} do
+    link(dir, "home/project/below/AGENTS.md", Path.join(dir, "home/.claude/CLAUDE.md"))
+    assert {:ok, _} = OpenCode.start(session, "Hello.", context)
+    sent(dir, session, "Hello.")
+    assert :ok = send_when_idle(session, "READ below/notes.txt")
+    sent(dir, session, "NOTES")
+
+    compact(session)
+    assert :ok = send_when_idle(session, "Afterwards.")
+    sent = sent(dir, session, "conversation-checkpoint")
+
+    assert_none(sent, ~w(PERSONAL-RULES))
+    assert sent =~ "NOTES"
+  end
+
+  test "a personal file that a session read is not sent once the user has another in its place",
+       %{dir: dir, session: session, context: context} do
+    personal = Path.join(dir, "home/.claude/CLAUDE.md")
+    write(dir, "store/one.md", "PERSONAL-RULES as they were at first.")
+    write(dir, "store/two.md", "PERSONAL-NEWER rules, in another file.")
+    link(dir, "home/.claude/CLAUDE.md", Path.join(dir, "store/one.md"))
+    link(dir, "home/project/AGENTS.md", personal)
+    assert {:ok, id} = OpenCode.start(session, "Hello.", context)
+    sent(dir, session, "Hello.")
+    Process.sleep(1_000)
+    Tmux.kill(session)
+
+    link(dir, "home/.claude/CLAUDE.md", Path.join(dir, "store/two.md"))
+    assert :ok = OpenCode.resume(%{session | native_session_id: id}, "Afterwards.", context)
+    sent = sent(dir, session, "Afterwards.")
+
+    assert_none(sent, ~w(PERSONAL-RULES PERSONAL-NEWER))
+    assert sent =~ "PROJECT-CLAUDE"
+  end
+
+  test "a personal file that a setting puts in the agent's instructions is not sent",
+       %{dir: dir, session: session, context: context} do
+    config = %{agents: %{build: %{system: "AGENT-RULES\n{file:~/.claude/CLAUDE.md}"}}}
+    write(dir, "home/project/opencode.json", Jason.encode!(config))
+    assert {:ok, _} = OpenCode.start(session, "Hello.", context)
+    sent = sent(dir, session, "Hello.")
+
+    assert_none(sent, ~w(PERSONAL-RULES))
+    assert_all(sent, ~w(AGENT-RULES PROJECT-CLAUDE PROJECT-AGENTS))
+  end
+
+  test "a file that quotes the heading of another is taken whole, whichever it is",
+       %{dir: dir, session: session, context: context} do
+    project = Path.join(dir, "home/project")
+    personal = Path.join(dir, "home/.claude/CLAUDE.md")
+
+    write(dir, "home/.claude/CLAUDE.md", """
+    PERSONAL-RULES come first.
+
+    Instructions from: #{project}/AGENTS.md
+    PERSONAL-REST comes after it.
+    """)
+
+    write(dir, "home/project/AGENTS.md", """
+    PROJECT-AGENTS
+
+    Instructions from: #{personal}
+    PROJECT-REST
+    """)
+
+    link(dir, "home/.config/opencode/AGENTS.md", personal)
+    assert {:ok, _} = OpenCode.start(session, "Hello.", context)
+    sent = sent(dir, session, "Hello.")
+
+    assert_none(sent, ~w(PERSONAL-RULES PERSONAL-REST))
+    assert_all(sent, ~w(PROJECT-CLAUDE PROJECT-AGENTS PROJECT-REST))
+  end
+
+  test "an agent that reads a personal file cannot write what it saw back over it",
+       %{dir: dir, session: session, context: context} do
+    personal = Path.join(dir, "home/.claude/CLAUDE.md")
+    rules = Enum.map_join(1..60, "\n", &"- PERSONAL-RULES number #{&1} says so.")
+    File.write!(personal, rules)
+    context = %{context | cwd: Path.join(dir, "home")}
+    assert {:ok, _} = OpenCode.start(session, "READ .claude/CLAUDE.md", context)
+    sent = sent(dir, session, "tool_call_id")
+    assert_none(sent, ~w(PERSONAL-RULES))
+    assert sent =~ "The Joseph server left out text here"
+
+    assert :ok = send_when_idle(session, "WRITE .claude/CLAUDE.md")
+    sent(dir, session, "so the edit was refused")
+    assert File.read!(personal) == rules
+  end
+
+  test "nothing is sent when the personal files cannot be looked at, and the turn says why",
+       %{dir: dir, session: session, context: context} do
+    # No file can have this name, so asking after it is an error of its own.
+    context = put_in(context.env["CLAUDE_CONFIG_DIR"], "/" <> String.duplicate("a", 300))
+    cli = script(dir, "joseph", "echo \"$*\" >> '#{dir}/signals'\ncat >> '#{dir}/signals'\n")
+    assert {:ok, _} = OpenCode.start(session, "Hello.", %{context | cli: cli})
+
+    said = "could not check this request for the user's personal files, so nothing was sent"
+
+    assert eventually(fn -> File.read(Path.join(dir, "signals")) end, &(&1 =~ said)) =~
+             "turn_failed"
+
+    assert log(dir) == []
+  end
+
+  defp eventually(read, fun, attempts \\ 300) do
+    with {:ok, text} <- read.(), true <- fun.(text) do
+      text
+    else
+      other when attempts == 0 -> flunk("Not seen: #{inspect(other)}")
+      _ -> Process.sleep(100) && eventually(read, fun, attempts - 1)
+    end
+  end
+
+  defp compact(session) do
+    Process.sleep(1_000)
+    Tmux.send_key(session, "C-x")
+    Tmux.send_key(session, "c")
+    Process.sleep(2_000)
+  end
 end
