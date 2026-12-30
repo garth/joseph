@@ -363,20 +363,22 @@ defmodule Joseph.Harness.OpenCode.PersonalFilesTest do
     assert_all(sent, ~w(PROJECT-CLAUDE PROJECT-AGENTS PROJECT-REST))
   end
 
-  test "an agent that reads a personal file cannot write what it saw back over it",
-       %{dir: dir, session: session, context: context} do
-    personal = Path.join(dir, "home/.claude/CLAUDE.md")
-    rules = Enum.map_join(1..60, "\n", &"- PERSONAL-RULES number #{&1} says so.")
-    File.write!(personal, rules)
-    context = %{context | cwd: Path.join(dir, "home")}
-    assert {:ok, _} = OpenCode.start(session, "READ .claude/CLAUDE.md", context)
-    sent = sent(dir, session, "tool_call_id")
-    assert_none(sent, ~w(PERSONAL-RULES))
-    assert sent =~ "The Joseph server left out text here"
+  for {what, path} <- [{"a personal file", ".claude/CLAUDE.md"}, {"a copy of one", "copy.txt"}] do
+    test "an agent that reads #{what} cannot write what it saw back over it",
+         %{dir: dir, session: session, context: context} do
+      rules = Enum.map_join(1..60, "\n", &"- PERSONAL-RULES number #{&1} says so.")
+      write(dir, "home/.claude/CLAUDE.md", rules)
+      write(dir, "home/copy.txt", rules)
+      context = %{context | cwd: Path.join(dir, "home")}
+      assert {:ok, _} = OpenCode.start(session, "READ #{unquote(path)}", context)
+      sent = sent(dir, session, "tool_call_id")
+      assert_none(sent, ~w(PERSONAL-RULES))
+      assert sent =~ "The Joseph server left out text here"
 
-    assert :ok = send_when_idle(session, "WRITE .claude/CLAUDE.md")
-    sent(dir, session, "so the edit was refused")
-    assert File.read!(personal) == rules
+      assert :ok = send_when_idle(session, "WRITE #{unquote(path)}")
+      sent(dir, session, "so the edit was refused")
+      assert File.read!(Path.join([dir, "home", unquote(path)])) == rules
+    end
   end
 
   test "nothing is sent when the personal files cannot be looked at, and the turn says why",

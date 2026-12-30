@@ -305,12 +305,29 @@ const SHORT = 4
 // do not end a stretch.
 const QUOTE = 40
 
+// What a search puts before each line it gives: a path with a line number or
+// without one, or the "Line 12:" of OpenCode's own search.
+const PREFIX =
+  /(?:^|\\n)(?: *Line \d+:|([^\n:\\]*?\.\w+(?=-\d+-)|[^\n:\\]+(?=:\d+:)|[^\n:\\]{0,999}[/.][^\s:\\]{0,255}(?=:)|(?:[^\s:\\]*\/)?[^\s:/\\]*?\.\w+(?=-))(?:[:-]\d+)?[:-])/gm
+
+// A text with a blank for each such prefix, so that a search's lines are
+// compared as the lines of the file they are from. The first line from a file
+// keeps its path, so what comes from two files is not read as one.
+function unprefixed(text) {
+  let last = null
+  return text.replace(PREFIX, (prefix, path = last) => {
+    const again = path === last
+    last = path
+    return again ? " ".repeat(prefix.length) : prefix
+  })
+}
+
 // The words of a text, as numbers, and where each begins and ends. An escape
 // such as \n, in JSON inside a text, is no part of a word. Figures are left
 // out, because OpenCode numbers the lines of a file it reads.
 function words(text) {
   const found = { codes: [], from: [], to: [] }
-  for (const { 0: word, index } of text.matchAll(/\\[nrt]|[\p{L}\p{N}]+/gu)) {
+  for (const { 0: word, index } of unprefixed(text).matchAll(/\\[nrt]|[\p{L}\p{N}]+/gu)) {
     if (word[0] === "\\" || /^\p{N}+$/u.test(word)) continue
     let code = 0x811c9dc5
     for (const char of word.toLowerCase()) code = Math.imul(code ^ char.codePointAt(0), 0x01000193)
@@ -365,7 +382,8 @@ function news(path, reader) {
   return text
 }
 
-// Every Markdown file in a folder, and in the folders in it.
+// Every Markdown file in a folder, and in the folders in it. A folder with a
+// dot before its name holds no skill or rule in use.
 function markdown(path, above = []) {
   const at = unlessGone(() => realpathSync(path), null)
   if (!at || above.includes(at)) return []
@@ -373,7 +391,7 @@ function markdown(path, above = []) {
   return entries.flatMap((entry) => {
     const file = join(at, entry.name)
     if (/\.(md|mdc|markdown)$/i.test(entry.name)) return [file]
-    return entry.isFile() ? [] : markdown(file, [...above, at])
+    return entry.isFile() || entry.name.startsWith(".") ? [] : markdown(file, [...above, at])
   })
 }
 
@@ -387,14 +405,26 @@ function know(key, length, need) {
   lengths.add(length)
 }
 
-function learn(path, depth = 0) {
-  const text = news(path, "personal ")
-  if (text === null) return
-  for (const [key, length, need] of runs(text)) know(key, length, need)
-  if (depth === 5) return
-  // Claude Code reads a file named with @ as part of the one that names it.
-  for (const [, name] of text.matchAll(/(?:^|\s)@((?:~\/|\.{0,2}\/)?[\w./-]*\w)/g))
-    learn(name.startsWith("~/") ? join(homedir(), name.slice(2)) : resolve(dirname(path), name), depth + 1)
+// The files each personal file names with @, which Claude Code reads as part
+// of it. They can change when the file that names them does not.
+const imports = new Map()
+
+function learn(paths) {
+  const all = new Set(paths)
+  for (let depth = 0, next = paths; depth <= 5 && next.length; depth++) {
+    next = next.flatMap((path) => {
+      const text = news(path, "personal ")
+      if (text !== null) {
+        for (const [key, length, need] of runs(text)) know(key, length, need)
+        const names = [...text.matchAll(/(?:^|\s)@((?:~\/|\.{0,2}\/)?[\w./-]*\w)/g)].map(([, name]) => name)
+        imports.set(
+          path,
+          names.map((name) => (name.startsWith("~/") ? join(homedir(), name.slice(2)) : resolve(dirname(path), name))),
+        )
+      }
+      return (imports.get(path) ?? []).filter((name) => !all.has(name) && all.add(name))
+    })
+  }
 }
 
 // What a personal file shares with one that is for OpenCode to read is not
@@ -506,7 +536,7 @@ async function recorded(ctx) {
 // OpenCode sends it. An error here ends the turn with nothing sent.
 async function screen(ctx, event) {
   const removed = await (record ??= recorded(ctx))
-  for (const path of JOSEPH.personal ?? []) for (const file of [path, ...markdown(path)]) learn(file)
+  learn((JOSEPH.personal ?? []).flatMap((path) => [path, ...markdown(path)]))
   if (known.size === 0) return
 
   const cut = comparison()
@@ -583,25 +613,47 @@ async function keepPersonal(ctx) {
   })
 }
 
+// Whether a text holds all of the note, however its lines are broken.
+const noted = (text) => text.replace(/\s+/g, " ").includes(LEFT_OUT)
+const hides = (text, strict = false) => without(text, strict, comparison()) !== text
+
+// The files a command names that hold such text. A name is taken from the folder
+// the command runs in, and from each folder it names.
+function hiding(text, from) {
+  const names = text.split(/[\s"'`=<>|&;()]+/).map((name) => name.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir()))
+  const stat = (path) => {
+    try {
+      return statSync(path)
+    } catch {}
+  }
+  const folders = [from, ...names.map((name) => resolve(from, name)).filter((path) => stat(path)?.isDirectory())]
+  const paths = new Set(folders.flatMap((folder) => names.map((name) => resolve(folder, name))))
+  return [...paths].some((path) => stat(path)?.isFile() && hides(unlessGone(() => readFileSync(path, "utf8"), "")))
+}
+
 // An agent that was not shown all of a file must not write what it saw back
 // over it. So a personal file that is there is not edited, nor is another file
-// where the edit takes away text the agent was not shown, or puts the note in
-// its place. A shell command is refused only for the note.
+// where the edit takes away text the agent was not shown. The whole note is not
+// written anywhere, and its first words, which this code has too, only where
+// no personal text makes way for them. A shell command is refused for the whole
+// note, and for its first words when it names a file with text to lose.
 function overwrites(event) {
+  const refused = (what) =>
+    `This ${what} holds the note "${NOTE}...", which stands for text you were not shown. It could put the note in place of that text, so the ${what} was refused. To mention the note elsewhere, use only its first words.`
   if (event.action === "shell") {
-    if (!JSON.stringify([event.resources, commandOf(event)]).includes(NOTE)) return null
-    return `This command holds the note "${NOTE}...", which stands for text you were not shown. Writing it to a file would lose that text, so the command was refused.`
+    const { command = "", workdir } = commandOf(event) ?? {}
+    const text = [...(event.resources ?? []), command].join("\n")
+    if (!text.includes(NOTE)) return null
+    return noted(text) || hiding(text, resolved(workdir) ?? "/") ? refused("command") : null
   }
   if (event.action !== "edit") return null
   const lines = (event.metadata?.files ?? []).flatMap(({ patch }) => (patch ?? "").split("\n"))
   const changed = (sign) => lines.filter((line) => line[0] === sign).map((line) => line.slice(1)).join("\n")
-  const before = changed("-")
-  const hidden =
-    (event.resources ?? []).some((path) => real(resolved(path)) && isPersonal(resolved(path))) ||
-    changed("+").includes(NOTE) ||
-    without(before, false, comparison()) !== before
-  if (!hidden) return null
-  return "This file holds text from the personal files of the user, which OpenCode tasks are not shown, so the edit was refused and the file is unchanged. Tell the user that it needs another harness."
+  const [before, after] = [changed("-"), changed("+")]
+  if ((event.resources ?? []).some((path) => real(resolved(path)) && isPersonal(resolved(path))) || hides(before))
+    return "This file holds text from the personal files of the user, which OpenCode tasks are not shown, so the edit was refused and the file is unchanged. Tell the user that it needs another harness."
+  const added = after.includes(NOTE) && ((noted(after) && !noted(before)) || hides(before, true))
+  return added ? refused("edit") : null
 }
 
 async function evaluate(event) {

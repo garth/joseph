@@ -89,21 +89,23 @@ The files' text is kept back as well, whatever name it comes under. Before each 
 
 - a long piece of a personal file that you paste into a message does not reach the model
 - a worker that opens a personal file sees the note where the text was, and can't usefully read or edit it. Use another harness for work on those files
-- a worker can't edit a personal file that exists, or change another file in a way that removes text it was not shown or writes the note in its place. The edit is refused and the file stays as it was
+- a worker can't edit a personal file that exists, or change another file in a way that removes text it was not shown. It can't write the whole note anywhere either. The edit is refused and the file stays as it was. The note's first words can be searched for, edited and put in a commit message
 
 In the conversation, a quote of fewer than 40 words from a personal file stays, so you can discuss a rule. Shorter files are taken out when they appear whole. In the instructions, 8 words in a row are enough. Text that your personal files share with the project's own Markdown files in git, with a skill on offer or with `~/.config/opencode/AGENTS.md` is sent. If the plugin can't make the comparison, nothing is sent and the turn ends with an error that says so.
 
 If you want OpenCode to have some of your personal rules, write them in `~/.config/opencode/AGENTS.md` as a file of its own and not as a link. If your `~/.claude/CLAUDE.md` is itself a link to that file, the file counts as personal and is left out.
 
-The comparison does not catch:
+The comparison has these limits. It does not catch, or gets wrong:
 
 - a personal file of fewer than 4 words, or a passage of fewer than 8 words from a longer one
 - text that has been reworded, translated, summarised or encoded, and pictures
-- output that breaks the text into pieces of fewer than 8 words, as some searches do
+- output that breaks the text into pieces of fewer than 8 words. The path and line number that `grep`, `rg` and OpenCode's own search put before each line don't count as a break
+- a search that finds fewer than 40 words of a file, or short passages with more than 8 other words between them, which count as quotes
 - a copy of a personal file that the project has in git as Markdown, which counts as the project's own
-- files other than Markdown in your `skills` and `rules` folders
+- instructions of the project that are not Markdown in git and share text with a personal file. The shared text is left out of them, although it is the project's own
+- files other than Markdown in your `skills` and `rules` folders, and folders in them whose name starts with a dot
 - what a personal file said before the task first compared it. What was taken out of a task's requests once is still taken out when you change the file later
-- a shell command that writes a shortened version of a personal file over it. A command that holds the note is refused, but one without it is not recognised, and the worker runs as your user
+- a shell command that writes a shortened version of a personal file over it. A command is refused when it holds the whole note, or the note's first words and the name of a file with personal text in it. One without the note is not recognised, and the worker runs as your user
 
 An OpenCode task from before the server first kept these files back (29 December 2026) can't be resumed, because OpenCode sends a session's first instructions again with every request. The server says so, and you start a new task.
 

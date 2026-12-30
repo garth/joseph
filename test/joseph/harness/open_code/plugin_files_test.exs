@@ -134,6 +134,62 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     end
   end
 
+  # A path as grep and rg give it: from the folder it is in, from the home
+  # folder, and whole, with more words than a stretch may be broken by.
+  @paths [
+    "CLAUDE.md",
+    "~/.claude/CLAUDE.md",
+    "/srv/a/very/long/way/down/to/one-of/my/2026-12-29-task/home/.claude/CLAUDE.md"
+  ]
+
+  test "the path before each line of a search's result does not break up a file",
+       %{dir: dir, constants: constants} do
+    # Lines of 6 words too, which hold no run by themselves.
+    short = @mine |> String.split() |> Enum.chunk_every(6) |> Enum.map(&Enum.join(&1, " "))
+
+    for path <- @paths, lines <- [String.split(@mine, "\n"), short] do
+      numbered = Enum.with_index(lines, 1)
+
+      results = [
+        Enum.map_join(numbered, "\n", fn {line, n} -> "#{path}:#{n}:#{line}" end),
+        Enum.map_join(lines, "\n", &"#{path}:#{&1}"),
+        Enum.map_join(numbered, "\n", fn {line, n} ->
+          mark = if rem(n, 3) == 0, do: ":", else: "-"
+          "#{path}#{mark}#{n}#{mark}#{line}"
+        end),
+        Enum.map_join(numbered, "\n", fn {line, n} ->
+          "#{path}#{if rem(n, 3) == 0, do: ":", else: "-"}#{line}"
+        end),
+        "#{path}:\n" <> Enum.map_join(numbered, "\n", fn {line, n} -> "  Line #{n}: #{line}" end)
+      ]
+
+      for result <- results do
+        {_, said} = left(dir, constants, result)
+        assert said =~ @left_out, result
+        refute said =~ ~r/mine\w/i, result
+      end
+    end
+  end
+
+  test "quotes in two files are not one stretch in a search's result",
+       %{dir: dir, constants: constants} do
+    [one, two, three, four, _] = String.split(@mine, "\n")
+    [_, _, path] = @paths
+
+    result =
+      Enum.join(
+        [
+          "#{path}:1:#{one}",
+          "#{path}:2:#{two}",
+          "/other#{path}:1:#{three}",
+          "/other#{path}:2:#{four}"
+        ],
+        "\n"
+      )
+
+    assert {_, ^result} = left(dir, constants, result)
+  end
+
   test "a quoted rule stays in the conversation, and is cut from the instructions",
        %{dir: dir, constants: constants} do
     quoted = "Why does it say: #{words(@mine, 39)}?"
@@ -180,6 +236,28 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     assert left(dir, constants, @mine) == {@left_out, @left_out}
   end
 
+  test "a file that a personal one includes is read again when it alone has changed",
+       %{dir: dir, real: real, personal: personal, constants: constants} do
+    more = Path.join(real, "home/more.md")
+    File.write!(more, "Nothing in here yet.")
+    File.write!(personal, "See @../more.md for the rest of it.")
+    request = %{kind: "context", system: [%{type: "text", text: @mine}], messages: []}
+    requests = [request, Map.put(request, :write, %{more => @mine})]
+
+    assert %{"requests" => [%{"system" => [before]}, %{"system" => [later]}]} =
+             screened(dir, constants, %{requests: requests})
+
+    assert {before["text"], later["text"]} == {@mine, @left_out}
+  end
+
+  test "a folder with a dot before its name holds no personal skill",
+       %{dir: dir, real: real, personal: personal, constants: constants} do
+    File.write!(personal, "Nothing in here.")
+    File.mkdir_p!(Path.join(real, "home/.claude/skills/.trash/old"))
+    File.write!(Path.join(real, "home/.claude/skills/.trash/old/SKILL.md"), @mine)
+    assert left(dir, constants, @mine) == {@mine, @mine}
+  end
+
   test "text that was cut once is cut at a later launch, when the file has changed",
        %{dir: dir, personal: personal, constants: constants} do
     assert left(dir, constants, @mine) == {@left_out, @left_out}
@@ -223,6 +301,49 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
              List.duplicate("deny", 4) ++ List.duplicate("allow", 4)
 
     assert hd(questions)["message"] =~ "another harness"
+  end
+
+  test "the note's words are refused only where the note could take the place of real text",
+       %{dir: dir, real: real, personal: personal, constants: constants} do
+    ours = Path.join(real, "project/AGENTS.md")
+    copy = Path.join(real, "elsewhere/copy.txt")
+    File.write!(copy, @mine)
+    note = "The Joseph server left out text here"
+    wrapped = String.replace(@left_out, "personal Claude", "personal\nClaude")
+
+    edit = fn path, patch ->
+      %{action: "edit", effect: "allow", resources: [path], metadata: %{files: [%{patch: patch}]}}
+    end
+
+    shell = &%{action: "shell", effect: "allow", resources: [&1]}
+
+    refused = [
+      edit.(copy, "-#{words(@mine, 24)}\n+(#{note}.)"),
+      edit.(Path.join(real, "project/new.md"), "+#{@left_out}"),
+      shell.("echo '(#{note}.)' > #{personal}"),
+      shell.("echo '(#{note}.)' > #{copy}"),
+      shell.("cd #{Path.dirname(copy)} && echo '(#{note}.)' > copy.txt"),
+      shell.("cat > new.md <<'END'\n#{wrapped}\nEND")
+    ]
+
+    allowed = [
+      edit.(ours, "-const NOTE = \"#{note}\"\n+const SAID = \"#{note}\""),
+      edit.(ours, "-  #{@left_out}\n+#{@left_out}"),
+      edit.(ours, "+assert text =~ \"#{note}\""),
+      shell.("grep -rn '#{note}' #{real}/project"),
+      shell.("git commit -m 'Say why: #{note}' -- #{ours}")
+    ]
+
+    request = %{kind: "context", system: [], messages: []}
+
+    %{"questions" => questions} =
+      screened(dir, constants, %{requests: [request], questions: refused ++ allowed})
+
+    assert Enum.map(questions, & &1["effect"]) ==
+             List.duplicate("deny", 6) ++ List.duplicate("allow", 5)
+
+    for question <- Enum.take(questions, 6),
+        do: assert(question["message"] =~ "could put the note in place of that text")
   end
 
   test "personal skills and a project's skills that lead out of it are not offered",
