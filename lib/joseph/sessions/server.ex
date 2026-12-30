@@ -1365,17 +1365,19 @@ defmodule Joseph.Sessions.Server do
     query = queued_inputs(state.session.id)
 
     query =
-      if Sessions.open_question(session),
-        do: from(i in query, as: :input, where: i.sender == "server" or exists(answer())),
-        else: query
+      case Sessions.open_question(session) do
+        nil -> query
+        asked -> from i in query, as: :input, where: i.sender == "server" or exists(answer(asked))
+      end
 
     Repo.one(limit(query, 1))
   end
 
   defp next_in_line(state), do: Repo.one(state.session.id |> queued_inputs() |> limit(1))
 
-  defp answer do
-    from a in Joseph.Needs.Answer.live(),
+  # The answer to the question `asked`, and not to one before it.
+  defp answer(asked) do
+    from a in Joseph.Needs.Answer.live("task:#{asked.session_id}:#{asked.seq}"),
       where:
         a.session_id == parent_as(:input).session_id and a.input_seq == parent_as(:input).seq,
       select: 1
@@ -3554,7 +3556,8 @@ defmodule Joseph.Sessions.Server do
   end
 
   # An answer of the user's is not sent a second time by the server: it goes
-  # back to the user, who says whether it is (`Joseph.Needs`).
+  # back to the user, who says whether it is (`Joseph.Needs`), or to nobody
+  # when what it was about is over.
   defp requeue_sent(state) do
     case inputs_in(state, ["sent"]) do
       [] ->
@@ -3564,7 +3567,7 @@ defmodule Joseph.Sessions.Server do
         {_result, state} =
           transact(state, fn state ->
             Enum.map_reduce(inputs, state, fn input, state ->
-              if Repo.exists?(Joseph.Needs.Answer.carried(input.session_id, input.seq)),
+              if Repo.exists?(Joseph.Needs.Answer.sent_as(input.session_id, input.seq)),
                 do: undelivered!(state, input, "harness_exited"),
                 else: requeue!(state, input)
             end)

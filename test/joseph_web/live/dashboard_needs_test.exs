@@ -411,6 +411,34 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert %{settled: %{settled_how: "replied"}} = Needs.get(session.id, seq)
   end
 
+  test "a tap on a message goes to its conversation, though a reset came before the tap", %{
+    conn: conn,
+    session: session
+  } do
+    seq = ask(session, "Which should stay?", "Which upload limit?")
+    other = ask(session, "Which font?", "Which font?")
+    {:ok, view, _html} = live(conn, ~p"/")
+    # What the browser still shows, and sends.
+    drawn = view |> element("#messages-#{seq}") |> render() |> LazyHTML.from_fragment()
+    [value] = drawn |> LazyHTML.query("#messages-#{seq}-reactions-0") |> LazyHTML.attributes()
+    tap = for {"phx-value-" <> name, value} <- value, into: %{}, do: {name, value}
+    [click] = drawn |> LazyHTML.query("#messages-#{seq}-reply") |> LazyHTML.attribute("phx-click")
+    ["push", %{"event" => "reply", "value" => reply}] = click |> Jason.decode!() |> hd()
+
+    {:ok, next} = Coordinator.restart()
+    :ok = Sessions.signal(next.id, "ready")
+    # The new conversation has questions under the same numbers.
+    for n <- 1..(other + 2), do: ask(next, "New #{n}?", "New #{n}")
+
+    render_hook(view, "react", tap)
+    assert %{settled: %{settled_how: "answered"}} = Needs.get(session.id, seq)
+    render_hook(view, "reply", reply)
+    assert has_element?(view, "#message-reply-text", "Which should stay?")
+    assert [%{payload: %{"body" => body}}] = inputs(next)
+    assert body =~ "Which should stay?"
+    refute Enum.any?(Needs.list(), &(&1.session_id == next.id and &1.answer))
+  end
+
   # The new conversation never saw the message, so it is given it whole.
   test "a reply to a plain message stays a reply when the conversation is reset", %{
     conn: conn,
@@ -418,7 +446,7 @@ defmodule JosephWeb.DashboardNeedsTest do
   } do
     {:ok, said} = Tasks.notify_user(session, "The limits are tidy now.")
     {:ok, view, _html} = live(conn, ~p"/")
-    render_hook(view, "reply", %{"seq" => said.seq})
+    render_hook(view, "reply", %{"key" => "question:#{said.session_id}:#{said.seq}"})
 
     {:ok, next} = Coordinator.restart()
     :ok = Sessions.signal(next.id, "ready")
@@ -868,6 +896,51 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert Joseph.Attachments.list(session.id) == []
   end
 
+  test "files stay with a reply that is refused, and go when it is sent anew", %{
+    conn: conn,
+    session: session
+  } do
+    task = working(session, "menu-names")
+    {:ok, _} = Tasks.request_input(task, "Which font?")
+    row = "#need-t-#{task.id}"
+    view = open(conn, row)
+    view |> element("#{row}-reply") |> render_click()
+    attach(view)
+
+    {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Which size?")
+    assert submit(view, "This one") =~ "Not sent:"
+    refute_push_event(view, "composer:clear", %{}, 50)
+    assert has_element?(view, "#attachments-pending li", "font.png")
+    assert inputs(task) == []
+
+    type(view, row, "This one")
+    assert [%{payload: %{"attachments" => [%{"name" => "font.png"}]}}] = inputs(task)
+  end
+
+  test "a file that cannot be stored leaves the text and the reply in the box", %{
+    conn: conn,
+    session: session
+  } do
+    ask(session, "Which font?", "Which font?")
+    view = open(conn, row("Which font?"))
+    view |> element("#{row("Which font?")}-reply") |> render_click()
+    attach(view)
+    # A file where the folder should be.
+    paths = Application.get_env(:joseph, :paths)
+    on_exit(fn -> Application.put_env(:joseph, :paths, paths) end)
+    Application.put_env(:joseph, :paths, Keyword.put(paths, :uploads, __ENV__.file))
+
+    assert submit(view, "This one") =~ "could not be stored"
+    refute_push_event(view, "composer:clear", %{}, 50)
+    assert has_element?(view, "#message-reply-text", "Which font?")
+    assert inputs(session) == []
+  end
+
+  defp attach(view) do
+    file = %{name: "font.png", content: "not really a png", type: "image/png"}
+    view |> file_input("#attach-form", :attachments, [file]) |> render_upload("font.png")
+  end
+
   test "a reply whose row has gone by the time it is asked for says so and is refused", %{
     conn: conn,
     session: session
@@ -975,6 +1048,37 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert has_element?(view, "#tasks-action-status", "Noted: your answer arrived.")
     refute has_element?(view, row)
     assert [_] = inputs(session)
+  end
+
+  test "an answer that a task still waits for cannot be said to have arrived", %{
+    conn: conn,
+    session: session
+  } do
+    task = working(session, "menu-names")
+    {:ok, _} = Tasks.request_input(task, "Short names, or long?")
+    row = "#need-t-#{task.id}"
+    view = open(conn, row)
+    # The terminal shows a dialog, so the answer stays in the queue.
+    Joseph.Harness.Fake.hold_send(:dialog)
+    type(view, row, "Short names")
+    [%{payload: %{"input_seq" => input}}] = inputs(task)
+    {:ok, _} = Sessions.cancel_input(task.id, input)
+    Joseph.Harness.Fake.hold_send(nil)
+
+    assert has_element?(view, "#{row}-doubt", "Short names")
+    refute has_element?(view, "#{row}-arrived")
+    assert has_element?(view, "#{row}-reply")
+  end
+
+  test "a question about a pull request says which commit its answer is for", %{
+    conn: conn,
+    session: session
+  } do
+    url = ended_with_pr(session, 12)
+    github([url], ["passed"])
+    ask(session, "Merge #{url}?", "Merge the import?")
+    row = row("Merge the import?")
+    assert conn |> open(row) |> has_element?(row, "#{url} is at commit a1a1a1a")
   end
 
   test "a prompt in a terminal has a way to it and no Reply; an ended task's words go to Joseph",

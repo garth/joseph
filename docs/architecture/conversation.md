@@ -38,7 +38,7 @@ The tasks and chains are not stored: `list/0` reads them with `Joseph.Tasks.list
 `list/0` reads everything in one deferred transaction, so the rows and the answers it puts on them are from one moment.
 
 Each row is about a *matter*, named by a key: `question:<session>:<seq>`, `task:<session>:<seq of its question>` or `pull:<url>@<head>`.
-A question of Joseph's has several `keys`: its own, and either the key of the open question of the task it is about or those of the open pull requests whose address is in its text (`shared_keys/2`).
+A question of Joseph's has several `keys`: its own, the key of the open question of the task it is about, and those of the open pull requests whose address is in its text (`shared_keys/2`).
 A row whose key a question in the list has is not drawn (`tasks/1`, `uncovered/1`), so one matter is one row.
 Another commit and another question of the task have another key and are another matter.
 
@@ -66,7 +66,7 @@ A matter has one answer, a row of `needs_answers` (`Joseph.Needs.Answer`), and a
 It answers `{:ok, answers}`, which goes into the `input_queued` event as `answers`, or `{:ok, nil}` for a message that answers nothing.
 The refusals are `{:answered, words}` with the answer there is, `:question_settled` for a matter that is over, `{:question_open, seq, question}` for a message without `question` to a task that waits for an answer, `:unconfirmed` while an earlier answer is held, and `:no_commit` for a button about a pull request whose commit is not known.
 A message with buttons that has no row, because it is older than the table, takes its button as before, once by its idempotency key.
-`carry/2` adds to the input's text what the answer is about, so an answer means the same however late it is read: a task gets its question quoted, and Joseph gets the address and the commit the user was shown.
+`carry/2` adds to the input's text what the answer is about, so an answer means the same however late it is read: a task gets its question quoted, and Joseph gets the address and the commit of each pull request, which the question's row shows as well.
 `Joseph.Replies` gives Joseph a question in full, with its choices.
 `Joseph.Reactions.choose/4` returns the first input for a repeat of the same choice and turns `:question_settled` into `:closed` or `:lapsed`.
 
@@ -76,10 +76,10 @@ When Joseph passes an answer on with `send_to_task`, `Answer.claim!/2` moves the
 `askable/2` refuses a `notify_user` about a matter while the user's answer to it is on its way.
 Once Joseph has had an answer it may ask about the matter again, which closes that answer.
 
-`project/2` reads `input_cancelled`, `input_dropped`, `input_undelivered` and `input_unconfirmed`. An agent that goes away with an answer typed and unconfirmed leaves it `undelivered`, where another input would be queued again, and so does a session whose restarts are used up (`Joseph.Sessions.CrashBudget`).
+`project/2` reads `input_cancelled`, `input_dropped`, `input_undelivered` and `input_unconfirmed`. An agent that goes away with an answer typed and unconfirmed leaves it `undelivered`, where another input would be queued again, and so does a session whose restarts are used up (`Joseph.Sessions.CrashBudget`). It is still an answer when its pull request was merged meanwhile (`Joseph.Needs.Answer.sent_as/2`).
 The answer is then `unclear`, `reopen/1` opens the question again, and the row says that the answer may or may not have arrived.
 No timer decides anything here and the server does not send the words again.
-The user answers anew, says that it arrived (`arrived/2`), or settles a held input with Send again or Drop, as on the task's page.
+The user answers anew, says that it arrived (`arrived/2`, which a task that still waits at that question rules out), or settles a held input with Send again or Drop, as on the task's page.
 A late `input_delivered` makes the answer `answered` again.
 An unclear answer about the commit or the question before is shown on the row that followed, as `:earlier`, and is no answer to it.
 `Joseph.Reactions.of/1` leaves a choice out whose input was cancelled, dropped or left undelivered.
@@ -150,7 +150,9 @@ The same hook keeps the box's text (`data-keep`: `joseph:message` on the dashboa
 
 Each message goes with a key, which the hook puts in the form's hidden `message[key]` (`[data-message-key]`) as it is sent and `JosephWeb.ComposerComponents.message_key/2` turns into the input's idempotency key, `composed:<key>`, with `:reply:` and the key of what it answers after it for a reply.
 A send of the same text before the server has said it has the message (`composer:clear`) uses the same key, so a second press, a reconnection or a reload delivers it once. New files, a changed text or a box that was emptied in between make a new key. The text and key of the last send are in session storage as `<name>:attempt`.
-When a session gives no answer in time (`{:error, :unanswered}`, see [sessions.md](sessions.md)), `JosephWeb.AttachmentUploads.deliver/5` holds the message: the text stays in the box, `#attachments-pending-notice` says to send it again, and files that are stored already wait in `unconfirmed_files` with the message's key (`unconfirmed_key`, `data-unconfirmed` on the form).
+On a task's page the hidden `message[question]` (`[data-question]`) names the question that waits. The `Composer` hook remembers the one shown when the text was begun and sends that, so words begun under one question are refused under the next. After the refusal (`composer:refused`) the text belongs to the question shown.
+`JosephWeb.AttachmentUploads.deliver/6` asks its `admit` function before it stores a file, so a refused answer keeps its files. When a file cannot be stored, the text and the reply stay and the notice says to attach the files again.
+When a session gives no answer in time (`{:error, :unanswered}`, see [sessions.md](sessions.md)), `JosephWeb.AttachmentUploads.deliver/6` holds the message: the text stays in the box, `#attachments-pending-notice` says to send it again, and files that are stored already wait in `unconfirmed_files` with the message's key (`unconfirmed_key`, `data-unconfirmed` on the form).
 Those files are listed in the box (`#attachments-pending-<file id>`, `data-state="unconfirmed"`) and go only with a send that has the same key. A message with another key is held, with a notice that says why, until the first is sent again unchanged or the files are taken off the box with their own button. The hook keeps the first message's key meanwhile. A file taken off stays stored and has to be attached again to go with another message. A reload forgets the files, as it does any that are not sent.
 Keys belong to a session, so a message sent again after Joseph's conversation was reset can be in both. The tests are `test/joseph_web/live/slow_send_test.exs` and `assets/test/composer_key_dom.test.mjs`.
 
@@ -177,7 +179,7 @@ The limits are `config :joseph, :uploads` (25 MB a file, 10 files a message, any
 The `input_queued` event keeps the user's own text as `text` and the files as `attachments`, which is what the conversation draws; a session page's log shows `body`, block and all.
 `start_task` and `send_to_task` take `attachments`, a list of ids, and `fetch_for/2` takes only ids of files sent to the calling session.
 `JosephWeb.UploadsController` serves `/uploads/<id>/<stored name>` to logged-in browsers: the type is the server's own finding (`content_type/2`, from the first bytes and the extension), PNG, JPEG, GIF, WebP and AVIF go out inline, and everything else, HTML and SVG included, is a download of type `application/octet-stream` (an SVG keeps its type so that `img` can show it).
-The LiveView side is `JosephWeb.AttachmentUploads` (`init/1` in `mount`, `deliver/5` in the `send` event; uploads are LiveView's, with `auto_upload`) and `JosephWeb.AttachmentComponents`.
+The LiveView side is `JosephWeb.AttachmentUploads` (`init/1` in `mount`, `deliver/6` in the `send` event; uploads are LiveView's, with `auto_upload`) and `JosephWeb.AttachmentComponents`.
 `JosephWeb.AttachmentWriter` holds a file that is uploading or waiting to be sent in `<uploads>/.staging` (0700, files 0600), because LiveView's own writer uses the system's temporary directory, which other users can read; the `Attach` hook in `assets/js/attachments.js` opens the chooser and takes pastes.
 The file input is in a form of its own, so the message box still sends nothing to the server as it is typed in.
 In tests, give each file a `file_input/4` of its own: LiveView's test client ends every upload of one input when one of them is consumed or cancelled.

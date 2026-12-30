@@ -15,6 +15,7 @@ defmodule JosephWeb.NeedsActions do
 
   alias Joseph.Coordinator
   alias Joseph.Messages
+  alias Joseph.Needs
   alias Joseph.Reactions
   alias Joseph.Replies
   alias Joseph.Sessions
@@ -104,19 +105,14 @@ defmodule JosephWeb.NeedsActions do
   def deliver(key, words, meta), do: route(key, words, Map.put(meta, :sender, "user"))
 
   defp route("question:" <> question, words, meta) do
-    with [id, seq] <- String.split(question, ":"), {seq, ""} <- Integer.parse(seq) do
-      Coordinator.send_message(words, Map.put(meta, :reply_to, %{session: id, message: seq}))
-    else
-      _ -> {:error, :question_settled}
-    end
+    with {id, seq} <- numbered(question),
+         do:
+           Coordinator.send_message(words, Map.put(meta, :reply_to, %{session: id, message: seq}))
   end
 
   defp route("task:" <> question, words, meta) do
-    with [id, seq] <- String.split(question, ":"), {seq, ""} <- Integer.parse(seq) do
-      Sessions.send_input(id, Map.merge(meta, %{body: words, question: seq}))
-    else
-      _ -> {:error, :question_settled}
-    end
+    with {id, seq} <- numbered(question),
+         do: Sessions.send_input(id, Map.merge(meta, %{body: words, question: seq}))
   end
 
   defp route("pull:" <> _ = key, words, meta),
@@ -149,12 +145,40 @@ defmodule JosephWeb.NeedsActions do
   # A key that no row has.
   defp route(_key, _words, _meta), do: {:error, :question_settled}
 
+  defp numbered(question) do
+    with [id, seq] <- String.split(question, ":"), {seq, ""} <- Integer.parse(seq) do
+      {id, seq}
+    else
+      _ -> {:error, :question_settled}
+    end
+  end
+
   defp to_task(task, false, words, meta),
     do: Sessions.send_input(task.id, Map.put(meta, :body, words))
 
   defp to_task(task, true, words, meta) do
     Coordinator.send_message("About the task #{task.name || task.id}: #{words}", meta)
   end
+
+  @doc """
+  Whether `words`, sent now to `session` (`recipient/1`), would be taken as
+  the answer to `key`: `{:ok, _}`, or the refusal that `deliver/3` would
+  give. It is asked before the message's files are stored.
+  """
+  def admit("question:" <> question, session, words) do
+    with {id, seq} <- numbered(question),
+         do: Needs.admit(session, "user", %{text: words, reply_to: %{session: id, message: seq}})
+  end
+
+  def admit("task:" <> question, _session, words) do
+    with {id, seq} <- numbered(question),
+         do: Needs.admit(Sessions.get_session(id), "user", %{text: words, question: seq})
+  end
+
+  def admit("pull:" <> _ = key, session, words),
+    do: Needs.admit(session, "user", %{text: words, pull: key})
+
+  def admit(_key, _session, _words), do: {:ok, nil}
 
   @doc """
   Whether `reason` says that nothing was sent because of what the message

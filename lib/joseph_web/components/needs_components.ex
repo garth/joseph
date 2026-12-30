@@ -343,7 +343,7 @@ defmodule JosephWeb.NeedsComponents do
             message={@row.seq}
             session={@row.session_id}
             options={@row.options}
-            labelled
+            listed
           />
           <.action
             :for={{action, label} <- offered(@row)}
@@ -429,11 +429,21 @@ defmodule JosephWeb.NeedsComponents do
     """
   end
 
+  # The commits a question of Joseph's is about, as its answer will say.
+  defp about(%{row: %{kind: :question}} = assigns) do
+    ~H"""
+    <p :for={"pull:" <> pull <- @row.keys} class="mt-1 text-xs break-words text-ink-muted">
+      {String.replace(pull, ~r/@(.{7}).*$/, " is at commit \\1")}
+    </p>
+    """
+  end
+
   defp about(assigns), do: ~H""
 
   # An answer, or another message to the task, that may not have arrived.
   # While its input is held it is sent again or dropped; after that the
-  # answer can only be given again, or be said to have arrived.
+  # answer can only be given again, or be said to have arrived, which it
+  # cannot have while the task still waits for it.
   attr :id, :string, required: true
   attr :row, :map, required: true
 
@@ -467,6 +477,7 @@ defmodule JosephWeb.NeedsComponents do
       <% else %>
         <p class="text-xs text-ink-muted">It is not sent again unless you answer again.</p>
         <.action
+          :if={!@row.answer.waited_for}
           id={"#{@id}-arrived"}
           data-need-send
           phx-click={JS.push("need_arrived") |> JS.focus(to: "##{@id}-toggle")}

@@ -12,7 +12,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 - When the server cannot tell whether an answer arrived, the row comes back and says so. It no longer sends such an answer again by itself.
 - Pull requests that are ready no longer share one row.
 - A message sent to a task while it waits for an answer now has to say which question it answers. The web app and Joseph's tools do this for you.
-- The update needs no step. Open questions and answers that are still queued are carried over. Joseph's running conversation learns its new instructions at its next start, so **Reset conversation** if you want them at once.
+- The update needs no step. Open questions and answers that are still queued are carried over. If you go back to an earlier version and update again, an open question about a pull request takes the commit the pull request has by then. Joseph's running conversation learns its new instructions at its next start, so **Reset conversation** if you want them at once.
 
 ## 29 December 2026: OpenCode tasks use only the model they are given
 

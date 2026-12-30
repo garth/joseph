@@ -564,7 +564,7 @@ defmodule JosephWeb.DashboardLive do
                 :if={message.who not in [:marker, :earlier]}
                 id={id}
                 message={message}
-                reply={@coordinator != nil}
+                session={@coordinator && @coordinator.id}
                 conversation={@coordinator && @coordinator.conversation}
               />
             </div>
@@ -1923,12 +1923,10 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # The Reply button: the next message answers what the button was on. A
-  # row of the "Needs you" list gives its key, and a message of Joseph's is
-  # named by one from here on, so that it stays the same message if the
-  # conversation is reset before the reply is sent.
-  def handle_event("reply", params, socket) do
+  # row of the "Needs you" list and a message of Joseph's both give a key,
+  # which names the same thing if the conversation is reset meanwhile.
+  def handle_event("reply", %{"key" => key}, socket) when is_binary(key) do
     joseph = coordinator_id(socket.assigns.coordinator)
-    key = params["key"] || "question:#{joseph}:#{params["seq"]}"
     rows = socket.assigns.needs ++ socket.assigns.needs_later
 
     case NeedsActions.reply(key, joseph, rows) do
@@ -2047,14 +2045,14 @@ defmodule JosephWeb.DashboardLive do
   # The user answers one of Joseph's messages with an emoji it offers. The
   # choice is checked against the message itself, so a request made by
   # hand cannot send an emoji that was not offered, or a second answer.
-  # A button in a row of the "Needs you" list names the conversation its
-  # message is in (`session`), which may be one that has ended. The row
-  # goes with the event the answer writes, and the rows under it move up.
+  # A button names the conversation its message is in (`session`), which
+  # may be one that has ended. The row of the "Needs you" list goes with
+  # the event the answer writes, and the rows under it move up.
   # The page keeps a tap meant for the row that went from answering the
   # one that took its place (assets/js/tap_guard.js).
   def handle_event("react", %{"message" => message, "emoji" => emoji} = params, socket)
       when is_binary(message) and is_binary(emoji) do
-    react(socket, message, emoji, params["session"], is_binary(params["session"]))
+    react(socket, message, emoji, params["session"], params["listed"] != nil)
   end
 
   def handle_event("react", _params, socket),
@@ -2294,9 +2292,13 @@ defmodule JosephWeb.DashboardLive do
       case Sessions.answered(recipient) do
         {:ok, session} ->
           socket
-          |> AttachmentUploads.deliver(session.id, device, key, fn attachments ->
-            Sessions.answered(fn -> send.(session, attachments) end)
-          end)
+          |> AttachmentUploads.deliver(
+            session.id,
+            device,
+            key,
+            fn attachments -> Sessions.answered(fn -> send.(session, attachments) end) end,
+            fn -> if reply, do: NeedsActions.admit(reply.key, session, text), else: {:ok, nil} end
+          )
           |> told(session)
 
         {:error, :unanswered} ->

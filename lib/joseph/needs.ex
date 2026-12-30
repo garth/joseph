@@ -264,7 +264,7 @@ defmodule Joseph.Needs do
       task = named_task(payload)
       shared = shared_keys(payload, task)
       # A question that is sent straight to Later waits for no task.
-      waits = match?(["task:" <> _], shared)
+      waits = match?(["task:" <> _ | _], shared)
       if waits, do: settle(where(open(), [n], n.task_id == ^task.id and n.waits), "replaced", at)
       # Joseph asks again about what it has had an answer to.
       Answer.close(Answer.had(shared))
@@ -424,17 +424,15 @@ defmodule Joseph.Needs do
   def pull_key(_need), do: nil
 
   # The matters that a question of Joseph's puts to the user beside its own:
-  # the open question of the task it is about, or the pull requests it
+  # the open question of the task it is about, and the pull requests it
   # names, at the commit that is known.
   defp shared_keys(payload, task) do
     later = sent_later(payload)
     asked = if later == %{} and task, do: Sessions.open_question(task)
 
-    if asked do
-      [task_key(task.id, asked.seq)]
-    else
-      for need <- named_pulls(payload["message"], later["pr"]), key = pull_key(need), do: key
-    end
+    pulls = for need <- named_pulls(payload["message"], later["pr"]), do: pull_key(need)
+
+    Enum.reject([asked && task_key(task.id, asked.seq) | pulls], &is_nil/1)
   end
 
   # The matters that follow each other: the questions of one task, and the
@@ -743,8 +741,6 @@ defmodule Joseph.Needs do
 
   # Whether a question names a pull request whose commit is still to be
   # asked for, so that a button could not say what was agreed to.
-  defp unknown_commit?(%Need{waits: true}, _text), do: false
-
   defp unknown_commit?(need, text),
     do: Enum.any?(named_pulls(text, need.until_pr), &is_nil(&1.head))
 
@@ -775,8 +771,7 @@ defmodule Joseph.Needs do
   def carry(body, %{keys: keys}) do
     commits =
       for "pull:" <> pull <- keys, [url, head] = String.split(pull, "@", parts: 2) do
-        "\n\n(The user was shown pull request #{url} at commit #{head}. The answer is for that " <>
-          "commit and no other.)"
+        "\n\n(The answer is for pull request #{url} at commit #{head} and for no other commit.)"
       end
 
     body <> Enum.join(commits)
@@ -823,12 +818,13 @@ defmodule Joseph.Needs do
 
   @doc """
   The user says that the unclear answer `id` did arrive. Returns `:ok`, or
-  `:error` when it is no longer in doubt.
+  `:error` when it is no longer in doubt, or when it cannot have arrived:
+  the task still waits for it.
   """
   def arrived(id, now \\ DateTime.utc_now()) do
     Repo.transaction(fn ->
       with %Answer{state: "unclear"} = answer <- Repo.get(Answer, id),
-           false <- Answer.held?(answer) do
+           false <- Answer.held?(answer) or waited_for?(answer) do
         carried = Answer.carried(answer.session_id, answer.input_seq)
         Repo.update_all(carried, set: [state: "answered", delivered_at: now])
         settle_answered(carried)
@@ -841,6 +837,14 @@ defmodule Joseph.Needs do
       {:error, _} -> :error
     end
   end
+
+  # Whether the task that `answer` was sent to still waits at that question.
+  defp waited_for?(%Answer{key: "task:" <> _ = key, session_id: id}) do
+    asked = Sessions.open_question(Sessions.get_session(id))
+    asked != nil and task_key(id, asked.seq) == key
+  end
+
+  defp waited_for?(_answer), do: false
 
   ## What Joseph gives with a question
 
@@ -1384,7 +1388,6 @@ defmodule Joseph.Needs do
   # its commit was not known. They are about the first that is.
   defp unlearnt(url) do
     for need <- Repo.all(questions()),
-        not need.waits,
         not Enum.any?(need.keys, &String.starts_with?(&1, "pull:#{url}@")),
         text = message(need),
         Enum.any?(named_pulls(text, need.until_pr), &(&1.title == url)),
@@ -1546,6 +1549,7 @@ defmodule Joseph.Needs do
           |> Map.take([:id, :state, :words, :chosen, :session_id, :input_seq])
           |> Map.put(:held, unclear? and Answer.held?(answer))
           |> Map.put(:earlier, answer == earlier)
+          |> Map.put(:waited_for, unclear? and waited_for?(answer))
 
         Map.merge(row, %{answer: shown, later: nil})
     end

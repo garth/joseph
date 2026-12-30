@@ -191,7 +191,7 @@ defmodule JosephWeb.SlowSendTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     for event <- [one, two] do
-      render_hook(view, "reply", %{"seq" => event.seq})
+      render_hook(view, "reply", %{"key" => "question:#{event.session_id}:#{event.seq}"})
       submit(view, "#message-form", "Yes, merge", @key)
     end
 

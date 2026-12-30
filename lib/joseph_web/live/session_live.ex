@@ -432,15 +432,21 @@ defmodule JosephWeb.SessionLive do
                 placeholder="Message the agent: logged, and delivered when it is ready"
               >
                 <%!-- A message to a task that waits at a question is its
-                answer, and names the question. --%>
+                answer, and names the question. The box sends the one that
+                was here when its text was begun (Composer in hooks.js). --%>
                 <:above>
+                  <input
+                    type="hidden"
+                    name="message[question]"
+                    value={@question && @question.seq}
+                    data-question={if @question, do: @question.seq, else: ""}
+                  />
                   <p
                     :if={@question}
                     id="input-question"
                     class="line-clamp-3 basis-full px-1.5 text-xs break-words text-ink-muted"
                   >
                     Answering: <span class="text-ink">{@question.payload["question"]}</span>
-                    <input type="hidden" name="message[question]" value={@question.seq} />
                   </p>
                 </:above>
               </.composer>
@@ -617,7 +623,7 @@ defmodule JosephWeb.SessionLive do
       device = socket.assigns.current_device.id
       key = message_key(message)
 
-      # The question the page showed when Send was pressed.
+      # The question the page showed when the message was begun.
       question =
         with number when is_binary(number) <- message["question"],
              {seq, ""} <- Integer.parse(number),
@@ -635,7 +641,11 @@ defmodule JosephWeb.SessionLive do
         })
       end
 
-      case AttachmentUploads.deliver(socket, id, device, key, send) do
+      admit = fn ->
+        Joseph.Needs.admit(Sessions.get_session(id), "user", %{body: text, question: question})
+      end
+
+      case AttachmentUploads.deliver(socket, id, device, key, send, admit) do
         # Nothing was sent, and the box keeps what was typed.
         {:held, socket} ->
           {:noreply, socket}
@@ -644,6 +654,7 @@ defmodule JosephWeb.SessionLive do
           {:noreply,
            socket
            |> load(Sessions.get_session(id))
+           |> push_event("composer:refused", %{})
            |> put_flash(:error, "#{NeedsActions.explain(reason)} Your text is still in the box.")}
 
         {_sent_or_failed, socket} ->

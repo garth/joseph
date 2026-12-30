@@ -54,8 +54,11 @@ defmodule Joseph.Needs.Answer do
   def had(keys), do: where(live(keys), [a], not is_nil(a.delivered_at))
 
   @doc "The live answers that the input `seq` of `session_id` carries."
-  def carried(session_id, seq),
-    do: where(live(), [a], a.session_id == ^session_id and a.input_seq == ^seq)
+  def carried(session_id, seq), do: where(sent_as(session_id, seq), [a], a.state != "closed")
+
+  @doc "The answers that the input `seq` of `session_id` was sent as, closed ones too."
+  def sent_as(session_id, seq),
+    do: where(__MODULE__, [a], a.session_id == ^session_id and a.input_seq == ^seq)
 
   @doc "The live answers that are not known to have arrived: unclear, or on their way."
   def open, do: where(live(), [a], is_nil(a.delivered_at))

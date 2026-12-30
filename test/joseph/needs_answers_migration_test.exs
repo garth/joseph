@@ -186,6 +186,25 @@ defmodule Joseph.NeedsAnswersMigrationTest do
     assert %{^key => %{input_seq: 2, question: "Which branch?", state: "answered"}} = answers()
   end
 
+  test "an answer to Joseph that is on its way is the waiting task's answer too", %{repo: repo} do
+    session(@task, "worker", "waiting_input", @joseph)
+    event(@task, 1, "input_requested", %{question: "Which tag?"})
+    question(@joseph, 2, @task)
+    answered(@joseph, 2, "task")
+    event(@task, 4, "input_requested", %{question: "Which branch?"})
+    question(@joseph, 5, @task)
+    input(@joseph, 6, 1, "queued", "user", %{reaction: %{message: 5, emoji: "👍"}})
+    answered(@joseph, 5, "answered", "👍")
+
+    migrate(repo, :up, to: @answers)
+    keys = ["question:#{@joseph}:5", "task:#{@task}:4"]
+    assert need(@joseph, 5).keys == keys
+    assert Enum.sort(Map.keys(answers())) == keys
+    assert Enum.all?(Map.values(answers()), &(&1.state == "answered" and &1.input_seq == 1))
+    # The question before it was about the one the task asked then.
+    assert need(@joseph, 2).keys == ["question:#{@joseph}:2", "task:#{@task}:1"]
+  end
+
   test "undone and made again it keeps every answer, with what happened in between", %{repo: repo} do
     for seq <- 1..4, do: question(@joseph, seq)
 

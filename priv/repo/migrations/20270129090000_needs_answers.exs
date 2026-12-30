@@ -67,23 +67,26 @@ defmodule Joseph.Repo.Migrations.NeedsAnswers do
     """)
   end
 
-  # An open question that a task waits for is that task's question too: the
-  # newest the task asked. Its events are read from the end.
+  # A question that a task waits for is that task's question too: the newest
+  # the task had asked by then. One that was answered counts as well while
+  # the task waits, since the answer may not have reached it. The task's
+  # events are read from the end.
   defp task_keys do
     %{rows: waiting} =
       repo().query!("""
-      SELECT id, session_id, seq, task_id FROM needs
-      WHERE kind = 'question' AND settled_at IS NULL AND waits AND task_id IS NOT NULL
+      SELECT id, session_id, seq, task_id, inserted_at FROM needs
+      WHERE kind = 'question' AND waits AND task_id IS NOT NULL AND (settled_at IS NULL
+        OR task_id IN (SELECT id FROM sessions WHERE status = 'waiting_input'))
       """)
 
-    for [id, session, seq, task] <- waiting do
+    for [id, session, seq, task, at] <- waiting do
       %{rows: asked} =
         repo().query!(
           """
           SELECT seq FROM events WHERE session_id = ?1 AND type = 'input_requested'
-          ORDER BY seq DESC LIMIT 1
+            AND inserted_at <= ?2 ORDER BY seq DESC LIMIT 1
           """,
-          [task]
+          [task, at]
         )
 
       for [asked] <- asked do
@@ -128,7 +131,7 @@ defmodule Joseph.Repo.Migrations.NeedsAnswers do
       %{rows: found} =
         repo().query!(
           """
-          SELECT needs.id, needs.session_id, needs.seq, needs.answer, needs.chosen,
+          SELECT needs.id, needs.keys, needs.answer, needs.chosen,
             json_extract(asked.payload, '$.message')
           FROM events AS queued
           JOIN needs ON needs.kind = 'question'
@@ -145,7 +148,7 @@ defmodule Joseph.Repo.Migrations.NeedsAnswers do
           [session, seq]
         )
 
-      for [need, asked_in, asked, words, chosen, question] <- found do
+      for [need, keys, words, chosen, question] <- found, key <- Jason.decode!(keys) do
         unclear? = state == "unconfirmed"
 
         repo().query!(
@@ -156,7 +159,7 @@ defmodule Joseph.Repo.Migrations.NeedsAnswers do
           """,
           [
             Ecto.UUID.generate(),
-            "question:#{asked_in}:#{asked}",
+            key,
             if(unclear?, do: "unclear", else: "answered"),
             session,
             seq,

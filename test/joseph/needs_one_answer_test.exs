@@ -316,6 +316,112 @@ defmodule Joseph.NeedsOneAnswerTest do
     end
   end
 
+  describe "a waiting task's question that Joseph asks" do
+    setup %{joseph: joseph} do
+      ended_with_pull(joseph)
+      task = task(joseph)
+      asks(task, "May I merge it?")
+      %{task: task}
+    end
+
+    test "and that names a pull request is answered for its commit, once", %{
+      joseph: joseph,
+      task: task
+    } do
+      github({:open, "passed", @head})
+      seq = ask(joseph, "limits asks: may it merge #{@url}?", [task.id])
+      :ok = Sessions.signal(joseph.id, "turn_started")
+      assert {:ok, input} = Reactions.choose(joseph, seq, "✅")
+      assert input.body =~ "#{@url} at commit #{@head}"
+      assert {:error, {:answered, "✅ Merge it"}} = merge_pull(joseph, "pull:#{@url}@#{@head}")
+      assert [_] = sent(joseph)
+    end
+
+    test "waits for the commit, and is over when there is another", %{joseph: joseph, task: task} do
+      github({:open, "passed", nil})
+      seq = ask(joseph, "limits asks: may it merge #{@url}?", [task.id])
+      assert {:error, :no_commit} = Reactions.choose(joseph, seq, "✅")
+
+      github({:open, "passed", @head})
+      github({:open, "passed", @next})
+      assert {:error, :closed} = Reactions.choose(joseph, seq, "✅")
+      # The task still waits, and has a row of its own again.
+      assert [:pull_request, :task] = Needs.list() |> Enum.map(& &1.kind) |> Enum.sort()
+    end
+  end
+
+  describe "a task that waits" do
+    test "at its next question is not given the answer to the one before", %{joseph: joseph} do
+      task = task(joseph)
+      first = asks(task, "Which limit?")
+      Fake.unsure(true)
+      Application.put_env(:joseph, :unconfirmed_grace, 0)
+      on_exit(fn -> Application.delete_env(:joseph, :unconfirmed_grace) end)
+      {:ok, _} = Sessions.send_input(task.id, said("32 MB", %{question: first}))
+      look(task)
+      Fake.unsure(false)
+      second = asks(task, "Delete the old names?")
+      {_input, hold} = Sessions.unconfirmed_input(task.id)
+      {:ok, _} = Sessions.resolve_input(task.id, hold, "send_again")
+
+      assert [%{state: "queued"}] = sent(task)
+      assert [%{seq: ^second, waits: true, answer: nil}] = Needs.list()
+
+      # It goes once the task has the answer it waits for.
+      {:ok, _} = Sessions.send_input(task.id, said("No", %{question: second}))
+      assert [%{state: "queued"}, %{state: "delivered"}] = sent(task)
+      :ok = Sessions.signal(task.id, "turn_started")
+      :ok = Sessions.signal(task.id, "turn_ended")
+      assert [%{state: "delivered", body: body}, _] = sent(task)
+      assert body =~ "Which limit?"
+    end
+
+    test "cannot have had the answer it waits for", %{joseph: joseph} do
+      task = task(joseph)
+      seq = asks(task, "Which limit?")
+      # The terminal shows a dialog, so the answer stays in the queue.
+      Fake.hold_send(:dialog)
+      {:ok, input} = Sessions.send_input(task.id, said("32 MB", %{question: seq}))
+      assert input.state == "queued"
+      {:ok, _} = Sessions.cancel_input(task.id, input.seq, %{sender: "user"})
+      Fake.hold_send(nil)
+
+      assert [%{answer: %{id: id, state: "unclear"}}] = Needs.list()
+      assert Needs.arrived(id) == :error
+      assert Needs.count() == 1
+    end
+  end
+
+  test "a decision is not sent again when its pull request is merged before the agent goes", %{
+    joseph: joseph
+  } do
+    Fake.mid_turn(true)
+    ended_with_pull(joseph)
+    github({:open, "passed", @head})
+    :ok = Sessions.signal(joseph.id, "turn_started")
+    {:ok, %{state: "sent"}} = merge_pull(joseph, "pull:#{@url}@#{@head}")
+    github(:merged)
+
+    Fake.exited(true)
+    Fake.terminal_since_is(:none)
+    look(joseph)
+    Fake.exited(false)
+    assert [%{state: "undelivered"}] = sent(joseph)
+  end
+
+  test "Joseph cannot replace a question while its answer is on the way", %{joseph: joseph} do
+    seq = ask(joseph, "Keep the old limit?")
+    :ok = Sessions.signal(joseph.id, "turn_started")
+    {:ok, %{state: "queued"}} = Reactions.choose(joseph, seq, "✋")
+
+    assert {:error, message} =
+             Tasks.notify_user(joseph, "Which limit?", [], @options, nil, %{replaces: seq})
+
+    assert message =~ "The user has answered this: ✋ Wait."
+    assert {:error, _} = Tasks.notify_user(joseph, "Never mind.", [], nil, nil, %{replaces: seq})
+    assert [%{seq: ^seq, answer: %{state: "answered"}}] = Needs.list()
+  end
+
   # Each delivery asks what the input answers, in a session whose log can
   # hold hundreds of thousands of events.
   test "looking up an answer reads no log", %{joseph: joseph} do

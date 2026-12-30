@@ -586,6 +586,11 @@ export const Visibility = {
 // text is the same and no new files are chosen. Session storage keeps the
 // key with the draft, under its name with ":attempt" after it, for a page
 // that is loaded again in between.
+//
+// A form with a [data-question] input sends the question that was asked
+// when the text was begun, so that the words are not taken as the answer to
+// one that came since. The server refuses them then (composer:refused), and
+// the next send is for the question on the page.
 const touch = window.matchMedia("(pointer: coarse)")
 
 // This tab's name, kept for as long as the tab is open, to tell which tab
@@ -702,6 +707,8 @@ export const Composer = {
       }
       const input = form.querySelector("[data-message-key]")
       if (input) input.value = attempt.key
+      const question = form.querySelector("[data-question]")
+      if (question) question.value = this.question ?? this.asked()
     }
     form.addEventListener("submit", this.submit, true)
 
@@ -769,6 +776,9 @@ export const Composer = {
       this.set("")
     })
 
+    // The page has said why, and shows what a second send would answer.
+    this.handleEvent("composer:refused", () => (this.question = this.asked()))
+
     // "Ask Joseph about this" on a widget (assets/js/widgets.js) puts a
     // line that names it here, after anything already typed. Nothing is
     // sent. Reply on an answer that may not have arrived puts its words
@@ -815,8 +825,14 @@ export const Composer = {
   empty() {
     return this.el.value.trim() === ""
   },
+  // The number of the question the page shows, "" with none, or undefined
+  // for a box that answers none.
+  asked() {
+    return this.el.form.querySelector("[data-question]")?.dataset.question
+  },
   // The text has changed, by typing or from here.
   changed() {
+    this.question = this.empty() ? undefined : (this.question ?? this.asked())
     // The stash button comes and goes with the text, and takes its room.
     this.el.parentElement.classList.toggle("has-text", !this.empty())
     this.grow()

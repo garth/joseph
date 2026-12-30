@@ -809,7 +809,9 @@ defmodule Joseph.Tasks do
       # GitHub says which commit a question about a pull request is about.
       if options != [], do: Joseph.Needs.pull_requests(DateTime.utc_now(), named: message)
 
-      with :ok <- Joseph.Needs.askable(caller, payload) do
+      stored = Map.new(payload, fn {key, value} -> {to_string(key), value} end)
+
+      with :ok <- Joseph.Needs.askable(caller, stored) do
         Sessions.append_event(caller.id, %{
           type: "user_notified",
           sender: sender(caller),

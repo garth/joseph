@@ -255,6 +255,7 @@ defmodule JosephWeb.SessionLiveTest do
     form = form(view, "#input-form", message: %{body: "main"})
     render_submit(form, %{message: %{question: "#{old}"}})
     assert has_element?(view, "#flash-error", "Your text is still in the box.")
+    assert_push_event(view, "composer:refused", %{})
     assert length(Sessions.list_inputs(task.id)) == before
 
     view |> form("#input-form", message: %{body: "lib"}) |> render_submit()
