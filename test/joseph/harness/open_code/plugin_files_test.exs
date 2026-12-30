@@ -63,6 +63,10 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
   defp from(path, text), do: "Instructions from: #{path}\n#{text}"
   defp words(text, count), do: text |> String.split() |> Enum.take(count) |> Enum.join(" ")
 
+  # Words of a second personal file, none of them in the first.
+  defp other(count),
+    do: Enum.map_join(1..count, " ", &"theirs#{<<rem(&1, 26) + ?a, div(&1, 26) + ?a>>}")
+
   # What is left of a text in the instructions, and of the same text in a
   # message of the user's.
   defp left(dir, constants, text) do
@@ -252,8 +256,7 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
       said
     end
 
-    # The first run that is not shared begins at the second word.
-    assert said.("Is this right?\n#{rule}") == "Is this right?\n#{words(rule, 1)} #{@left_out}"
+    assert said.("Is this right?\n#{rule}") == "Is this right?\n#{words(rule, 8)} #{@left_out}"
 
     # The part that is shared stays, and so does a quote of a longer file.
     assert said.(words(rule, 8)) == words(rule, 8)
@@ -261,6 +264,35 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     File.rm!(Path.join(dir, "store.json"))
     File.write!(personal, @mine)
     assert said.(words(@mine, 39)) == words(@mine, 39)
+  end
+
+  test "a rule with a shared heading is cut whole at a later launch, when the file has changed",
+       %{dir: dir, real: real, personal: personal, constants: constants} do
+    rule = words(@mine, 20)
+    File.write!(personal, rule)
+    File.write!(Path.join(real, "project/AGENTS.md"), words(@mine, 8))
+    {_, 0} = System.cmd("git", ["add", "AGENTS.md"], cd: Path.join(real, "project"))
+    cut = "#{words(rule, 8)} #{@left_out}"
+    assert left(dir, constants, rule) == {cut, cut}
+    File.write!(personal, "Other rules, with nothing of the old ones.")
+    assert left(dir, constants, rule) == {cut, cut}
+  end
+
+  test "quotes of two personal files are not added up",
+       %{dir: dir, real: real, constants: constants} do
+    File.write!(Path.join(real, "home/.claude/skills/mine/SKILL.md"), other(60))
+    text = "One says #{words(@mine, 32)} and one says #{other(8)}."
+    assert {_, ^text} = left(dir, constants, text)
+
+    question = %{
+      action: "edit",
+      effect: "allow",
+      resources: [Path.join(real, "project/AGENTS.md")],
+      metadata: %{files: [%{patch: "-#{text}\n+Short."}]}
+    }
+
+    script = %{requests: [%{kind: "context", messages: []}], questions: [question]}
+    assert %{"questions" => [%{"effect" => "allow"}]} = screened(dir, constants, script)
   end
 
   test "a passage stays only while the project's file still has it",
@@ -305,6 +337,56 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     File.write!(personal, "Other rules, with nothing of the old ones.")
     assert {@left_out, _} = left(dir, constants, rule)
     refute File.read!(Path.join(dir, "store.json")) =~ "12345678"
+  end
+
+  test "a row of figures after a rule that ends in one of them stays whole",
+       %{dir: dir, personal: personal, constants: constants} do
+    rule = "Never let any line of our own code grow past 30"
+    File.write!(personal, rule <> "\n\nAnswer briefly, and name the file.")
+
+    for row <- ["12,24,30,48", "30,48", "12 | 30 | 48", "30: ours", "1.30"] do
+      assert {cut, _} = left(dir, constants, "#{rule}\n#{row}\nOurs.")
+      assert cut == "#{@left_out}\n#{row}\nOurs."
+    end
+  end
+
+  test "names and values in a tool's schema stay as they are",
+       %{dir: dir, personal: personal, constants: constants} do
+    File.write!(personal, "Follow links when searching.")
+    name = "follow_links_when_searching"
+    said = "Follow links when searching."
+
+    tool = fn text ->
+      %{
+        name: name,
+        description: "Searches. #{text}",
+        input: %{
+          type: "object",
+          properties: %{
+            name => %{type: "boolean", description: text, default: said},
+            description: %{type: "string", title: text, enum: [said, "no"]},
+            enum: %{type: "string", description: text}
+          },
+          required: [name, "description"],
+          anyOf: [%{const: said, description: text}]
+        }
+      }
+    end
+
+    request = fn text ->
+      %{
+        kind: "context",
+        system: [],
+        messages: [
+          %{role: "assistant", content: [%{type: "tool-call", name: name, input: %{by: name}}]}
+        ],
+        tools: %{name => tool.(text)}
+      }
+    end
+
+    assert %{"requests" => [sent]} = screened(dir, constants, %{requests: [request.(said)]})
+    left_out = @left_out <> "."
+    assert sent == request.(left_out) |> Jason.encode!() |> Jason.decode!()
   end
 
   test "a short rule that a longer file of the project has too stays",
@@ -370,6 +452,45 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
          %{dir: dir, real: real, constants: constants, script: script} do
       env = git(real, "printf 'other.md\\0'\necho 'fatal: index file corrupt' >&2\nexit 128\n")
       assert_stopped(screened(dir, constants, script, env), "fatal: index file corrupt")
+    end
+
+    test "fails, a quote that is short enough to stay is sent",
+         %{dir: dir, real: real, constants: constants, script: script} do
+      env = git(real, "echo 'fatal: index file corrupt' >&2\nexit 128\n")
+      quoted = "Why does it say #{words(@mine, 8)}?"
+      request = %{kind: "context", system: [], messages: [%{role: "user", content: quoted}]}
+      [question] = script.questions
+      question = put_in(question.metadata.files, [%{patch: "-#{quoted}\n+Short."}])
+
+      assert %{"requests" => [sent], "questions" => [%{"effect" => "allow"}]} =
+               screened(dir, constants, %{requests: [request], questions: [question]}, env)
+
+      assert [%{"content" => ^quoted}] = sent["messages"]
+    end
+
+    test "lists more files than a call can take arguments, they are all read",
+         %{dir: dir, real: real, constants: constants} do
+      env = git(real, "yes AGENTS.md | head -n 135000 | tr '\\n' '\\0'\n")
+
+      request = %{kind: "context", system: [%{type: "text", text: @mine}], messages: []}
+
+      assert %{"requests" => [%{"system" => [%{"text" => @mine}]}]} =
+               screened(dir, constants, %{requests: [request]}, env)
+    end
+
+    test "takes a damaged repository for none, nothing is sent",
+         %{dir: dir, real: real, constants: constants, script: script} do
+      File.write!(Path.join(real, "project/.git/HEAD"), "damaged")
+      assert_stopped(screened(dir, constants, script), "not a git repository")
+
+      # Nor when a repository further up is taken for the project's.
+      {_, 0} = System.cmd("git", ["init", "-q", real])
+      assert_stopped(screened(dir, constants, script), "not a git repository")
+
+      # Nor when the project is a folder in it.
+      inner = Path.join(real, "project/skills")
+      constants = Map.put(constants, :project, inner)
+      assert_stopped(screened(dir, constants, script), "not a git repository")
     end
 
     test "takes too long, nothing is sent",
@@ -473,6 +594,31 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     assert hd(questions)["message"] =~ "another harness"
   end
 
+  test "an edit in parts is refused when one of them takes away text that was cut",
+       %{dir: dir, real: real, constants: constants} do
+    ours = Path.join(real, "project/notes.txt")
+    lines = String.split(@mine, "\n")
+    File.write!(ours, Enum.join(["One."] ++ lines ++ ["Two.", "Three."], "\n"))
+
+    edit = fn patch ->
+      files = [%{file: ours, patch: "--- a\n+++ b\n" <> patch}]
+      %{action: "edit", effect: "allow", resources: [ours], metadata: %{files: files}}
+    end
+
+    [first, _, third | _] = lines
+
+    questions = [
+      edit.("@@ -2 +2 @@\n-#{first}\n+a\n@@ -4 +4 @@\n-#{third}\n+b"),
+      # What is beside it was shown.
+      edit.("@@ -1,2 +1,2 @@\n-One.\n+1.\n #{first}\n@@ -8 +8 @@\n-Three.\n+3.")
+    ]
+
+    script = %{requests: [%{kind: "context", messages: []}], questions: questions}
+
+    assert %{"questions" => [%{"effect" => "deny"}, %{"effect" => "allow"}]} =
+             screened(dir, constants, script)
+  end
+
   test "the note's words are refused only where the note could take the place of real text",
        %{dir: dir, real: real, personal: personal, constants: constants} do
     ours = Path.join(real, "project/AGENTS.md")
@@ -521,6 +667,44 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
 
     for question <- Enum.take(questions, 11),
         do: assert(question["message"] =~ "could put the note in place of that text")
+  end
+
+  test "an edit that completes a note whose beginning is in the file is refused",
+       %{dir: dir, real: real, constants: constants} do
+    [start, rest] = String.split(@left_out, " because ")
+    start = start <> " because"
+    ours = Path.join(real, "project/notes.txt")
+    File.write!(ours, "One.\n#{start}\nTwo.\nThree.\nFour.\nFive.\nSix.\nEnd.\n")
+
+    edit = fn patch ->
+      files = [%{file: ours, patch: patch}]
+      %{action: "edit", effect: "allow", resources: [ours], metadata: %{files: files}}
+    end
+
+    refused = [
+      edit.("@@ -1,3 +1,4 @@\n One.\n #{start}\n+#{rest}\n Two."),
+      # With what comes between taken away.
+      edit.("@@ -2,3 +2,2 @@\n #{start}\n-Two.\n-Three.\n+#{rest}"),
+      # With no more of the file than the patch shows.
+      edit.(" #{start}\n+#{rest}")
+    ]
+
+    allowed = [
+      edit.("@@ -7,2 +7,3 @@\n Six.\n+#{rest}\n End."),
+      edit.("@@ -1,2 +1,2 @@\n-One.\n+1.\n #{start}")
+    ]
+
+    script = %{requests: [%{kind: "context", messages: []}], questions: refused ++ allowed}
+    %{"questions" => questions} = screened(dir, constants, script)
+    assert Enum.map(questions, & &1["effect"]) == ~w(deny deny deny allow allow)
+
+    # A note of a word to a line, most of which the patch does not show.
+    lines = String.split(@left_out)
+    [last, before] = lines |> Enum.reverse() |> Enum.take(2)
+    File.write!(ours, Enum.join(["One." | Enum.drop(lines, -1)], "\n"))
+    patch = "@@ -#{length(lines)} +#{length(lines)},2 @@\n #{before}\n+#{last}"
+    script = %{script | questions: [edit.(patch)]}
+    assert %{"questions" => [%{"effect" => "deny"}]} = screened(dir, constants, script)
   end
 
   test "personal skills and a project's skills that lead out of it are not offered",

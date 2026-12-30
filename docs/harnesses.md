@@ -91,14 +91,16 @@ The files' text is kept back as well, whatever name it comes under. Before each 
 - a worker that opens a personal file sees the note where the text was, and can't usefully read or edit it. Use another harness for work on those files
 - a worker can't edit a personal file that exists, or change another file in a way that removes text it was not shown. It can't write the whole note anywhere either. The edit is refused and the file stays as it was. The note's first words can be searched for, edited and put in a commit message
 
-In the conversation, a quote of fewer than 40 words from a personal file stays, so you can discuss a rule. Shorter files are taken out when they appear whole. In the instructions, 8 words in a row are enough. Text that your personal files share with the project's own Markdown files in git, with a skill on offer or with `~/.config/opencode/AGENTS.md` is sent, as long as that file still has it. If the plugin can't make the comparison, nothing is sent and the turn ends with an error that says so. That is also what happens when git can't list the project's files and the request has text from a personal file in it.
+In the conversation, a quote of fewer than 40 words from a personal file stays, so you can discuss a rule. Shorter files are taken out when they appear whole. Each file is counted by itself, so short quotes from two files are not added up. In the instructions, 8 words in a row are enough. Text that your personal files share with the project's own Markdown files in git, with a skill on offer or with `~/.config/opencode/AGENTS.md` is sent, as long as that file still has it. If the plugin can't make the comparison, nothing is sent and the turn ends with an error that says so. That is also what happens when git can't list the project's files, for example because the repository is damaged, and the request has text from a personal file that would have to go.
 
 If you want OpenCode to have some of your personal rules, write them in `~/.config/opencode/AGENTS.md` as a file of its own and not as a link. If your `~/.claude/CLAUDE.md` is itself a link to that file, the file counts as personal and is left out.
 
 The comparison has these limits. It does not catch, or gets wrong:
 
 - a personal file of fewer than 4 words, or a passage of fewer than 8 words from a longer one
-- a number without the words beside it in the personal file, or beside words that are shared and so are sent. A number next to text that is taken out goes with it, and so does a line number there that happens to be the same
+- a number without the words beside it in the personal file, or beside words that are shared and so are sent. A number next to text that is taken out goes with it when the personal file has the same number there, and so does any number between two words that are taken out
+- fewer than 8 words of a shared passage, right beside text that is taken out. They go with it, because so few can't be told to be shared
+- values that a tool's definition fixes, such as the choices for an argument, and names. They are sent as they are, because the tool would not work without them. So is any text that is one name, path or address with no space in it
 - text that has been reworded, translated, summarised or encoded, and pictures
 - output that breaks the text into pieces of fewer than 8 words. The path and line number that `grep`, `rg` and OpenCode's own search put before each line don't count as a break
 - a search that finds fewer than 40 words of a file, or short passages with more than 8 other words between them, which count as quotes
