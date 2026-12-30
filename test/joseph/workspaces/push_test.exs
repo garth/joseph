@@ -149,6 +149,21 @@ defmodule Joseph.Workspaces.PushTest do
     assert branches(remote) == ["main"]
   end
 
+  test "a repository that could not be put back is refused, in the server's words", context do
+    path = context.workspace.path
+    removing = Path.join([Copy.root(), ".removing", "app"])
+    aside = Path.join(removing, Path.basename(path))
+    File.mkdir_p!(removing)
+    File.rename!(path, aside)
+    File.chmod!(removing, 0o000)
+    on_exit(fn -> File.chmod(removing, 0o700) end)
+    pushed = refused(context.task)
+    File.chmod!(removing, 0o700)
+    assert pushed =~ "could not be put back"
+    assert branches(context.remote) == ~w(main)
+    assert {:ok, %{branch: "task-one"}} = Push.run(context.task, "A title", nil)
+  end
+
   test "the task's branch goes to the remote, and nothing else does", context do
     %{task: task, workspace: workspace, remote: remote, source: source} = context
     git!(source, ["branch", "other"])

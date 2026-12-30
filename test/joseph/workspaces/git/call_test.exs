@@ -464,6 +464,20 @@ defmodule Joseph.Workspaces.Git.CallTest do
       assert heads.(elsewhere) == ""
     end
 
+    test "is pushed the commit itself, whatever branch or tag has its id for a name", context do
+      put_push_local(true)
+      remote = Path.join(context.tmp, "remote.git")
+      id = context.main |> git!(["rev-parse", "HEAD"]) |> String.trim()
+      git!(context.main, ["commit", "--quiet", "--allow-empty", "-m", "another"])
+
+      for kind <- ["tags", "heads"] do
+        git!(context.main, ["update-ref", "refs/#{kind}/#{id}", "HEAD"])
+        assert :ok = Git.push_or_refused(context.main, "origin", remote, id, "made-#{kind}")
+        assert git!(remote, ["rev-parse", "refs/heads/made-#{kind}"]) == id <> "\n"
+        git!(context.main, ["update-ref", "-d", "refs/#{kind}/#{id}"])
+      end
+    end
+
     test "borrows from the folder that the kernel goes to by a link and ..", context do
       # `there/link` leads to `far/away`, so `there/link/../lender` is
       # `far/lender`, and not `there/lender`.
@@ -598,6 +612,51 @@ defmodule Joseph.Workspaces.Git.CallTest do
       assert_received {:served, ^port}
       refute_received {:served, ^proxy}
       refute File.exists?(cookies)
+    end
+
+    test "is not followed from HTTPS to plain HTTP", context do
+      plain = listener()
+      secure = listener("", tls())
+      put_hosts(["127.0.0.1", "host.invalid"])
+      # The test's certificate is nobody's.
+      put_settings([{"http.sslVerify", "false"}])
+      id = context.main |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+      asked = fn url ->
+        git!(context.main, ["config", "remote.origin.url", url])
+        assert {:failed, reason} = Git.fetch_or_refused(context.main, "origin")
+        reason
+      end
+
+      from = listener(redirect("http://127.0.0.1:#{plain}"), tls())
+      url = "https://127.0.0.1:#{from}/a.git"
+
+      for allowed <- [nil, "http:https", "http:https:http"] do
+        put_env("GIT_ALLOW_PROTOCOL", allowed)
+        fetched = asked.(url)
+        assert_received {:served, ^from}
+        refute_received {:served, ^plain}
+        assert fetched =~ "without HTTPS"
+
+        pushed = Git.push_or_refused(context.main, "origin", url, id, "made")
+        assert_received {:served, ^from}
+        refute_received {:served, ^plain}
+        assert pushed == {:failed, fetched}
+      end
+
+      # To another address with HTTPS it is.
+      put_env("GIT_ALLOW_PROTOCOL", nil)
+      moved = listener(redirect("https://127.0.0.1:#{secure}"), tls())
+      asked.("https://127.0.0.1:#{moved}/a.git")
+      assert_received {:served, ^secure}
+
+      # A remote that has no HTTPS is reached as ever, by its own address
+      # or by the server's own rule.
+      asked.("http://127.0.0.1:#{plain}/a.git")
+      assert_received {:served, ^plain}
+      put_rewrites([{"http://127.0.0.1:#{plain}/", "https://host.invalid/"}])
+      asked.("https://host.invalid/a.git")
+      assert_received {:served, ^plain}
     end
 
     test "is reached with the user's own SSH command", context do
@@ -1116,12 +1175,15 @@ defmodule Joseph.Workspaces.Git.CallTest do
   end
 
   # `{to, from}` pairs, as the server's own environment gives git settings.
-  defp put_rewrites(rewrites) do
-    put_env("GIT_CONFIG_COUNT", to_string(length(rewrites)))
+  defp put_rewrites(rewrites),
+    do: put_settings(for {to, from} <- rewrites, do: {"url.#{to}.insteadOf", from})
 
-    for {{to, from}, n} <- Enum.with_index(rewrites) do
-      put_env("GIT_CONFIG_KEY_#{n}", "url.#{to}.insteadOf")
-      put_env("GIT_CONFIG_VALUE_#{n}", from)
+  defp put_settings(settings) do
+    put_env("GIT_CONFIG_COUNT", to_string(length(settings)))
+
+    for {{key, value}, n} <- Enum.with_index(settings) do
+      put_env("GIT_CONFIG_KEY_#{n}", key)
+      put_env("GIT_CONFIG_VALUE_#{n}", value)
     end
   end
 
@@ -1210,22 +1272,44 @@ defmodule Joseph.Workspaces.Git.CallTest do
     sub
   end
 
-  defp listener(answer \\ "") do
+  defp redirect(to) do
+    "HTTP/1.1 302 Found\r\nLocation: #{to}/a.git/info/refs?service=git-upload-pack\r\n" <>
+      "Content-Length: 0\r\nConnection: close\r\n\r\n"
+  end
+
+  # What a server needs to speak TLS, made for the one test.
+  defp tls do
+    made = [digest: :sha256, key: {:namedCurve, :secp256r1}]
+    chain = %{root: made, intermediates: [], peer: made}
+    chains = %{server_chain: chain, client_chain: chain}
+    :public_key.pkix_test_data(chains).server_config
+  end
+
+  # An HTTP server, or with the settings of `tls/0` an HTTPS one.
+  defp listener(answer \\ "", tls \\ nil) do
     test = self()
     {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(socket)
-    pid = spawn_link(fn -> serve(socket, port, answer, test) end)
+    pid = spawn_link(fn -> serve(socket, port, answer, tls, test) end)
     :gen_tcp.controlling_process(socket, pid)
     port
   end
 
-  defp serve(socket, port, answer, test) do
+  defp serve(socket, port, answer, tls, test) do
     with {:ok, client} <- :gen_tcp.accept(socket) do
       send(test, {:served, port})
-      :gen_tcp.recv(client, 0, 2_000)
-      :gen_tcp.send(client, answer)
-      :gen_tcp.close(client)
-      serve(socket, port, answer, test)
+      if tls, do: answer_tls(client, answer, tls), else: answer(:gen_tcp, client, answer)
+      serve(socket, port, answer, tls, test)
     end
+  end
+
+  defp answer_tls(client, answer, tls) do
+    with {:ok, client} <- :ssl.handshake(client, tls, 2_000), do: answer(:ssl, client, answer)
+  end
+
+  defp answer(transport, client, answer) do
+    transport.recv(client, 0, 2_000)
+    transport.send(client, answer)
+    transport.close(client)
   end
 end

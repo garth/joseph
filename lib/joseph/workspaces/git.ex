@@ -475,6 +475,8 @@ defmodule Joseph.Workspaces.Git do
        "known hosts"},
     {~r/Permission denied \(|Authentication failed|could not read (Username|Password)|terminal prompts disabled|Too many authentication failures|returned error: 40[13]/i,
      "the remote did not accept the server's sign-in"},
+    {~r/Protocol "http" .*disabled/i,
+     "the remote sent the server on to an address without HTTPS, which it does not follow"},
     {~r/Could not resolve|Connection (refused|timed out|reset|closed)|Operation timed out|Network is unreachable|No route to host|Failed to connect|Could(n't| not) connect|unable to connect|gave no answer/i,
      @unreachable}
   ]

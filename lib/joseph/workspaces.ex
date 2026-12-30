@@ -818,10 +818,14 @@ defmodule Joseph.Workspaces do
     case get(id) do
       %Workspace{copy: true, removed_at: nil} = workspace ->
         cond do
-          in_use?(workspace) -> {:kept, :in_use}
-          not there?(workspace) -> {:ok, workspace}
-          match?({:error, _}, placed(workspace)) -> {:kept, {:copy_outside, workspace.path}}
-          true -> {:ok, workspace}
+          in_use?(workspace) ->
+            {:kept, :in_use}
+
+          there?(workspace) and match?({:error, _}, placed(workspace)) ->
+            {:kept, {:copy_outside, workspace.path}}
+
+          true ->
+            put_back(workspace)
         end
 
       %Workspace{removed_at: nil} ->
@@ -829,6 +833,17 @@ defmodule Joseph.Workspaces do
 
       _gone ->
         {:kept, :already_removed}
+    end
+  end
+
+  # A repository that is not at its path is gone only when it does not wait
+  # to be put back there either. One that is there may still lack the
+  # server's record of it, and without that everything in it looks like the
+  # task's own work.
+  defp put_back(workspace) do
+    case Copy.put_back(workspace.path) do
+      :ok -> {:ok, workspace}
+      {:error, reason} -> {:kept, reason}
     end
   end
 
@@ -879,7 +894,9 @@ defmodule Joseph.Workspaces do
   through removing it; the row is then put right. Returns
   `{:error, :workspace_changed}` when it is another type, or has another
   branch, than the copy given: a worktree relabelled with the branch it
-  has checked out is no longer the one asked for.
+  has checked out is no longer the one asked for. A task's own repository
+  that could not be put back whole (`Joseph.Workspaces.Copy.put_back/1`)
+  gives that error, and `fun` is not called.
   """
   def occupy(%Workspace{} = workspace, fun) when is_function(fun, 1) do
     locked(workspace, fn ->
@@ -894,7 +911,8 @@ defmodule Joseph.Workspaces do
               {:error, :workspace_changed}
 
             true ->
-              fun.(current)
+              with :ok <- if(current.copy, do: Copy.put_back(current.path), else: :ok),
+                   do: fun.(current)
           end
 
         _removed ->
@@ -930,11 +948,15 @@ defmodule Joseph.Workspaces do
   # A worktree that git still holds after the prune, as it does a locked
   # one (on a disk that is not mounted, say), may come back, and its branch
   # cannot have another worktree meanwhile, so its row stays as it is:
-  # `{:error, {:worktree_held, path, branch}}`.
+  # `{:error, {:worktree_held, path, branch}}`. So does the row of a task's
+  # own repository that could not be put back (`Copy.put_back/1`).
   defp put_right_missing(%Workspace{} = workspace) do
     case forget_worktree(workspace) do
       {:error, {:worktree_held, _path, _branch}} = held ->
         held
+
+      {:error, _reason} = not_back when workspace.copy ->
+        not_back
 
       _forgotten ->
         {:removed, workspace} = mark_removed(workspace)
@@ -945,8 +967,12 @@ defmodule Joseph.Workspaces do
 
   # Removes a worktree and git's record of it, and checks that git has let
   # go of its branch.
-  # A task's own repository is not on git's list of worktrees.
-  defp forget_worktree(%Workspace{type: "repo", copy: true}), do: :ok
+  # A task's own repository is not on git's list of worktrees, but it may
+  # wait to be put back. One that is back now was not missing after all.
+  defp forget_worktree(%Workspace{type: "repo", copy: true, path: path}) do
+    with :ok <- Copy.put_back(path),
+         do: if(File.dir?(path), do: {:error, :workspace_changed}, else: :ok)
+  end
 
   defp forget_worktree(%Workspace{type: "repo", repo: repo, path: path, branch: branch}) do
     with {:ok, source} <- source(repo),
@@ -1183,6 +1209,7 @@ defmodule Joseph.Workspaces do
     # The folder of all of them is asked for first: without it, as on a disk
     # that is not there, a repository that cannot be found is not gone.
     with :ok <- placed(workspace),
+         :ok <- Copy.put_back(path),
          true <- there?(workspace),
          {:ok, source} <- source(workspace.repo),
          :ok <- Copy.delete(path, &settled.(source, &1)) do

@@ -851,6 +851,68 @@ defmodule Joseph.Workspaces.CopyTest do
       assert File.exists?(path <> ".given")
     end
 
+    test "puts it back when the folder it was in is gone, or says that it could not", context do
+      %{path: path} = context
+      parent = Path.dirname(path)
+      stopped = fn at -> if at == path, do: {:ok, nil}, else: Process.exit(self(), :kill) end
+      {pid, ref} = spawn_monitor(fn -> Copy.delete(path, stopped) end)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
+      File.rmdir!(parent)
+
+      # Nothing can be made in the folder of them all.
+      File.chmod!(Copy.root(), 0o500)
+      put_back = Copy.put_back(path)
+      File.chmod!(Copy.root(), 0o700)
+      assert {:error, {:git, reason}} = put_back
+      assert reason =~ "could not be put back"
+
+      assert :ok = Copy.put_back(path)
+      assert File.ls!(path) == ["work.txt"]
+      assert File.exists?(path <> ".given")
+    end
+
+    test "says so when it cannot tell whether one was moved aside", %{path: path} do
+      aside = Path.join([Copy.root(), ".removing", "app"])
+      File.mkdir_p!(aside)
+      File.rename!(path, Path.join(aside, Path.basename(path)))
+      File.chmod!(aside, 0o000)
+      on_exit(fn -> File.chmod(aside, 0o700) end)
+      put_back = Copy.put_back(path)
+      File.chmod!(aside, 0o700)
+      assert {:error, {:git, reason}} = put_back
+      assert reason =~ "could not be put back"
+      assert :ok = Copy.put_back(path)
+      assert File.ls!(path) == ["work.txt"]
+    end
+
+    test "deletes folders that are read-only, and changes nothing that a link leads to",
+         context do
+      %{path: path, base: base} = context
+      outside = Path.join(base, "outside")
+
+      for dir <- [outside, Path.join(path, "cache/deep"), Path.join(path, "sealed")] do
+        File.mkdir_p!(dir)
+        File.write!(Path.join(dir, "kept.txt"), "x\n")
+      end
+
+      File.ln_s!(outside, Path.join(path, "cache/link"))
+      :ok = :file.make_dir(Path.join(path, "cache/deep") <> <<"/", 0xFF>>)
+
+      read_only = [outside, "cache/deep", "cache", "sealed", ""]
+      for dir <- read_only, do: File.chmod!(Path.expand(dir, path), 0o555)
+      File.chmod!(Path.join(path, "sealed"), 0o000)
+
+      on_exit(fn ->
+        File.chmod(outside, 0o755)
+        System.cmd("chmod", ["-R", "u+rwX", Copy.root()], stderr_to_stdout: true)
+      end)
+
+      assert :ok = Copy.delete(path, fn at -> {:ok, Copy.state(at)} end)
+      refute File.exists?(path)
+      assert File.ls!(outside) == ["kept.txt"]
+      assert Bitwise.band(File.stat!(outside).mode, 0o777) == 0o555
+    end
+
     test "leaves it while a program works in it, has a file open or has it mounted", context do
       %{path: path} = context
       bwrap = System.find_executable("bwrap")
