@@ -65,6 +65,17 @@ defmodule Joseph.Harness.OpenCode.ProjectFilesTest do
     capture_log(fn -> assert ProjectFiles.rules(Path.join(project, "below"), env) == nil end)
   end
 
+  test "the worker is told of a file that is too large to be given",
+       %{project: project, env: env} do
+    write(project, "CLAUDE.md", String.duplicate("Rule.\n", 200_000))
+
+    capture_log(fn ->
+      rules = ProjectFiles.rules(project, env)
+      assert rules =~ from("#{project}/CLAUDE.md", "(The Joseph server left this file out")
+      refute rules =~ "Rule."
+    end)
+  end
+
   test "links inside the project are followed, and no file is given twice",
        %{project: project, env: env} do
     write(project, "docs/rules.md", "Rules.")

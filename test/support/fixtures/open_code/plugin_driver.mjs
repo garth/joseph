@@ -75,6 +75,7 @@ const ctx = {
     }),
   },
   permission: { hook: (name, fn) => (hooks[name] = fn) },
+  storage: { get: async () => undefined, set: async () => {} },
   shell: { hook: (name, fn) => (hooks[name] = fn) },
   location: directory && { directory },
   session: {

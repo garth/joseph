@@ -760,7 +760,10 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
     test "a message is put on its model and the user's personal files are left out as well",
          %{dir: dir, cli: cli} do
       personal = Path.join(dir, "home/.claude")
-      rules = "Instructions from: #{personal}/CLAUDE.md\nMine."
+      mine = "Always answer me in Welsh."
+      File.mkdir_p!(personal)
+      File.write!(Path.join(personal, "CLAUDE.md"), mine)
+      rules = "Instructions from: #{personal}/CLAUDE.md\n#{mine}"
 
       script = %{
         prompts: ["ses_1", "ses_1"],
@@ -787,10 +790,12 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       assert [%{"model" => @m}] = noted(calls, "resolved")
       assert noted(calls, "offered") == [["ours"]]
 
-      left_out = "(The Joseph server left out one of the user's personal files here.)"
       assert [context, title] = noted(calls, "sent")
-      assert [%{"text" => ^left_out}] = context["system"]
-      assert [%{"text" => ^left_out}] = title["system"]
+
+      for %{"system" => [%{"text" => text}]} <- [context, title] do
+        assert text =~ "The Joseph server left out text here"
+        refute text =~ "Welsh"
+      end
     end
 
     test "the title agent, and each agent with a model of its own, is given the chosen model",

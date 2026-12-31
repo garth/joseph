@@ -167,7 +167,7 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
        %{dir: dir, session: session, context: context} do
     for name <- ~w(home/.claude/skills/mine project/.claude/skills/ours), do: mkdir(dir, name)
     skill = &"---\nname: #{&1}\ndescription: #{&2}\n---\n#{&2}\n"
-    write(dir, "home/.claude/CLAUDE.md", "PERSONAL-RULES")
+    write(dir, "home/.claude/CLAUDE.md", "PERSONAL-RULES of the user.")
     write(dir, "home/.claude/skills/mine/SKILL.md", skill.("mine", "PERSONAL-SKILL"))
     write(dir, "project/.claude/skills/ours/SKILL.md", skill.("ours", "PROJECT-SKILL"))
     write(dir, "project/AGENTS.md", "PROJECT-RULES")
@@ -213,13 +213,13 @@ defmodule Joseph.Harness.OpenCode.ChosenModelTest do
   end
 
   # No request holds a personal file, and those that end in one of `texts`
-  # say that one was left out and still have the project's own.
+  # say that text was left out and still have the project's own.
   defp assert_without_personal(log, texts) do
     for %{"request" => request} <- log, do: refute(request =~ ~r/PERSONAL-(RULES|SKILL)/)
 
     for text <- texts do
       assert %{"request" => request} = Enum.find(log, &(&1["model"] && &1["last"] =~ text))
-      assert request =~ "left out one of the user's personal files"
+      assert request =~ "The Joseph server left out text here"
       assert request =~ "PROJECT-RULES"
       # The subagent has no `skill` tool, so it is told of no skills.
       if text != "The subagent's work.", do: assert(request =~ "PROJECT-SKILL")

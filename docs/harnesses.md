@@ -77,22 +77,44 @@ The server starts every OpenCode session with `OPENCODE_DISABLE_CLAUDE_CODE=1`, 
 
 A `CLAUDE.md` in a folder above the project is not sent. One in a folder further down is not loaded by itself, as it is without the switch, so the worker is told to read it before it changes files there.
 
-The server keeps your personal Claude Code files back whichever way OpenCode is led to them. Personal means `CLAUDE.md`, `skills` and `rules` in `~/.claude` (and in `CLAUDE_CONFIG_DIR`, if the server has that set), and a `CLAUDE.md` in a folder above the project. They are left out:
+The server keeps your personal Claude Code files back. Personal means `CLAUDE.md`, `skills` and `rules` in `~/.claude` (and in `CLAUDE_CONFIG_DIR`, if the server has that set), and a `CLAUDE.md` in a folder above the project. They are left out:
 
 - when the project's `CLAUDE.md`, `AGENTS.md`, `.claude/skills` or a single skill in it is a link to one of them, also when the link is made while the task runs
 - when the project's `opencode.json`, your OpenCode settings or a linked `~/.config/opencode/AGENTS.md` name them, even if you meant them to be sent
 - when the project is your home folder itself, for `~/.claude/skills`
 
-A `CLAUDE.md` or a skill of the project that is a link to anything else outside the project is left out too. Each file is judged by itself, so the project's other rules and skills still reach the worker. A `CLAUDE.md` you edit while a task runs reaches the worker when the task is next resumed.
+A `CLAUDE.md` or a skill of the project that is a link to anything else outside the project is left out too. Each file is judged by itself, so the project's other rules and skills still reach the worker. A `CLAUDE.md` you edit while a task runs reaches the worker when the task is next resumed. The server does not give the worker the text of a project's `CLAUDE.md` over 1,000,000 bytes. It tells the worker so, and to read the parts it needs.
+
+The files' text is kept back as well, whatever name it comes under. Before each request goes out, the server's plugin compares everything in it with the text of your personal files, and puts a note in place of what matches. The note says that the text comes from your personal Claude Code files, that the file itself is unchanged, and that reading or editing it needs another harness. This covers the whole conversation, so:
+
+- a long piece of a personal file that you paste into a message does not reach the model
+- a worker that opens a personal file sees the note where the text was, and can't usefully read or edit it. Use another harness for work on those files
+- a worker can't edit a personal file that exists, or change another file in a way that removes text it was not shown. It can't write the whole note anywhere either. The edit is refused and the file stays as it was. The note's first words can be searched for, edited and put in a commit message
+
+In the conversation, a quote of fewer than 40 words from a personal file stays, so you can discuss a rule. Shorter files are taken out when they appear whole. Each file is counted by itself, so short quotes from two files are not added up. In the instructions, 8 words in a row are enough. Text that your personal files share with the project's own Markdown files in git, with a skill on offer or with `~/.config/opencode/AGENTS.md` is sent, as long as that file still has it. If the plugin can't make the comparison, nothing is sent and the turn ends with an error that says so. That is also what happens when git can't list the project's files, for example because the repository is damaged, and the request has text from a personal file that would have to go.
 
 If you want OpenCode to have some of your personal rules, write them in `~/.config/opencode/AGENTS.md` as a file of its own and not as a link. If your `~/.claude/CLAUDE.md` is itself a link to that file, the file counts as personal and is left out.
 
-The server can't keep your personal files back when:
+The comparison has these limits. It does not catch, or gets wrong:
 
-- the project holds a copy of them, or an `AGENTS.md` that is a hard link to one
-- the worker opens them itself: it runs as your user and can read what you can
+- a personal file of fewer than 4 words, or a passage of fewer than 8 words from a longer one
+- a number without the words beside it in the personal file, or beside words that are shared and so are sent. A number next to text that is taken out goes with it when the personal file has the same number there, and so does any number between two words that are taken out
+- fewer than 8 words of a shared passage, right beside text that is taken out. They go with it, because so few can't be told to be shared
+- values that a tool's definition fixes, such as the choices for an argument, and names. They are sent as they are, because the tool would not work without them. So is any text that is one name, path or address with no space in it
+- text that has been reworded, translated, summarised or encoded, and pictures
+- output that breaks the text into pieces of fewer than 8 words. The path and line number that `grep`, `rg` and OpenCode's own search put before each line don't count as a break
+- a search that finds fewer than 40 words of a file, or short passages with more than 8 other words between them, which count as quotes
+- a copy of a personal file that the project has in git as Markdown, which counts as the project's own
+- instructions of the project that are not Markdown in git and share text with a personal file. The shared text is left out of them, although it is the project's own. The same goes for a passage the task read earlier in a file that no longer has it
+- files other than Markdown in your `skills` and `rules` folders, and folders in them whose name starts with a dot
+- what a personal file said before the task first compared it. What was taken out of a task's requests once is still taken out when you change the file later
+- a shell command that writes a shortened version of a personal file over it. A command is refused when it holds the whole note, or the note's first words and the name of a file with personal text in it, also when the note's lines are broken in other places. A note with other marks between its words, such as a `#` on each line, is not recognised. One without the note is not recognised, and the worker runs as your user
+- an edit to text the worker can see, on a line that also holds text it was not shown. The edit is refused
+- a table row right after a quoted rule. It can lose cells when a number in it, such as a year, is also the one that follows the rule in the personal file
+- two overlapping excerpts of a short personal file. They can be taken out as if they were the whole file
+- an edit that only adds lines to a file with text from a personal file in it, while git can't list the project's files. The edit is refused, although it takes nothing away
 
-An OpenCode task that began before this was introduced can't be resumed, because OpenCode sends a session's first instructions again with every request. The server says so, and you start a new task.
+An OpenCode task from before the server first kept these files back (29 December 2026) can't be resumed, because OpenCode sends a session's first instructions again with every request. The server says so, and you start a new task.
 
 If the server's environment has `OPENCODE_DISABLE_PROJECT_CONFIG=1`, OpenCode does not load a project's `AGENTS.md` or `opencode.json`, and the server gives the worker none of the project's `CLAUDE.md` or `.claude/skills` either.
 
