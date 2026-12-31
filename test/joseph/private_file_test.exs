@@ -35,6 +35,26 @@ defmodule Joseph.PrivateFileTest do
     assert File.read!(path) == "token"
   end
 
+  test "makes the new file in another folder when it is told to", %{dir: dir} do
+    # Where the file goes is somebody else's to write, so nothing is made
+    # there under a name of its own that they could swap.
+    theirs = Path.join(dir, "theirs")
+    File.mkdir_p!(theirs)
+    path = Path.join(theirs, "message")
+
+    seen = fn ->
+      assert File.ls!(theirs) == []
+      assert Enum.any?(File.ls!(dir), &(&1 =~ ".joseph-"))
+      :ok
+    end
+
+    assert :ok = PrivateFile.write(path, "text", temp_in: dir, before_rename: seen)
+    assert File.read!(path) == "text"
+    assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o600
+    assert File.ls!(dir) == ["theirs"]
+    assert File.ls!(theirs) == ["message"]
+  end
+
   test "says why it could not write", %{dir: dir} do
     assert {:error, :enoent} = PrivateFile.write(Path.join([dir, "missing", "x"]), "x")
   end

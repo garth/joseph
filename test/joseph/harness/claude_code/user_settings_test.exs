@@ -17,6 +17,11 @@ defmodule Joseph.Harness.ClaudeCode.UserSettingsTest do
     %{home: home, settings: file}
   end
 
+  defp use_folder(folder) do
+    System.put_env("CLAUDE_CONFIG_DIR", folder)
+    on_exit(fn -> System.delete_env("CLAUDE_CONFIG_DIR") end)
+  end
+
   defp write(file, settings), do: File.write!(file, Jason.encode!(settings))
 
   test "carries the rules that hold an agent back and the attribution, and nothing else",
@@ -76,9 +81,14 @@ defmodule Joseph.Harness.ClaudeCode.UserSettingsTest do
     settings: file,
     home: home
   } do
+    # The task's file is in ~/.claude, so rules from there mean the same as
+    # they stand. From another folder they are written out.
+    other = Path.join(home, "else_where-1.0/claude@home")
+    File.mkdir_p!(other)
+
     rules = %{
-      "Read(/notes/**)" => "Read(/#{home}/.claude/notes/**)",
-      "Edit(/notes (old)/x)" => "Edit(/#{home}/.claude/notes (old)/x)",
+      "Read(/notes/**)" => "Read(/#{other}/notes/**)",
+      "Edit(/notes (old)/x)" => "Edit(/#{other}/notes (old)/x)",
       "Read(//etc/invented)" => "Read(//etc/invented)",
       "Read(~/invented/**)" => "Read(~/invented/**)",
       "Read(*.invented)" => "Read(*.invented)",
@@ -87,9 +97,105 @@ defmodule Joseph.Harness.ClaudeCode.UserSettingsTest do
     }
 
     for key <- ~w(deny ask) do
-      write(file, %{"permissions" => %{key => Map.keys(rules)}})
+      System.delete_env("CLAUDE_CONFIG_DIR")
+      as_it_stands = %{"permissions" => %{key => Map.keys(rules)}}
+      write(file, as_it_stands)
+      assert UserSettings.read() == {:ok, as_it_stands}
+
+      use_folder(other)
+      write(Path.join(other, "settings.json"), as_it_stands)
       assert UserSettings.read() == {:ok, %{"permissions" => %{key => Map.values(rules)}}}
     end
+  end
+
+  test "a folder whose name would mean something in a pattern is refused", %{home: home} do
+    # In a pattern `[ab]` is one character and `*` any number, so a rule
+    # written out with such a name would miss the folder it is about.
+    for name <- ["claude [ab]", "claude*", "what?", "{a,b}", "back\\slash", "!not", "a (b)"] do
+      folder = Path.join(home, name)
+      File.mkdir_p!(folder)
+      use_folder(folder)
+      file = Path.join(folder, "settings.json")
+
+      write(file, %{"permissions" => %{"deny" => ["Read(/notes/**)"]}})
+      log = capture_log(fn -> assert UserSettings.read() == {:error, :claude_settings} end)
+      assert log =~ "settings.json could not be used"
+
+      # Rules that are not about the folder do not need its name.
+      rules = %{"permissions" => %{"deny" => ["Read(//etc/invented)", "WebFetch"]}}
+      write(file, rules)
+      assert UserSettings.read() == {:ok, rules}
+    end
+  end
+
+  test "carries the switches that hold an agent back, and none that lets go", %{settings: file} do
+    limits = %{
+      "disableAutoMode" => "disable",
+      "useAutoModeDuringPlan" => false,
+      "permissions" => %{
+        "disableAutoMode" => "disable",
+        "disableBypassPermissionsMode" => "disable",
+        "denyInsteadOfPrompting" => true,
+        "blockReadsOutsideWorkingDirectories" => true,
+        "blockWritesOutsideWorkingDirectories" => true
+      }
+    }
+
+    write(file, limits)
+    assert UserSettings.read() == {:ok, limits}
+
+    # The value that asks for no limit is what a task has without it.
+    write(file, %{
+      "useAutoModeDuringPlan" => true,
+      "permissions" => %{
+        "denyInsteadOfPrompting" => false,
+        "blockReadsOutsideWorkingDirectories" => false,
+        "blockWritesOutsideWorkingDirectories" => false
+      }
+    })
+
+    assert UserSettings.read() == {:ok, %{}}
+
+    # With any other value the user may think there is a limit.
+    for {name, value} <- [
+          {"disableAutoMode", true},
+          {"disableAutoMode", "invented-secret"},
+          {"useAutoModeDuringPlan", "false"},
+          {"permissions.disableAutoMode", false},
+          {"permissions.disableBypassPermissionsMode", true},
+          {"permissions.denyInsteadOfPrompting", "true"},
+          {"permissions.blockReadsOutsideWorkingDirectories", 1},
+          {"permissions.blockWritesOutsideWorkingDirectories", nil}
+        ] do
+      case String.split(name, ".") do
+        [part, key] -> write(file, %{part => %{key => value}})
+        [key] -> write(file, %{key => value})
+      end
+
+      log = capture_log(fn -> assert UserSettings.read() == {:error, :claude_settings} end)
+      assert log =~ "settings.json could not be used"
+      refute log =~ "invented-secret"
+    end
+  end
+
+  test "says which switch turns off the mode a task starts in" do
+    auto = %{"disableAutoMode" => "disable"}
+    bypass = %{"disableBypassPermissionsMode" => "disable"}
+    inside = %{"permissions" => auto}
+
+    for rules <- [auto, inside] do
+      assert UserSettings.modes(rules, "auto") ==
+               {:error, {:claude_mode, "auto", "disableAutoMode"}}
+
+      for mode <- ["bypassPermissions", "acceptEdits", nil],
+          do: assert(UserSettings.modes(rules, mode) == :ok)
+    end
+
+    assert UserSettings.modes(%{"permissions" => bypass}, "bypassPermissions") ==
+             {:error, {:claude_mode, "bypassPermissions", "disableBypassPermissionsMode"}}
+
+    assert UserSettings.modes(%{"permissions" => bypass}, "auto") == :ok
+    assert UserSettings.modes(%{}, "auto") == :ok
   end
 
   test "reads the file where the server's Claude Code has it", %{home: home, settings: file} do
@@ -98,8 +204,7 @@ defmodule Joseph.Harness.ClaudeCode.UserSettingsTest do
     File.mkdir_p!(other)
     write(Path.join(other, "settings.json"), %{"permissions" => %{"deny" => ["Read(/x)"]}})
 
-    System.put_env("CLAUDE_CONFIG_DIR", other)
-    on_exit(fn -> System.delete_env("CLAUDE_CONFIG_DIR") end)
+    use_folder(other)
     assert UserSettings.read() == {:ok, %{"permissions" => %{"deny" => ["Read(/#{other}/x)"]}}}
   end
 

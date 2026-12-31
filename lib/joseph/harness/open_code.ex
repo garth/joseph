@@ -396,9 +396,14 @@ defmodule Joseph.Harness.OpenCode do
   defp first_message_inside(session, runtime_dir), do: first_message(session, runtime_dir)
 
   # The home is the task's to write: a folder it left at the path is in the
-  # way. A link is replaced, not followed.
+  # way. A link is replaced, not followed. The new file is made in the
+  # folder that holds the home, which the task cannot reach, and only moved
+  # into it, so no link of the task's can send what is written elsewhere.
   defp write_first_message(session, runtime_dir, prompt) do
-    case Joseph.PrivateFile.write(first_message(session, runtime_dir), prompt || "") do
+    path = first_message(session, runtime_dir)
+    opts = if session.sandbox, do: [temp_in: path |> Path.dirname() |> Path.dirname()], else: []
+
+    case Joseph.PrivateFile.write(path, prompt || "", opts) do
       :ok -> :ok
       {:error, _reason} when session.sandbox -> {:error, {:sandbox, :home_changed}}
       {:error, reason} -> {:error, reason}
@@ -558,10 +563,9 @@ defmodule Joseph.Harness.OpenCode do
   # removed through OpenCode's own API: `opencode auth logout` knows only
   # the providers OpenCode lists. The settings in the environment, with the
   # server's plugin, are for the agent and not for these commands. An import
-  # that still passes one over ends the launch, as any refusal does. A
-  # refusal waits a moment before it ends the launch, so that the start is
-  # recorded (`Joseph.Harness.Tmux.launcher/4`) and is not taken for a
-  # sandbox that could not be made.
+  # that still passes one over ends the launch, as any refusal does. The
+  # start counts only once this has ended well
+  # (`Joseph.Harness.Tmux.launcher/4`).
   @import_sign_in """
   (
     unset OPENCODE_CONFIG_CONTENT
@@ -574,25 +578,26 @@ defmodule Joseph.Harness.OpenCode do
     done || exit 1
     said=$(printf '%s' "$JOSEPH_OPENCODE_SIGN_IN" | "$1" auth import --standalone) || exit 1
     case "$said" in *skipped*) exit 1 ;; esac
-  ) || {
-    echo "OpenCode could not import the sign-in for sandboxed tasks."
-    sleep 1
-    exit 1
-  }
+  ) || return 1
   unset JOSEPH_OPENCODE_SIGN_IN
-  exec "$@"
   """
 
-  defp sandboxed(argv, env, %{sandbox: %Joseph.Sandbox{}}) do
-    with {:ok, sign_in} <- sandbox_sign_in() do
-      {:ok, ["/bin/sh", "-c", @import_sign_in, "sh" | argv],
-       Map.put(env, "JOSEPH_OPENCODE_SIGN_IN", sign_in)}
-    else
-      {:error, reason} -> {:error, {:sandbox, reason}}
+  # How much longer than another a start may take, for the import. OpenCode
+  # runs three times, half a second each on a machine that is not busy.
+  @import_wait_ms 30_000
+
+  defp sandboxed(env, %{sandbox: %Joseph.Sandbox{}} = context) do
+    case sandbox_sign_in() do
+      {:ok, sign_in} ->
+        {:ok, Map.put(env, "JOSEPH_OPENCODE_SIGN_IN", sign_in),
+         Map.put(context, :prepare, @import_sign_in)}
+
+      {:error, reason} ->
+        {:error, {:sandbox, reason}}
     end
   end
 
-  defp sandboxed(argv, env, _context), do: {:ok, argv, env}
+  defp sandboxed(env, context), do: {:ok, env, context}
 
   @impl true
   def transcript(session, opts), do: Transcript.read(session, opts)
@@ -779,9 +784,14 @@ defmodule Joseph.Harness.OpenCode do
       end)
       |> put_free_models(split_model(Map.get(session, :model)))
 
-    with {:ok, argv, env} <- sandboxed(argv, env, context),
+    with {:ok, env, context} <- sandboxed(env, context),
          :ok <- write_first_message(session, context.runtime_dir, prompt) do
-      Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
+      launcher = Tmux.launcher(context.runtime_dir, argv, env, context)
+      wait = if context[:prepare], do: @import_wait_ms, else: 0
+
+      with {:error, {:sandbox, :not_prepared}} <-
+             Tmux.start(session, launcher, context.cwd, prepare_wait: wait),
+           do: {:error, {:sandbox, :opencode_import}}
     end
   end
 

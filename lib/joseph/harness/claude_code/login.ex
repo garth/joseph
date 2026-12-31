@@ -51,7 +51,8 @@ defmodule Joseph.Harness.ClaudeCode.Login do
 
   Codex's sign-in for sandboxed tasks is kept the same way, in a folder of
   its own with `auth.json` in it (`Joseph.Harness.Codex.login_dir/0`), and
-  `check_codex/1` asks the same of it.
+  `check_codex/1` asks the same of it, with the shapes Codex takes for a
+  sign-in: one with ChatGPT, an API key, or another of those it knows.
   """
 
   import Bitwise
@@ -114,16 +115,10 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   def check_codex(dir) do
     with {:ok, path} <- folder(dir, Joseph.Harness.ClaudeCode.login_dir()),
          {:ok, %{text: text}} <- read(path, @codex_name),
-         {:ok, %{}} <- Jason.decode(text) do
+         :ok <- codex_sign_in(text) do
       {:ok, path}
     else
-      problem ->
-        reason =
-          case problem do
-            {:error, reason} when not is_struct(reason) -> reason
-            _not_an_object -> :not_json
-          end
-
+      {:error, reason} ->
         Logger.error(
           "Sandbox: the folder of Codex's sign-in (JOSEPH_CODEX_LOGIN_DIR) was not " <>
             "given to a task: " <> String.replace(explain(reason), @name, @codex_name)
@@ -132,6 +127,68 @@ defmodule Joseph.Harness.ClaudeCode.Login do
         {:error, :no_codex_login}
     end
   end
+
+  # What each kind of sign-in is kept under in Codex's auth.json, by the
+  # name `auth_mode` has for it. This is what Codex 0.177.0 reads: it
+  # refuses a file with another mode, or with any of these in the wrong
+  # shape.
+  @codex_modes %{
+    "apikey" => "OPENAI_API_KEY",
+    "chatgpt" => "tokens",
+    "chatgptAuthTokens" => "tokens",
+    "personalAccessToken" => "personal_access_token",
+    "agentIdentity" => "agent_identity",
+    "bedrockApiKey" => "bedrock_api_key",
+    "bedrockAccessKeys" => "bedrock_access_keys"
+  }
+
+  # Whether the text of an auth.json is a sign-in Codex can start with.
+  # Without `auth_mode`, as in files of older versions, one kind has to be
+  # there. An object with nothing in it passes Codex's own check of the
+  # file, but no request could be made with it.
+  defp codex_sign_in(text) do
+    with {:ok, %{} = auth} <- Jason.decode(text),
+         kinds = @codex_modes |> Map.values() |> Enum.uniq(),
+         held = Enum.filter(kinds, &(auth[&1] not in [nil, ""])),
+         true <- Enum.all?(held, &codex_kind?(&1, auth[&1])) do
+      case auth["auth_mode"] do
+        nil when held != [] -> :ok
+        mode when is_map_key(@codex_modes, mode) -> held_or_none(@codex_modes[mode] in held)
+        _ -> {:error, :no_codex_sign_in}
+      end
+    else
+      false -> {:error, :no_codex_sign_in}
+      _not_an_object -> {:error, :not_json}
+    end
+  end
+
+  defp held_or_none(true), do: :ok
+  defp held_or_none(false), do: {:error, :no_codex_sign_in}
+
+  # Codex reads who is signed in from the ID token as it loads the file.
+  defp codex_kind?("tokens", %{"id_token" => id, "access_token" => access, "refresh_token" => new}),
+       do: jwt?(id) and filled?(access) and is_binary(new)
+
+  defp codex_kind?("tokens", _value), do: false
+  defp codex_kind?("bedrock" <> _, value), do: is_map(value) and value != %{}
+
+  defp codex_kind?("agent_identity", value),
+    do: filled?(value) or (is_map(value) and value != %{})
+
+  defp codex_kind?(_text, value), do: filled?(value)
+
+  defp jwt?(token) do
+    with true <- is_binary(token),
+         [_head, claims, _signature] <- String.split(token, "."),
+         {:ok, json} <- Base.url_decode64(claims, padding: false),
+         {:ok, %{}} <- Jason.decode(json) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp filled?(value), do: is_binary(value) and value != ""
 
   @doc """
   Whether `dir` may be the sign-in's folder of sandboxed tasks (see the
@@ -397,6 +454,11 @@ defmodule Joseph.Harness.ClaudeCode.Login do
 
   def explain(:too_large), do: "#{@name} in it holds more than #{@max_bytes} bytes"
   def explain(:not_json), do: "#{@name} in it is not JSON"
+
+  def explain(:no_codex_sign_in),
+    do:
+      "#{@name} in it is not a sign-in Codex can use: run codex login with CODEX_HOME set to " <>
+        "this folder"
 
   def explain(:no_sign_in),
     do:

@@ -49,7 +49,8 @@ defmodule Joseph.Harness.ClaudeCode.Trust do
   it is a plain file with one name, at that very place
   (`Joseph.VerifiedFile`): a link is never followed. Anything else that
   is there, and a file that is no JSON object, is replaced by a new
-  state file and not read.
+  state file and not read. The new file is made in the folder that holds
+  the home, which the agent cannot reach, and moved into place.
   """
   def seed(dir, file) do
     dir = Path.expand(dir)
@@ -57,7 +58,10 @@ defmodule Joseph.Harness.ClaudeCode.Trust do
 
     if trusted?(config, dir) and config["hasCompletedOnboarding"] == true,
       do: :ok,
-      else: write(file, config |> trust(dir) |> put_in(["hasCompletedOnboarding"], true))
+      else:
+        write(file, config |> trust(dir) |> put_in(["hasCompletedOnboarding"], true),
+          temp_in: file |> Path.dirname() |> Path.dirname()
+        )
   end
 
   # The most that is read of an agent's own state file.
@@ -109,9 +113,11 @@ defmodule Joseph.Harness.ClaudeCode.Trust do
   # Written beside the file and renamed over it, so Claude Code never reads
   # half a file. The file holds account details, so only the owner may read
   # it, from the moment it is made.
-  defp write(file, config) do
+  defp write(file, config, opts \\ []) do
+    json = Jason.encode_to_iodata!(config, pretty: true)
+
     with :ok <- File.mkdir_p(Path.dirname(file)),
-         :ok <- Joseph.PrivateFile.write(file, Jason.encode_to_iodata!(config, pretty: true)) do
+         :ok <- Joseph.PrivateFile.write(file, json, opts) do
       :ok
     else
       {:error, reason} -> {:error, {:claude_config, file, reason}}

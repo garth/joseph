@@ -72,6 +72,13 @@ defmodule Joseph.SandboxMemoryTest do
       # systemd-run replaces nothing in the brief.
       assert line(lines, "arguments:") =~ brief
 
+      # The shell that waits for the sandbox in the scope, systemd-run and
+      # bubblewrap are there for as long as the agent, and none of them has
+      # the brief on its command line. The agent had, and has become a cat.
+      lines_now = for file <- Path.wildcard("/proc/[0-9]*/cmdline"), do: File.read(file)
+      marked = for {:ok, text} <- lines_now, text =~ brief, do: String.split(text, <<0>>)
+      assert marked == []
+
       # systemd writes a scope's description in the user's journal. It is
       # a plain one, and not the command line, which holds the brief.
       assert [_ | _] = scopes = scopes()
@@ -185,10 +192,16 @@ defmodule Joseph.SandboxMemoryTest do
       assert script =~ "'MemoryMax=50%'"
       assert script =~ "'--slice=joseph-tasks.slice' '--description=Joseph sandboxed task'"
       assert script =~ ~S|'/somewhere/bwrap' --clearenv "$@" --json-status-fd 7 --args 9 -- |
-      assert String.ends_with?(script, ~S| -- 'claude' 'it'\''s'| <> "\n")
+      # The agent's command is in a file of its own, and on no command line
+      # of the scope's.
+      assert String.ends_with?(script, "' sh ''\n")
+      refute script =~ "'claude'"
+      agent = File.read!(Path.join(dir, "sandbox.agent"))
+      assert String.starts_with?(agent, ~S|set -- 'claude' 'it'\''s'| <> "\n")
       # The launcher's own shell does not open the options: the child does.
       [before, _after] = String.split(script, "exec '/somewhere/systemd-run'", parts: 2)
       refute before =~ "exec 9<"
+      refute before =~ "sandbox.agent"
       # Word left by an earlier launch is gone.
       refute File.exists?(Sandbox.memory_marker(dir))
 

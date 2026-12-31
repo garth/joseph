@@ -33,6 +33,11 @@ defmodule Joseph.Sandbox.Mounts do
   `/proc` shows the task's own processes and `/dev` is a small one of its
   own.
 
+  The root that all of this is mounted in is made read-only at the end, so
+  a task cannot add a file to `/etc` that a program would take for the
+  machine's own settings, such as Claude Code's managed ones. That holds for
+  the root alone: each folder mounted in it is as it was mounted.
+
   Every other path is mounted where it is outside, so a path in a brief,
   a log or an error means the same inside. What the task writes to is mounted
   as a folder and never as a single file in it that a program replaces by
@@ -62,6 +67,9 @@ defmodule Joseph.Sandbox.Mounts do
   @doc "The namespaces a sandbox has of its own, as bubblewrap's options."
   def namespaces, do: @namespaces
 
+  @doc "The system's folders that every task may read, where they exist."
+  def system, do: @system
+
   @doc "Bubblewrap's options for a task, as above."
   def args(%{home: {home, at}, tmp: tmp, cwd: cwd} = spec) do
     folders =
@@ -78,7 +86,7 @@ defmodule Joseph.Sandbox.Mounts do
       current_system() ++
       binds(folders) ++
       Enum.flat_map(Map.get(spec, :links, []), fn {target, at} -> ["--symlink", target, at] end) ++
-      ["--chdir", cwd]
+      ["--remount-ro", "/", "--chdir", cwd]
   end
 
   # A folder inside another is mounted after it, or it would be hidden.

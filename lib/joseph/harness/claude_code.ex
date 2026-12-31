@@ -200,25 +200,29 @@ defmodule Joseph.Harness.ClaudeCode do
   agents are those in the user's `~/.claude`, each mounted to read at its
   own path, so the user's standing rules hold in the sandbox and nothing
   in it can change them. The user's `settings.json` is not among them: it
-  can hold keys, in its `env` and in the commands of its hooks. Its deny
-  and ask rules, auto mode rules and attribution setting go into the
-  settings file the server passes at the start
+  can hold keys, in its `env` and in the commands of its hooks. A file
+  with its deny and ask rules, its restrictive switches, its auto mode
+  rules and its attribution setting is mounted to read in its place
   (`Joseph.Harness.ClaudeCode.UserSettings`), and the user's own hooks do
   not run inside. When those rules cannot be read the answer is
-  `{:error, :claude_settings}`.
+  `{:error, :claude_settings}`, and when they turn off the permission mode
+  tasks start in it is `{:error, {:claude_mode, mode, switch}}`.
   """
   @impl true
   def sandbox_needs do
     with {:ok, login} <- sandbox_login(),
-         {:ok, _rules} <- UserSettings.read() do
+         {:ok, rules} <- UserSettings.read(),
+         :ok <- UserSettings.modes(rules, mode()) do
       folder = Path.join(Joseph.Sandbox.user_home(), ".claude")
 
       files =
         for name <- @user_files, path = Path.join(folder, name), File.exists?(path), do: path
 
+      needs = %{read: files, files: UserSettings.files(rules)}
+
       case login do
-        {:folder, dir} -> {:ok, %{read: files, write: [dir]}}
-        {:token, _token} -> {:ok, %{read: files}}
+        {:folder, dir} -> {:ok, Map.put(needs, :write, [dir])}
+        {:token, _token} -> {:ok, needs}
       end
     end
   end
@@ -442,10 +446,8 @@ defmodule Joseph.Harness.ClaudeCode do
   # that has to be resumed waits (`Joseph.Sessions.Server`).
   defp launch(session, session_args, prompt, context) do
     with {:ok, connectors} <- connectors(context),
-         :ok <- if(connectors == [], do: :ok, else: Managed.check()),
-         {:ok, rules} <- user_rules(context) do
-      settings = context |> settings(connectors) |> with_rules(rules)
-      launch(session, session_args, prompt, context, settings)
+         :ok <- if(connectors == [], do: :ok, else: Managed.check()) do
+      launch(session, session_args, prompt, context, settings(context, connectors))
     end
   end
 
@@ -453,20 +455,6 @@ defmodule Joseph.Harness.ClaudeCode do
   # gate and starts whatever state the policy is in.
   defp connectors(%{role: :coordinator}), do: {:ok, []}
   defp connectors(%{connectors: connectors}), do: connectors
-
-  # An agent outside the sandbox reads the user's settings file itself. One
-  # inside gets the user's rules from the server, read again at each start.
-  defp user_rules(%{sandbox: %Joseph.Sandbox{}}) do
-    with {:error, reason} <- UserSettings.read(), do: {:error, {:sandbox, reason}}
-  end
-
-  defp user_rules(_context), do: {:ok, %{}}
-
-  # Where both say something, the server's own stands.
-  defp with_rules(settings, rules) when rules == %{}, do: settings
-
-  defp with_rules(settings, rules),
-    do: Map.merge(rules, Map.new(settings, fn {key, value} -> {to_string(key), value} end))
 
   defp launch(session, session_args, prompt, context, settings) do
     config = Application.get_env(:joseph, __MODULE__, [])
@@ -490,7 +478,7 @@ defmodule Joseph.Harness.ClaudeCode do
         role_args(context[:role]) ++
         flag("--model", Map.get(session, :model)) ++
         flag("--effort", Map.get(session, :effort)) ++
-        permission_mode(Keyword.get(config, :permission_mode, "auto")) ++
+        permission_mode(mode()) ++
         Keyword.get(config, :args, []) ++
         if(prompt, do: ["--", prompt], else: [])
 
@@ -567,6 +555,10 @@ defmodule Joseph.Harness.ClaudeCode do
 
   defp flag(_name, nil), do: []
   defp flag(name, value), do: [name, value]
+
+  # The permission mode every agent starts in.
+  defp mode,
+    do: Keyword.get(Application.get_env(:joseph, __MODULE__, []), :permission_mode, "auto")
 
   defp permission_mode(nil), do: []
   defp permission_mode(mode), do: ["--permission-mode", mode]

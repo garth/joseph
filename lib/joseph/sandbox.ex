@@ -423,8 +423,16 @@ defmodule Joseph.Sandbox do
 
   `needs` is what the harness asks for (`c:Joseph.Harness.sandbox_needs/0`):
   folders and files of the user's to read (`:read`) and to write to
-  (`:write`), and links to make in the task's view (`:links`, as
-  `Joseph.Sandbox.Mounts` takes them).
+  (`:write`), links to make in the task's view (`:links`, as
+  `Joseph.Sandbox.Mounts` takes them), and files the server writes for the
+  task to read and not change (`:files`, each `{name, text, at}`, with `at`
+  in a folder right in the home).
+
+  Nothing the task is given may hold a file with a sign-in kept for
+  sandboxed tasks, and nothing it can write to a link on the way to one: the
+  answer is then
+  `{:error, {:holds_sign_in, folder, key}}`, with the key of the file under
+  `config :joseph, Joseph.Sandbox`.
   """
   def plan(%Session{} = session, context, needs \\ %{}) do
     workspace = Workspaces.get(session.workspace_id)
@@ -439,7 +447,8 @@ defmodule Joseph.Sandbox do
            [context.cwd] ++
              List.wrap(context.env["JOSEPH_FILES_DIR"]) ++ Map.get(needs, :write, []),
          :ok <- apart(write),
-         {:ok, granted, pins} <- granted(session.id, workspace, needs, write, stat) do
+         {:ok, granted, pins} <- granted(session.id, workspace, needs, write, stat),
+         {:ok, files, holders} <- own_files(session.id, home, Map.get(needs, :files, [])) do
       nix = nix_socket()
 
       spec = %{
@@ -447,12 +456,13 @@ defmodule Joseph.Sandbox do
         tmp: tmp,
         cwd: context.cwd,
         write: write,
-        write_at: granted.write,
+        write_at: granted.write ++ for({from, to, _identity} <- holders, do: {from, to}),
         read:
           [context.runtime_dir, Path.dirname(socket)] ++
             git_files() ++ nix ++ Map.get(needs, :read, []),
         read_at:
-          [{attachments, Joseph.Attachments.root()}] ++ git_settings(session.id) ++ granted.read,
+          [{attachments, Joseph.Attachments.root()}] ++
+            git_settings(session.id) ++ granted.read ++ files,
         links: Map.get(needs, :links, [])
       }
 
@@ -473,13 +483,103 @@ defmodule Joseph.Sandbox do
         pass: pass(),
         env: env,
         stat: stat,
-        pins: pins,
+        pins: pins ++ for({_from, to, identity} <- holders, do: {to, identity}),
         scope: scope()
       }
 
-      with :ok <- home_fits(spec), do: {:ok, sandbox}
+      with :ok <- sign_ins_apart(spec), :ok <- home_fits(spec), do: {:ok, sandbox}
     end
   end
+
+  # The server's files for the task, written beside its home where it
+  # cannot change them: `{:ok, files, holders}`, with `{file, at}` for each,
+  # to be mounted read-only, and `{folder, at, identity}` for each folder of
+  # the home that one goes in. That folder is mounted onto itself: a mount
+  # point cannot be renamed or removed, and without that the task could move
+  # the whole folder away and make another with a file of its own in it. The
+  # rest of what is in the folder stays the task's to write.
+  #
+  # The folder is the task's, so it is made here and looked at without
+  # following a link, and the sandbox compares it with what was seen, as it
+  # does the task's other folders (`:pins`).
+  defp own_files(session_id, home, files) do
+    dir = Path.join(Paths.get(:sandboxes), session_id)
+
+    with {:ok, holders} <- holders(home, files),
+         :ok <- each_ok(files, fn {name, text, _at} -> write_own(Path.join(dir, name), text) end) do
+      {:ok, for({name, _text, at} <- files, do: {Path.join(dir, name), at}), holders}
+    end
+  end
+
+  defp write_own(path, text) do
+    with {:error, reason} <- Joseph.PrivateFile.write(path, text) do
+      log("a file for a sandboxed task could not be written", reason)
+      {:error, {:home, reason}}
+    end
+  end
+
+  defp holders(home, files) do
+    names =
+      for {_name, _text, at} <- files, uniq: true do
+        [name, _file] = at |> Path.relative_to(user_home()) |> Path.split()
+        name
+      end
+
+    Enum.reduce_while(names, {:ok, []}, fn name, {:ok, found} ->
+      path = Path.join(home, name)
+      _made_or_there = File.mkdir(path)
+
+      case File.lstat(path) do
+        {:ok, %File.Stat{type: :directory, major_device: device, inode: inode}} ->
+          holder = {path, Path.join(user_home(), name), "#{device}:#{inode}"}
+          {:cont, {:ok, found ++ [holder]}}
+
+        _ ->
+          {:halt, {:error, :home_changed}}
+      end
+    end)
+  end
+
+  defp each_ok(list, fun) do
+    Enum.reduce_while(list, :ok, fn item, :ok ->
+      case fun.(item) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  # The files under `config :joseph, Joseph.Sandbox` that hold a sign-in.
+  @sign_in_files ~w(claude_token_file copilot_token_file opencode_auth_file)a
+
+  # A task has the sign-in of its own harness and no other. A file with
+  # another's could still be in a folder it is given, by a slip in the
+  # settings, so where such a file really is may be in nothing the task would
+  # see. In a folder it can write to, no link on the way to the file may be
+  # either: the task could change it for one that has the server read another
+  # file. In a folder it can only read, a link gives nothing away.
+  defp sign_ins_apart(spec) do
+    from = &for({from, _to} <- &1, do: from)
+
+    write = for path <- spec.write ++ from.(spec.write_at), do: {path, Dirs.real(path)}
+
+    read =
+      for path <- spec.read ++ from.(spec.read_at) ++ Mounts.system(),
+          do: {path, Dirs.real(path)}
+
+    Enum.find_value(@sign_in_files, :ok, fn key ->
+      with file when is_binary(file) and file != "" <- config()[key],
+           names = [Dirs.real(file) | Dirs.passed(file)],
+           {path, _real} <- holding(write, names) || holding(read, [hd(names)]) do
+        {:error, {:holds_sign_in, path, key}}
+      else
+        _none -> nil
+      end
+    end)
+  end
+
+  defp holding(given, names),
+    do: Enum.find(given, fn {_path, real} -> Enum.any?(names, &within?(&1, real)) end)
 
   # The task's home is the task's to write, and what it left where one
   # of the user's files is to go (a link, or a file for a folder) would
@@ -709,10 +809,7 @@ defmodule Joseph.Sandbox do
       for(key <- ~w(runtime files uploads config vault sandboxes)a, do: Paths.get(key)) ++
         Map.get(needs, :write, []) ++
         [Harness.ClaudeCode.login_dir(), Harness.Codex.login_dir()] ++
-        for(
-          key <- ~w(claude_token_file copilot_token_file opencode_auth_file)a,
-          do: config()[key]
-        )
+        for(key <- @sign_in_files, do: config()[key])
 
     open =
       [user_home(), database_dir()] ++ for(key <- ~w(workspaces scratch)a, do: Paths.get(key))
@@ -997,13 +1094,21 @@ defmodule Joseph.Sandbox do
 
   It makes no folder: with the task's gone, as after the archive clean-up,
   the answer is `{:error, :missing}`.
+
+  `:env` in `opts` adds variables, and the other options are those of
+  `Joseph.Command.run/3`. `/run` is empty and goes when the program ends, so
+  it is the place for what the program would otherwise leave in the home.
   """
   def run_in_home(%Session{sandbox: true, id: id}, program, args, opts \\ []) do
+    {more, opts} = Keyword.pop(opts, :env, [])
+
     with command when is_binary(command) <- command() || {:error, :not_set_up},
          {:ok, home, tmp} <- made_folders(id) do
       at = user_home()
 
-      env = [{"HOME", at} | for(name <- pass(), value = System.get_env(name), do: {name, value})]
+      env =
+        [{"HOME", at} | for(name <- pass(), value = System.get_env(name), do: {name, value})] ++
+          more
 
       sandbox =
         [command | Mounts.args(%{home: {home, at}, tmp: tmp, cwd: at})] ++
@@ -1071,6 +1176,25 @@ defmodule Joseph.Sandbox do
       "your own rules for Claude Code could not be read from its settings.json (in " <>
         "~/.claude, or in CLAUDE_CONFIG_DIR), so the task would have run without them: the " <>
         "server's log says what is wrong with the file"
+
+  defp why({:claude_mode, mode, switch}),
+    do:
+      "your own settings for Claude Code turn off the permission mode this server starts " <>
+        "tasks in: #{switch} is set in settings.json, and the mode is #{mode}. The task would " <>
+        "stop to ask before nearly every step. Take the switch out, or turn the sandbox off " <>
+        "for this kind of task in AGENTS.md"
+
+  defp why({:holds_sign_in, path, key}),
+    do:
+      "the folder #{path}, which the task would be given, holds #{sign_in_file(key)} or a " <>
+        "link on the way to it, and a task is to have no sign-in but its own. Keep that file " <>
+        "in a folder of its own"
+
+  defp why(:opencode_import),
+    do:
+      "OpenCode could not import the sign-in it is given there " <>
+        "(services.joseph.sandbox.opencodeAuthFile, or JOSEPH_SANDBOX_OPENCODE_AUTH_FILE). " <>
+        "Export it again with the installed OpenCode, and leave what it prints as it is"
 
   defp why(:no_codex_login),
     do:
@@ -1191,6 +1315,10 @@ defmodule Joseph.Sandbox do
         "files and the repositories"
 
   defp why(_other), do: "the server could not make one: its log says why"
+
+  defp sign_in_file(:claude_token_file), do: "the file with Claude Code's token"
+  defp sign_in_file(:copilot_token_file), do: "the file with Copilot's token"
+  defp sign_in_file(:opencode_auth_file), do: "the file with OpenCode's sign-in"
 
   ## The task's folders
 

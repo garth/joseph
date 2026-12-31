@@ -12,6 +12,7 @@ defmodule Joseph.Harness.OpenCode.SandboxTest do
 
   alias Joseph.Harness
   alias Joseph.Harness.{OpenCode, Tmux}
+  alias Joseph.Harness.OpenCode.Transcript
   alias Joseph.Sandbox
   alias Joseph.Workspaces.Git.Dirs
 
@@ -186,6 +187,52 @@ defmodule Joseph.Harness.OpenCode.SandboxTest do
     assert wait_for(fn -> not File.exists?(first) end)
     assert wait_for(fn -> OpenCode.send(session, "Afterwards.") == :ok end)
     refute sent(context, "Afterwards.") =~ "PERSONAL-RULES"
+  end
+
+  test "the server reads the conversation while the agent has it open, and makes nothing",
+       %{session: session, home: home} = context do
+    # The export has the task's folder and nothing the policy gives, so
+    # OpenCode is where every sandbox has it: in the Nix store.
+    launch = launch(session, home)
+    started = %{session | native_session_id: OpenCode.native_id(session)}
+    task_home = Sandbox.home(session.id)
+
+    all = fn ->
+      for path <- Path.wildcard(Path.join(task_home, "**"), match_dot: true),
+          not String.ends_with?(path, ["-wal", "-shm"]),
+          do: path
+    end
+
+    # Before there is a conversation there is no database, and none is made.
+    before = all.()
+    assert Transcript.export(started) == {:error, :missing}
+    assert all.() == before
+
+    assert {:ok, native_id} = OpenCode.start(session, "FIRST-BRIEF", launch)
+    assert native_id == started.native_session_id
+    assert sent(context, "FIRST-BRIEF")
+    assert wait_for(fn -> OpenCode.send(session, "Afterwards.") == :ok end)
+    assert sent(context, "Afterwards.")
+
+    # What was said last is still in SQLite's write-ahead log.
+    wal = Path.join(task_home, ".local/share/opencode/opencode.db-wal")
+    assert File.stat!(wal).size > 0
+    before = all.()
+
+    said = fn ->
+      {:ok, export} = Transcript.export(started)
+      text = Jason.encode!(export)
+      text =~ "FIRST-BRIEF" and text =~ "Afterwards."
+    end
+
+    assert wait_for(said)
+    assert all.() -- before == []
+
+    # And afterwards, when the agent has gone.
+    assert :ok = OpenCode.stop(session)
+    before = all.()
+    assert said.()
+    assert all.() == before
   end
 
   test "a resumed task has the sign-in the file holds now, and its conversation",

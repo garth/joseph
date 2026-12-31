@@ -177,8 +177,10 @@ defmodule Joseph.Harness do
   What the harness's agent needs of the user's inside the sandbox, such
   as its sign-in and the user's instructions: `{:ok, needs}` with the
   folders and files to read (`:read`) and to write to (`:write`), each
-  mounted at its own path, and the links to make in the task's view
-  (`:links`, each `{target, at}`), or `{:error, reason}` for
+  mounted at its own path, the links to make in the task's view
+  (`:links`, each `{target, at}`) and the files the server writes for the
+  task to read and not change (`:files`, each `{name, text, at}`), or
+  `{:error, reason}` for
   `Joseph.Sandbox.explain/1` when the agent could not sign in there. For
   an adapter whose `capabilities/0` has `sandbox: true`.
   """
@@ -187,7 +189,8 @@ defmodule Joseph.Harness do
                %{
                  optional(:read) => [String.t()],
                  optional(:write) => [String.t()],
-                 optional(:links) => [{String.t(), String.t()}]
+                 optional(:links) => [{String.t(), String.t()}],
+                 optional(:files) => [{String.t(), String.t(), String.t()}]
                }}
               | {:error, term()}
   @optional_callbacks sandbox_needs: 0

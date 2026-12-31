@@ -4,13 +4,15 @@ defmodule Joseph.SandboxOpenCodeTest do
   # secret here is invented and every folder is the test's own.
   use Joseph.DataCase
 
+  import ExUnit.CaptureLog
   import Joseph.SandboxHelpers
   import Joseph.SandboxInside
+  import Joseph.SessionHelpers
 
   alias Joseph.Harness
   alias Joseph.Harness.OpenCode
   alias Joseph.Harness.OpenCode.Transcript
-  alias Joseph.Sandbox
+  alias Joseph.{Sandbox, Sessions}
 
   @moduletag :tmux
   @moduletag skip: !usable?() && "bubblewrap cannot make a sandbox here"
@@ -133,6 +135,7 @@ defmodule Joseph.SandboxOpenCodeTest do
         ( echo x >> "$path" ) 2>/dev/null && echo "wrote $path"
       done
       echo "a note the task left" > "$HOME/note"
+      echo "an invented conversation" > "$data/opencode.db"
     } > "$out/probe.part" 2>&1
     mv "$out/probe.part" "$out/probe"
     exec cat
@@ -182,9 +185,13 @@ defmodule Joseph.SandboxOpenCodeTest do
     assert line(probe(session), "imported=") == @sign_in
     session = %{session | native_session_id: native_id}
 
-    again = fn ->
+    stop = fn ->
       Joseph.Harness.Tmux.kill(session)
       File.rm(Path.join(Joseph.Files.dir(session.id), "probe"))
+    end
+
+    again = fn ->
+      stop.()
       {:ok, launch} = Harness.launch_context(session, OpenCode, [])
       assert :ok = OpenCode.resume(session, "go on", launch)
     end
@@ -207,8 +214,11 @@ defmodule Joseph.SandboxOpenCodeTest do
     for name <- ~w(unreadable stuck) do
       file = Path.join(home, ".local/share/opencode/#{name}")
       File.write!(file, "")
-      again.()
-      assert wait_for(fn -> OpenCode.status(session) == :exited end)
+      stop.()
+      {:ok, launch} = Harness.launch_context(session, OpenCode, [])
+      {result, _log} = with_log(fn -> OpenCode.resume(session, "go on", launch) end)
+      assert result == {:error, {:sandbox, :opencode_import}}
+      assert OpenCode.status(session) == :exited
       refute File.exists?(Path.join(Joseph.Files.dir(session.id), "probe"))
       File.rm!(file)
     end
@@ -268,6 +278,73 @@ defmodule Joseph.SandboxOpenCodeTest do
              {:error, {:sandbox, :home_changed}}
   end
 
+  test "the first message is made outside the task's home and moved in", context do
+    %{session: session} = context
+    stand_in(context.command, script(context))
+    {:ok, launch} = Harness.launch_context(session, OpenCode, [])
+    home = Sandbox.home(session.id)
+    around = Path.dirname(home)
+    before = File.ls!(home)
+
+    # With the folder around the home closed there is nowhere to make the
+    # file: the home, which a program of the task's can change at any time,
+    # is not used for it.
+    File.chmod!(around, 0o500)
+    on_exit(fn -> File.chmod(around, 0o700) end)
+
+    assert OpenCode.start(session, "the brief", launch) ==
+             {:error, {:sandbox, :home_changed}}
+
+    assert File.ls!(home) == before
+    File.chmod!(around, 0o700)
+  end
+
+  test "reading a conversation makes nothing in the task's home", context do
+    %{session: session} = context
+    {:ok, _launch} = Harness.launch_context(session, OpenCode, [])
+    session = %{session | native_session_id: OpenCode.native_id(session)}
+    home = Sandbox.home(session.id)
+
+    all = fn ->
+      home |> Path.join("**") |> Path.wildcard(match_dot: true) |> Enum.sort()
+    end
+
+    # As OpenCode does, it makes a database where it finds none, and has a
+    # log, a state and settings, wherever it is told to keep them.
+    stand_in(Path.join([Path.dirname(home), "tmp", "opencode-export"]), """
+    #!/bin/sh
+    for dir in "${XDG_DATA_HOME:-$HOME/.local/share}" "${XDG_STATE_HOME:-$HOME/.local/state}" \\
+        "${XDG_CACHE_HOME:-$HOME/.cache}" "${XDG_CONFIG_HOME:-$HOME/.config}"; do
+      mkdir -p "$dir/opencode/log" && echo x > "$dir/opencode/log/opencode.log" || exit 1
+    done
+    db="${OPENCODE_DB:-$HOME/.local/share/opencode/opencode.db}"
+    [ -e "$db" ] || echo "an empty one" > "$db"
+    printf '{"info":{},"messages":[{"type":"user","text":"%s"}]}' "$(cat "$db")"
+    """)
+
+    Application.put_env(:joseph, OpenCode, command: "/tmp/opencode-export")
+
+    # A task that never got as far as a conversation.
+    before = all.()
+    assert Transcript.export(session) == {:error, :missing}
+    assert all.() == before
+
+    # Nor when a link stands where the database would be.
+    data = Path.join(home, ".local/share/opencode")
+    File.mkdir_p!(data)
+    File.ln_s!("none", Path.join(data, "opencode.db"))
+    before = all.()
+    assert Transcript.export(session) == {:error, :missing}
+    assert all.() == before
+
+    File.rm!(Path.join(data, "opencode.db"))
+    File.write!(Path.join(data, "opencode.db"), "an invented conversation")
+    before = all.()
+    assert {:ok, %{"messages" => [%{"text" => text}]}} = Transcript.export(session)
+    assert text == "an invented conversation"
+    assert all.() == before
+  end
+
   test "the server reads a sandboxed conversation with an OpenCode that is sandboxed too",
        context do
     %{session: session, home: home} = context
@@ -317,9 +394,17 @@ defmodule Joseph.SandboxOpenCodeTest do
     # A sign-in OpenCode will not import: the agent is not started.
     File.write!(auth_file, String.replace(@sign_in, "sk-invented", "refuse"))
     {:ok, launch} = Harness.launch_context(session, OpenCode, [])
-    assert {:ok, _id} = OpenCode.start(session, "the brief", launch)
-    assert wait_for(fn -> OpenCode.status(session) == :exited end)
+    {result, log} = with_log(fn -> OpenCode.start(session, "the brief", launch) end)
+    assert result == {:error, {:sandbox, :opencode_import}}
+    refute log =~ "refuse"
+    assert OpenCode.status(session) == :exited
     refute File.exists?(Path.join(Joseph.Files.dir(session.id), "probe"))
+    assert Sandbox.explain(:opencode_import) =~ "JOSEPH_SANDBOX_OPENCODE_AUTH_FILE"
+    assert Sandbox.explain(:opencode_import) =~ "Nothing was started."
+
+    # Nothing of the launch is left, the sign-in and the brief least of all.
+    for name <- ~w(launch.sh sandbox.args sandbox.agent),
+        do: refute(File.exists?(Path.join(launch.runtime_dir, name)))
 
     # An export with no sign-in in it is the operator's word that none is needed.
     File.write!(auth_file, "[]")
@@ -338,6 +423,46 @@ defmodule Joseph.SandboxOpenCodeTest do
              {:error, {:sandbox, :no_opencode_login}}
 
     assert Sandbox.explain(:no_opencode_login) =~ "JOSEPH_SANDBOX_OPENCODE_AUTH_FILE"
+  end
+
+  test "a task whose sign-in was refused has not started, and says why", context do
+    %{auth_file: auth_file, bin: bin} = context
+    harnesses = Application.get_env(:joseph, :harnesses)
+    Application.put_env(:joseph, :harnesses, Map.put(harnesses, "opencode", OpenCode))
+    on_exit(fn -> Application.put_env(:joseph, :harnesses, harnesses) end)
+    stop_sessions_on_exit()
+    write_policy("sandbox:\n  default: on\n  folders:\n    all:\n      - #{bin}\n")
+    stand_in(context.command, script(context))
+    File.write!(auth_file, String.replace(@sign_in, "sk-invented", "refuse"))
+    joseph = running_session(%{kind: "coordinator", name: "coordinator"})
+
+    capture_log(fn ->
+      {:ok, task} =
+        Joseph.Tasks.start_task(joseph, %{
+          brief: "the brief",
+          harness: "opencode",
+          workspace: %{type: "scratch"}
+        })
+
+      send(self(), {:task, task})
+      assert wait_for(fn -> Sessions.get_session(task.id).status == "failed" end)
+    end)
+
+    assert_received {:task, task}
+    on_exit(fn -> Joseph.Harness.Tmux.kill(task) end)
+    session = Sessions.get_session(task.id)
+    assert session.sandbox
+
+    # With no conversation recorded, another start is a first start and not
+    # a resume of what was never there.
+    assert session.native_session_id == nil
+    events = Sessions.list_events(task.id)
+    refute Enum.any?(events, &(&1.type == "harness_started"))
+
+    assert [%{payload: %{"reason" => reason}}] =
+             Enum.filter(events, &(&1.type == "harness_error"))
+
+    assert reason == Sandbox.explain(:opencode_import)
   end
 
   test "a sign-in that OpenCode could not import starts nothing", context do
