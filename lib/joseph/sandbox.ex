@@ -1115,6 +1115,10 @@ defmodule Joseph.Sandbox do
   It makes no folder: with the task's gone, as after the archive clean-up,
   the answer is `{:error, :missing}`.
 
+  Its view is checked for sign-ins as a task's is (`plan/3`), and one that
+  reaches a sign-in gives `{:error, {:holds_sign_in, path, key}}` and runs
+  nothing.
+
   `:env` in `opts` adds variables, and the other options are those of
   `Joseph.Command.run/3`. `/run` is empty and goes when the program ends, so
   it is the place for what the program would otherwise leave in the home.
@@ -1130,22 +1134,29 @@ defmodule Joseph.Sandbox do
         [{"HOME", at} | for(name <- pass(), value = System.get_env(name), do: {name, value})] ++
           more
 
+      spec = %{home: {home, at}, tmp: tmp, cwd: at}
+      mounts = Mounts.list(spec)
+
       sandbox =
-        [command | Mounts.args(%{home: {home, at}, tmp: tmp, cwd: at})] ++
+        [command | Mounts.args(spec, mounts)] ++
           ["--unshare-net", "--clearenv"] ++
           Enum.flat_map(env, fn {name, value} -> ["--setenv", name, value] end) ++
           ["--", program | args]
 
-      case scope() do
-        [] ->
-          Command.run(hd(sandbox), tl(sandbox), opts)
+      # The view is checked as a task's is, in case a sign-in has been put
+      # where it reaches since the task was planned.
+      with :ok <- sign_ins_apart(mounts, []) do
+        case scope() do
+          [] ->
+            Command.run(hd(sandbox), tl(sandbox), opts)
 
-        scope ->
-          Command.run(
-            "sh",
-            ["-c", scope_setup() <> ~s(exec "$@"), "sh"] ++ scope ++ sandbox,
-            opts
-          )
+          scope ->
+            Command.run(
+              "sh",
+              ["-c", scope_setup() <> ~s(exec "$@"), "sh"] ++ scope ++ sandbox,
+              opts
+            )
+        end
       end
     end
   end

@@ -407,32 +407,43 @@ defmodule Joseph.Harness.Tmux do
   # Whether the launcher that ran in `runtime_dir` has had all the time
   # `start/4` gives one to come to its agent: for tmux to answer, for the
   # launcher to go, and for the sandbox and what comes before the agent. The
-  # time is counted from when the claim was written, which its renaming
-  # leaves as it is. A clock that has been set back by more than all that time
-  # says nothing, and the time is then taken to be up. With no claim nobody
-  # knows.
+  # time is counted from when the claim was written. The claim says when by
+  # the machine's boot clock, which a change to the wall clock leaves as it
+  # is. A claim from another boot, or one written without it, is timed by
+  # the file's time, which its renaming leaves as it is; a wall clock that
+  # has been set back by more than all that time then says nothing, and the
+  # time is taken to be up. With no claim nobody knows.
   defp time_up?(runtime_dir) do
     with [name | _] <- for({"ran", name} <- claims(runtime_dir), do: name),
          path = Path.join(runtime_dir, name),
          {:ok, %File.Stat{mtime: written}} <- File.stat(path, time: :posix) do
+      note = claim_note(path)
       start = Keyword.get(config(), :start_timeout, @start_timeout_ms)
-      allowed = start + 2 * launch_wait() + prepare_wait(path)
-      # The file's time is in whole seconds.
-      abs(System.os_time(:millisecond) - written * 1_000) > allowed + 1_000
+      allowed = start + 2 * launch_wait() + prepare_wait(note)
+
+      case {note["boot"], boot_clock()} do
+        {[boot, then], {boot, now}} when is_integer(then) ->
+          now - then > allowed
+
+        _ ->
+          # The file's time is in whole seconds.
+          abs(System.os_time(:millisecond) - written * 1_000) > allowed + 1_000
+      end
     else
       _ -> false
     end
   end
 
-  defp prepare_wait(path) do
-    with {:ok, data} <- File.read(path),
-         {:ok, %{"prepare_wait" => wait}} when is_integer(wait) and wait > 0 <-
-           Jason.decode(data) do
-      wait
+  defp claim_note(path) do
+    with {:ok, data} <- File.read(path), {:ok, %{} = note} <- Jason.decode(data) do
+      note
     else
-      _ -> 0
+      _ -> %{}
     end
   end
+
+  defp prepare_wait(%{"prepare_wait" => wait}) when is_integer(wait) and wait > 0, do: wait
+  defp prepare_wait(_note), do: 0
 
   @doc """
   What became of the last launcher written for the session: `{:ran, note}`
@@ -784,9 +795,32 @@ defmodule Joseph.Harness.Tmux do
 
     id = 8 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
     claim = Path.join(runtime_dir, "launch-" <> id)
-    note = Map.take(note, [:native_session_id, :input_seq, :prepare_wait])
+    kept = Map.take(note, [:native_session_id, :input_seq, :prepare_wait])
+    note = if match?(%Joseph.Sandbox{}, note[:sandbox]), do: put_boot(kept), else: kept
     File.write!(claim <> ".waiting", Jason.encode!(note))
     claim
+  end
+
+  # A sandboxed launch's claim also says when it was written by the
+  # machine's boot clock, which no setting of the wall clock moves, so that
+  # `time_up?/1` can count the time after a restart of the server.
+  defp put_boot(note) do
+    case boot_clock() do
+      {boot, up} -> Map.put(note, :boot, [boot, up])
+      nil -> note
+    end
+  end
+
+  # `{boot_id, milliseconds since the machine started}`, from /proc, or nil.
+  defp boot_clock do
+    with {:ok, boot} <- File.read("/proc/sys/kernel/random/boot_id"),
+         {:ok, uptime} <- File.read("/proc/uptime"),
+         [seconds | _] <- String.split(uptime),
+         {value, ""} <- Float.parse(seconds) do
+      {String.trim(boot), round(value * 1_000)}
+    else
+      _ -> nil
+    end
   end
 
   @doc "Removes the launcher in `runtime_dir` if it is still there."

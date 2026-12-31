@@ -84,7 +84,7 @@ defmodule Joseph.Usage.ClaudeApi do
   # file's time says from when its account can have been in use.
   defp login(path) do
     with {:ok, text, mtime} <- credentials(path),
-         {:ok, %{} = file} <- decode(text),
+         {:ok, %{} = file} <- decode_file(text),
          %{} = oauth <- file["claudeAiOauth"],
          token when is_binary(token) and token != "" <- oauth["accessToken"] do
       tier = oauth["rateLimitTier"]
@@ -213,6 +213,16 @@ defmodule Joseph.Usage.ClaudeApi do
       seconds
     else
       _ -> 0
+    end
+  end
+
+  # The credentials file is read as every other reader of the shared file
+  # reads it (`Joseph.StrictJson`): a name twice is no sign-in to read, and
+  # only means that no figures are shown.
+  defp decode_file(text) do
+    case Joseph.StrictJson.decode(text) do
+      {:ok, value} -> {:ok, value}
+      {:error, _} -> {:error, :not_json}
     end
   end
 

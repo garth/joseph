@@ -460,9 +460,11 @@ defmodule Joseph.Harness.OpenCode do
   def interrupt(session), do: Tmux.send_key(session, "Escape")
 
   @impl true
+  # The first message goes whatever tmux answered: the task is being
+  # stopped, and a later launch writes the file anew.
   def stop(session) do
     stopped = Tmux.stop(session)
-    if stopped == :ok, do: forget_first_message(session)
+    forget_first_message(session)
     stopped
   end
 

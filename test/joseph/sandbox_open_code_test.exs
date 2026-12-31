@@ -225,6 +225,22 @@ defmodule Joseph.SandboxOpenCodeTest do
     end
   end
 
+  test "a run in the home that would reach a sign-in is refused", context do
+    %{session: session} = context
+    stand_in(context.command, script(context))
+    {:ok, _launch} = Harness.launch_context(session, OpenCode, [])
+    assert {_output, 0} = Sandbox.run_in_home(session, "true", [], timeout: 20_000)
+
+    # A sign-in's folder put in the task's home after the task was planned.
+    login = Path.join(Sandbox.home(session.id), "a-sign-in")
+    File.mkdir_p!(login)
+    Application.put_env(:joseph, :claude_login_dir, login)
+    on_exit(fn -> Application.delete_env(:joseph, :claude_login_dir) end)
+
+    assert {:error, {:holds_sign_in, _path, :claude_login_dir}} =
+             Sandbox.run_in_home(session, "true", [], timeout: 20_000)
+  end
+
   test "reading a conversation after the clean-up makes nothing", context do
     %{session: session} = context
     stand_in(context.command, script(context))
@@ -463,6 +479,18 @@ defmodule Joseph.SandboxOpenCodeTest do
     assert :ok = OpenCode.stop(session)
     refute File.exists?(first_message(session))
 
+    # A stop that tmux does not answer takes the message too: the task is
+    # being stopped, and a later launch writes it anew.
+    assert {:ok, _native_id} = OpenCode.start(session, "the brief", launch)
+    assert File.exists?(first_message(session))
+    tmux = Application.get_env(:joseph, Joseph.Harness.Tmux)
+    missing = Path.join(context.bin, "no-tmux-here")
+    Application.put_env(:joseph, Joseph.Harness.Tmux, Keyword.put(tmux, :command, missing))
+    assert {:error, _reason} = OpenCode.stop(session)
+    Application.put_env(:joseph, Joseph.Harness.Tmux, tmux)
+    refute File.exists?(first_message(session))
+    assert :ok = OpenCode.stop(session)
+
     # A folder where the launcher goes: the launch raises before it starts.
     launcher = Path.join(launch.runtime_dir, "launch.sh")
     File.mkdir_p!(Path.join(launcher, "in-the-way"))
@@ -502,8 +530,19 @@ defmodule Joseph.SandboxOpenCodeTest do
     Application.put_env(:joseph, OpenCode, command: context.command, sandbox_import_wait: 60_000)
   end
 
-  defp written(claim, seconds_ago),
-    do: File.touch!(claim, System.os_time(:second) - seconds_ago)
+  # The claim as it is `seconds_ago` seconds after it was written, by the
+  # machine's boot clock and by the file's time, which go on together.
+  defp written(claim, seconds_ago) do
+    note = claim |> File.read!() |> Jason.decode!()
+    [boot, _then] = note["boot"]
+    File.write!(claim, Jason.encode!(%{note | "boot" => [boot, up() - seconds_ago * 1_000]}))
+    File.touch!(claim, System.os_time(:second) - seconds_ago)
+  end
+
+  defp up do
+    [seconds | _] = "/proc/uptime" |> File.read!() |> String.split()
+    round(String.to_float(seconds) * 1_000)
+  end
 
   @tag :capture_log
   test "after a restart an import that hangs has the time it had, and no more", context do
@@ -516,6 +555,10 @@ defmodule Joseph.SandboxOpenCodeTest do
     claim = claim(session.id)
     Process.exit(starting, :kill)
 
+    assert OpenCode.last_launch(session) == {:error, :sandbox_not_entered}
+    # The wall clock put forward, as after a boot with a bad clock, takes
+    # none of the time: it is counted by the boot clock.
+    File.touch!(claim, System.os_time(:second) - 1_000)
     assert OpenCode.last_launch(session) == {:error, :sandbox_not_entered}
     # Three waits of 10 s and the import's 60 s.
     written(claim, 80)

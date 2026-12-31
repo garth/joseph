@@ -480,7 +480,32 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
             %{"bedrock_access_keys" => access_keys()},
             %{"bedrock_access_keys" => access_keys(%{"session_token" => nil})},
             %{"bedrock_access_keys" => access_keys(%{"session_token" => @token})},
-            %{"OPENAI_API_KEY" => @token, "a_later_key" => 1}
+            %{"OPENAI_API_KEY" => @token, "a_later_key" => 1},
+            # Codex signs in with the API key here, and only reads the rest
+            # into its types.
+            %{"OPENAI_API_KEY" => @token, "tokens" => tokens(%{"access_token" => ""})},
+            %{"OPENAI_API_KEY" => @token, "agent_identity" => agent(%{"agent_runtime_id" => ""})},
+            %{"auth_mode" => "apikey", "OPENAI_API_KEY" => @token, "personal_access_token" => ""},
+            %{"tokens" => tokens(), "OPENAI_API_KEY" => nil, "personal_access_token" => nil},
+            # Codex reads only the first three parts of an ID token.
+            %{"tokens" => tokens(%{"id_token" => id_token() <> ".more"})},
+            %{
+              "tokens" =>
+                tokens(%{
+                  "id_token" =>
+                    id_token(%{
+                      "email" => "x@example.com",
+                      "https://api.openai.com/profile" => %{"email" => nil},
+                      "https://api.openai.com/auth" => %{
+                        "chatgpt_plan_type" => "x",
+                        "user_id" => "x",
+                        "chatgpt_account_is_fedramp" => true
+                      }
+                    }),
+                  "oauth_provenance" => %{"issuer" => "x", "client_id" => "x"}
+                }),
+              "last_refresh" => "x"
+            }
           ] do
         assert {{:ok, ^codex}, ""} = check(codex, auth)
       end
@@ -504,7 +529,48 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
             %{"auth_mode" => "apikey", "tokens" => tokens()},
             %{"auth_mode" => "chatgpt", "OPENAI_API_KEY" => @token},
             %{"auth_mode" => "an unknown one", "OPENAI_API_KEY" => @token},
-            %{"OPENAI_API_KEY" => @token, "tokens" => 42}
+            %{"OPENAI_API_KEY" => @token, "tokens" => 42},
+            # Without auth_mode, Codex takes the first kind that is there,
+            # even an empty one, in its own order.
+            %{"personal_access_token" => "", "OPENAI_API_KEY" => @token},
+            %{"OPENAI_API_KEY" => "", "tokens" => tokens()},
+            %{
+              "bedrock_api_key" => %{"api_key" => "", "region" => "x"},
+              "OPENAI_API_KEY" => @token
+            },
+            %{"agent_identity" => @token},
+            # Codex reads the whole file into its types, whichever kind it
+            # signs in with.
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => 42},
+            %{"OPENAI_API_KEY" => @token, "tokens" => tokens(%{"oauth_provenance" => "x"})},
+            %{"OPENAI_API_KEY" => @token, "tokens" => tokens(%{"oauth_provenance" => %{}})},
+            %{"OPENAI_API_KEY" => @token, "agent_identity" => 42},
+            %{"tokens" => tokens(%{"id_token" => id_token(%{"email" => 42})})},
+            %{
+              "tokens" =>
+                tokens(%{"id_token" => id_token(%{"https://api.openai.com/profile" => 42})})
+            },
+            %{
+              "tokens" =>
+                tokens(%{
+                  "id_token" =>
+                    id_token(%{
+                      "https://api.openai.com/auth" => %{"chatgpt_account_is_fedramp" => nil}
+                    })
+                })
+            },
+            %{
+              "tokens" =>
+                tokens(%{
+                  "id_token" => id_token(%{"https://api.openai.com/auth" => %{"user_id" => 1}})
+                })
+            },
+            # Codex counts an agent identity of nothing but spaces as none.
+            %{"auth_mode" => "agentIdentity", "agent_identity" => " \n"},
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent(%{"agent_private_key" => " "})
+            }
           ] do
         assert {{:error, :no_codex_login}, log} = check(codex, auth)
         assert log =~ "auth.json in it is not a sign-in Codex can use"
@@ -554,17 +620,26 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
                ]}
           ],
           value <- values,
-          # Beside a sign-in that is whole it is no better: Codex reads the
-          # file as one.
-          auth <- [
-            %{kind => value},
-            %{"auth_mode" => mode, kind => value},
-            %{kind => value, "OPENAI_API_KEY" => @token}
-          ],
+          # Beside a sign-in that is whole it is no better when the value
+          # is in the wrong shape, as Codex reads the file as one, or when
+          # Codex takes this kind ahead of the API key.
+          auth <-
+            [%{kind => value}, %{"auth_mode" => mode, kind => value}] ++
+              if(wrong_shape?(value) or kind in ~w(bedrock_api_key bedrock_access_keys),
+                do: [%{kind => value, "OPENAI_API_KEY" => @token}],
+                else: []
+              ),
           # A kind with null is one that is not there.
           value != nil do
         assert {{:error, :no_codex_login}, _log} = check(codex, auth)
       end
+    end
+
+    # Whether a value in the test above is in a shape Codex cannot read, and
+    # not only empty.
+    defp wrong_shape?(value) do
+      not is_map(value) or
+        Enum.all?(value, fn {_name, field} -> field != "" end)
     end
 
     test "is refused with a name twice, whichever of the two would do", %{codex: codex} do

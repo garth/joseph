@@ -258,6 +258,19 @@ defmodule Joseph.Usage.ClaudeApiTest do
     File.write!(path, "{\"claudeAiOauth\": ")
     assert ClaudeApi.fetch(credentials: path) == {:error, :not_json}
 
+    # A name twice, whichever of the two would do, is no sign-in to read.
+    write_login(path, %{"expiresAt" => now + @hour})
+    good = File.read!(path)
+
+    for text <- [
+          String.replace(good, ~s("accessToken":), ~s("accessToken":null,"accessToken":)),
+          String.replace(good, ~s({"claudeAiOauth":), ~s({"claudeAiOauth":null,"claudeAiOauth":))
+        ] do
+      refute text == good
+      File.write!(path, text)
+      assert ClaudeApi.fetch(credentials: path) == {:error, :not_json}
+    end
+
     File.rm!(path)
     assert ClaudeApi.fetch(credentials: path) == {:error, :not_signed_in}
   end
