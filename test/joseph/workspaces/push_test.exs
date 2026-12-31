@@ -164,6 +164,22 @@ defmodule Joseph.Workspaces.PushTest do
     assert {:ok, %{branch: "task-one"}} = Push.run(context.task, "A title", nil)
   end
 
+  test "a repository that is put back only at the second try is pushed", context do
+    %{task: task, workspace: workspace, remote: remote} = context
+    aside = Path.join([Copy.root(), ".removing", "app", Path.basename(workspace.path)])
+    File.mkdir_p!(Path.dirname(aside))
+
+    # The first try is made when the lock is taken, before it is moved here.
+    pushed =
+      Workspaces.lock(workspace, fn ->
+        File.rename!(workspace.path, aside)
+        Push.run(task, "A title", nil)
+      end)
+
+    assert {:ok, %{branch: "task-one"}} = pushed
+    assert branches(remote) == ~w(main task-one)
+  end
+
   test "the task's branch goes to the remote, and nothing else does", context do
     %{task: task, workspace: workspace, remote: remote, source: source} = context
     git!(source, ["branch", "other"])

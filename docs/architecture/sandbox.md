@@ -269,7 +269,7 @@ Every deletion goes through `Copy.delete/2`, which is given the check that has t
 So what is deleted is what was checked, with nothing left that could write to it in between.
 When the second answer is no, the folder goes back.
 `Copy.put_back/1` does that too after a server that stopped halfway, the next time anything takes the workspace's lock.
-When a deletion fails halfway, what is left goes back as well. The server can usually no longer read it as a repository, so it stays until the user removes it with the button below. When a repository cannot go back, or the server cannot look whether one waits in `.removing`, the row stays as it is. `release/1`, `would_lose/1`, `discard/3` and `occupy/2` then give the reason, and the sweep for folders that are gone passes it over. The same holds when only the `.given` file waits there: without it the server would take the branches it gave the repository for the task's own work.
+When a deletion fails halfway, what is left goes back as well, and the answer is `{:kept, {:partly_removed, posix}}`. The server can usually no longer read it as a repository, so it stays until the user removes it with the button below. When a repository cannot go back, or the server cannot look whether one waits in `.removing`, the row stays as it is. `release/1`, `would_lose/1`, `discard/3` and `occupy/2` then give the reason, and the sweep for folders that are gone passes it over. The same holds when only the `.given` file waits there: without it the server would take the branches it gave the repository for the task's own work.
 
 `Joseph.Workspaces.release/1` gives it a check made of `Copy.settled/3`, and `Copy.record/4` to move the checkout's branch on. A branch that could not move keeps the repository.
 A kept one is tried again at every sweep, like a worktree with unsaved work.
@@ -278,6 +278,7 @@ A task that amends or rebases its commits, or stages a file and changes it befor
 
 A repository that is not at its path counts as gone only while the folder that holds them all is there.
 Without that folder, as when its disk is not mounted, the row stays as it is.
+It stays too when the server cannot look at the path for any reason but `:enoent`, such as a folder it may not read (`looked_at/1` in `Joseph.Workspaces`), and `occupy/2` then gives the reason. The same goes for worktrees and scratch areas.
 
 The user removes a kept repository with the button **Remove…** on its row in the workspaces overlay ([workspaces.md](workspaces.md#the-workspaces-overlay-and-the-shared-overlay-shell)).
 `Workspaces.would_lose/1` gives what `look/3` found, the `taken` ref that holds the branch's last commit, and a digest of the whole folder (`Copy.state/1`), taken before the server looks.

@@ -545,6 +545,42 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       end
     end
 
+    test "never takes a workspace that cannot be looked at for one that is gone" do
+      assert {:ok, mine} = own("task-one")
+      assert {:ok, shared} = worktree("task-two")
+      assert {:ok, scratch} = Workspaces.create(%{type: "scratch"})
+
+      for workspace <- [mine, shared, scratch] do
+        parent = Path.dirname(workspace.path)
+        mode = File.stat!(parent).mode
+        on_exit(fn -> File.chmod(parent, mode) end)
+        File.chmod!(parent, 0o000)
+
+        answers = [
+          Workspaces.occupy(workspace, fn _ -> :used end),
+          case workspace.branch do
+            "task-one" -> own("task-one")
+            "task-two" -> worktree("task-two")
+            nil -> Workspaces.occupy(workspace, fn _ -> :used end)
+          end
+        ]
+
+        swept = Workspaces.sweep_missing()
+        released = Workspaces.release(workspace)
+        File.chmod!(parent, mode)
+
+        for answer <- answers do
+          assert {:error, {:git, reason}} = answer
+          assert reason =~ "could not look at #{workspace.path}: permission denied"
+        end
+
+        assert swept == []
+        assert {:kept, _reason} = released
+        assert Workspaces.get(workspace.id).removed_at == nil
+        assert Workspaces.occupy(workspace, fn _ -> :used end) == :used
+      end
+    end
+
     test "does not use a repository whose record waits to be put back" do
       assert {:ok, mine} = own("task-one")
       assert {:ok, %{lost: [], unread: []} = shown} = Workspaces.would_lose(mine)

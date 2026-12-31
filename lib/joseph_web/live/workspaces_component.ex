@@ -215,8 +215,14 @@ defmodule JosephWeb.WorkspacesComponent do
 
   # What would be lost is looked up first, and shown, and only the button
   # beside it deletes.
+  #
+  # While a repository is being removed, neither another box nor `keep`
+  # takes the place of its box, so what came of it is always said.
   def handle_event("removal", %{"id" => id}, socket) when is_binary(id) do
-    case kept(socket, id) do
+    case not removing?(socket.assigns.removal) && kept(socket, id) do
+      false ->
+        {:noreply, socket}
+
       nil ->
         {:noreply, socket}
 
@@ -231,7 +237,11 @@ defmodule JosephWeb.WorkspacesComponent do
     end
   end
 
-  def handle_event("keep", _params, socket), do: {:noreply, assign(socket, :removal, nil)}
+  def handle_event("keep", _params, socket) do
+    if removing?(socket.assigns.removal),
+      do: {:noreply, socket},
+      else: {:noreply, assign(socket, :removal, nil)}
+  end
 
   # The step for a repository that the server could not read all of: the
   # user goes on although the list is not complete.
@@ -278,7 +288,7 @@ defmodule JosephWeb.WorkspacesComponent do
       {%{id: ^id}, {:kept, reason}} ->
         {:noreply,
          socket
-         |> assign(removal: nil, said: "Nothing was removed: #{why(reason)}.")
+         |> assign(removal: nil, said: "#{outcome(reason)}: #{why(reason)}.")
          |> reload()}
 
       _closed ->
@@ -336,6 +346,13 @@ defmodule JosephWeb.WorkspacesComponent do
 
   defp kept(_socket, _id), do: nil
 
+  # The deletion is under way: the box has shown what goes, and waits.
+  defp removing?(%{loss: %{}, busy: true}), do: true
+  defp removing?(_removal), do: false
+
+  defp outcome({:partly_removed, _reason}), do: "The removal was only partly done"
+  defp outcome(_reason), do: "Nothing was removed"
+
   defp why({:git, output}), do: output
   defp why(reason), do: Workspaces.explain(reason) || "the server could not remove it"
 
@@ -345,8 +362,10 @@ defmodule JosephWeb.WorkspacesComponent do
   defp open(socket) do
     socket = if connected?(socket), do: subscribe(socket), else: socket
 
+    # A removal goes on while the overlay is closed, and its end is said
+    # when it opens again.
     socket
-    |> assign(closed_state())
+    |> assign(Keyword.drop(closed_state(), [:removal, :said]))
     |> assign(open: true, editor: Joseph.Editor.enabled?())
     |> load()
   end
@@ -372,7 +391,11 @@ defmodule JosephWeb.WorkspacesComponent do
   defp close(socket) do
     if socket.assigns.subscribed, do: Sizes.unsubscribe()
     socket = if socket.assigns.loading, do: cancel_async(socket, :overview), else: socket
-    assign(socket, closed_state() ++ [subscribed: false])
+    removal = if removing?(socket.assigns.removal), do: socket.assigns.removal
+
+    socket
+    |> assign(closed_state())
+    |> assign(subscribed: false, removal: removal)
   end
 
   defp subscribe(%{assigns: %{subscribed: true}} = socket), do: socket
@@ -727,7 +750,12 @@ defmodule JosephWeb.WorkspacesComponent do
             type="button"
             id={"workspace-#{@entry.id}-remove"}
             aria-label={"Remove #{@entry.name}"}
-            title="The task is over and the server kept its repository"
+            title={
+              if removing?(@removal),
+                do: "Wait until the removal that is running has finished",
+                else: "The task is over and the server kept its repository"
+            }
+            disabled={removing?(@removal)}
             aria-expanded={to_string(@removal != nil and @removal.id == @entry.id)}
             phx-click={JS.push("removal", value: %{id: @entry.id}, target: @target)}
             class="glass-btn glass-btn-quiet workspaces-disclosure"
@@ -829,6 +857,7 @@ defmodule JosephWeb.WorkspacesComponent do
         <button
           type="button"
           id={"workspace-#{@entry.id}-keep"}
+          disabled={removing?(@removal)}
           phx-click={JS.push("keep", target: @target)}
           class="glass-btn glass-btn-quiet"
         >

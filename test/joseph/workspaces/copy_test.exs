@@ -841,6 +841,20 @@ defmodule Joseph.Workspaces.CopyTest do
       assert File.exists?(path <> ".given")
     end
 
+    test "says so when the deletion stopped half way", %{path: path} do
+      # The folder it was moved to is shut, so only what is in it can go.
+      shut = Path.join([Copy.root(), ".removing", "app"])
+      on_exit(fn -> File.chmod(shut, 0o700) end)
+
+      check = fn at ->
+        if at != path, do: File.chmod!(shut, 0o500)
+        {:ok, nil}
+      end
+
+      assert {:kept, {:partly_removed, :eacces}} = Copy.delete(path, check)
+      assert File.ls!(Path.join(shut, Path.basename(path))) == []
+    end
+
     test "puts it back after the server stopped in the middle", %{path: path} do
       stopped = fn at -> if at == path, do: {:ok, nil}, else: Process.exit(self(), :kill) end
       {pid, ref} = spawn_monitor(fn -> Copy.delete(path, stopped) end)

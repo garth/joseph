@@ -4,6 +4,14 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 30 December 2026: small fixes to how a workspace is removed
+
+- When you remove a repository in the workspaces overlay and the deletion fails part of the way through, the overlay now says that the removal was only partly done, and why. It used to say that nothing was removed.
+- While one repository is being removed, the **Remove…** buttons of the others wait, so the result is always shown. It is also shown if you close the overlay and open it again.
+- A workspace whose folder the server cannot look at, because of its permissions for example, is no longer marked removed. A new task on its branch is refused with the reason.
+- A sandboxed task's push no longer says that the repository is gone when the server has only just put it back after an interrupted removal.
+- The update needs no step.
+
 ## 30 December 2026: small fixes to the sandbox and to fetches
 
 - When the server fetches or pushes over HTTPS and the remote redirects it to a plain `http://` address, it now stops and says so. Redirects to another `https://` address still work, and so do fetches from a remote whose own address is `http://`. If a repository stops fetching after the update, give its remote the address the redirect led to.

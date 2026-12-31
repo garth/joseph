@@ -896,23 +896,26 @@ defmodule Joseph.Workspaces do
   branch, than the copy given: a worktree relabelled with the branch it
   has checked out is no longer the one asked for. A task's own repository
   that could not be put back whole (`Joseph.Workspaces.Copy.put_back/1`)
-  gives that error, and `fun` is not called.
+  gives that error, and `fun` is not called. So does a directory that the
+  server cannot look at, which it does not take for gone.
   """
   def occupy(%Workspace{} = workspace, fun) when is_function(fun, 1) do
     locked(workspace, fn ->
       case get(workspace.id) do
         %Workspace{removed_at: nil} = current ->
-          cond do
-            missing?(current) ->
-              with {:ok, _workspace} <- put_right_missing(current),
-                   do: {:error, :workspace_removed}
+          # First, so that one that is put back only now is not missing.
+          with :ok <- if(current.copy, do: Copy.put_back(current.path), else: :ok) do
+            cond do
+              missing?(current) ->
+                with {:ok, _workspace} <- put_right_missing(current),
+                     do: {:error, :workspace_removed}
 
-            {current.type, current.branch} != {workspace.type, workspace.branch} ->
-              {:error, :workspace_changed}
+              {current.type, current.branch} != {workspace.type, workspace.branch} ->
+                {:error, :workspace_changed}
 
-            true ->
-              with :ok <- if(current.copy, do: Copy.put_back(current.path), else: :ok),
-                   do: fun.(current)
+              true ->
+                fun.(current)
+            end
           end
 
         _removed ->
@@ -949,8 +952,13 @@ defmodule Joseph.Workspaces do
   # one (on a disk that is not mounted, say), may come back, and its branch
   # cannot have another worktree meanwhile, so its row stays as it is:
   # `{:error, {:worktree_held, path, branch}}`. So does the row of a task's
-  # own repository that could not be put back (`Copy.put_back/1`).
+  # own repository that could not be put back (`Copy.put_back/1`), and of
+  # any whose directory cannot be looked at (`looked_at/1`).
   defp put_right_missing(%Workspace{} = workspace) do
+    with :ok <- looked_at(workspace), do: forget_missing(workspace)
+  end
+
+  defp forget_missing(workspace) do
     case forget_worktree(workspace) do
       {:error, {:worktree_held, _path, _branch}} = held ->
         held
@@ -964,6 +972,21 @@ defmodule Joseph.Workspaces do
         {:ok, workspace}
     end
   end
+
+  # `:ok` for a directory that is there or is certainly gone. Any other
+  # answer, as when the folder it is in cannot be read, says nothing about
+  # the files, so the workspace is kept.
+  defp looked_at(%Workspace{path: path}) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :directory}} -> :ok
+      {:error, :enoent} -> :ok
+      {:ok, _not_a_directory} -> not_looked_at(path, :enotdir)
+      {:error, reason} -> not_looked_at(path, reason)
+    end
+  end
+
+  defp not_looked_at(path, reason),
+    do: {:error, {:git, "the server could not look at #{path}: #{:file.format_error(reason)}"}}
 
   # Removes a worktree and git's record of it, and checks that git has let
   # go of its branch.
@@ -1222,8 +1245,10 @@ defmodule Joseph.Workspaces do
   end
 
   defp remove(%Workspace{type: "repo"} = workspace) do
-    case forget_worktree(workspace) do
-      :ok -> mark_removed(workspace)
+    with :ok <- looked_at(workspace),
+         :ok <- forget_worktree(workspace) do
+      mark_removed(workspace)
+    else
       {:error, reason} -> {:kept, reason}
     end
   end
@@ -2019,6 +2044,11 @@ defmodule Joseph.Workspaces do
   def explain(:already_removed), do: "the workspace is gone already"
   def explain(:unknown), do: "the server could not say all that would be lost"
   def explain(:not_removable), do: "it is not a repository that the server kept"
+
+  def explain({:partly_removed, reason}),
+    do:
+      "some of its files may already be gone, and the rest could not be deleted: " <>
+        to_string(:file.format_error(reason))
 
   def explain({:copies_root, root}),
     do:
