@@ -377,11 +377,15 @@ defmodule Joseph.Sandbox do
   were stopped, and how often the sandbox's own limit was reached. When
   that was never, it was the limit on all the sandboxed tasks together
   (`slice/0`), which stops the largest process any of them has.
-  """
-  def memory_report(%Session{id: id}) do
-    marker = memory_marker(Paths.session_dir(:runtime, id))
 
-    with {:ok, %File.Stat{type: :regular, size: size}} when size in 1..32 <- File.lstat(marker),
+  Nothing is looked up for a task outside the sandbox, and word that
+  cannot be read is `nil` as well: the session's process asks while it
+  records the exit, and must not end over it.
+  """
+  def memory_report(%Session{sandbox: true, id: id}) do
+    with {:ok, dir} <- Paths.private_dir(Path.join(Paths.get(:runtime), id)),
+         marker = memory_marker(dir),
+         {:ok, %File.Stat{type: :regular, size: size}} when size in 1..32 <- File.lstat(marker),
          {:ok, text} <- File.read(marker),
          [stopped, own] <- String.split(text),
          {stopped, ""} when stopped > 0 <- Integer.parse(stopped),
@@ -392,6 +396,8 @@ defmodule Joseph.Sandbox do
       _ -> nil
     end
   end
+
+  def memory_report(%Session{}), do: nil
 
   defp memory_cause(0),
     do:

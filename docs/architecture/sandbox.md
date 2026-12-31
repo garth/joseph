@@ -173,6 +173,7 @@ The child alone opens and removes the options file, so the shell that waits neve
 When the sandbox has ended the shell reads two counters in its own cgroup's `memory.events`: `oom_kill`, the processes of the scope that a memory limit stopped, and `oom`, how often the scope's own limit was reached.
 When the first is more than nothing it writes both to `memory-limit` in the session's runtime folder (`memory_marker/1`), which the task can read and cannot write.
 `agent_exit/1` in `Joseph.Sessions.Server` asks `Joseph.Sandbox.memory_report/1` when an agent has ended by itself.
+For a task outside the sandbox the answer is `nil` and no file is looked at, and a runtime folder or a file that cannot be read gives the ordinary reason, `:agent_exited`.
 With the numbers there, the task's failure says that the limit stopped that many of its processes, and which limit it was: the task's own when `oom` is more than nothing, with the limit and how to raise it, and otherwise the one on all the sandboxed tasks together, with the advice to run fewer at once or raise `memoryTotal`.
 The file is read only as a plain file of at most 32 bytes that holds two numbers.
 A process that the kernel stopped because the whole machine was short of memory is counted in `oom_kill` as well, and is reported as the total, which is the nearest of the two.

@@ -240,11 +240,7 @@ defmodule Joseph.SandboxMemoryTest do
     end
 
     test "is said to the user when the agent has gone and the launcher left word of it" do
-      stop_sessions_on_exit()
-      parent = running_session(%{kind: "coordinator", name: "coordinator"})
-      session = create_session(%{harness: "claude-code", parent_id: parent.id})
-      {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
-      {:ok, %Session{status: "running"}} = Sessions.start(session.id)
+      {parent, session} = running_task(sandbox: true)
 
       dir = Joseph.Paths.session_dir(:runtime, session.id)
       File.mkdir_p!(dir)
@@ -267,16 +263,73 @@ defmodule Joseph.SandboxMemoryTest do
       File.write!(Sandbox.memory_marker(dir), "2 2\n")
       assert Sandbox.memory_report(session) =~ "services.joseph.sandbox.memoryMax"
 
-      Fake.exited(true)
+      body = exit_report(parent, session)
+      assert body =~ "the sandbox's memory limit had stopped 2 of this task's processes"
+      refute body =~ "harness_error"
+    end
+
+    test "is not looked for when the agent of a task outside the sandbox has gone" do
+      {parent, session} = running_task(sandbox: false)
+
+      dir = Joseph.Paths.session_dir(:runtime, session.id)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      File.write!(Sandbox.memory_marker(dir), "2 2\n")
+      assert Sandbox.memory_report(session) == nil
+
+      unusable_runtime()
+      assert exit_report(parent, session) =~ "agent_exited"
+    end
+
+    test "leaves the ordinary reason when the launcher's word cannot be read" do
+      {parent, session} = running_task(sandbox: true)
+
+      unusable_runtime()
+      assert Sandbox.memory_report(session) == nil
+      assert exit_report(parent, session) =~ "agent_exited"
+    end
+
+    # A task in a turn, with the session upstream that is told how it ends.
+    # The fake harness has no sandbox to start in, so a sandboxed task is
+    # marked as one once it runs.
+    defp running_task(sandbox: sandbox) do
+      stop_sessions_on_exit()
+      parent = running_session(%{kind: "coordinator", name: "coordinator"})
+      session = create_session(%{harness: "claude-code", parent_id: parent.id})
+      {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+      {:ok, %Session{status: "running"} = session} = Sessions.start(session.id)
+
+      session = session |> Ecto.Changeset.change(sandbox: sandbox) |> Repo.update!()
+      :sys.replace_state(Server.via(session.id), &%{&1 | session: session})
+      {parent, session}
+    end
+
+    # The agent goes. The session's process records it and lives on, and
+    # what the session upstream is told is the answer.
+    defp exit_report(parent, session) do
       pid = GenServer.whereis(Server.via(session.id))
+      Fake.exited(true)
       Kernel.send(pid, :check_agent)
       Sessions.pending_permissions(session.id)
 
+      assert GenServer.whereis(Server.via(session.id)) == pid
       assert Repo.get!(Session, session.id).status == "failed"
       assert [%Input{body: body}] = Sessions.list_inputs(parent.id)
       assert body =~ "task_failed"
-      assert body =~ "the sandbox's memory limit had stopped 2 of this task's processes"
-      refute body =~ "harness_error"
+      body
+    end
+
+    # A runtime location that is a file, so that no folder in it can be
+    # made, closed or read.
+    defp unusable_runtime do
+      paths = Application.fetch_env!(:joseph, :paths)
+      file = Path.join(System.tmp_dir!(), "joseph-test/rt-#{System.unique_integer([:positive])}")
+      File.write!(file, "")
+      Application.put_env(:joseph, :paths, Keyword.put(paths, :runtime, file))
+
+      on_exit(fn ->
+        Application.put_env(:joseph, :paths, paths)
+        File.rm!(file)
+      end)
     end
   end
 end
