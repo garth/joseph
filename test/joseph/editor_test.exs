@@ -70,6 +70,13 @@ defmodule Joseph.EditorTest do
       end
     end
 
+    test "a sandboxed task's own repository opens like any worktree" do
+      path = dir([Paths.get(:workspaces), ".sandboxed", "demo", unique()])
+      copy = row(type: "repo", repo: "demo", copy: true, path: path)
+      assert Editor.resolve({:workspace, copy.id}) == {:ok, path}
+      assert Editor.check_folder(path) == {:ok, path}
+    end
+
     test "a workspace whose directory was removed is refused as removed" do
       workspace = worktree()
       Repo.update!(Ecto.Changeset.change(workspace, removed_at: DateTime.utc_now()))

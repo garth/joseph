@@ -26,6 +26,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Tasks.Dispatcher
   alias Joseph.Tasks.Endings
   alias Joseph.Tasks.Handover
+  alias Joseph.Tasks.Resets
   alias Joseph.Widgets.Requests
 
   require Logger
@@ -46,7 +47,9 @@ defmodule Joseph.Tasks do
   `:effort`, `:priority`, `:attachments` and `:workspace`: `%{type: "scratch"}`,
   `%{type: "none"}`, `%{type: "named", name: name}` or
   `%{type: "repo", repo: name}` with an optional `:branch` and `:lane` (see
-  `Joseph.Workspaces.create/2`). Harness and workspace default to what the
+  `Joseph.Workspaces.create/2`). With `after_reset: true` a new task whose
+  harness has used up its allowance waits in the queue and starts once the
+  limit has reset (`Joseph.Tasks.Resets`). Harness and workspace default to what the
   policy says. So do model and effort: for the policy's default harness
   the policy's defaults, and for another harness what the user chose for
   it in the web app (`Joseph.Preferences`); `"default"` for either leaves
@@ -84,7 +87,7 @@ defmodule Joseph.Tasks do
   # clean-up, or relabelled by another request, before the task is created
   # in it (`create_in/2`). The next try looks again.
   defp delegate(caller, attrs, tries) do
-    case delegate_once(caller, attrs) do
+    case caller |> delegate_once(attrs) |> sandbox_ignored() do
       {:error, reason} when reason in [:workspace_removed, :workspace_changed] and tries > 1 ->
         delegate(caller, attrs, tries - 1)
 
@@ -103,11 +106,13 @@ defmodule Joseph.Tasks do
          peers = List.wrap(attrs[:peers]),
          :ok <-
            check_peers(caller, peers, peer_target(spec, policy, attrs), attrs[:peer_purpose]),
+         {:ok, sandbox} <- sandbox(spec, settings.harness),
          {:ok, workspace} <-
            Workspaces.create(spec,
              name: attrs[:name],
              scratch_ttl: policy.scratch_ttl,
-             git_mode: policy.git_mode
+             git_mode: policy.git_mode,
+             sandbox: sandbox != nil
            ) do
       occupant = Workspaces.active_session(workspace)
 
@@ -124,7 +129,11 @@ defmodule Joseph.Tasks do
                    attachments: attachments
                  }),
                {:ok, result} <- decided(caller, occupant, policy, "joined", rule) do
-            {:ok, result |> Map.put(:input, input) |> refused_peers(refused)}
+            {:ok,
+             result
+             |> Map.put(:input, input)
+             |> refused_peers(refused)
+             |> after_reset_ignored(attrs)}
           end
 
         {:ask, rule} ->
@@ -145,6 +154,19 @@ defmodule Joseph.Tasks do
             progress: attrs[:progress]
           }
 
+          session_attrs =
+            if sandbox,
+              do: Map.merge(session_attrs, %{sandbox: true, sandbox_rule: sandbox}),
+              else: session_attrs
+
+          session_attrs =
+            with true <- attrs[:after_reset] == true,
+                 {:ok, at} <- Resets.start_after(settings.harness, settings.model) do
+              Map.merge(session_attrs, %{wait_for: settings.harness, wait_until: at})
+            else
+              _ -> session_attrs
+            end
+
           with {:ok, task} <- create_in(workspace, session_attrs),
                {lines, refused} = link_peers(caller, task, peers, attrs[:peer_purpose]),
                {:ok, _input} <-
@@ -162,6 +184,29 @@ defmodule Joseph.Tasks do
       end
     end
   end
+
+  # Whether the new task is to run in the sandbox, settled before its
+  # workspace is made: the setting that decided, or `nil` for a task
+  # outside it. A sandboxed task on a repository gets a repository of its
+  # own, so the workspace has to be made for the answer, and a task that
+  # must be sandboxed and cannot be, with this harness or on this
+  # server, is refused before anything is made or changed for it.
+  defp sandbox(spec, harness) when is_map(spec) do
+    type = spec[:type] || "none"
+
+    with {:ok, :on, rule} <- Joseph.Sandbox.wanted(type, if(type == "repo", do: spec[:repo])),
+         {:ok, adapter} <- Harness.fetch(harness),
+         :ok <- Joseph.Sandbox.able(adapter, harness, type, spec[:lane]) do
+      {:ok, rule}
+    else
+      {:ok, :off, _rule} -> {:ok, nil}
+      :error -> {:error, {:sandbox, {:harness, harness}}}
+      {:error, reason} -> {:error, {:sandbox, reason}}
+    end
+  end
+
+  # What is no workspace at all is refused where workspaces are made.
+  defp sandbox(_spec, _harness), do: {:ok, nil}
 
   # A brief has a key, so that one a slow session gave no answer to can be
   # sent again and is still queued once.
@@ -189,6 +234,20 @@ defmodule Joseph.Tasks do
       _none -> spec
     end
   end
+
+  # A section of the policy that was left out for a mistake in it
+  # (`Joseph.Policy.load/0`) is no secret: Joseph is told with the task.
+  defp sandbox_ignored({:ok, %{decision: decision} = result}) when decision != "ask" do
+    case Policy.load() do
+      {:ok, %Policy{sandbox_problem: problem}} when is_binary(problem) ->
+        {:ok, Map.put(result, :sandbox_ignored, Joseph.Sandbox.ignored(problem))}
+
+      _ ->
+        {:ok, result}
+    end
+  end
+
+  defp sandbox_ignored(result), do: result
 
   # A refusal of the peers `start_task` named says so, so that Joseph is
   # told which peer and which rule, and that no task was started.
@@ -253,6 +312,19 @@ defmodule Joseph.Tasks do
     do: Map.put(result, :fetch_failed, reason)
 
   defp not_fetched(result, _workspace), do: result
+
+  # Only a new task can wait for a reset before it starts. A brief that
+  # joined an open task has gone to it, and the caller is told.
+  defp after_reset_ignored(result, %{after_reset: true}) do
+    Map.put(
+      result,
+      :after_reset_ignored,
+      "The brief joined a task that is already open and was sent to it at once: " <>
+        "only a new task can wait for the reset before it starts."
+    )
+  end
+
+  defp after_reset_ignored(result, _attrs), do: result
 
   defp refused_peers(result, []), do: result
   defp refused_peers(result, refused), do: Map.put(result, :peers_refused, refused)
@@ -319,6 +391,7 @@ defmodule Joseph.Tasks do
     rule =
       case Dispatcher.waiting_for(task, policy) do
         :max_concurrent -> "delegation.max_concurrent=#{policy.max_concurrent}"
+        {:reset, harness} -> "after_reset: waits for the limit of #{harness} to reset"
         _workspace_or_nil -> rule
       end
 
@@ -359,27 +432,25 @@ defmodule Joseph.Tasks do
   # holding it, and with the branch it asked for, which the worktree's row
   # may not name by the time the task starts.
   defp create_in(%Workspace{} = workspace, session_attrs) do
-    result =
+    taken =
       Workspaces.occupy(workspace, fn workspace ->
-        session_attrs
-        |> Map.merge(%{workspace_id: workspace.id, branch: Workspaces.task_branch(workspace)})
-        |> Sessions.create_session()
+        {:taken,
+         session_attrs
+         |> Map.merge(%{workspace_id: workspace.id, branch: Workspaces.task_branch(workspace)})
+         |> Sessions.create_session()}
       end)
 
-    case result do
-      # The workspace was not taken, so it is not this request's to release.
-      {:error, reason} when reason in [:workspace_removed, :workspace_changed] ->
-        result
+    case taken do
+      {:taken, {:ok, session}} ->
+        {:ok, session}
 
-      {:error, {:worktree_held, _path, _branch}} ->
-        result
-
-      {:error, reason} ->
+      {:taken, {:error, reason}} ->
         Workspaces.release(workspace)
         {:error, reason}
 
-      ok ->
-        ok
+      # The workspace was not taken, so it is not this request's to release.
+      {:error, _reason} = not_taken ->
+        not_taken
     end
   end
 
@@ -601,6 +672,9 @@ defmodule Joseph.Tasks do
   A repeat with the same `:idempotency_key` sends nothing and returns the
   input as it is now.
 
+  A task that waits for an answer takes only the answer, with the number
+  of its question in `opts[:question]` (`Joseph.Needs.admit/3`).
+
   `opts[:attachments]` is a list of the ids of files the user attached to
   a message to the caller, which go to the task as they do with
   `delegate/2`. An id that did not is an error, and nothing is sent.
@@ -612,7 +686,8 @@ defmodule Joseph.Tasks do
         body: body,
         sender: sender(caller),
         idempotency_key: opts[:idempotency_key],
-        attachments: attachments
+        attachments: attachments,
+        question: opts[:question]
       })
     end
   end
@@ -620,6 +695,18 @@ defmodule Joseph.Tasks do
   def cancel_task(%Session{} = caller, id, opts \\ %{}) do
     with {:ok, task} <- fetch_task(id) do
       Sessions.cancel(task.id, meta(caller, opts))
+    end
+  end
+
+  @doc """
+  Ends the wait of the task `id` for a usage limit to reset
+  (`Joseph.Tasks.Resets`) and keeps the task: an idle one stays idle and
+  is not told to carry on, and a queued one starts when it otherwise can.
+  Returns `{:ok, session}`, or `{:error, :not_waiting}`.
+  """
+  def cancel_wait(%Session{} = caller, id) do
+    with {:ok, task} <- fetch_task(id) do
+      Sessions.limit_wait(task.id, {:cancel, %{sender: sender(caller)}})
     end
   end
 
@@ -658,6 +745,9 @@ defmodule Joseph.Tasks do
   the web app colours the message by them. It holds the IDs of the tasks
   the message is about as `tasks`, given or worked out in the same way
   (`Joseph.Projects.tags/2`), and the dashboard filters by them.
+  `tasks_source` says which: `about` for tasks that were named, `turn` for
+  those worked out. Only a named task ties a question to that task in the
+  "Needs you" list (`Joseph.Needs`).
 
   `reactions` is a list of emoji the user may answer with at a tap (see
   `Joseph.Reactions.options/1`). The event holds them as `reactions`, and
@@ -671,34 +761,96 @@ defmodule Joseph.Tasks do
   came from, and the user messages the message answers as `answers`,
   which are filed under the same topics. A name that is not
   allowed is refused with `{:error, message}` and nothing is recorded.
+
+  `opts` may hold `:title`, a few words that name a question in the
+  "Needs you" list (`Joseph.Needs.title/1`), and `:replaces`, the number
+  of an earlier message of this conversation whose question this message
+  replaces or withdraws. The event holds them as `title` and `replaces`.
+  With reactions it may also hold `:later` or `:default`, which put the
+  question in Later (`Joseph.Needs.later/4`), as `later` in the event.
   """
   def notify_user(
         %Session{kind: "coordinator"} = caller,
         message,
         about \\ nil,
         reactions \\ nil,
-        topics \\ nil
+        topics \\ nil,
+        opts \\ %{}
       )
       when is_binary(message) do
     with {:ok, options} <- Joseph.Reactions.options(reactions),
+         {:ok, title} <- Joseph.Needs.title(opts[:title]),
+         {:ok, replaces} <- replaced(caller, opts[:replaces]),
+         {:ok, later} <- later(caller, options, opts[:later], opts[:default]),
          %{projects: projects, tasks: tasks} = Projects.tags(caller, about),
+         :ok <-
+           if(options == [] or later,
+             do: :ok,
+             else: Joseph.Needs.room(caller, if(about, do: tasks, else: []), replaces)
+           ),
          {:ok, topics, answers, source} <- Joseph.Topics.for_notify(caller, topics, tasks) do
       payload = %{
         message: message,
         projects: projects,
         tasks: tasks,
+        tasks_source: if(is_nil(about), do: "turn", else: "about"),
         topics: topics,
         topics_source: source,
         answers: answers
       }
 
       payload = if options == [], do: payload, else: Map.put(payload, :reactions, options)
+      payload = if title, do: Map.put(payload, :title, title), else: payload
+      payload = if replaces, do: Map.put(payload, :replaces, replaces), else: payload
+      payload = if later, do: Map.put(payload, :later, later), else: payload
 
-      Sessions.append_event(caller.id, %{
-        type: "user_notified",
-        sender: sender(caller),
-        payload: payload
-      })
+      # GitHub says which commit a question about a pull request is about.
+      if options != [], do: Joseph.Needs.pull_requests(DateTime.utc_now(), named: message)
+
+      stored = Map.new(payload, fn {key, value} -> {to_string(key), value} end)
+
+      with :ok <- Joseph.Needs.askable(caller, stored) do
+        Sessions.append_event(caller.id, %{
+          type: "user_notified",
+          sender: sender(caller),
+          payload: payload
+        })
+      end
+    end
+  end
+
+  # What puts the question in Later (`Joseph.Needs.later/4`). Only a
+  # message with buttons is in the list at all.
+  defp later(_caller, _options, nil, nil), do: {:ok, nil}
+
+  defp later(_caller, [], _later, _default),
+    do: {:error, "later and default are for a question: give reactions too. Nothing was sent."}
+
+  defp later(caller, _options, later, default) do
+    with {:error, message} <- Joseph.Needs.later(later, default, caller),
+         do: {:error, message <> " Nothing was sent."}
+  end
+
+  # The earlier message a new one replaces: the number `notify_user` gave
+  # for it, as a number or as text.
+  defp replaced(_caller, nil), do: {:ok, nil}
+
+  defp replaced(caller, seq) when is_binary(seq) do
+    case Integer.parse(String.trim(seq)) do
+      {number, ""} -> replaced(caller, number)
+      _ -> replaced(caller, :invalid)
+    end
+  end
+
+  defp replaced(caller, seq) do
+    case is_integer(seq) && Sessions.get_event(caller.id, seq) do
+      %{type: "user_notified"} ->
+        {:ok, seq}
+
+      _ ->
+        {:error,
+         "replaces must be the seq of an earlier message of yours in this conversation, " <>
+           "and #{inspect(seq)} is not one. Nothing was sent."}
     end
   end
 
@@ -747,6 +899,75 @@ defmodule Joseph.Tasks do
 
       {:ok, event}
     end
+  end
+
+  # A wait is looked at again within a day, so that no task sleeps for
+  # longer than that with nobody aware of it.
+  @wait_minutes 1..1440
+  @wait_reason_limit 200
+
+  @doc "The minutes a task may give `declare_wait/4`, as a range."
+  def wait_minutes, do: @wait_minutes
+
+  @doc """
+  Records that the calling task waits for something that is not a person,
+  such as a long backup: `reason`, a phrase that follows "Waits for", and
+  in how many `minutes` the task looks again at the latest. `now` is for
+  tests.
+
+  When the task's turn ends it is idle with `attention: waiting`. Its card
+  and page say what it waits for and until when. It is not among those that
+  need a look, so it is not in the Needs you list, and gets no reminder to
+  report. It is in no turn, so it holds no place among the tasks that run
+  at once, and it keeps its workspace. The wait ends with the task's next
+  turn, whoever starts it, or with its time, when the server has the task
+  look again (`check_waits/1`). A turn that ends without a report, or a new
+  wait, is a stop like any other, which Joseph hears of.
+
+  Nobody is told of the wait until the task has waited for a day in all
+  (`report_still_waiting/3`). While a question of the task's is open it is
+  refused with `{:error, :question_open}`: the task then waits for a person,
+  whatever it says here. A task at rest that is not waiting already is
+  refused with `{:error, :stopped}`, so that a job it left in the background
+  cannot take a failure or a stop out of sight.
+  """
+  def declare_wait(%Session{} = caller, reason, minutes, now \\ DateTime.utc_now()) do
+    with {:ok, reason} <- wait_reason(reason),
+         :ok <- if(minutes in @wait_minutes, do: :ok, else: {:error, :invalid_wait_minutes}) do
+      until = DateTime.add(now, minutes, :minute)
+
+      with {:ok, event} <- Sessions.declare_wait(caller.id, reason, until, meta(caller)),
+           do: {:ok, Sessions.wait(event)}
+    end
+  end
+
+  defp wait_reason(reason) do
+    reason = if String.valid?(reason), do: reason |> String.split() |> Enum.join(" "), else: ""
+
+    if reason != "" and String.length(reason) <= @wait_reason_limit,
+      do: {:ok, reason},
+      else: {:error, {:invalid_wait_reason, @wait_reason_limit}}
+  end
+
+  @doc """
+  Has every task whose wait (`declare_wait/4`) is over at `now` look
+  again, with a message from the server that starts its next turn.
+  `Joseph.Messages.check/1` calls it each minute.
+  """
+  def check_waits(now \\ DateTime.utc_now()) do
+    for id <- Sessions.with_waits() do
+      try do
+        Sessions.check_wait(id, now)
+      catch
+        kind, reason ->
+          Logger.error(
+            "The wait of #{id} could not be checked: " <>
+              Joseph.Failure.describe(kind, reason, __STACKTRACE__)
+          )
+      end
+    end
+
+    :ok
   end
 
   @doc """
@@ -844,6 +1065,9 @@ defmodule Joseph.Tasks do
   @report_tries 3
 
   defp report_question(session, event, payload, tries \\ @report_tries) do
+    # The number the answer names (`send_to_task`).
+    payload = payload |> Map.new() |> Map.put("question_seq", event.seq)
+
     case notify_upstream(session, "input_requested", payload, question_key(session, event)) do
       {:error, reason} when tries > 1 ->
         Logger.info(
@@ -1171,7 +1395,13 @@ defmodule Joseph.Tasks do
     end
   end
 
+  @doc """
+  Ends the calling session as failed, for `reason`. The pull request of
+  its branch is recorded first, as `complete_task/2` records it, so that
+  one a failed task left open is in the "Needs you" list.
+  """
   def fail_task(%Session{} = caller, reason) do
+    Sessions.note_pull_request(caller.id)
     payload = %{reason: reason, messages: Joseph.Messages.summary(caller.id)}
     finish(caller, "failed", "task_failed", payload, [])
   end
@@ -1212,11 +1442,34 @@ defmodule Joseph.Tasks do
   end
 
   @doc """
+  Tells the session upstream of `session` that the task has been waiting,
+  with `declare_wait/4`, for `payload.hours` in all since the last such
+  report, or since it started. `payload` also has the `:reason` and the
+  `:until` of the wait it is in. `seq` is the number of the event that
+  recorded it.
+  """
+  def report_still_waiting(%Session{} = session, payload, seq) do
+    notify_upstream(session, "task_still_waiting", payload, "waiting:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
   Tells the session upstream of `session` that the session is in a turn
   and has shown no sign of life since `payload.quiet_since`.
   """
   def report_stalled(%Session{} = session, payload, seq) do
     notify_upstream(session, "task_stalled", payload, "stalled:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that its agent made a call to a
+  connector that the person did not allow as it was made. `payload` has
+  `:tool`, `:fault` and `:failed` (`Joseph.Tasks.SentCheck`), and `seq` is
+  the number of the event that recorded it.
+  """
+  def report_unapproved(%Session{} = session, payload, seq) do
+    notify_upstream(session, "unapproved_call", payload, "unapproved:#{session.id}:#{seq}")
     :ok
   end
 

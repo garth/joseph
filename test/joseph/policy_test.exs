@@ -177,8 +177,214 @@ defmodule Joseph.PolicyTest do
       assert problem =~ "delegation.default_model must be a string"
     end
 
+    test "reads the connectors, and says of a tool whether it reads or changes" do
+      write_policy("""
+      connectors:
+        - server: timesheet_example
+          label: Timesheet
+          read: [whoami, list_activities]
+        - server: tickets-example
+      """)
+
+      assert {:ok, %Policy{connectors: [timesheet, tickets]}} = Policy.load()
+
+      assert timesheet == %{
+               server: "timesheet_example",
+               label: "Timesheet",
+               read: ~w(whoami list_activities),
+               sources: ~w(user local managed enterprise)
+             }
+
+      assert %{server: "tickets-example", label: "tickets-example", read: []} = tickets
+
+      from = %{"name" => "timesheet_example", "source" => "user"}
+
+      assert Policy.connector("mcp__timesheet_example__list_activities", from) ==
+               {:read, timesheet}
+
+      assert Policy.connector("mcp__timesheet_example__create_activity", from) ==
+               {:change, timesheet}
+
+      # A tool the list has never heard of counts as a change, and so does
+      # one that only begins like a tool that reads.
+      assert Policy.connector("mcp__timesheet_example__list_activities_and_clear", from) ==
+               {:change, timesheet}
+
+      assert Policy.connector("mcp__tickets-example__get_ticket", %{
+               "name" => "tickets-example",
+               "source" => "local"
+             }) == {:change, tickets}
+
+      assert Policy.connector("mcp__timesheet_example_two__whoami", from) == nil
+      assert Policy.connector("Bash", nil) == nil
+      assert Policy.connector(nil, nil) == nil
+    end
+
+    test "is sure of a connector only when the call's server is the one meant" do
+      write_policy("""
+      connectors:
+        - server: claude_ai_Time_Sheet
+          read: [whoami]
+        - server: tickets
+          read: [get_ticket, deep__get_ticket]
+          source: plugin
+      """)
+
+      whoami = &Policy.connector("mcp__claude_ai_Time_Sheet__whoami", &1)
+      ticket = &Policy.connector("mcp__tickets__" <> &1, %{"name" => &2, "source" => &3})
+
+      # The server's name is given as the person sees it.
+      assert {:read, _} = whoami.(%{"name" => "claude.ai Time Sheet", "source" => "claudeai"})
+
+      # The same name from the task's repository, another server, or no word
+      # of the server at all.
+      for origin <- [
+            %{"name" => "claude.ai Time Sheet", "source" => "project"},
+            %{"name" => "claude_ai_Time_Sheet", "source" => "user"},
+            %{"name" => "claude.ai Time", "source" => "claudeai"},
+            %{"name" => "claude.ai Time Sheet"},
+            %{},
+            "claudeai",
+            nil
+          ] do
+        assert {:unsure, %{server: "claude_ai_Time_Sheet"}} = whoami.(origin)
+      end
+
+      # `source` in the entry says where the server is from. A server whose
+      # name holds `__` is not the one its first part names.
+      assert {:read, _} = ticket.("get_ticket", "tickets", "plugin")
+      assert {:unsure, _} = ticket.("get_ticket", "tickets", "user")
+      assert {:read, _} = ticket.("deep__get_ticket", "tickets", "plugin")
+      assert {:unsure, _} = ticket.("deep__get_ticket", "tickets__deep", "plugin")
+    end
+
+    test "refuses connectors that a tool's name or a person could not tell apart" do
+      for {servers, problem} <- [
+            {[{"tickets", "A"}, {"tickets", "B"}], "are the same server"},
+            {[{"tickets", "A"}, {"tickets_", "B"}], "are the same server"},
+            {[{"tickets__two", "A"}, {"tickets", "B"}], "cannot tell"},
+            {[{"tickets", "Desk"}, {"timesheet", "desk "}], "have the same label"}
+          ] do
+        list = for {server, label} <- servers, do: %{server: server, label: label}
+
+        assert {:error, {:invalid_policy, [message]}} =
+                 Policy.parse("---\nconnectors: #{Jason.encode!(list)}\n---\n")
+
+        assert message =~ problem
+      end
+
+      assert {:ok, %Policy{connectors: [_, _]}} =
+               Policy.parse("---\nconnectors: [{server: tickets}, {server: tickets_two}]\n---\n")
+    end
+
+    test "tells a list with no connectors from a file that says nothing of them" do
+      assert {:ok, %Policy{connectors: [], connectors_given?: true}} =
+               Policy.parse("---\nconnectors: []\n---\n")
+
+      for text <- ["", "# Guidance", "---\nconnectors:\n---\n", "---\nconnectors: []\n"] do
+        assert {:ok, %Policy{connectors: [], connectors_given?: false}} = Policy.parse(text)
+      end
+    end
+
+    test "has no connectors unless the file names some, and none when it cannot be read" do
+      assert {:ok, %Policy{connectors: []}} = Policy.parse("# Guidance")
+      assert Policy.connector("mcp__timesheet_example__create_activity", nil) == nil
+
+      write_policy("delegation:\n  reuse: sometimes")
+      assert Policy.connector("mcp__timesheet_example__create_activity", nil) == nil
+    end
+
+    test "refuses connectors that could never match a tool" do
+      for {yaml, problem} <- [
+            {"connectors: timesheet", "connectors must be a list"},
+            {"connectors:\n  - label: Timesheet", "each entry needs a server"},
+            {"connectors:\n  - server: Time sheet", "letters, digits, _ and - only"},
+            {"connectors:\n  - server: timesheet\n    label: 5", "label of timesheet"},
+            {"connectors:\n  - server: timesheet\n    read: whoami", "read of timesheet"},
+            {"connectors:\n  - server: timesheet\n    source: [user]", "source of timesheet"}
+          ] do
+        assert {:error, {:invalid_policy, [message]}} = Policy.parse("---\n#{yaml}\n---\n")
+        assert message =~ problem
+      end
+    end
+
     test "the starter template is a valid policy" do
       assert {:ok, %Policy{max_concurrent: 4, body: "# How to coordinate" <> _}} = Policy.load()
+    end
+  end
+
+  describe "load_own/0, for a decision that protects something" do
+    setup do
+      repos = Application.get_env(:joseph, :repos)
+      Application.put_env(:joseph, :repos, %{"app" => "/srv/app"})
+
+      on_exit(fn ->
+        if repos,
+          do: Application.put_env(:joseph, :repos, repos),
+          else: Application.delete_env(:joseph, :repos)
+      end)
+    end
+
+    # A section somebody began, or whose lines lost their indent.
+    @emptied [
+      {"sandbox:", "sandbox must be a mapping"},
+      {"sandbox: ~", "sandbox must be a mapping"},
+      {"sandbox:\n  default:", "sandbox.default must be on or off"},
+      {"sandbox:\n  workspaces:", "sandbox.workspaces must be a mapping"},
+      {"sandbox:\n  workspaces:\n    repo:", "sandbox.workspaces.repo must be on or off"},
+      {"sandbox:\n  repos:", "sandbox.repos must be a mapping"},
+      {"sandbox:\n  repos:\n    app:", "sandbox.repos.app must be on or off"},
+      {"sandbox:\n  folders:", "sandbox.folders must be a mapping"},
+      {"sandbox:\n  no_push:", "sandbox.no_push must be a list"}
+    ]
+
+    defp own(yaml) do
+      Joseph.SandboxHelpers.write_policy(yaml)
+      Policy.load_own()
+    end
+
+    test "reads a file with one meaning" do
+      yaml =
+        "sandbox:\n  default: on\n  repos:\n    app: off\n  no_push: [app]\n" <>
+          "  folders:\n    all: [/opt/tools]\n    app: [/opt/app]\n"
+
+      assert {:ok, %Policy{sandbox: %{default: :on, repos: %{"app" => :off}}}} = own(yaml)
+    end
+
+    test "reads nothing that could have been meant another way" do
+      for {yaml, problem} <- [
+            {"sandbox:\n  default: on\nsandbox:\n  default: off", ~s("sandbox" is there twice)},
+            {"sandbox:\n  default: on\n  default: off", ~s("default" is there twice)},
+            {"sandbox:\n  repos:\n    app: on\n    app: off", ~s("app" is there twice)},
+            {"sandbox:\n  folders:\n    all:\n      - path: /a\n        path: /b",
+             ~s("path" is there twice)},
+            {"sandbox:\n  default: on\n...\n--- {limits: {}}", "more than one document"},
+            {"sandbx:\n  default: on", ~s("sandbx" is not a section)},
+            {"sandbox:\n  default: off\nSandbox:\n  default: on", ~s("Sandbox" is not a section)},
+            {"sandbox:\n  defualt: on", ~s(defualt)},
+            {"sandbox:\n  repos:\n    ap: on", ~s(sandbox.repos names "ap")},
+            {"sandbox:\n  no_push: [ap]", ~s(sandbox.no_push names "ap")},
+            {"sandbox:\n  folders:\n    al: [/opt]", ~s(sandbox.folders names "al")}
+          ] do
+        assert {:error, {:invalid_policy, [message]}} = own(yaml), yaml
+        assert message =~ problem
+      end
+    end
+
+    test "refuses a sandbox section, or a key in it, with nothing under it" do
+      for {yaml, problem} <- @emptied do
+        assert {:error, {:invalid_policy, [message]}} = own(yaml), yaml
+        assert message =~ problem
+      end
+    end
+
+    test "which a server with no sandbox reads as not there" do
+      for {yaml, _problem} <- @emptied do
+        Joseph.SandboxHelpers.write_policy(yaml)
+        assert {:ok, %Policy{sandbox: sandbox}} = Policy.load(), yaml
+        assert sandbox == %Policy{}.sandbox
+        assert Joseph.Sandbox.wanted("repo", "app") == {:ok, :off, "sandbox.default=off"}
+      end
     end
   end
 

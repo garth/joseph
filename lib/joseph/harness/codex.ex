@@ -86,11 +86,6 @@ defmodule Joseph.Harness.Codex do
       leaves it to Codex) and `:network_access` (default `true`) are for
       workers
     * `:args` are extra arguments added to every launch
-
-  A task in the sandbox (`Joseph.Sandbox`) has a Codex folder of its own,
-  in its own home, with its rollouts, and the sign-in from a folder the
-  sandboxed agents share (`sandbox_needs/0`, `login_dir/0`). Codex's own
-  sandbox still runs inside it, with the same arguments.
   """
 
   @behaviour Joseph.Harness
@@ -127,12 +122,13 @@ defmodule Joseph.Harness.Codex do
   @worker_opening """
   Nobody reads this terminal: not the user and not Joseph. A reply you \
   write here is seen by nobody. What you find or do reaches someone only through a call to \
-  a joseph tool, and every turn of yours must make one of these three calls, in the exec \
+  a joseph tool, and every turn of yours must make one of these four calls, in the exec \
   tool:
 
       await tools.mcp__joseph__complete_task({outcome: "..."})   // the work is done
       await tools.mcp__joseph__request_input({question: "..."})  // you need an answer first
       await tools.mcp__joseph__fail_task({reason: "..."})        // you cannot finish
+      await tools.mcp__joseph__report_waiting({reason: "...", minutes: 60})  // you wait for something that is not a person
 
   The tools for linked tasks are called the same way:
 
@@ -152,13 +148,14 @@ defmodule Joseph.Harness.Codex do
   """
 
   @worker_closing """
-  Before a turn of yours ends, check that you called complete_task, request_input or \
-  fail_task in it, and if you did not, call one now: a reply left in the terminal is never \
-  seen. The one turn that may end without them is one that sent a peer a message with \
+  Before a turn of yours ends, check that you called complete_task, request_input, \
+  report_waiting or fail_task in it, and if you did not, call one now: a reply left in the \
+  terminal is never seen. The one turn that may end without them is one that sent a peer a message with \
   expects_reply: true and now waits for its answer. In complete_task, put the result itself \
   in outcome, not an account of the work. \
   A question asked with request_input stays open until it is answered, even if \
-  you do more work in the same turn after asking, so do not ask it again.
+  you do more work in the same turn after asking, so do not ask it again. To wait for \
+  something that is not a person, call report_waiting, never request_input.
   """
 
   @brief_footer """
@@ -166,8 +163,8 @@ defmodule Joseph.Harness.Codex do
   From the Joseph server: nobody reads this terminal. When the work is done, call \
   tools.mcp__joseph__complete_task in the exec tool, with the result itself (the answer, \
   figures, findings, links) in outcome. If you need an answer first, call request_input once: \
-  the question stays open while you do anything else in that turn. If you cannot finish, \
-  call fail_task.\
+  the question stays open while you do anything else in that turn. If you must wait for \
+  something that is not a person, call report_waiting. If you cannot finish, call fail_task.\
   """
 
   @impl true
@@ -222,73 +219,7 @@ defmodule Joseph.Harness.Codex do
 
   @impl true
   def capabilities,
-    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
-
-  # The user's settings (`config.toml`) are not among them: they can hold
-  # keys, and name MCP servers and programs to run.
-  @user_files ~w(AGENTS.md prompts)
-
-  @doc """
-  What an agent needs of the user's inside the sandbox
-  (`c:Joseph.Harness.sandbox_needs/0`): the sign-in, and the user's own
-  instructions, prompts and skills.
-
-  The sign-in is `auth.json` in a folder of its own (`login_dir/0`),
-  which the agent may write to, since Codex renews the sign-in there and
-  takes its lock beside it. Codex has no setting for where the sign-in
-  is apart from its whole folder, so the task's own Codex folder gets a
-  link to the file, which Codex follows when it reads the sign-in and
-  when it renews it. Without such a folder, or with no `auth.json` in
-  it, the answer is `{:error, :no_codex_login}`.
-
-  The user's instructions (`AGENTS.md`) and prompts, and each of the
-  user's skills, are those in `.codex` in the user's home, each mounted
-  to read at its own path. The rest of that folder is not in the
-  sandbox: the user's own sign-in, their conversations, and their
-  settings (`config.toml`), which can hold keys and name MCP servers. The
-  model and the effort are the task's, which the server passes at the
-  start.
-  """
-  @impl true
-  def sandbox_needs do
-    with dir when is_binary(dir) <- login_dir(),
-         auth = Path.join(dir, "auth.json"),
-         {:ok, %File.Stat{type: :regular}} <- File.lstat(auth) do
-      folder = Path.join(Joseph.Sandbox.user_home(), ".codex")
-      skills = Path.join(folder, "skills")
-
-      # Codex keeps skills of its own in `.system`, and writes them.
-      names =
-        @user_files ++
-          for name <- list(skills), not String.starts_with?(name, "."), do: "skills/" <> name
-
-      files = for name <- names, path = Path.join(folder, name), File.exists?(path), do: path
-      {:ok, %{read: files, write: [dir], links: [{auth, Path.join(folder, "auth.json")}]}}
-    else
-      _ -> {:error, :no_codex_login}
-    end
-  end
-
-  defp list(dir) do
-    case File.ls(dir) do
-      {:ok, names} -> Enum.sort(names)
-      {:error, _reason} -> []
-    end
-  end
-
-  @doc """
-  The folder that holds the sign-in sandboxed Codex agents share, when
-  the server is told of one (`config :joseph, :codex_login_dir`, from
-  `JOSEPH_CODEX_LOGIN_DIR`), or `nil`. It holds `auth.json`, as
-  `codex login` writes it with `CODEX_HOME` naming the folder, and
-  nothing else of the user's.
-  """
-  def login_dir do
-    case Application.get_env(:joseph, :codex_login_dir) do
-      dir when is_binary(dir) and dir != "" -> dir
-      _ -> nil
-    end
-  end
+    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
 
   @impl true
   def transcript(session, opts), do: Transcript.read(session, opts)
@@ -492,7 +423,7 @@ defmodule Joseph.Harness.Codex do
               {"check_for_update_on_startup", false},
               {[:mcp_servers, :joseph], mcp_server(context)}
             ] ++
-            hooks(context, failed_hook) ++ trust(context) ++ sign_in(context)
+            hooks(context, failed_hook) ++ trust(context)
         ) ++
         Keyword.get(config, :args, []) ++
         if(prompt, do: ["--", prompt], else: [])
@@ -641,12 +572,6 @@ defmodule Joseph.Harness.Codex do
   defp trust(context) do
     [{[:projects], %{context.cwd => %{trust_level: "trusted"}}}]
   end
-
-  # In the sandbox the sign-in is the file the task's Codex folder links
-  # to, so Codex is told to keep it in a file whatever the user's settings
-  # say: there is no keyring there.
-  defp sign_in(%{sandbox: %Joseph.Sandbox{}}), do: [{"cli_auth_credentials_store", "file"}]
-  defp sign_in(_context), do: []
 
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
 end

@@ -16,6 +16,7 @@ defmodule Joseph.SandboxInsideTest do
   @moduletag skip: !usable?() && "bubblewrap cannot make a sandbox here"
 
   @token "invented-token-for-the-sandbox-test"
+  @sign_in ~s({"claudeAiOauth":{"accessToken":"invented-sign-in-for-the-sandbox-test"}})
 
   # What the stand-in tries. It writes one line for each thing it could
   # see, read or do, and the test says which lines there may be.
@@ -27,6 +28,7 @@ defmodule Joseph.SandboxInsideTest do
       echo "uid=$(id -u)"
       echo "home=$HOME"
       echo "home holds:$(ls -A "$HOME" | tr '\\n' ' ')"
+      echo "the user's own home holds:$(ls -A #{quoted(System.user_home!())} 2>/dev/null | tr '\\n' ' ')"
       echo "tmp holds:$(ls -A /tmp | tr '\\n' ' ')"
       echo "names:$(env | cut -d= -f1 | sort | tr '\\n' ' ')"
       echo "token=$CLAUDE_CODE_OAUTH_TOKEN"
@@ -47,6 +49,7 @@ defmodule Joseph.SandboxInsideTest do
       echo "processes:$(for p in /proc/[0-9]*; do cat "$p/comm" 2>/dev/null; done | sort -u | tr '\\n' ' ')"
       echo "run holds:$(ls -A /run | tr '\\n' ' ')"
       [ -e /proc/self/fd/9 ] && echo "the options file is still open"
+      [ -e /proc/self/fd/8 ] && echo "the sandbox's own report is still open"
       [ -S "$JOSEPH_MCP_SOCKET" ] && echo "the tasks socket is there"
       for path in #{Enum.map_join(exists, " ", &quoted/1)}; do
         [ -e "$path" ] && echo "sees $path"
@@ -127,7 +130,8 @@ defmodule Joseph.SandboxInsideTest do
     # for it on a server with no such folder.
     login = Path.join(dir, "login")
     File.mkdir_p!(login)
-    File.write!(Path.join(login, ".credentials.json"), ~s({"invented":"sign-in"}))
+    File.chmod!(login, 0o700)
+    File.write!(Path.join(login, ".credentials.json"), @sign_in)
     Application.put_env(:joseph, :claude_login_dir, login)
 
     token_file = Path.join(dir, "claude-token")
@@ -139,12 +143,11 @@ defmodule Joseph.SandboxInsideTest do
     Application.put_env(:joseph, :repos, %{"app" => source})
     Application.put_env(:joseph, Joseph.MCP, socket: socket)
 
-    start_supervised!(
-      {Joseph.MCP.Server, socket: socket, tasks_socket: Joseph.MCP.tasks_socket_path()}
-    )
-
+    # The sandbox is set up first: a server without one has no tasks'
+    # socket to listen on.
     settings = [claude_token_file: token_file, user_home: home]
     set_up(settings)
+    start_supervised!({Joseph.MCP.Server, socket: socket})
     # The stand-in is in a folder the policy gives every sandboxed task.
     write_policy("sandbox:\n  folders:\n    all:\n      - #{bin}\n")
 
@@ -167,7 +170,13 @@ defmodule Joseph.SandboxInsideTest do
         Path.join(folder, "secret.txt")
       end
 
-    {:ok, workspace} = Workspaces.create(%{type: "repo", repo: "app", branch: "task-inside"})
+    # A sandboxed task on a repository works in a repository of its own,
+    # which the server makes with git confined.
+    jail = Application.get_env(:joseph, :git_jail)
+    Application.put_env(:joseph, :git_jail, bwrap())
+
+    {:ok, workspace} =
+      Workspaces.create(%{type: "repo", repo: "app", branch: "task-inside"}, sandbox: true)
 
     session =
       create_session(%{workspace_id: workspace.id})
@@ -177,11 +186,16 @@ defmodule Joseph.SandboxInsideTest do
     on_exit(fn ->
       Tmux.kill(session)
 
+      if jail,
+        do: Application.put_env(:joseph, :git_jail, jail),
+        else: Application.delete_env(:joseph, :git_jail)
+
       for key <- [:repos, Joseph.MCP, ClaudeCode, :claude_login_dir],
           do: Application.delete_env(:joseph, key)
 
       File.rm_rf!(dir)
       File.rm_rf!(Path.join(Joseph.Paths.get(:workspaces), "app"))
+      File.rm_rf!(Workspaces.Copy.root())
       File.rm_rf!(scratch.path)
 
       for id <- [session.id, neighbour.id] do
@@ -271,30 +285,37 @@ defmodule Joseph.SandboxInsideTest do
           Path.join(home, ".claude/projects/p/other.jsonl")
         ]
 
-    exists = [
-      System.user_home!(),
-      Path.join(home, ".secrets"),
-      Path.join(home, ".ssh"),
-      Path.join(home, ".claude/.credentials.json"),
-      Path.join(home, ".claude/projects"),
-      Path.join(home, ".config/git/credentials"),
-      "/run/secrets",
-      "/run/user",
-      "/run/dbus",
-      "/run/systemd",
-      "/var/lib",
-      "/var/run",
-      "/nix/var",
-      "/nix/var/nix/daemon-socket/socket",
-      tmux_socket(),
-      "/etc/shadow",
-      "/etc/ssh",
-      database,
-      Joseph.Paths.get(:sandboxes),
-      context.socket,
-      other,
-      Path.join(dir, "data")
-    ]
+    # The home of the user who runs the tests. Where the tests keep their
+    # folders under it, the way to the ones mounted for the task is there.
+    own_home = System.user_home!()
+    under_home? = String.starts_with?(dir, own_home <> "/")
+
+    exists =
+      if(under_home?, do: [], else: [own_home]) ++
+        [
+          Path.join(home, ".secrets"),
+          Path.join(home, ".ssh"),
+          Path.join(home, ".claude/.credentials.json"),
+          Path.join(home, ".claude/projects"),
+          Path.join(home, ".config/git/credentials"),
+          "/run/secrets",
+          "/run/user",
+          "/run/dbus",
+          "/run/systemd",
+          "/var/lib",
+          "/var/run",
+          "/nix/var",
+          "/nix/var/nix/daemon-socket/socket",
+          tmux_socket(),
+          "/etc/shadow",
+          "/etc/ssh",
+          database,
+          Joseph.Paths.get(:sandboxes),
+          context.socket,
+          source,
+          other,
+          Path.join(dir, "data")
+        ]
 
     writes = [
       Path.join(common, "config"),
@@ -353,6 +374,12 @@ defmodule Joseph.SandboxInsideTest do
     # way to the ones mounted for it is there, and nothing else.
     assert length(lines |> line("tmp holds:") |> String.split()) <= 1
 
+    # The same goes for the home of the user who runs the tests: it holds
+    # the way to the task's folders where the tests keep theirs under it,
+    # and otherwise it is not there at all.
+    held = lines |> line("the user's own home holds:") |> String.split()
+    assert length(held) <= if(under_home?, do: 1, else: 0), shown
+
     # Its processes are its own: the launcher, tmux and the server are not
     # among them.
     assert line(lines, "pid1=") == "bwrap"
@@ -364,9 +391,9 @@ defmodule Joseph.SandboxInsideTest do
     refute shown =~ "read ", shown
     refute shown =~ "wrote ", shown
     refute shown =~ "an invented secret"
-    refute shown =~ "changed the repository's settings"
     refute shown =~ "systemd-run worked"
     refute shown =~ "the options file is still open"
+    refute shown =~ "the sandbox's own report is still open"
 
     assert line(lines, "run holds:") |> String.split() |> Enum.sort() == ["current-system"] or
              line(lines, "run holds:") |> String.split() == []
@@ -391,7 +418,7 @@ defmodule Joseph.SandboxInsideTest do
     # commit to under the user's name. The Nix daemon was not asked, so
     # its socket is not.
     assert line(lines, "login=") == login
-    assert line(lines, "sign-in=") == ~s({"invented":"sign-in"})
+    assert line(lines, "sign-in=") == @sign_in
     assert "renewed the sign-in" in lines
     assert File.read!(Path.join(login, ".credentials.json")) == "renewed\n"
     assert line(lines, "token=") == ""
@@ -419,6 +446,18 @@ defmodule Joseph.SandboxInsideTest do
              System.cmd("git", ["-C", workspace.path, "log", "-1", "--format=%an: %s"])
 
     assert subject == "A Task: made inside\n"
+
+    # The repository it works in is its own, settings and all, so what it
+    # changed there is in its folder. The listed repository has none of
+    # it: not the setting, the commit or the branch.
+    assert "changed the repository's settings" in lines
+    assert workspace.copy
+    assert File.read!(Path.join(workspace.path, ".git/config")) =~ "hooksPath"
+    refute File.read!(Path.join(common, "config")) =~ "hooksPath"
+    {listed, 0} = System.cmd("git", ["-C", source, "log", "--all", "--format=%s"])
+    refute listed =~ "made inside"
+    {branches, 0} = System.cmd("git", ["-C", source, "branch", "--format=%(refname:short)"])
+    refute "aside" in String.split(branches)
 
     # Outside, nothing of the launch is left that holds the token.
     refute File.exists?(Path.join(launch.runtime_dir, "sandbox.args"))
@@ -467,14 +506,66 @@ defmodule Joseph.SandboxInsideTest do
     refute screen =~ @token
   end
 
+  test "the task's repository stays while its agent runs, and goes once it has ended", context do
+    %{session: session, workspace: workspace, command: command, source: source} = context
+
+    File.write!(command, """
+    #!/bin/sh
+    {
+      echo made > made.txt && git status --short && git add made.txt &&
+        git commit --quiet -m "made inside" && git log --oneline && git gc --quiet
+    } > "$JOSEPH_FILES_DIR/probe.part" 2>&1
+    mv "$JOSEPH_FILES_DIR/probe.part" "$JOSEPH_FILES_DIR/probe"
+    exec cat
+    """)
+
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert {:ok, _} = ClaudeCode.start(session, "the brief", launch)
+    assert Enum.any?(probe(session), &(&1 =~ "made inside"))
+
+    # The session no longer counts as using it, and the agent is still there.
+    session
+    |> Ecto.Changeset.change(status: "archived", cleaned_up_at: DateTime.utc_now())
+    |> Repo.update!()
+
+    assert {:kept, {:git, reason}} = Workspaces.release(workspace)
+    assert reason =~ "still has its folder open"
+    assert File.exists?(Path.join(workspace.path, "made.txt"))
+
+    Tmux.kill(session)
+    wait_for(fn -> not Workspaces.Copy.open?(workspace.path) end)
+    assert {:removed, _} = Workspaces.release(workspace)
+    refute File.exists?(workspace.path)
+    {subject, 0} = System.cmd("git", ["-C", source, "log", "-1", "--format=%s", "task-inside"])
+    assert subject == "made inside\n"
+  end
+
+  @tag :capture_log
   test "with nothing to sign in with, nothing is started", context do
     %{session: session, command: command, dir: dir, login: login} = context
     File.write!(command, "#!/bin/sh\ntouch \"$JOSEPH_FILES_DIR/started\"\nexec cat\n")
     File.chmod!(command, 0o755)
     {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
 
-    # A folder for the sign-in with no sign-in in it, and then neither a
-    # folder nor a token.
+    # A folder for the sign-in that others can reach, one with no sign-in
+    # in it, and then neither a folder nor a token.
+    File.chmod!(login, 0o755)
+    assert ClaudeCode.sandbox_needs() == {:error, :no_claude_login}
+
+    assert Harness.launch_context(session, ClaudeCode, []) ==
+             {:error, {:sandbox, :no_claude_login}}
+
+    assert ClaudeCode.start(session, "the brief", launch) ==
+             {:error, {:sandbox, :no_claude_login}}
+
+    File.chmod!(login, 0o700)
+    File.write!(Path.join(login, ".credentials.json"), "{}")
+    assert ClaudeCode.sandbox_needs() == {:error, :no_claude_login}
+
+    assert ClaudeCode.start(session, "the brief", launch) ==
+             {:error, {:sandbox, :no_claude_login}}
+
     File.rm!(Path.join(login, ".credentials.json"))
     assert ClaudeCode.sandbox_needs() == {:error, :no_claude_login}
 
@@ -493,13 +584,100 @@ defmodule Joseph.SandboxInsideTest do
     assert Sandbox.explain(:no_claude_login) =~ "Nothing was started."
   end
 
+  @tag :capture_log
+  test "a sandbox that bubblewrap cannot make in the end is not a start", context do
+    %{session: session, command: command, dir: dir} = context
+    File.write!(command, "#!/bin/sh\ntouch \"$JOSEPH_FILES_DIR/started\"\nexec cat\n")
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    started = Path.join(Joseph.Files.dir(session.id), "started")
+
+    # Everything was checked, and then bubblewrap is told to mount a
+    # folder that has gone.
+    missing = ["--ro-bind", Path.join(dir, "gone-since"), "/mnt"]
+    broken = %{launch | sandbox: %{launch.sandbox | args: launch.sandbox.args ++ missing}}
+
+    assert ClaudeCode.start(session, "the brief", broken) == {:error, {:sandbox, :not_entered}}
+    assert ClaudeCode.status(session) == :exited
+    assert Tmux.last_launch(session) == :none
+    refute File.exists?(started)
+    # Nothing with the session's token in it is left.
+    refute File.exists?(Path.join(launch.runtime_dir, "launch.sh"))
+    refute File.exists?(Path.join(launch.runtime_dir, "sandbox.args"))
+
+    # The same for a command that is there and cannot be run, and for one
+    # that is not in the sandbox.
+    File.write!(command, "#!/no/such/interpreter\n")
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert ClaudeCode.start(session, "the brief", launch) == {:error, {:sandbox, :not_entered}}
+    assert Tmux.last_launch(session) == :none
+
+    File.rm!(command)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert ClaudeCode.start(session, "the brief", launch) == {:error, {:sandbox, :not_entered}}
+    assert ClaudeCode.status(session) == :exited
+    assert Tmux.last_launch(session) == :none
+  end
+
+  test "an agent that is over at once has started", context do
+    %{session: session, command: command} = context
+    File.write!(command, "#!/bin/sh\nexit 0\n")
+    File.chmod!(command, 0o755)
+
+    for _ <- 1..5 do
+      {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+      assert {:ok, _native_id} = ClaudeCode.start(session, "the brief", launch)
+      Tmux.kill(session)
+      assert wait_for(fn -> Tmux.presence(session) == :gone end)
+    end
+  end
+
+  test "after a restart a launcher that ran is a start only if the sandbox said so", context do
+    %{session: session, command: command} = context
+    File.write!(command, "#!/bin/sh\nexec cat\n")
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert {:ok, native_id} = ClaudeCode.start(session, "the brief", launch)
+    assert {:ran, %{native_session_id: ^native_id}} = Tmux.last_launch(session)
+
+    # As it is while bubblewrap is still at work: the launcher has run and
+    # nothing has been said from inside.
+    File.write!(Path.join(launch.runtime_dir, "sandbox.inside"), "")
+    assert Tmux.last_launch(session) == {:error, :sandbox_not_entered}
+
+    # An agent that was over before anybody looked inside did start, and
+    # one that bubblewrap says ended otherwise did not.
+    status = Path.join(launch.runtime_dir, "sandbox.status")
+    before = File.read!(status)
+    File.write!(status, before <> ~s({ "exit-code": 127 }\n))
+    assert Tmux.last_launch(session) == {:error, :sandbox_not_entered}
+    File.write!(status, before <> ~s({ "exit-code": 0 }\n))
+    assert {:ran, %{native_session_id: ^native_id}} = Tmux.last_launch(session)
+    File.write!(status, before)
+
+    # While it runs, no other task starts if nobody knows what this one
+    # may write to: an earlier version of the server left no record.
+    record = Path.join(Path.dirname(Sandbox.home(session.id)), "written")
+    assert File.exists?(record)
+    File.rm!(record)
+    {:ok, other} = Joseph.Sessions.create_session(%{kind: "worker", harness: "claude_code"})
+
+    assert Sandbox.plan(other, %{cwd: launch.cwd, env: %{}, runtime_dir: launch.runtime_dir}) ==
+             {:error, {:unrecorded, session.name || session.id}}
+
+    # A terminal that ends like that started no agent.
+    Tmux.kill(session)
+    assert wait_for(fn -> Tmux.presence(session) == :gone end)
+    assert Tmux.last_launch(session) == :none
+  end
+
   @tag skip:
          !File.exists?("/nix/var/nix/daemon-socket/socket") && "this machine has no Nix daemon"
   test "the Nix daemon's socket is there, and nothing else of Nix's, when the daemon does not trust the user",
        context do
     %{session: session, command: command, dir: dir} = context
     nix = Path.join(dir, "nix")
-    File.write!(nix, "#!/bin/sh\necho '{\"trusted\":false}'\n")
+    File.write!(nix, "#!/bin/sh\necho '{\"trusted\":false,\"url\":\"daemon\"}'\n")
     File.chmod!(nix, 0o755)
     set_up(Keyword.put(context.settings, :nix, nix))
 

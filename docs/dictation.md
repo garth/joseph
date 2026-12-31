@@ -14,7 +14,7 @@ The correction pass never leaves the machine and has three steps:
 
 - Misheard forms the glossary lists, or that dictation has learned, are put right first.
 - A glossary matcher (`Joseph.Dictation.Matcher`) compares every span of one to three words with each term by spelling and by sound (Jaro–Winkler, edit distance, Metaphone), and applies the matches it is sure of: "live view" is LiveView, "Gluhwei" is Glühwein.
-- The matches it is not sure of ("fable" for Fable, "hit" for HIIT, "vulcan" for Vulkan) go to the local model, Qwen3.5-4B under `llama-server`, with the sentence and a few recent messages of the conversation you are dictating into: the task's own messages and notes in a task, Joseph's conversation in Joseph's box. A JSON schema holds its answer to one true or false for each, so it cannot change any other word. If it gives no usable answer, or is asleep and slow to wake, the matcher's fixes stand alone. The names of open tasks are among the terms it matches, except those that look like identifiers.
+- The matches it is not sure of ("fable" for Fable, "hit" for HIIT, "vulcan" for Vulkan) go to the local model, Qwen3.5-4B under `llama-server`, with the sentence and a few recent messages of the conversation you are dictating into: the task's own messages and notes in a task, Joseph's conversation in Joseph's box. A JSON schema holds its answer to one true or false for each, so it cannot change any other word. If it gives no usable answer, or is asleep and slow to wake, the matcher's fixes stand alone. The names of open tasks are among the terms it matches, except those that look like identifiers. Nobody chose those names as dictation words, and nobody chose the harvested terms of a workspace either, so the matcher is never sure of a match with one: the model decides each, and with the `matcher` backend, or when the model gives no answer, your words stay as you said them. A term that is also in a glossary, a repository's name or one of Joseph's names is corrected as before.
 
 When the pass does less than it should, a short note appears for a few seconds beside the box: the GPU was busy for over 15 seconds, the model gave no answer, or the pass would have changed over half the words and was dropped. Each pass also sends a `[:joseph, :dictation, :correction]` telemetry event with counts (aliases, sure matches, doubtful ones, accepted, changes) and the outcome, and writes a debug log line with the same. Never the words.
 
@@ -40,7 +40,7 @@ In the Android app, from version 0.4.1, holding the phone's power button can sta
 
 A Flic button in the Android app is planned and will drive dictation the same way; [push-to-talk-plan.md](push-to-talk-plan.md) has the plan.
 
-Not built yet: picking up again after a dropped connection, and stopping by itself after a silence (the rest of phase C of #70). The opt-in pass through Claude is off and not built; it waits on the choice between an API key and `claude -p`.
+A dictation started with the microphone button does not pick up again after a dropped connection, and does not stop by itself after a silence.
 
 ### How well it corrects
 
@@ -218,7 +218,7 @@ Dictation keeps two more files beside it, in the same format, which you can chan
 Each workspace can have words of its own, such as the acronyms and product names of one repository. They count only when you dictate into a task that has that workspace (a repository or a named workspace); Joseph's own box keeps the global vocabulary.
 
 - **Workspace glossary.** `dictation/workspaces/<name>.md` in the vault, in the format above, where `<name>` is the repository's name or the folder name of the named workspace. Say to Joseph: "add Zorblax, misheard as sore black, to the dictation glossary of the acme workspace", and it writes the file for you. There is no editor in the web app for it.
-- **Harvested terms.** From the workspace's `README.md`, `CLAUDE.md` and `AGENTS.md`, the server takes capitals of two to six letters used at least twice (QXZ), CamelCase words and uncommon capitalised words in headings, the most used first, at most twelve. Common English words and identifier-like names stay out. The result is cached until a file changes.
+- **Harvested terms.** From the workspace's `README.md`, `CLAUDE.md` and `AGENTS.md`, the server takes capitals of two to six letters used at least twice (QXZ), CamelCase words and uncommon capitalised words in headings, the most used first, at most twelve. Common English words and identifier-like names stay out, and so does every line that holds something that looks like a secret. A file that is a link, or anything but an ordinary file, is not read. The result is cached until a file changes.
 
 The order is: the workspace glossary, the harvested terms, then the global glossary, the repositories, open tasks and Joseph's names. Whisper's prompt is cut at the end when it is full (about 380 letters), so the workspace's own words are the last to go. Misheard forms in a workspace glossary are put right too, before the global ones.
 
@@ -266,7 +266,7 @@ All three run as a user of their own (`DynamicUser`), see no device but the GPU'
 | `services.joseph.dictation.quick.keyFile` | none | A file holding an Anthropic API key, outside the Nix store and readable by the server's user. The server reads it at each request and never logs it. Agents run as the same user and can read it too, so use a key made for this, with a spending limit. |
 | `services.joseph.dictation.quick.place.name`, `latitude`, `longitude` | none | Optional. The place the weather is for when the phone cannot say where it is: its name as the answer says it, and its coordinates. Give all three or none. With none, such a request is told why there is no forecast. The name is sent nowhere. |
 | `services.joseph.dictation.correction.backend` | `"local"` | `"off"`, `"matcher"` (the glossary matcher alone, no model) or `"local"` (the matcher and the local model; adds `joseph-llm` and `joseph-llm-restart.path`). Without the module, `local` with no `JOSEPH_LLM_URL` counts as `off`. |
-| `services.joseph.dictation.correction.claude` | `false` | The opt-in pass through Claude. Not built: it changes nothing yet. |
+| `services.joseph.dictation.correction.claude` | `false` | Does nothing: the pass through Claude it was for was never built. |
 | `services.joseph.dictation.correction.local.package` | `llama-cpp-vulkan`, `llama-cpp-rocm` with `gpu` and `rocm`, or `llama-cpp` with `gpu = false` | The llama.cpp build with `llama-server`. |
 | `services.joseph.dictation.correction.local.model` | Qwen3.5-4B Q4_K_M | Any GGUF instruction model. |
 | `services.joseph.dictation.correction.local.rocm` | `false` | Run the local model with llama.cpp's ROCm build rather than Vulkan, on an AMD GPU; it adds about 2 GB to the store and gives `joseph-llm` `/dev/kfd`. It needs `dictation.gpu`; with `gpu = false` it is ignored and the module warns. Recommended on AMD, because of the NaN fault under [Known issues](#known-issues). It is not the default because it is for AMD alone, and the module cannot tell which GPU a host has. |

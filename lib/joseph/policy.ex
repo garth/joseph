@@ -55,6 +55,14 @@ defmodule Joseph.Policy do
       `peer_reply_wait` (30m) and `chain_join_window` (30m).
     * `links.across_repositories`: whether Joseph may link two tasks on
       different repositories. Off unless it is `true`.
+    * `connectors`: the MCP servers whose tools change something outside
+      this machine, such as a ticket system or a time tracker. Each entry
+      has `server`, the server's name as it stands in its tools' names
+      (`mcp__<server>__<tool>`), `label`, what the person calls it, and
+      `read`, the tools that only read. A Claude Code task asks the
+      person before it calls any other tool of that server, one the list
+      has never heard of included (`connector/2`). `source`, where Claude
+      Code has the server from, is needed only when it is not the usual one.
 
   A model or effort its harness does not take makes the file invalid, so a
   slip is found when the file is read and not when a task is launched.
@@ -91,6 +99,13 @@ defmodule Joseph.Policy do
             across_repositories: false,
             # Which tasks run in a sandbox (`sandboxed?/3`).
             sandbox: %{default: :off, workspaces: %{}, repos: %{}, folders: %{}, no_push: []},
+            # What is wrong with that section, where a server with no
+            # sandbox left it out (`load/0`).
+            sandbox_problem: nil,
+
+            # Each `%{server: name, label: text, read: [tool]}`.
+            connectors: [],
+            connectors_given?: false,
             body: "",
             version: nil
 
@@ -118,11 +133,23 @@ defmodule Joseph.Policy do
 
   def path, do: Path.join(Paths.get(:config), "AGENTS.md")
 
-  @doc "Reads the policy. Returns `{:ok, policy}` or `{:error, {:invalid_policy, problems}}`."
+  @doc """
+  Reads the policy. Returns `{:ok, policy}` or `{:error, {:invalid_policy, problems}}`.
+
+  On a server with no sandbox a mistake in the `sandbox` section stops
+  nothing, since the section could sandbox nothing there. A key written
+  twice is one, and so is a repository that is not listed. The section is
+  then left out and `sandbox_problem` says what is wrong with it, which
+  the log and the answer to `start_task` pass on. A section without a
+  mistake counts there too: a task it puts in the sandbox is refused
+  (`Joseph.Sandbox.able/4`).
+  """
   def load do
     case File.read(path()) do
       {:ok, text} ->
-        parse(text)
+        if Joseph.Sandbox.command(),
+          do: read(text, &unset_empty/1),
+          else: text |> read(&unset_empty/1, false) |> meant(text)
 
       {:error, :enoent} ->
         parse(File.read!(template()))
@@ -132,13 +159,155 @@ defmodule Joseph.Policy do
     end
   end
 
+  # Leaves out a `sandbox` section that is there twice, has a key twice or
+  # names a repository that is not listed, as `read/3` does for one with
+  # any other mistake.
+  defp meant({:ok, %__MODULE__{sandbox_problem: nil} = policy}, text) do
+    with {yaml, _body} <- split(text),
+         {:ok, documents} = YamlElixir.read_all_from_string(yaml, maps_as_keywords: true),
+         nil <- repeated(for {"sandbox", _} = pair <- List.last(documents) || [], do: pair),
+         :ok <- listed(policy) do
+      {:ok, policy}
+    else
+      :none -> {:ok, policy}
+      {:error, {:invalid_policy, problems}} -> without_sandbox(policy, Enum.join(problems, "; "))
+      key -> without_sandbox(policy, twice(key))
+    end
+  end
+
+  defp meant(read, _text), do: read
+
+  defp without_sandbox(policy, problem),
+    do: {:ok, %{policy | sandbox: %__MODULE__{}.sandbox, sandbox_problem: problem}}
+
+  defp twice(key), do: "the key #{inspect(key)} is there twice in one section"
+
+  @doc """
+  Reads the policy for a decision that protects something: whether a
+  task runs in the sandbox, and whether the server pushes for one. The
+  file itself has to be there, with front matter that opens, closes and
+  sets something. `load/0` reads the starter in place of a missing file,
+  and gives every setting its default for a file that is empty or was cut
+  short. The defaults sandbox nothing and allow every push, so here each
+  of those is `{:error, {:invalid_policy, problems}}`.
+
+  So is anything this reader could understand in another way than it was
+  meant: a key written twice, of which YAML keeps one, a second document,
+  which would be read in place of the first, a name in the `sandbox`
+  section that is no listed repository, and that section, or a key in it,
+  with nothing under it, which `parse/1` reads as one that is not there.
+  """
+  def load_own do
+    with {:ok, text} <- File.read(path()),
+         {yaml, _body} <- split(text),
+         {:ok, data} when data != %{} <- read_yaml(yaml),
+         :ok <- one_reading(yaml),
+         :ok <- known(data),
+         {:ok, policy} <- read(text, & &1),
+         :ok <- listed(policy) do
+      {:ok, policy}
+    else
+      {:ok, _nothing} ->
+        {:error, {:invalid_policy, ["#{path()}: the front matter sets nothing"]}}
+
+      :none ->
+        {:error, {:invalid_policy, ["#{path()}: no front matter that opens and closes"]}}
+
+      {:error, {:invalid_policy, _problems}} = error ->
+        error
+
+      {:error, reason} ->
+        {:error, {:invalid_policy, ["#{path()}: #{:file.format_error(reason)}"]}}
+    end
+  end
+
+  @sections ~w(delegation workspaces coordinator limits links sandbox connectors)
+
+  # A slip in the name of a section would leave the section out, and one
+  # in `sandbox` would turn the sandbox off.
+  defp known(data) do
+    case Map.keys(data) -- @sections do
+      [] ->
+        :ok
+
+      keys ->
+        {:error,
+         {:invalid_policy,
+          for(key <- keys, do: "#{inspect(key)} is not a section the server knows")}}
+    end
+  end
+
+  defp one_reading(yaml) do
+    with {:ok, [document]} <- YamlElixir.read_all_from_string(yaml, maps_as_keywords: true),
+         nil <- repeated(document) do
+      :ok
+    else
+      {:ok, _documents} -> invalid("the front matter holds more than one document")
+      {:error, error} -> invalid("front matter: " <> Exception.message(error))
+      key -> invalid(twice(key))
+    end
+  end
+
+  # The first key that is twice in one mapping, read as a list of pairs.
+  defp repeated([{_key, _value} | _] = pairs) do
+    keys = for {key, _value} <- pairs, do: key
+
+    List.first(keys -- Enum.uniq(keys)) ||
+      Enum.find_value(pairs, fn {_key, value} -> repeated(value) end)
+  end
+
+  defp repeated(list) when is_list(list), do: Enum.find_value(list, &repeated/1)
+  defp repeated(_value), do: nil
+
+  # A slip in a repository's name would leave the one that was meant out
+  # of the sandbox, or let its work be pushed.
+  defp listed(%__MODULE__{sandbox: sandbox}) do
+    listed = Map.keys(Application.get_env(:joseph, :repos, %{}))
+
+    named =
+      for {key, names} <- [
+            repos: Map.keys(sandbox.repos),
+            folders: Map.keys(sandbox.folders) -- ["all"],
+            no_push: sandbox.no_push
+          ],
+          name <- names,
+          name not in listed,
+          do: "sandbox.#{key} names #{inspect(name)}, which is not a listed repository"
+
+    if named == [], do: :ok, else: {:error, {:invalid_policy, named}}
+  end
+
+  defp invalid(problem), do: {:error, {:invalid_policy, [problem]}}
+
   @doc "The starter AGENTS.md that ships with Joseph."
   def template, do: Application.app_dir(:joseph, "priv/templates/AGENTS.md")
 
-  @doc "Reads a policy from the text of an AGENTS.md."
-  def parse(text) when is_binary(text) do
-    with {:ok, yaml, body} <- split(text),
-         {:ok, data} <- read_yaml(yaml) do
+  @doc """
+  Reads a policy from the text of an AGENTS.md. A `sandbox` section with
+  nothing under it, or a key in it with nothing, sets nothing, as in any
+  other section.
+  """
+  def parse(text) when is_binary(text), do: read(text, &unset_empty/1)
+
+  defp unset_empty(%{"sandbox" => section} = data),
+    do: %{data | "sandbox" => filled(section || %{})}
+
+  defp unset_empty(data), do: data
+
+  defp filled(%{} = map),
+    do: for({key, value} <- map, value != nil, into: %{}, do: {key, filled(value)})
+
+  defp filled(value), do: value
+
+  # `prepare` is given what the front matter says before it is checked.
+  # With `strict?` false a mistake in the `sandbox` section is put in
+  # `sandbox_problem`, and the section is left out.
+  defp read(text, prepare, strict? \\ true) do
+    # A text with no front matter is all guidance.
+    {yaml, body} = with :none <- split(text), do: {"", text}
+
+    with {:ok, data} <- read_yaml(yaml) do
+      data = prepare.(data)
       delegation = section(data, "delegation")
       workspaces = section(data, "workspaces")
       coordinator = section(data, "coordinator")
@@ -146,6 +315,12 @@ defmodule Joseph.Policy do
       links = section(data, "links")
       sandbox = section(data, "sandbox")
       defaults = %__MODULE__{}
+
+      {sandbox, sandbox_problem} =
+        case sandbox(data, sandbox) do
+          {:error, problem} when not strict? -> {{:ok, defaults.sandbox}, problem}
+          read -> {read, nil}
+        end
 
       default_harness = string(delegation, "delegation.default_harness", defaults.default_harness)
 
@@ -168,7 +343,12 @@ defmodule Joseph.Policy do
         limits: limits(limits),
         across_repositories:
           one_of(links, "links.across_repositories", [true, false], defaults.across_repositories),
-        sandbox: sandbox(data, sandbox)
+        sandbox: sandbox,
+        sandbox_problem: {:ok, sandbox_problem},
+        connectors: connectors(data["connectors"]),
+        # `connectors: []` says that there are none. A file that leaves the
+        # key out, or that lost its front matter, says nothing about them.
+        connectors_given?: {:ok, is_list(data["connectors"])}
       ]
 
       case for {_field, {:error, problem}} <- fields, do: problem do
@@ -287,7 +467,8 @@ defmodule Joseph.Policy do
 
   # The `sandbox` section. A section that is there and is not a mapping is
   # a mistake, and so is a name or a value it does not know: a slip there
-  # must not read as off.
+  # must not read as off. One with nothing in it gets here only from
+  # `load_own/0`, for a server that has a sandbox.
   defp sandbox(data, section) do
     with :ok <- mapping(data, "sandbox"),
          :ok <- known(section, "sandbox", ~w(default workspaces repos folders no_push)),
@@ -345,8 +526,7 @@ defmodule Joseph.Policy do
   end
 
   defp mapping(data, name) do
-    case Map.get(data, name) do
-      nil -> :ok
+    case Map.get(data, name, %{}) do
       %{} -> :ok
       other -> {:error, "#{name} must be a mapping, not #{inspect(other)}"}
     end
@@ -360,10 +540,7 @@ defmodule Joseph.Policy do
   end
 
   defp switches(section, name) do
-    case Map.get(section, key(name)) do
-      nil ->
-        {:ok, %{}}
-
+    case Map.get(section, key(name), %{}) do
       %{} = map ->
         Enum.reduce_while(map, {:ok, %{}}, fn {entry, value}, {:ok, done} ->
           case mode(value, "#{name}.#{entry}") do
@@ -391,11 +568,137 @@ defmodule Joseph.Policy do
   defp mode("off", _name), do: {:ok, :off}
   defp mode(other, name), do: {:error, "#{name} must be on or off, not #{inspect(other)}"}
 
+  @doc """
+  What the policy says of the tool `name`, as a harness names it
+  (`mcp__<server>__<tool>`), called on the MCP server `origin`:
+
+    * `{:read, connector}` for a tool on a connector's `read` list
+    * `{:change, connector}` for any other tool of a connector
+    * `{:unsure, connector}` for a tool whose name begins like a
+      connector's while `origin` is another server, or is not known
+    * `nil` for a tool of no connector
+
+  `origin` is what Claude Code says of the server, a map with its
+  `"name"` and `"source"`. A tool's name alone does not tell which server
+  has it: `a__b` in it may be the server `a__b` or the tool `b__…` of the
+  server `a`, and a server of the same name can come from the task's own
+  repository. A policy that cannot be read gives `nil`, and the caller then
+  asks as it does for any tool.
+  """
+  def connector(name, origin) when is_binary(name) do
+    with {:ok, %__MODULE__{connectors: connectors}} <- load(),
+         %{} = connector <- Enum.find(connectors, &String.starts_with?(name, prefix(&1))) do
+      tool = String.replace_prefix(name, prefix(connector), "")
+
+      cond do
+        not from?(connector, origin) -> {:unsure, connector}
+        tool in connector.read -> {:read, connector}
+        true -> {:change, connector}
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  def connector(_name, _origin), do: nil
+
+  defp prefix(%{server: server}), do: "mcp__#{server}__"
+
+  defp from?(connector, %{"name" => name, "source" => source})
+       when is_binary(name) and is_binary(source),
+       do: plain(name) == plain(connector.server) and source in connector.sources
+
+  defp from?(_connector, _origin), do: false
+
+  # A server's name as a tool's name has it, with every other character
+  # turned to `_`. Claude Code does not say how it treats a run of them, so
+  # a run counts as one.
+  defp plain(name) do
+    name |> String.replace(~r/[^A-Za-z0-9-]+/, "_") |> String.trim("_")
+  end
+
+  defp connectors(nil), do: {:ok, []}
+
+  defp connectors(entries) when is_list(entries) do
+    entries = Enum.map(entries, &connector_entry/1)
+
+    case Enum.filter(entries, &is_binary/1) do
+      [] -> distinct(entries)
+      problems -> {:error, Enum.join(problems, "; ")}
+    end
+  end
+
+  defp connectors(other), do: {:error, "connectors must be a list, not #{inspect(other)}"}
+
+  # Two entries that could both be meant by one tool, or that a person
+  # could not tell apart on a request, are an error.
+  defp distinct(entries) do
+    pairs = for {a, i} <- Enum.with_index(entries), b <- Enum.drop(entries, i + 1), do: {a, b}
+
+    problem =
+      Enum.find_value(pairs, fn {a, b} ->
+        cond do
+          plain(a.server) == plain(b.server) ->
+            "connectors: #{a.server} and #{b.server} are the same server"
+
+          String.starts_with?(prefix(a), prefix(b)) or String.starts_with?(prefix(b), prefix(a)) ->
+            "connectors: a tool's name cannot tell #{a.server} from #{b.server}"
+
+          same_label?(a.label, b.label) ->
+            "connectors: #{a.server} and #{b.server} have the same label"
+
+          true ->
+            nil
+        end
+      end)
+
+    if problem, do: {:error, problem}, else: {:ok, entries}
+  end
+
+  defp same_label?(a, b),
+    do: String.downcase(String.trim(a)) == String.downcase(String.trim(b))
+
+  # Where Claude Code has a server from. A connector of the person's
+  # claude.ai account is `claudeai`. Any other is one that they set up
+  # themselves, and not one that a repository (`project`) or a plugin brings.
+  defp sources("claude_ai_" <> _), do: ["claudeai"]
+  defp sources(_server), do: ~w(user local managed enterprise)
+
+  # The name is checked against what a harness makes of a server's name,
+  # so that an entry that could never match is found when the file is read.
+  defp connector_entry(%{"server" => server} = entry) when is_binary(server) do
+    label = Map.get(entry, "label", server)
+    read = Map.get(entry, "read") || []
+    source = Map.get(entry, "source")
+
+    cond do
+      not String.match?(server, ~r/\A[A-Za-z0-9_-]+\z/) ->
+        "connectors: server must be the name in its tools' names, " <>
+          "letters, digits, _ and - only, not #{inspect(server)}"
+
+      not (is_binary(label) and String.trim(label) != "") ->
+        "connectors: the label of #{server} must be a string, not #{inspect(label)}"
+
+      not (is_list(read) and Enum.all?(read, &is_binary/1)) ->
+        "connectors: read of #{server} must be a list of tool names, not #{inspect(read)}"
+
+      not (is_nil(source) or (is_binary(source) and source != "")) ->
+        "connectors: source of #{server} must be a string, not #{inspect(source)}"
+
+      true ->
+        sources = if source, do: [source], else: sources(server)
+        %{server: server, label: label, read: read, sources: sources}
+    end
+  end
+
+  defp connector_entry(other),
+    do: "connectors: each entry needs a server, not #{inspect(other)}"
+
   defp split(text) do
     case Regex.run(~r/\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?\z/s, text) do
-      [_, yaml] -> {:ok, yaml, ""}
-      [_, yaml, body] -> {:ok, yaml, body}
-      nil -> {:ok, "", text}
+      [_, yaml] -> {yaml, ""}
+      [_, yaml, body] -> {yaml, body}
+      nil -> :none
     end
   end
 

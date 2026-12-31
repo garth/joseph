@@ -1,6 +1,7 @@
 defmodule Joseph.PhoneTest do
   use Joseph.DataCase
 
+  import Joseph.DeviceHelpers
   import Joseph.PhoneHelpers
 
   alias Joseph.Auth
@@ -221,6 +222,27 @@ defmodule Joseph.PhoneTest do
 
       assert Phone.authenticate(public, origin(), nonce, sign(private, nonce)) ==
                {:error, :refused}
+    end
+
+    test "refuses a device that was not used for 30 days", %{
+      device: device,
+      public: public,
+      private: private
+    } do
+      almost_unused(device)
+      nonce = Phone.challenge()
+      assert {:ok, key} = Phone.authenticate(public, origin(), nonce, sign(private, nonce))
+      assert Phone.current?(key)
+      assert Map.has_key?(Phone.statuses(), device.id)
+
+      unused(device)
+      nonce = Phone.challenge()
+
+      assert Phone.authenticate(public, origin(), nonce, sign(private, nonce)) ==
+               {:error, :refused}
+
+      refute Phone.current?(key)
+      refute Map.has_key?(Phone.statuses(), device.id)
     end
 
     test "refuses a key that was forgotten or replaced", %{

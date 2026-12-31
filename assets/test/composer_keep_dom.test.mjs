@@ -43,15 +43,18 @@ const PAGE = `<!doctype html>
 <form id="message-form"><textarea id="message-body" data-keep="joseph:message"></textarea></form>
 <script type="module">
   const {Composer} = await import("/js/hooks.js")
+  const {ReplyLine} = await import("/js/reply.js")
   const composer = Object.create(Composer)
   composer.el = document.getElementById("message-body")
   composer.handlers = {}
   composer.handleEvent = (name, fun) => (composer.handlers[name] = fun)
-  composer.pushEvent = () => {}
+  window.pushed = []
+  composer.pushEvent = (name, payload) => window.pushed.push([name, payload])
   composer.mounted()
   // What the server says once it has taken the message.
   window.sent = () => composer.handlers["composer:clear"]()
   window.reconnected = () => composer.reconnected()
+  window.lose = key => ReplyLine.disconnected.call({el: {dataset: {key}}})
   window.ready = true
 </script>
 </body></html>`
@@ -88,6 +91,15 @@ async function reload(page) {
 
 const box = page => page.inputValue("#message-body")
 
+// Waits until a tab sees `text` as the copy the tabs share (null for no
+// copy). What one tab writes in local storage reaches the others a moment
+// later, and until then they act on the old copy.
+const sees = (page, text) =>
+  page.waitForFunction(
+    text => (JSON.parse(localStorage.getItem("joseph:message:shared"))?.text ?? null) === text,
+    text,
+  )
+
 test("each tab keeps its own draft", {skip}, async t => {
   const context = await browser(t)
   const a = await tab(context)
@@ -117,6 +129,7 @@ test("each tab keeps its own draft", {skip}, async t => {
   await t.test("a tab's sent message takes away only the copy it wrote", async () => {
     await a.fill("#message-body", "a again")
     const shared = () => a.evaluate(() => JSON.parse(localStorage.getItem("joseph:message:shared"))?.text ?? null)
+    await sees(b, "a again")
     await b.evaluate(() => window.sent())
     // The copy was a's, so it stays for a new tab.
     assert.equal(await shared(), "a again")
@@ -138,6 +151,7 @@ test("a tab that starts with another tab's text does not make it its own", {skip
   // A reconnection draws the box again and changes nothing either.
   await b.evaluate(() => window.reconnected())
   await a.evaluate(() => window.sent())
+  await sees(b, null)
   await b.close()
   assert.equal(await box(await tab(context)), "")
 })
@@ -187,4 +201,29 @@ test("a tab whose own copy cannot be written gets the newer text back", {skip}, 
   await page.fill("#message-body", "first and second")
   await reload(page)
   assert.equal(await box(page), "first and second")
+})
+
+test("words offered for the box fill an empty one and leave a draft alone", {skip}, async t => {
+  const page = await tab(await browser(t))
+  const offer = text =>
+    page.evaluate(
+      text =>
+        document
+          .getElementById("message-body")
+          .dispatchEvent(new CustomEvent("joseph:insert", {detail: {text, if_empty: true}})),
+      text,
+    )
+  await offer("50 MB for both")
+  assert.equal(await box(page), "50 MB for both")
+  await page.fill("#message-body", "half a thought")
+  await offer("50 MB for both")
+  assert.equal(await box(page), "half a thought")
+})
+
+test("a reply is asked for again, once, when the connection comes back", {skip}, async t => {
+  const page = await tab(await browser(t))
+  await page.evaluate(() => window.lose("task:1:4"))
+  await page.evaluate(() => window.reconnected())
+  await page.evaluate(() => window.reconnected())
+  assert.deepEqual(await page.evaluate(() => window.pushed), [["reply", {key: "task:1:4"}]])
 })

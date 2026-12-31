@@ -2,7 +2,7 @@
   <div :if={@valid?} id="link-valid">
     <h1 class="text-lg font-bold tracking-tight">Log in on this device?</h1>
     <p class="mt-2 text-sm text-ink-muted">
-      This browser will stay logged in to Joseph until you log it out.
+      This browser will stay logged in to Joseph until you log it out, or do not use it for {Joseph.Auth.unused_days()} days.
     </p>
     <.form for={%{}} as={:login} action={~p"/login/link"} id="link-form" class="mt-5">
       <input type="hidden" name="login[token]" value={@token} />

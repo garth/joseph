@@ -366,6 +366,53 @@ defmodule Joseph.Preferences do
 
   def put_archive_days(_days), do: {:error, :invalid}
 
+  @doc """
+  After how many days a task that completed or was cancelled is archived
+  by the server itself (`Joseph.Sessions.AutoArchive`), counted from its
+  end or from the last time it was unarchived. `0` leaves every task
+  until somebody archives it. When nothing has been chosen it is
+  `config :joseph, :archive, after_days:`, which is 14 unless set.
+  """
+  def archive_after_days do
+    with %Preference{value: value} <- Repo.get(Preference, "archive.after_days"),
+         {days, ""} <- Integer.parse(value),
+         true <- days in 0..@max_archive_days do
+      days
+    else
+      _ -> default_archive_after_days()
+    end
+  end
+
+  @doc "The number of days `archive_after_days/0` gives when the user has chosen none."
+  def default_archive_after_days,
+    do: :joseph |> Application.get_env(:archive, []) |> Keyword.get(:after_days, 14)
+
+  @doc """
+  Saves after how many days a finished task is archived by itself: a
+  whole number from 0 to #{@max_archive_days}, as an integer or a string,
+  where 0 is never. `nil` and an empty string go back to the default
+  (`default_archive_after_days/0`). Returns `{:ok, days}` or
+  `{:error, :invalid}`.
+  """
+  def put_archive_after_days(days) when days in [nil, ""] do
+    store("archive.after_days", nil)
+    {:ok, default_archive_after_days()}
+  end
+
+  def put_archive_after_days(days) when is_binary(days) do
+    case Integer.parse(String.trim(days)) do
+      {days, ""} -> put_archive_after_days(days)
+      _ -> {:error, :invalid}
+    end
+  end
+
+  def put_archive_after_days(days) when is_integer(days) and days in 0..@max_archive_days do
+    store("archive.after_days", Integer.to_string(days))
+    {:ok, days}
+  end
+
+  def put_archive_after_days(_days), do: {:error, :invalid}
+
   # The harness a choice is saved for: the one it names, the one AGENTS.md
   # names when it names none on purpose, and otherwise the one in use.
   defp harness_for(attrs, chosen_harness, scope, configured) do
@@ -375,6 +422,45 @@ defmodule Joseph.Preferences do
       true -> harness_of(stored(), scope, configured)
     end
   end
+
+  @connectors "policy.connectors"
+
+  @no_connectors "it named connectors before and now says nothing of them, so nobody knows " <>
+                   "which tools have to ask. Put the list back, or write connectors: [] to " <>
+                   "have none"
+
+  @doc """
+  The policy's connectors for the launch of a task's agent:
+  `{:ok, connectors}`, or the error `Joseph.Policy.load/0` gave.
+
+  Once a policy has named connectors, that is kept under the key
+  `policy.connectors`, and only a policy that says `connectors: []` takes
+  it back. Until then a policy that cannot be read, or that says nothing of
+  connectors (the file is gone or empty, its front matter is broken, or the
+  key was left out), is an error: nobody then knows which tools have to
+  ask, so nothing may be launched. On a server that has never had
+  connectors it is `{:ok, []}`, and a slip in the file does not keep a task
+  from being resumed.
+  """
+  def connectors do
+    case Policy.load() do
+      {:ok, %Policy{connectors: [_ | _] = connectors}} ->
+        if not connectors?(), do: store(@connectors, "true")
+        {:ok, connectors}
+
+      {:ok, %Policy{connectors_given?: true}} ->
+        store(@connectors, nil)
+        {:ok, []}
+
+      {:ok, %Policy{}} ->
+        if connectors?(), do: {:error, {:invalid_policy, [@no_connectors]}}, else: {:ok, []}
+
+      {:error, _reason} = error ->
+        if connectors?(), do: error, else: {:ok, []}
+    end
+  end
+
+  defp connectors?, do: Repo.get(Preference, @connectors) != nil
 
   defp key(scope, what), do: elem(@scopes[scope][what], 1)
   defp key(scope, what, harness), do: "#{key(scope, what)}:#{harness}"

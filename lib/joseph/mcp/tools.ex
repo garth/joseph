@@ -83,11 +83,24 @@ defmodule Joseph.MCP.Tools do
           "peers_refused. When the server would not fetch from a repository's remote " <>
           "before making a task's worktree, fetch_refused says why, and fetch_failed " <>
           "does when its fetch failed. The branch then starts from what was last " <>
-          "fetched, which may be old, and the user should hear of it.",
+          "fetched, which may be old, and the user should hear of it. " <>
+          "With after_reset true, a task whose harness has used up its allowance " <>
+          "waits, queued, and starts by itself once the limit has reset; the result's " <>
+          "task then has wait_until. Use it when the user asks for work to start when " <>
+          "a harness is back. A brief that joins a task already open is sent to it at " <>
+          "once, and the result says so in after_reset_ignored. " <>
+          "A sandbox_ignored in the result says that AGENTS.md has a mistake in its " <>
+          "sandbox section and the task runs without one; tell the user.",
       inputSchema: %{
         type: "object",
         properties: %{
           brief: %{type: "string", description: "What the worker should do."},
+          after_reset: %{
+            type: "boolean",
+            description:
+              "True has the task wait for its harness's usage limit to reset, if the " <>
+                "allowance is used up now. Otherwise it starts as usual."
+          },
           name: %{type: "string", description: "Short name shown in task lists."},
           harness: %{
             type: "string",
@@ -212,12 +225,17 @@ defmodule Joseph.MCP.Tools do
           "and that now waits for a message, blocked for a task whose agent was waiting " <>
           "at a prompt in its terminal when last heard from, stalled for a task in a " <>
           "turn that has gone quiet, awaiting_peer for a task that waits, idle, for " <>
-          "the reply to a message it sent a peer, peer_no_reply for one whose reply " <>
+          "the reply to a message it sent a peer, waiting for a task that waits, idle, for " <>
+          "something that is not a person (waiting then holds the reason and until, when " <>
+          "the server has it look again; it needs nothing from you or the user), peer_no_reply for one whose reply " <>
           "did not come in time and that now waits for a message, message_unconfirmed for " <>
           "one with a message that may or may not have arrived, which the user settles on " <>
           "the task's page, or " <>
           "message_waiting for one that has not been able to take a message, or to " <>
-          "start, for some time. For a task on a repository, workspace.lane is " <>
+          "start, for some time. A task that waits for its harness's usage limit to " <>
+          "reset has wait_for, the harness, and wait_until, when the server tries it " <>
+          "again (absent until that is known): an idle one is then told to carry on, " <>
+          "a queued one starts, and neither needs anything from you meanwhile. For a task on a repository, workspace.lane is " <>
           "branch (a branch of its own, in workspace.branch, and a pull request) or " <>
           "direct (the repository's default branch, with no pull request), and " <>
           "workspace.mode is the repository's git mode. started_at is when the task's " <>
@@ -352,12 +370,20 @@ defmodule Joseph.MCP.Tools do
           "names it. A call with the same idempotency_key sends nothing more and " <>
           "returns the message's present state. The result does not repeat the body. " <>
           "To send files the user attached, give " <>
-          "their ids in attachments and say in the body what each file is for.",
+          "their ids in attachments and say in the body what each file is for. " <>
+          "A task that waits for an answer takes only the answer: give question.",
       inputSchema: %{
         type: "object",
         properties: %{
           task_id: @string,
           body: @string,
+          question: %{
+            type: "integer",
+            description:
+              "The number of the task's question this answers, from its input_requested " <>
+                "report. The call is refused when the task has asked another since, or when " <>
+                "the question has an answer."
+          },
           attachments: @attachments,
           idempotency_key: @key
         },
@@ -369,10 +395,20 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator, :ops],
       description:
         "Cancel a task and any messages it has not taken yet. The result is a short " <>
-          "summary of the task; get_task gives the rest.",
+          "summary of the task; get_task gives the rest. With only_wait true the task " <>
+          "is kept and only its wait for a usage limit to reset is cancelled: an idle " <>
+          "task then stays idle until it gets a message, and a queued one starts.",
       inputSchema: %{
         type: "object",
-        properties: %{task_id: @string, reason: @string, idempotency_key: @key},
+        properties: %{
+          task_id: @string,
+          reason: @string,
+          only_wait: %{
+            type: "boolean",
+            description: "True cancels only the task's wait for a usage limit to reset."
+          },
+          idempotency_key: @key
+        },
         required: ["task_id"]
       }
     },
@@ -446,10 +482,93 @@ defmodule Joseph.MCP.Tools do
                 "an object with emoji and a short label that says what it means, such " <>
                 "as 👍 with the label Yes. The user can choose one, once, and only from " <>
                 "these. Their choice arrives as a message of type user_reaction. Leave " <>
-                "it out for an open question and for a message that asks nothing."
+                "it out for an open question and for a message that asks nothing. A " <>
+                "message with reactions stays in the user's Needs you list until they " <>
+                "answer it."
+          },
+          title: %{
+            type: "string",
+            description:
+              "For a message with reactions: a few words that name the question in the " <>
+                "user's Needs you list, such as Which upload limit should stay?, " <>
+                "#{Joseph.Needs.title_length()} characters at most. Left out, the list " <>
+                "shows how the message begins."
+          },
+          replaces: %{
+            type: "integer",
+            description:
+              "The seq of an earlier message of yours in this conversation whose " <>
+                "question is over: this message takes its place in the Needs you list, " <>
+                "or with no reactions takes it off. Use it when you ask again in other " <>
+                "words, and when the reason for a question has gone, and say in the " <>
+                "message why."
+          },
+          later: %{
+            type: "object",
+            properties: %{at: @string, task: @string, pr: @string, when: @string},
+            description:
+              "For a message with reactions that the user cannot act on yet, and for " <>
+                "anything they ask to be reminded of: it waits under Later in their Needs " <>
+                "you list, outside the count, and comes back by itself. Give what brings " <>
+                "it back: at, a date and time on the user's clock such as " <>
+                "2027-01-04T09:00; task, the task_id of a task to wait for until it ends; " <>
+                "pr, the task_id of a task whose pull request is in the list, to wait " <>
+                "until that is merged or closed; when, a condition only the user can " <>
+                "see, in 200 characters at most, such as you have headphones, which " <>
+                "gives the row a Now button. " <>
+                "Without at it comes back after 14 days. The user's phone is not " <>
+                "notified of a message sent with later until its row comes back."
+          },
+          default: %{
+            type: "string",
+            description:
+              "For a question the user need not answer: what you will do without an " <>
+                "answer, in words that follow \"then\" and are 200 characters at most, " <>
+                "such as it stays blue. The " <>
+                "question waits under Later and lapses after seven days: you are told, " <>
+                "and go on with the default. A question with no default never lapses. " <>
+                "The user's phone is not notified of it."
           }
         },
         required: ["message"]
+      }
+    },
+    %{
+      name: "needs_you",
+      roles: [:coordinator],
+      description:
+        "The questions of yours in the user's Needs you list, from every conversation: " <>
+          "those that are open, those in Later and those that lapsed in the last 14 " <>
+          "days. It has the open pull requests of tasks too, which the server lists " <>
+          "and takes off by itself. With no arguments it lists them, each with its id. " <>
+          "With id and settle it closes one: use it when the user answered in words " <>
+          "without pressing a button, to withdraw a question that is over, and to take " <>
+          "off a pull request the user will not decide on. With id and later it moves " <>
+          "one to Later or back. The result is the list as it then stands.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          id: %{
+            type: "string",
+            description: "The id of a question, such as q-1f0c…, or of a pull request (p-…)."
+          },
+          settle: %{
+            type: "string",
+            description: "A few words on how it ended, such as what the user said."
+          },
+          later: %{
+            anyOf: [
+              %{
+                type: "object",
+                properties: %{at: @string, task: @string, pr: @string, when: @string}
+              },
+              %{type: "string", enum: ["now"]}
+            ],
+            description:
+              "What brings it back, as notify_user takes later, or the word now to " <>
+                "move it back into the list."
+          }
+        }
       }
     },
     %{
@@ -697,11 +816,51 @@ defmodule Joseph.MCP.Tools do
           "needs to answer. Your task waits until a reply is queued for it. The question " <>
           "stays open until it is answered, even if you do more work in the same turn " <>
           "after asking, so do not ask it again: the same question repeated is ignored, " <>
-          "and a different one replaces the open one.",
+          "and a different one replaces the open one. It is only for what a person must " <>
+          "answer or decide, and it is put in front of the user: to wait for anything else, " <>
+          "such as a job that runs for hours, use report_waiting.",
       inputSchema: %{
         type: "object",
         properties: %{question: @string},
         required: ["question"]
+      }
+    },
+    %{
+      name: "report_waiting",
+      roles: [:worker],
+      description:
+        "Say that you wait for something that is not a person, such as a backup, a build " <>
+          "or a time of day, and end your turn: that turn needs no other report. The user " <>
+          "sees what you wait for and until when on the task's card, and nobody is asked " <>
+          "anything. Your next turn ends the wait, whether a message, a job of yours in the " <>
+          "background or the server starts it: call this again before that turn ends if " <>
+          "you still wait. When the time is up the server sends you a message to look " <>
+          "again. Joseph is told once for each day you have waited. Never use it when you " <>
+          "need an answer or a decision, which is what request_input is for.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          reason: %{
+            type: "string",
+            description:
+              "What you wait for, in a few plain words that follow \"Waits for\", such as " <>
+                "\"the first backup to finish\". The user reads it on the task's card, so " <>
+                "leave out paths and details. At most 200 characters."
+          },
+          minutes: %{
+            type: "integer",
+            minimum: Tasks.wait_minutes().first,
+            maximum: Tasks.wait_minutes().last,
+            description:
+              "Always give it: in how many minutes you look again at the latest, from 1 to " <>
+                "1440 (a day). " <>
+                "Give the time by which you expect it to be over, or by which you would " <>
+                "want to check that it still goes well."
+          }
+        },
+        # `minutes` is needed too, and `Tasks.declare_wait/4` says so:
+        # what is listed here has to be a string (`check_required/2`).
+        required: ["reason"]
       }
     },
     %{
@@ -805,6 +964,17 @@ defmodule Joseph.MCP.Tools do
       }
     },
     %{
+      name: "fetch_remote",
+      roles: [:worker],
+      description:
+        "Have the server fetch from the repository's remote and bring what is new into " <>
+          "your repository, in place of git fetch. You run in a sandbox with no sign-in " <>
+          "for the remote, so git fetch and git pull fail there. Afterwards the remote's " <>
+          "branches are in your repository under the remote's name, such as origin/main, " <>
+          "to merge or rebase on, with the tags on them.",
+      inputSchema: %{type: "object", properties: %{}}
+    },
+    %{
       name: "fail_task",
       roles: [:worker],
       description: "End your task as failed, with the reason.",
@@ -822,13 +992,15 @@ defmodule Joseph.MCP.Tools do
   @widget_tools Joseph.MCP.WidgetTools.names()
   @workspace_icon_tools Joseph.MCP.WorkspaceIconTools.names()
   @message_tools Joseph.MCP.MessageTools.names()
+  @subscription_tools Joseph.MCP.SubscriptionTools.names()
   @tools @tools ++
            Joseph.MCP.ScheduleTools.definitions() ++
            Joseph.MCP.HistoryTools.definitions() ++
            MemoryTools.definitions() ++
            Joseph.MCP.WidgetTools.definitions() ++
            Joseph.MCP.WorkspaceIconTools.definitions() ++
-           Joseph.MCP.MessageTools.definitions()
+           Joseph.MCP.MessageTools.definitions() ++
+           Joseph.MCP.SubscriptionTools.definitions()
 
   @doc """
   The names of every tool `role` may be given, whether or not a tool that
@@ -850,7 +1022,11 @@ defmodule Joseph.MCP.Tools do
   # only on a repository.
   defp available?(%{name: "memory"}, caller, role), do: MemoryTools.available?(caller, role)
   # A task outside the sandbox pushes for itself.
-  defp available?(%{name: "push_branch"}, caller, _role), do: caller.sandbox == true
+  # One in it on a repository has a repository of its own, which the
+  # server pushes from and fetches for.
+  defp available?(%{name: name}, caller, _role) when name in ~w(push_branch fetch_remote),
+    do: caller.sandbox == true and is_binary(caller.branch)
+
   defp available?(_tool, _caller, _role), do: true
 
   # The harnesses are configuration, so what start_task may be given is
@@ -951,9 +1127,11 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp run(caller, "start_task", args) do
-    case args["topics"] |> topic_names() |> task_topics() do
-      {:ok, topics} -> caller |> start_task(args) |> with_task_topics(caller, topics)
-      {:error, reason} -> {:error, reason <> ". Nothing was started."}
+    with {:ok, _after_reset} <- switch(args, "after_reset"),
+         {:ok, topics} <- args["topics"] |> topic_names() |> task_topics() do
+      caller |> start_task(args) |> with_task_topics(caller, topics)
+    else
+      {:error, reason} -> {:error, message(reason) <> ". Nothing was started."}
     end
   end
 
@@ -1000,12 +1178,20 @@ defmodule Joseph.MCP.Tools do
       caller,
       args["task_id"],
       args["body"],
-      Map.put(opts(args), :attachments, args["attachments"])
+      Map.merge(opts(args), %{
+        attachments: args["attachments"],
+        question: number(args["question"])
+      })
     )
   end
 
-  defp run(caller, "cancel_task", args),
-    do: Tasks.cancel_task(caller, args["task_id"], opts(args))
+  defp run(caller, "cancel_task", args) do
+    case switch(args, "only_wait") do
+      {:ok, true} -> Tasks.cancel_wait(caller, args["task_id"])
+      {:ok, false} -> Tasks.cancel_task(caller, args["task_id"], opts(args))
+      {:error, reason} -> {:error, message(reason) <> ". Nothing was cancelled."}
+    end
+  end
 
   defp run(caller, "archive_task", args),
     do: Tasks.archive_task(caller, args["task_id"], opts(args))
@@ -1016,8 +1202,13 @@ defmodule Joseph.MCP.Tools do
       args["message"],
       args["about"],
       args["reactions"],
-      topic_names(args["topics"])
+      topic_names(args["topics"]),
+      Map.new(~w(title replaces later default), &{String.to_existing_atom(&1), args[&1]})
     )
+  end
+
+  defp run(caller, "needs_you", args) do
+    with {:ok, list} <- Joseph.Needs.needs_you(caller, args), do: {:ok, {:needs, list}}
   end
 
   defp run(caller, "react_to_user", args),
@@ -1089,6 +1280,11 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "request_input", args), do: Tasks.request_input(caller, args["question"])
 
+  defp run(caller, "report_waiting", args) do
+    with {:ok, wait} <- Tasks.declare_wait(caller, args["reason"], args["minutes"]),
+         do: {:ok, {:waiting, wait}}
+  end
+
   defp run(caller, "complete_task", args) do
     Tasks.complete_task(caller, %{
       outcome: args["outcome"],
@@ -1109,6 +1305,10 @@ defmodule Joseph.MCP.Tools do
          do: {:ok, {:pushed, pushed}}
   end
 
+  defp run(caller, "fetch_remote", _args) do
+    with {:ok, fetched} <- Joseph.Workspaces.Push.fetch(caller), do: {:ok, {:fetched, fetched}}
+  end
+
   defp run(caller, "memory", args) do
     with {:ok, text} <- MemoryTools.run(caller, MCP.role(caller), args),
          do: {:ok, {:memory, text}}
@@ -1116,6 +1316,11 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, name, args) when name in @schedule_tools do
     with {:ok, result} <- Joseph.MCP.ScheduleTools.run(caller, name, args),
+         do: {:ok, {:schedules, result}}
+  end
+
+  defp run(caller, name, args) when name in @subscription_tools do
+    with {:ok, result} <- Joseph.MCP.SubscriptionTools.run(caller, name, args),
          do: {:ok, {:schedules, result}}
   end
 
@@ -1148,6 +1353,17 @@ defmodule Joseph.MCP.Tools do
   defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
   defp text(_value), do: nil
 
+  # A switch that is given has to be true or false. Anything else, such as
+  # the word "true", is refused: read as false it would do the opposite of
+  # what was asked, and for only_wait that cancels the task.
+  defp switch(args, name) do
+    case args[name] do
+      nil -> {:ok, false}
+      value when is_boolean(value) -> {:ok, value}
+      _other -> {:error, {:not_a_switch, name}}
+    end
+  end
+
   defp start_task(caller, args) do
     Tasks.delegate(caller, %{
       brief: args["brief"],
@@ -1156,6 +1372,7 @@ defmodule Joseph.MCP.Tools do
       model: text(args["model"]),
       effort: text(args["effort"]),
       priority: if(is_integer(args["priority"]), do: args["priority"]),
+      after_reset: args["after_reset"] == true,
       progress: text(args["progress"]),
       attachments: args["attachments"],
       workspace: workspace_spec(args["workspace"]),
@@ -1257,6 +1474,12 @@ defmodule Joseph.MCP.Tools do
     # would not fetch or could not.
     result = Map.merge(result, Map.take(delegated, [:fetch_refused, :fetch_failed]))
 
+    # A brief that asked to wait for a reset and joined an open task.
+    result = Map.merge(result, Map.take(delegated, [:after_reset_ignored]))
+
+    # A task started outside a sandbox the policy may have meant for it.
+    result = Map.merge(result, Map.take(delegated, [:sandbox_ignored]))
+
     case delegated do
       %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
       _ -> {:ok, result}
@@ -1294,6 +1517,18 @@ defmodule Joseph.MCP.Tools do
   # A memory file is masked whole as it is read
   # (`Joseph.MCP.MemoryTools`), and a listing or a refusal is masked here.
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: Secrets.masked(text)}}
+  # Its lines are masked as they are written (`Joseph.Needs.needs_you/3`).
+  defp result({:ok, {:waiting, wait}}) do
+    {:ok,
+     %{
+       waiting: Secrets.masked_strings(wait),
+       note:
+         "End your turn now. Your next turn ends the wait, so call this again in it if you " <>
+           "still wait. If nothing starts one before that time, the server does."
+     }}
+  end
+
+  defp result({:ok, {:needs, list}}), do: {:ok, %{list: list}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
 
@@ -1302,6 +1537,17 @@ defmodule Joseph.MCP.Tools do
      %{pushed: true, branch: pushed.branch, remote: pushed.remote}
      |> then(&if(pushed.pr_url, do: Map.put(&1, :pr_url, pushed.pr_url), else: &1))
      |> then(&if(pushed.note, do: Map.put(&1, :note, pushed.note), else: &1))}
+  end
+
+  defp result({:ok, {:fetched, %{remote: remote, asked: asked}}}) do
+    note =
+      if asked,
+        do: "Your repository has the remote's branches as they are now, under #{remote}/.",
+        else:
+          "The server asked the remote moments ago and did not ask again. Your " <>
+            "repository has the remote's branches as they were then, under #{remote}/."
+
+    {:ok, %{fetched: true, remote: remote, note: note}}
   end
 
   defp result({:ok, {:phone_location, fix}}) do
@@ -1375,8 +1621,24 @@ defmodule Joseph.MCP.Tools do
     s
     |> Map.take([:id, :name, :status, :attention, :pr_url])
     |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
+    |> Map.merge(limit_wait(s))
+    |> Map.merge(declared_wait(s))
     |> Secrets.masked_strings()
   end
+
+  # What a task waits for that is not a person, and until when, for a task
+  # that said so (`Joseph.Tasks.declare_wait/4`).
+  defp declared_wait(%Session{} = s) do
+    case Joseph.Sessions.waits([s]) do
+      %{} = waits when map_size(waits) == 0 -> %{}
+      waits -> %{waiting: waits[s.id]}
+    end
+  end
+
+  # The harness whose usage limit a task waits for, and when it is tried
+  # again, for a task that waits (`Joseph.Tasks.Resets`).
+  defp limit_wait(%Session{wait_for: nil}), do: %{}
+  defp limit_wait(%Session{} = s), do: %{wait_for: s.wait_for, wait_until: s.wait_until}
 
   # A task as start_task, cancel_task, archive_task and complete_task give
   # it back: who it is and where it works, and no more. A field with
@@ -1389,6 +1651,7 @@ defmodule Joseph.MCP.Tools do
       pr_url: s.pr_url,
       workspace: s.workspace_id |> Workspaces.get() |> short_workspace()
     }
+    |> Map.merge(limit_wait(s))
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
     |> Secrets.masked_strings()
   end
@@ -1432,6 +1695,8 @@ defmodule Joseph.MCP.Tools do
     |> Map.put(:effort, s.effort || "default")
     |> Map.put(:progress, s.progress || "default")
     |> Map.put(:attention, s.attention)
+    |> Map.merge(limit_wait(s))
+    |> Map.merge(declared_wait(s))
     |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
     |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
   end
@@ -1530,7 +1795,58 @@ defmodule Joseph.MCP.Tools do
   defp echoed(%Input{} = i),
     do: i |> input() |> Map.delete(:body) |> Secrets.masked_strings()
 
+  # An integer an agent may have written as text.
+  defp number(text) when is_binary(text) do
+    case Integer.parse(String.trim(text)) do
+      {number, ""} -> number
+      _ -> 0
+    end
+  end
+
+  defp number(given), do: given
+
   defp message(:not_found), do: "no such task"
+
+  defp message({:question_open, seq, question}) do
+    "the task waits for the answer to its question #{seq}, so nothing was sent. If this is the " <>
+      "answer, send it again with question #{seq}. The question: #{Secrets.masked(question)}"
+  end
+
+  defp message(:question_settled) do
+    "the task no longer waits for the answer to that question, so nothing was sent. get_task " <>
+      "shows what it asks now"
+  end
+
+  defp message({:answered, words}),
+    do: "that question has an answer, so nothing was sent: #{Secrets.masked(words)}"
+
+  defp message(:unconfirmed) do
+    "an answer was typed into the task's terminal and may have arrived, so nothing was sent. " <>
+      "The user settles it in their Needs you list"
+  end
+
+  defp message(:question_open),
+    do:
+      "your question to the user is still open, so the task waits for its answer and this " <>
+        "was not recorded. You may end your turn."
+
+  defp message(:stopped),
+    do:
+      "the task has already stopped without saying that it waits, so this was not " <>
+        "recorded. Call it in a turn of the task's own, before that turn ends."
+
+  defp message(:invalid_wait_minutes) do
+    first..last//_ = Tasks.wait_minutes()
+    "minutes must be a whole number from #{first} to #{last}"
+  end
+
+  defp message({:invalid_wait_reason, limit}),
+    do: "reason must say what you wait for in at most #{limit} characters"
+
+  defp message(:not_waiting), do: "the task does not wait for a usage limit to reset"
+
+  defp message({:not_a_switch, name}),
+    do: "#{name} must be true or false, as a boolean and not as text"
 
   defp message({:widget_requests, _failures} = reason),
     do: Joseph.MCP.WidgetTools.message(reason)
@@ -1689,11 +2005,15 @@ defmodule Joseph.MCP.Tools do
   defp message({:invalid_policy, problems}),
     do: "the delegation policy in AGENTS.md is not valid: " <> Enum.join(problems, "; ")
 
+  defp message({:gate_off, problems}),
+    do: "a task cannot ask before it uses a connector: " <> Enum.join(problems, "; ")
+
   defp message({:workspace_exists, repo, branch}),
     do: "a workspace for #{branch} in #{repo} was created at the same moment; try again"
 
   defp message({:git, output}), do: "git failed: #{output}"
   defp message({:push, reason}), do: "the branch was not pushed: #{reason}"
+  defp message({:fetch, reason}), do: "nothing was fetched: #{reason}"
   defp message(:already_delivered), do: "the input has already been delivered"
 
   defp message(:unanswered),

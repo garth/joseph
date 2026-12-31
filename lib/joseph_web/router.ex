@@ -2,7 +2,13 @@ defmodule JosephWeb.Router do
   use JosephWeb, :router
 
   import JosephWeb.Auth,
-    only: [fetch_device: 2, require_device: 2, redirect_if_logged_in: 2, secure_cookie: 2]
+    only: [
+      fetch_device: 2,
+      require_device: 2,
+      redirect_if_logged_in: 2,
+      secure_cookie: 2,
+      renew_cookie: 2
+    ]
 
   import Phoenix.LiveDashboard.Router
 
@@ -17,6 +23,7 @@ defmodule JosephWeb.Router do
     plug :put_secure_browser_headers, %{"permissions-policy" => "camera=()"}
     plug :fetch_device
     plug :secure_cookie
+    plug :renew_cookie
   end
 
   # The document viewer fetches JSON from the app's own pages, and a page
@@ -78,6 +85,11 @@ defmodule JosephWeb.Router do
     pipe_through [:browser, :require_device]
 
     delete "/logout", LoginController, :delete
+    # Asked for by a page that stays open (assets/js/keep_login.js).
+    # :browser is what renews the cookie. A POST, since it is use of the
+    # device that the user does not see, and only a page of the app's own
+    # may ask for it.
+    post "/login/renew", LoginController, :renew
     get "/files/:session_id/*path", FilesController, :show
     get "/uploads/:id/:name", UploadsController, :show
     # Pages that became overlays: each old address opens its overlay over

@@ -59,6 +59,7 @@ import {installConfirmDialog} from "./confirm_dialog"
 import {onReload, takeReloaded} from "./stale_page"
 import {installCopyCommand} from "./copy_command"
 import {installLoginScan} from "./login_scan"
+import {keepLogin} from "./keep_login"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 // An old link to one schedule (/schedules#schedule-<id>) opens it in the
@@ -112,16 +113,19 @@ window.addEventListener("phx:tasks:page", () => {
 
 // A task's card was clicked to filter the conversation. Where the tasks
 // are in a sliding panel, the panel closes and the focus goes to the
-// conversation it filters. Where they are beside it, nothing moves.
-window.addEventListener("joseph:task-filtered", () => {
+// conversation it filters. Where they are beside it, nothing moves. A row
+// of the "Needs you" list does the same and names what takes the focus
+// (`detail.to`): the message box for a reply, or the row's message.
+window.addEventListener("joseph:task-filtered", event => {
   const panel = document.getElementById("tasks-panel")
   const close = document.getElementById("tasks-close")
   if (!panel || !close || !panel.hasAttribute("data-open")) return
   liveSocket.execJS(close, close.getAttribute("phx-click"))
-  // Closing gives the focus back to the button that opened the panel, two
-  // animation frames later; the conversation takes it after that.
-  const frame = f => window.requestAnimationFrame(f)
-  frame(() => frame(() => frame(() => document.getElementById("messages")?.focus())))
+  // Closing gives the focus back to the button that opened the panel, and
+  // it is moved on before the tap is over, or a phone's keyboard would
+  // close again.
+  const target = document.getElementById(event.detail?.to) || document.getElementById("messages")
+  target?.focus()
 })
 
 // A task's card was archived or unarchived from its own button. Its
@@ -163,6 +167,7 @@ checkOrigin({app: inApp()})
 // Keeps the screen on, where this device has that switched on.
 pageAwake()
 ignoreStirs(onApp)
+keepLogin()
 installDropZone()
 
 // The service worker shows notifications and makes Joseph installable.

@@ -267,6 +267,34 @@ defmodule JosephWeb.SettingsComponent do
             />
             <.action id="archive-save" variant="primary" type="submit">Save</.action>
           </.form>
+          <p class="mt-5 text-sm text-ink-muted">
+            A task that completed or was cancelled is archived by itself once it has been
+            finished for the days below, a few tasks each hour. Archiving starts the days above
+            for its worktree, which is then removed; its branch stays. A task is left in the
+            list if it failed, needs a look, has work that is not committed or not pushed, has
+            a pull request that is open or cannot be checked, or has a scratch area that is
+            still there. 0 archives nothing by itself.
+          </p>
+          <.form
+            for={@archive_after_form}
+            id="archive-after-form"
+            phx-submit="archive_after_save"
+            phx-target={@myself}
+            class="mt-4 flex flex-wrap items-end gap-3"
+          >
+            <.input
+              field={@archive_after_form[:days]}
+              id="archive-after-days"
+              type="number"
+              label="Days before archiving"
+              min="0"
+              max={Preferences.max_archive_days()}
+              step="1"
+              inputmode="numeric"
+              required
+            />
+            <.action id="archive-after-save" variant="primary" type="submit">Save</.action>
+          </.form>
         </section>
 
         <section id="memory" class="glass-solid settings-card p-5">
@@ -730,6 +758,9 @@ defmodule JosephWeb.SettingsComponent do
 
         <section id="devices" class="glass-solid settings-card p-5">
           <h2 class="text-sm font-bold">Logged-in browsers</h2>
+          <p id="devices-hint" class="mt-1 text-xs text-ink-muted">
+            A browser or app that is not used for {Auth.unused_days()} days is logged out.
+          </p>
           <ul class="mt-3 divide-y divide-rim">
             <li
               :for={device <- @devices}
@@ -1029,6 +1060,29 @@ defmodule JosephWeb.SettingsComponent do
   end
 
   defp settings_event("archive_save", _params, socket), do: {:noreply, socket}
+
+  defp settings_event("archive_after_save", %{"archive_after" => %{"days" => days}}, socket) do
+    socket =
+      case Preferences.put_archive_after_days(days) do
+        {:ok, _days} ->
+          socket
+          |> say(:info, "Saved. It applies from the next sweep, within the hour.")
+          |> assign_archive()
+
+        {:error, :invalid} ->
+          message = "Give a whole number of days from 0 to #{Preferences.max_archive_days()}."
+
+          assign(
+            socket,
+            :archive_after_form,
+            to_form(%{"days" => days}, as: :archive_after, errors: [days: {message, []}])
+          )
+      end
+
+    {:noreply, socket}
+  end
+
+  defp settings_event("archive_after_save", _params, socket), do: {:noreply, socket}
 
   defp settings_event("memory_toggle", _params, socket) do
     on? = not Joseph.Memory.enabled?()
@@ -1485,7 +1539,11 @@ defmodule JosephWeb.SettingsComponent do
 
   defp assign_archive(socket) do
     days = Integer.to_string(Preferences.archive_days())
-    assign(socket, :archive_form, to_form(%{"days" => days}, as: :archive))
+    after_days = Integer.to_string(Preferences.archive_after_days())
+
+    socket
+    |> assign(:archive_form, to_form(%{"days" => days}, as: :archive))
+    |> assign(:archive_after_form, to_form(%{"days" => after_days}, as: :archive_after))
   end
 
   defp assign_progress(socket) do

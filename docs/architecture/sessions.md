@@ -36,6 +36,7 @@ One that fails or is cancelled with such input sends an `input_undelivered` repo
 ### A message nobody knows the fate of
 
 An input is written down as `unconfirmed` just before it is typed (`type_in/4`, from the adapter's `:typing`), so a server that stops at that moment finds it so and does not type it again. An answer from the adapter makes it `delivered` or `sent`, or `queued` again when nothing was typed. `:unsure` leaves it `unconfirmed`.
+For a sandboxed task the files attached to a message are put in its sandbox after the input is marked `sent` or `delivered` ([sandbox.md](sandbox.md#attachments)).
 While a session has one, `next_queued/1` gives nothing, so later inputs wait in order. The state is a column, and a restart changes nothing about it.
 Only two things settle it. A `turn_started` hook that carries the text of the prompt marks it `delivered` with the reason `seen_by_agent` (`confirm_by_prompt/2`); a text the session has had twice is never settled that way, because the hook may be about the other one. Otherwise the user chooses, on the page, through `Joseph.Sessions.resolve_input/4`: `send_again` queues it once more, and `drop` makes it `dropped`.
 An input that is sent again, and any that goes in while it is still queued, is typed only at an empty prompt (`check: true`, [harnesses.md](harnesses.md#a-message-that-gets-no-answer)). After a drop, messages go in as usual, so text left in the box goes in with the next one, and the card says so.
@@ -47,7 +48,7 @@ Both pages have a live region, `#message-status` (`message_status/1`), which rea
 
 ### A message that waits
 
-A `queued` input is tried again for as long as it takes. `check_waiting/1` writes `input_waiting`, sets `attention` to `message_waiting` and reports upstream when a start, or an input whose agent has nothing to do, has been held for two minutes (`:waiting_after`, `nil` in tests). A terminal that does not answer counts during a turn too; a draft or a dialog then does not, since the input waits for the end of the turn anyway. The parent is told once for each input.
+A `queued` input is tried again for as long as it takes. `check_waiting/1` writes `input_waiting`, sets `attention` to `message_waiting` and reports upstream when a start, or an input whose agent has nothing to do, has been held for two minutes (`:waiting_after`, `nil` in tests). A terminal that does not answer counts during a turn too; a draft or a dialog then does not, since the input waits for the end of the turn anyway. An input for an agent that has to be resumed is held with the reason `policy` while the adapter answers `{:error, {:invalid_policy, problems}}` (`Fake.refuse_resume/1` in tests). The parent is told once for each input.
 An input that the user sent again is marked at the first refusal, also during a turn, so the page says at once that it waits; the report upstream still takes the two minutes.
 The mark goes with the event that settles the input. A wait that ends with nothing delivered, as when a dialog takes the place of a silent terminal during a turn, writes `input_wait_over`, so an open page looks again.
 The reason is on the task's page, and on the dashboard for Joseph's own session, which has nobody above it to tell (`JosephWeb.JosephComponents.waiting_message/1`, `#waiting-<session id>`).
@@ -101,14 +102,60 @@ The tests are `test/joseph/tasks/handover_test.exs`.
 
 ### Stops without a report, stalls and blocked agents
 
-A worker whose turn ends without `request_input`, `complete_task` or `fail_task` is sent a reminder by the server once, and if it stops again the session upstream gets a `stopped_without_report` report with the worker's last message (`Joseph.Harness.last_message/2`; Claude Code's `Stop` hook gives it).
+A worker whose turn ends without `request_input`, `report_waiting`, `complete_task` or `fail_task` is sent a reminder by the server once, and if it stops again the session upstream gets a `stopped_without_report` report with the worker's last message (`Joseph.Harness.last_message/2`; Claude Code's `Stop` hook gives it).
 Each message from someone other than the server allows one reminder and one report, and each stop is a `stopped_without_report` event with the `action` taken.
 A session in a turn whose log and terminal (`last_output/1`, tmux's `window_activity`) have been quiet for `config :joseph, :stall_after` gets a `task_stalled` report once in a turn.
 A turn the harness says failed (Claude Code's `StopFailure` hook, the `turn_failed` signal) leaves the session idle and sends a `turn_failed` report upstream at once with the error, with no reminder and the same limit of one report for each message from someone else.
 A notification that says the agent waits at a prompt in its terminal (`Joseph.Harness.waiting_at/2`), or a prompt its screen shows on two checks in a row (`Joseph.Harness.screen_waiting/1`, for a harness or a prompt with no such notification), with no permission request open, sends a `task_blocked` report with the end of the screen (`screen_tail/1`), once in a turn for each kind.
-All of these set the session's `attention`, which any change of status clears, and which `list_tasks`, `get_task` (with `last_activity_at`) and the web UI show.
+A call to a connector that was not made as the user allowed it is an `unapproved_call` event and a report of the same name (`Joseph.Tasks.SentCheck`, in [harnesses.md](harnesses.md)). It leaves the task's status and `attention` as they are.
+The others set the session's `attention`, which any change of status clears, and which `list_tasks`, `get_task` (with `last_activity_at`) and the web UI show.
 A worker whose turn ends with no report while it waits for a peer's reply is marked `attention: awaiting_peer` instead of being reminded ([messages.md](messages.md)); `Joseph.Sessions` leaves that mark out of the tasks that need looking at, and the page shows no warning for it.
 Tests turn both off in `config/test.exs` (`:unreported_stop_grace` and `:stall_after`) and switch them on where they test them.
+
+### A task that waits for something other than a person
+
+`report_waiting` calls `Joseph.Tasks.declare_wait/4`, which checks the reason and the minutes and has the session's process write a `wait_declared` event (`reason`, `until`); it is refused with `:question_open` while a question of the task's own is open, and with `:stopped` for a task at rest that has `wait_for` or whose `attention` is neither `waiting` nor `awaiting_peer`, so that a job in the background cannot put a wait over a failure or a stop.
+There is no column for it: the task has a wait when the latest of `wait_declared`, `wait_over`, `input_requested`, `turn_failed` and a `status_changed` to `running`, since the last input from anyone but the server, is a `wait_declared` (`declared_wait/1` in `Joseph.Sessions.Server`).
+So a wait covers the rest after the turn it was declared in, and the next turn ends it, whoever starts it.
+The way back from `waiting_input` to `running` does not count, because the same turn goes on after a permission request.
+At the end of a turn, and when the process starts again, `rest/2` looks at the wait before `awaiting_peer`, since it has an end the worker set.
+One whose time is ahead sets `attention: waiting` and writes `wait_started`, which has the pages read the task again and is where the time it has waited is counted from.
+One whose time passed during the turn has the task look again at once.
+A worker already at rest with one of those marks can renew its wait, which takes effect at once.
+`message_unconfirmed` and `message_waiting` are never replaced by it.
+`Joseph.Tasks.check_waits/1` runs each minute from `Joseph.Messages.check/1` and takes the time as an argument, for tests.
+It asks the process of each idle worker that has declared a wait, and is marked `waiting`, `awaiting_peer` or not at all, to look (`Joseph.Sessions.check_wait/2`): a wait whose time has passed gets `wait_over` and the server's message `Server.wait_over_message/0`, and one in force that lost its mark gets it back.
+The same look adds up the time the task has been at rest with a wait since the last `still_waiting` event, and at 24 hours writes another and sends the session upstream a `task_still_waiting` report (`Joseph.Tasks.report_still_waiting/3`), so a wait that is renewed again and again is reported once a day.
+A `wait_declared` also allows a new reminder and a new `stopped_without_report` report, as a message does, so a task that waits, wakes and stops in silence is reported each time.
+`Joseph.Sessions.waits/1` reads what a page's tasks wait for in one query, for the card, the task's page and `list_tasks`.
+The tests are `test/joseph/task_wait_test.exs` and `test/joseph_web/live/task_wait_test.exs`.
+
+### A turn stopped by a usage limit: `Joseph.Tasks.Resets`
+
+A worker's `turn_failed` whose error is a limit (`Joseph.Usage.limit_error?/1`: `rate_limit`, `rate_limited`, `usage_limit_exceeded`) makes the task wait: the event's `action` is `waiting`, the row gets `wait_for` (the harness) and no `attention`, and no report goes upstream yet.
+`wait_until` is set by a `limit_wait` event, from the error's text when it names its time zone (`Joseph.Tasks.Resets.from_text/2`, basis `error`), else from the usage figures (`Joseph.Usage.full_until/3`, basis `usage`), else `:unknown_pause` from now (basis `assumed`); `:margin` is added to a reset time.
+The `turn_failed` report goes upstream when the time is first set, with `waits_for`, `resumes_at` and `basis`, under the key of the `turn_failed` event, so it is sent once.
+It goes again, with `moved: true` and under the key of the `limit_wait` event, when the time is more than an hour from the one last reported (the latest `limit_wait` event with `told: true`), so small moves add up.
+`Joseph.Tasks.Resets.run/1` makes one pass from the database: it sets the times that are not known, moves a due task whose window is still used up (`action: moved`), and otherwise lets one task of each harness go, by priority and then age, unless the harness is busy (`Joseph.Tasks.Resets.busy?/2`).
+A harness is busy while a task of it that a pass let go has not come to rest: the row gets `wait_released_at` when the task is let go and loses it when the task is next `idle` or closed.
+So a queued task that has not started, a message to carry on that could not be typed yet and a pause for a question all count, which is the one rule for "one at a time".
+A task marked `stalled` or `blocked`, or let go longer ago than `:hold` (an hour), no longer counts, so one that hangs does not hold the others for good.
+A task that was let go and fails on the limit again calls `Joseph.Tasks.Resets.put_off/4` before it goes idle, while it still counts as busy.
+That moves the harness's other waiting tasks to the reset its error names, or by `:unknown_pause`, so a wrong time costs one task its try and not all of them.
+Tasks of another model are left alone only when the error's text names the stopped task's model (a word of the model's name that is not in the harness's, such as "opus"): a limit that names no model is taken as shared by all of them. The wording of a single model's limit has not been seen, so this is a guess.
+Every change to a session is made in its own process through `Joseph.Sessions.limit_wait/2`, which answers `{:error, :not_waiting}` for a session that no longer waits, so a task is never let go twice.
+A pass ends a wait with `{:resume, seen, now}` and moves one with `{:until, at, basis, seen}`, where `seen` is the `wait_until` it read, and gets `{:error, :wait_moved}` when the row has another by then, so it never ends or moves a wait that began or moved after it looked.
+`now` is the time of the pass: a session that answers late, after the pass went on and let another task go, finds the harness busy and answers `{:error, :busy}`.
+A session that does not answer is logged and passed over, and what goes wrong for one harness leaves the others their pass.
+An idle task that is let go gets one input from the server (`limit_resume:<status seq>` as its idempotency key), written in the transaction that ends the wait, so a failure cannot leave it with neither.
+A message from anyone else that arrives before the agent was given that input cancels it (`reason: superseded`) and goes in its place.
+When that input is cancelled or dropped while the task is idle and no other input is queued, the row loses `wait_released_at`, so the task no longer holds the others.
+A queued task, made by `start_task` with `after_reset` (`Joseph.Tasks.Resets.start_after/3`, which counts only waiting tasks whose model shares the limit), is left to `Joseph.Tasks.Dispatcher`, which starts no task that has `wait_for` and does not let one hold its workspace against a later task.
+A second limit failure after the task was carried on is reported with `retried: true` and waits no more, and later ones are `noted`.
+Any change of status clears the wait, an input from anyone but the server ends an idle task's, and `{:cancel, meta}` (`cancel_task` with `only_wait`, the page's `#cancel-reset-wait`) ends it with `attention: turn_failed` for an idle task, unless it has `message_unconfirmed`, and a start for a queued one.
+A wait called off before its time was known has told nobody of the failed turn, so its `turn_failed` report goes then, with `wait_cancelled: true`.
+The settings are `config :joseph, :limit_resume` (`margin`, `unknown_pause`, `hold`, `tick`, in milliseconds); tests set `tick: nil`, which leaves the process out of `Joseph.Application.timed/0`, and call `run/1` with a time of their choosing (`test/joseph/tasks/resets_test.exs`).
+The new fields of these events are not in `Joseph.History.Masks.project/1`, so agents reading the history see only the events' types.
 
 ### Closed sessions, cancels and stops
 

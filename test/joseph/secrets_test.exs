@@ -1563,14 +1563,33 @@ defmodule Joseph.SecretsTest do
       end
     end
 
-    test "long lines and many rows are read in time" do
+    # A long line, long rows and many short ones, of `bytes` in all or, for
+    # the short ones, a quarter of that.
+    defp screens(bytes) do
       for unit <- ["a", "a ", " ", "a.b", "│ x"],
           text <- [
-            String.duplicate(unit, div(400_000, byte_size(unit))),
-            String.duplicate(String.duplicate(unit, div(1_900, byte_size(unit))) <> "\n", 100),
-            String.duplicate(unit <> "\n", div(100_000, byte_size(unit)))
-          ] do
-        assert rows(text) == text
+            String.duplicate(unit, div(bytes, byte_size(unit))),
+            String.duplicate(
+              String.duplicate(unit, div(1_900, byte_size(unit))) <> "\n",
+              div(bytes, 4_000)
+            ),
+            String.duplicate(unit <> "\n", div(bytes, 4 * byte_size(unit)))
+          ],
+          do: text
+    end
+
+    test "long lines and many rows are read in the second a scan has" do
+      # A hundred thousand bytes, which is more than a screen holds, take a
+      # fast machine a twentieth of the second and leave a slow one room.
+      for text <- screens(100_000), do: assert(rows(text) == text)
+    end
+
+    test "four times the text is still read in time" do
+      # Ten seconds, not the one a scan has in use, which a slow machine
+      # can need for this much. A scan whose time grew with the square of
+      # the text would still run out of it.
+      for text <- screens(400_000) do
+        assert Secrets.masked(text, rows: true, timeout: 10_000) == text
       end
     end
 

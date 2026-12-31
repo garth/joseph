@@ -52,6 +52,10 @@ end
 # JOSEPH_EDITOR_HOLD_FILE is where the server keeps the fact that the
 # editor is shut, so that it is still shut after the server restarts:
 # editor-hold in the runtime location unless set.
+#
+# JOSEPH_EDITOR_PREFERENCES_DIR is where the user's settings, shortcuts,
+# tasks and snippets in the editor are kept, so that every browser has the
+# same (Joseph.Editor.Preferences). Without it each browser has its own.
 if config_env() != :test do
   case System.get_env("JOSEPH_EDITOR_SOCKET") do
     socket when socket in [nil, ""] ->
@@ -62,7 +66,8 @@ if config_env() != :test do
         socket: socket,
         restart_file: System.get_env("JOSEPH_EDITOR_RESTART_FILE"),
         run_file: System.get_env("JOSEPH_EDITOR_RUN_FILE"),
-        hold_file: System.get_env("JOSEPH_EDITOR_HOLD_FILE")
+        hold_file: System.get_env("JOSEPH_EDITOR_HOLD_FILE"),
+        preferences_dir: System.get_env("JOSEPH_EDITOR_PREFERENCES_DIR")
   end
 end
 
@@ -179,14 +184,6 @@ if config_env() != :test do
            approvals_reviewer: setting.("JOSEPH_CODEX_APPROVALS_REVIEWER", "auto_review")
   end
 
-  # The folder that holds the sign-in sandboxed Codex agents share
-  # (Joseph.Harness.Codex.login_dir/0): `auth.json`, and nothing else of
-  # the user's.
-  case System.get_env("JOSEPH_CODEX_LOGIN_DIR") do
-    dir when dir in [nil, ""] -> :ok
-    dir -> config :joseph, :codex_login_dir, dir
-  end
-
   if copilot do
     config :joseph,
            Joseph.Harness.Copilot,
@@ -267,25 +264,9 @@ if config_env() != :test do
   # JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE names the file that holds the token a
   # sandboxed Claude Code signs in with (`claude setup-token` makes one)
   # when its sign-in has no folder of its own (JOSEPH_CLAUDE_LOGIN_DIR).
-  # JOSEPH_SANDBOX_COPILOT_TOKEN_FILE names the file that holds the token a
-  # sandboxed Copilot signs in with: a fine-grained personal access token
-  # (github_pat_) with the Copilot Requests permission and nothing else.
-  # JOSEPH_SANDBOX_OPENCODE_AUTH_FILE names the file that holds the sign-in
-  # a sandboxed OpenCode imports at each start: what `opencode auth export`
-  # printed, with API keys and GitHub Copilot's sign-in only.
-  #
-  # JOSEPH_SANDBOX_MEMORY_MAX is the most memory one sandbox may hold, as
-  # systemd writes it (25%, 8G). Without it there is no limit. The total
-  # for all sandboxes is the MemoryMax of the user's joseph-tasks.slice.
-  # JOSEPH_SANDBOX_SCOPE is the systemd-run that makes the scope the limit
-  # is set on, when it is not the one on the PATH.
   config :joseph, Joseph.Sandbox,
     command: System.get_env("JOSEPH_TASK_SANDBOX"),
-    claude_token_file: System.get_env("JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE"),
-    copilot_token_file: System.get_env("JOSEPH_SANDBOX_COPILOT_TOKEN_FILE"),
-    opencode_auth_file: System.get_env("JOSEPH_SANDBOX_OPENCODE_AUTH_FILE"),
-    memory_max: System.get_env("JOSEPH_SANDBOX_MEMORY_MAX"),
-    scope: System.get_env("JOSEPH_SANDBOX_SCOPE")
+    claude_token_file: System.get_env("JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE")
 
   if repos = System.get_env("JOSEPH_REPOS") do
     modes =

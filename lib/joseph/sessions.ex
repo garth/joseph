@@ -118,16 +118,17 @@ defmodule Joseph.Sessions do
           limit: 1
       )
 
-    resumed =
-      Repo.one(
-        from e in Event,
-          where:
-            e.session_id == ^id and e.type == "status_changed" and
-              fragment("json_extract(?, '$.to')", e.payload) == "running",
-          select: max(e.seq)
-      )
+    # Only the events since the question are read, however long the log is.
+    resumed? =
+      asked != nil and
+        Repo.exists?(
+          from e in Event,
+            where:
+              e.session_id == ^id and e.seq > ^asked.seq and e.type == "status_changed" and
+                fragment("json_extract(?, '$.to')", e.payload) == "running"
+        )
 
-    if asked && (is_nil(resumed) or asked.seq > resumed), do: asked
+    if asked && not resumed?, do: asked
   end
 
   def open_question(%Session{}), do: nil
@@ -138,7 +139,9 @@ defmodule Joseph.Sessions do
 
   Other options: `:kinds` and `:status` keep the sessions of those kinds
   and that status, and `attention: true` the ones that wait for someone
-  (status `waiting_input`, or an `attention` set). `:id` keeps the one
+  (status `waiting_input`, or an `attention` set), of which
+  `attention: :look` keeps those that need looking at whatever their
+  status. `:id` keeps the one
   session with that ID, which tells whether a session is in a filtered
   list. `search: text` keeps the sessions where every word of the text is
   in the name, the workspace's repository or branch, or the name of a
@@ -246,11 +249,12 @@ defmodule Joseph.Sessions do
   How many sessions `list_sessions/1` would list with the same options, by
   status and by whether they need looking at: a list of
   `{status, attention?, count}`. A task that waits for its peer's reply
-  (`attention: awaiting_peer`) does not need looking at; one with a chain
+  (`attention: awaiting_peer`), or for something else that is not a person
+  (`waiting`), does not need looking at; one with a chain
   of messages paused on an open link (`Joseph.Messages`), which holds the
   link's messages until Joseph decides, does.
   """
-  @needs_look "((? IS NOT NULL AND ? != 'awaiting_peer') OR EXISTS (SELECT 1 FROM message_chains AS c JOIN session_links AS l ON l.id = c.link_id WHERE c.status = 'paused' AND l.ended_at IS NULL AND ? IN (l.a_id, l.b_id)))"
+  @needs_look "((? IS NOT NULL AND ? NOT IN ('awaiting_peer', 'waiting')) OR EXISTS (SELECT 1 FROM message_chains AS c JOIN session_links AS l ON l.id = c.link_id WHERE c.status = 'paused' AND l.ended_at IS NULL AND ? IN (l.a_id, l.b_id)))"
   def count_by_status(opts \\ []) do
     opts
     |> filtered()
@@ -314,15 +318,21 @@ defmodule Joseph.Sessions do
       if opts[:unfinished], do: where(query, ^dynamic(^group_rank_sql() < 3)), else: query
 
     query =
-      if opts[:attention],
-        do:
+      case opts[:attention] do
+        :look ->
+          where(query, [s], fragment(@needs_look, s.attention, s.attention, s.id))
+
+        true ->
           where(
             query,
             [s],
             s.status == "waiting_input" or
               fragment(@needs_look, s.attention, s.attention, s.id)
-          ),
-        else: query
+          )
+
+        _none ->
+          query
+      end
 
     opts[:search] |> search_terms() |> Enum.reduce(query, &search_term/2)
   end
@@ -625,8 +635,32 @@ defmodule Joseph.Sessions do
     end)
   end
 
-  @doc "Cancels a session and every input still in its queue."
-  def cancel(session_id, meta \\ %{}), do: call(session_id, {:cancel, meta})
+  @doc """
+  Cancels a session and every input still in its queue. A task's pull
+  request is looked for first (`note_pull_request/1`).
+  """
+  def cancel(session_id, meta \\ %{}) do
+    note_pull_request(session_id)
+    call(session_id, {:cancel, meta})
+  end
+
+  @doc """
+  Records the pull request of the branch a task works on, if `gh` knows
+  one and the task has reported none (`Joseph.Workspaces.pull_request/1`).
+  A task that fails or is cancelled is asked about before it ends, as one
+  that completes is, because nothing is recorded for a session that has
+  closed. Returns `:ok` whatever came of it.
+  """
+  def note_pull_request(session_id) do
+    with %Session{kind: kind, pr_url: nil, workspace_id: id} = session when kind != "coordinator" <-
+           get_session(session_id),
+         false <- Session.closed?(session),
+         url when is_binary(url) <- Joseph.Workspaces.pull_request(Joseph.Workspaces.get(id)) do
+      set_pr_url(session_id, url)
+    end
+
+    :ok
+  end
 
   @doc """
   Archives a completed, failed or cancelled session. Its agent is stopped
@@ -710,6 +744,84 @@ defmodule Joseph.Sessions do
     do: call(session_id, {:while_open, fun}, 15_000)
 
   @doc """
+  Changes a task's wait for a usage limit to reset (`Joseph.Tasks.Resets`),
+  in the session's own process: `{:until, at, basis}` or `{:until, at,
+  basis, seen}` sets or moves the time it is tried again, `{:resume,
+  seen, now}` ends the wait because the limit has reset (an idle task is
+  told to carry on, a queued one is left to start) and `{:cancel, meta}`
+  ends it with nothing sent, which lets a queued task start. `seen` is
+  the time the caller read, nil for none: a wait that has another by now
+  is left as it is, with `{:error, :wait_moved}`. `now` is the time of
+  the caller's pass: when the harness is busy as at `now`
+  (`Joseph.Tasks.Resets.busy?/2`), because the answer came late and
+  another task was let go meanwhile, the wait stays, with `{:error,
+  :busy}`. Returns
+  `{:ok, session}`, or `{:error, :not_waiting}` for a session that does
+  not wait, which is left as it is.
+  """
+  def limit_wait(session_id, change), do: call(session_id, {:limit_wait, change})
+
+  @doc """
+  Records that a worker waits for `reason`, which is not a person, until
+  the time `until`, a UTC `DateTime` (`Joseph.Tasks.declare_wait/4`).
+  `meta` takes `:sender`. Returns `{:ok, event}`, `{:error, :question_open}`
+  while a question of the worker's own is open, `{:error, :stopped}` for a
+  worker at rest that is not waiting already, or that waits for a usage
+  limit, or `{:error, :closed}`.
+  """
+  def declare_wait(session_id, reason, %DateTime{} = until, meta),
+    do: call(session_id, {:declare_wait, reason, until, meta})
+
+  @doc """
+  Has a worker that waits look again when the time it gave has come, tells
+  the session upstream of one that has waited for a day in all, and leaves
+  any other session as it is (`Joseph.Tasks.check_waits/1`).
+  """
+  def check_wait(session_id, %DateTime{} = now), do: call(session_id, {:check_wait, now})
+
+  @doc """
+  The IDs of the workers at rest that have declared a wait at some time and
+  are marked as waiting, for that or for a peer, or not marked at all:
+  those `check_wait/2` may have something to do for.
+  """
+  def with_waits do
+    Repo.all(
+      from s in Session,
+        where: s.kind == "worker" and s.status == "idle" and is_nil(s.wait_for),
+        where: is_nil(s.attention) or s.attention in ["waiting", "awaiting_peer"],
+        where:
+          s.id in subquery(
+            from e in Event, where: e.type == "wait_declared", select: e.session_id
+          ),
+        select: s.id
+    )
+  end
+
+  @doc "What a `wait_declared` event says: the `:reason` and `:until` when."
+  def wait(%Event{type: "wait_declared", payload: payload}) do
+    until = payload["until"] || payload[:until]
+
+    until =
+      with text when is_binary(text) <- until do
+        {:ok, at, 0} = DateTime.from_iso8601(text)
+        at
+      end
+
+    %{reason: payload["reason"] || payload[:reason], until: until}
+  end
+
+  @doc """
+  What each of `sessions` that is marked as waiting (`attention: waiting`)
+  waits for and until when, as a map from session ID to `wait/1`'s map,
+  read in one query.
+  """
+  def waits(sessions) do
+    ids = for %Session{attention: "waiting", id: id} <- sessions, do: id
+
+    "wait_declared" |> latest_events(ids) |> Map.new(fn {id, event} -> {id, wait(event)} end)
+  end
+
+  @doc """
   Moves a worker that is idle waiting for a peer's reply
   (`attention: awaiting_peer`) to `attention: peer_no_reply` once it has
   nothing left to wait for, because `Joseph.Messages.check/1` has told
@@ -786,12 +898,15 @@ defmodule Joseph.Sessions do
   The latest `progress` event of each of the sessions `session_ids` that
   has one, as a map from session ID to event, read in one query.
   """
-  def latest_progress([]), do: %{}
+  def latest_progress(session_ids) when is_list(session_ids),
+    do: latest_events("progress", session_ids)
 
-  def latest_progress(session_ids) when is_list(session_ids) do
+  defp latest_events(_type, []), do: %{}
+
+  defp latest_events(type, session_ids) do
     latest =
       from e in Event,
-        where: e.type == "progress" and e.session_id in ^session_ids,
+        where: e.type == ^type and e.session_id in ^session_ids,
         group_by: e.session_id,
         select: %{session_id: e.session_id, seq: max(e.seq)}
 

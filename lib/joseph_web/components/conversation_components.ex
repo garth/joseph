@@ -56,7 +56,8 @@ defmodule JosephWeb.ConversationComponents do
       at: event.inserted_at,
       tasks: strings(event, "tasks"),
       options: Reactions.offered(event),
-      reaction: reaction(reactions, event)
+      reaction: reaction(reactions, event),
+      closed: closed(event, reactions)
     }
 
   # Where Joseph's harness compacted the conversation, or a compaction
@@ -109,6 +110,21 @@ defmodule JosephWeb.ConversationComponents do
   end
 
   defp reaction(reactions, event), do: get_in(reactions, [event.seq, :emoji])
+
+  defp closed_label("replied"), do: "Answered with a reply"
+  defp closed_label("withdrawn"), do: "Withdrawn by Joseph"
+  defp closed_label("replaced"), do: "Asked again"
+  defp closed_label("settled"), do: "Closed by Joseph"
+  defp closed_label("lapsed"), do: "Lapsed"
+  defp closed_label("pull_request"), do: "Closed when its pull request changed"
+  defp closed_label(_task), do: "Closed when its task moved on"
+
+  # How a question was settled with none of its buttons: with a reply, or
+  # with no answer. Only a message with buttons and no choice is looked up.
+  defp closed(event, reactions) do
+    if Reactions.offered(event) != [] and reaction(reactions, event) == nil,
+      do: Joseph.Needs.closed(event.session_id, event.seq)
+  end
 
   # The tasks a message from Joseph is about. A message from
   # before messages carried them has none.
@@ -171,16 +187,18 @@ defmodule JosephWeb.ConversationComponents do
   the answers a message offered without letting them be chosen, for a
   conversation that has ended.
 
-  `reply` puts a Reply button on a message of Joseph's, which sends the
-  `reply` event with its seq and puts the focus in the message box. A
-  message of the user's that replies to one of Joseph's (`reply_to`)
-  begins with a line that quotes it and leads to it: in the page when it
-  is there, otherwise to it on the History page of `conversation`.
+  `session` is the ID of the conversation the message is in. It goes with
+  an answer to the message, and puts a Reply button on a message of
+  Joseph's, which sends the `reply` event with the message's key
+  (`Joseph.Needs`) and puts the focus in the message box. A message of the
+  user's that replies to one of Joseph's (`reply_to`) begins with a line
+  that quotes it and leads to it: in the page when it is there, otherwise
+  to it on the History page of `conversation`.
   """
   attr :id, :string, required: true
   attr :message, :map, required: true
   attr :readonly, :boolean, default: false
-  attr :reply, :boolean, default: false
+  attr :session, :string, default: nil
   attr :conversation, :integer, default: nil
 
   def bubble(assigns) do
@@ -252,10 +270,18 @@ defmodule JosephWeb.ConversationComponents do
         :if={@message.options != []}
         id={"#{@id}-reactions"}
         message={@message.id}
+        session={@session}
         options={@message.options}
         chosen={@message.reaction}
         readonly={@readonly}
+        closed={@message[:closed] != nil}
       />
+      <p :if={@message[:closed]} id={"#{@id}-closed"} class="mt-1.5 text-xs text-ink-muted">
+        {closed_label(@message.closed.settled_how)}
+        <.clock id={"#{@id}-closed-at"} at={@message.closed.settled_at} /><span :if={
+          @message.closed.settled_how == "lapsed"
+        }>, then {@message.closed.default}</span>
+      </p>
       <%!-- Under a topic, a message shown there that is filed under other
       topics says which: the answer to a message sent in the view, which
       Joseph filed elsewhere. --%>
@@ -283,10 +309,13 @@ defmodule JosephWeb.ConversationComponents do
         is over the message or the focus is on it, and on a touch screen
         it is always there, with a larger target that takes no more room. --%>
         <button
-          :if={@reply and @message.who == :joseph}
+          :if={@session && @message.who == :joseph}
           type="button"
           id={"#{@id}-reply"}
-          phx-click={JS.push("reply", value: %{seq: @message.id}) |> JS.focus(to: "#message-body")}
+          phx-click={
+            JS.push("reply", value: %{key: "question:#{@session}:#{@message.id}"})
+            |> JS.focus(to: "#message-body")
+          }
           aria-label="Reply"
           title="Reply"
           class={[
@@ -313,7 +342,7 @@ defmodule JosephWeb.ConversationComponents do
   The line at the top of a reply that quotes the message of Joseph's it
   answers. It is a link to that message on the History page, and
   `assets/js/reply.js` scrolls to the message instead when the page shows
-  it.
+  it. A reply to a question of an earlier conversation is only the link.
   """
   attr :id, :string, required: true
   attr :reply, :map, required: true
@@ -323,8 +352,8 @@ defmodule JosephWeb.ConversationComponents do
     ~H"""
     <a
       id={@id}
-      href={reply_href(@conversation, @reply.message)}
-      data-reply-to={"messages-#{@reply.message}"}
+      href={reply_href(@reply[:conversation] || @conversation, @reply.message)}
+      data-reply-to={!@reply[:conversation] && "messages-#{@reply.message}"}
       class={[
         "mb-1 flex min-w-0 items-center gap-1 rounded-md text-[11px] font-medium leading-4 opacity-85",
         "hover:underline hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current"

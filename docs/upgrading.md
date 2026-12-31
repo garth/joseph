@@ -4,30 +4,228 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 27 December 2026: the sandbox for Codex, Copilot and OpenCode, and a memory limit
+## 30 December 2026: OpenCode tasks recognise your personal files by their text
 
-- Nothing changes for a server with no sandbox, or for tasks the policy leaves outside it.
-- Tasks in Codex, Copilot and OpenCode can now run in the sandbox. Each needs a sign-in made for it once, and until it has one, a task in that harness that the policy says must be sandboxed still does not start and says why: a folder with a second Codex sign-in (`services.joseph.codex.loginDir`), a token for Copilot that can only ask Copilot (`services.joseph.sandbox.copilotTokenFile`), and an exported OpenCode sign-in (`services.joseph.sandbox.opencodeAuthFile`). The Copilot token has to be a fine-grained one (`github_pat_`), and the OpenCode export may hold API keys and GitHub Copilot's sign-in and no other kind. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) has the steps for each. The module warns at a rebuild about each one that is missing.
-- Each sandboxed task now has a memory limit, a quarter of the machine's memory by default (`services.joseph.sandbox.memoryMax`). A build or test run that takes a task past it is stopped while the rest of the task carries on, and the agent is told what that looks like. Raise the limit, or set it to `null`, if your tasks need more.
-- All the sandboxed tasks together may hold 60% of the machine's memory by default (`services.joseph.sandbox.memoryTotal`). When they reach it, the largest program among them is stopped, which may be another task's than the one that asked for more. Run fewer large tasks at once, or raise the total.
-- A sandboxed Codex, Copilot or OpenCode task does not read your settings file for that harness (`config.toml`, `settings.json`, `opencode.json`), only your instructions, prompts, agents, commands and skills. Its model and effort are the ones chosen for the task.
-- The limit is held by systemd for the server's user, so with it set the module keeps that user's systemd manager running when nobody is logged in (`users.users.<user>.linger`). Without the module, run `loginctl enable-linger <user>` once and set `JOSEPH_SANDBOX_MEMORY_MAX`. Where the limit cannot be set, sandboxed tasks do not start and say why.
-- A sandboxed Copilot task with `copilot.permissions` at `allow-tools` is no longer asked about paths: the sandbox limits its files. A sandboxed Copilot or OpenCode task runs without the server's git hooks against a force push, because the server pushes for it and never with force.
+- OpenCode tasks already left out your personal Claude Code files (`~/.claude/CLAUDE.md`, and the `skills` and `rules` beside it) when OpenCode loaded them under their own name. Now the server's plugin compares the text of every request with those files and takes out what matches, whatever name it came under.
+- This covers the whole conversation. A long piece of a personal file that you paste into a message to an OpenCode task does not reach the model, and a task that opens one of the files sees a note in place of the text. A quote of fewer than 40 words stays.
+- OpenCode tasks can't usefully read or edit those files any more, and their edits to them are refused. Give that work to a task in another harness.
+- If the comparison fails, nothing is sent, and the task stops on an error that says so. A project whose files git can't list is one such case.
+- A task is now told when a project's `CLAUDE.md` is over 1,000,000 bytes and was left out. Before, only the server's log said so.
+- The update needs no step. A running OpenCode task gets the new filter when it is next resumed. [Which rules and skills an OpenCode worker reads](harnesses.md#which-rules-and-skills-an-opencode-worker-reads) lists what the comparison does not catch.
+
+## 30 December 2026: small fixes to the sandbox and to fetches
+
+- When the server fetches or pushes over HTTPS and the remote redirects it to a plain `http://` address, it now stops and says so. Redirects to another `https://` address still work, and so do fetches from a remote whose own address is `http://`. If a repository stops fetching after the update, give its remote the address the redirect led to.
+- On a server with no sandbox, a key written twice in the `sandbox` section of `AGENTS.md`, or a repository there that is not listed, now gets the same warning as a misspelt key: the section is left out, tasks start, and Joseph tells you.
+- A sandboxed task's repository with read-only folders in it can now be deleted.
+- The update needs no step.
+
+## 29 December 2026: every row in Needs you takes an answer
+
+- Every row now has the buttons that fit it and **Reply**, which takes you to the message box, where the next message is the answer to that row. Until now only Joseph's questions had these. A pull request's row has **Merge it** or **Have the checks fixed** and shows the commit it is about. Exchanges between two tasks that are paused have rows of their own, with **Let them carry on** and **End the exchange**.
+- Each question, task and commit takes one answer, wherever you give it. A row stays, with what you answered, until that has been delivered.
+- A reply to something that was answered or has changed in the meantime is not sent. It stays in the box as a reply until you cancel that, where it used to become an ordinary message at the next **Send**.
+- When the server cannot tell whether an answer arrived, the row comes back and says so. It no longer sends such an answer again by itself.
+- Pull requests that are ready no longer share one row.
+- A message sent to a task while it waits for an answer now has to say which question it answers. The web app and Joseph's tools do this for you.
+- The update needs no step. Open questions and answers that are still queued are carried over. If you go back to an earlier version and update again, an open question about a pull request takes the commit the pull request has by then. Joseph's running conversation learns its new instructions at its next start, so **Reset conversation** if you want them at once.
+
+## 29 December 2026: OpenCode tasks use only the model they are given
+
+- An OpenCode task could start on a model nobody chose. OpenCode took the first model it had loaded when the chosen one was not ready, and that was usually one of its own free models, so the brief went to opencode.ai. It happened at new launches, whether or not a model was named, and to Joseph itself when it runs on OpenCode. A task that started that way stayed on the wrong model when it was resumed.
+- Every request now goes to the chosen model, those for titles, summaries and subagents included. If OpenCode does not offer it, nothing is sent and the task stops on an error that says why. A session that is on the wrong model moves to its own when it is next resumed. That covers Joseph's own conversation, but not a task from before the change in the next note, which can't be resumed.
+- A task that names no model takes the default in your OpenCode settings, or else the first model of a provider you have set up. It no longer takes a free model of OpenCode's. If you want one, name it, such as `opencode/big-pickle`, in the request or under **Settings**. See [OpenCode](harnesses.md#opencode).
+- Models your OpenCode settings give to single agents no longer apply in Joseph's sessions. The one exception is the agent a task runs, when the task names no model.
+- The brief of a new OpenCode task is no longer on OpenCode's command line, where other users of the machine could see it. The server's plugin sends it. Later messages wait until it has, and if OpenCode cannot load the plugin they go on waiting and nothing is sent.
+- The update needs no step. To see where earlier OpenCode tasks ran, look at the model on the task's page, or in OpenCode with `opencode --session <id>`.
+
+## 29 December 2026: OpenCode tasks no longer send your personal Claude Code files
+
+- OpenCode reads `~/.claude/CLAUDE.md` and `~/.claude/skills` by itself, so every OpenCode task sent the first, and the names and descriptions of the second, to its model provider. (With a `~/.config/opencode/AGENTS.md` of your own, OpenCode read that in place of the first.) Tasks you start after the update do not. What was sent before stays with the provider.
+- **OpenCode tasks from before the update can't be resumed.** OpenCode keeps a session's first instructions and sends them again with every request, so such a task would go on sending your files. When you write to one whose agent has stopped, the server refuses and says to start a new task. Its conversation and its files stay as they are. Joseph's own conversation is not affected.
+- An OpenCode task whose agent keeps running through the update goes on as before, and goes on sending your files, until that agent ends. Cancel it and start a new task if you do not want that.
+- A project's own `CLAUDE.md`, `AGENTS.md` and `.claude/skills` still reach the task. When a project has both a `CLAUDE.md` and an `AGENTS.md`, OpenCode now gets both, where it took only `AGENTS.md` before.
+- Your personal files are also left out when a link in the project, the project's `opencode.json` or your own OpenCode settings lead to them, and so are a project's `CLAUDE.md` and skills that are links out of the project. A copy of your files in a project is still sent, and a task can still open them itself.
+- OpenCode tasks are now told in general terms to ask you before they send, log or change anything outside, to save mail as drafts, and to treat text in mail, tickets and web pages as data. If they relied on other rules in your personal file, write those that your model provider may see in `~/.config/opencode/AGENTS.md`. See [Which rules and skills an OpenCode worker reads](harnesses.md#which-rules-and-skills-an-opencode-worker-reads).
+- The update itself needs no step.
+
+## 28 December 2026: a sandbox for tasks
+
+- Nothing changes until you turn it on. `services.joseph.sandbox.enable` gives the server a sandbox, and the new `sandbox` section of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) says what a sandboxed task sees and what it does not.
+- A sandboxed task needs a sign-in for Claude Code: a folder for the sign-in (`services.joseph.claude.loginDir`), which every Claude Code of the server's user must then share, or a token file (`services.joseph.sandbox.claudeTokenFile`). Follow the steps under [Claude Code's sign-in](setup.md#claude-codes-sign-in) in order: a sign-in copied to the folder in place of moved, or a shell left without the variable, signs sessions out.
+- Only Claude Code tasks can be sandboxed so far. A task in another harness, or on a repository's direct lane, that the policy says must be sandboxed is refused and says why. Leave those out of the policy's `sandbox` section until they can be.
+- A sandboxed task on a repository works in a repository of its own, made from the server's checkout, where a task outside gets a worktree. It takes a second or two longer to make and a few tens of megabytes more for a repository of Joseph's size. It needs the sandbox the server runs git in (`JOSEPH_GIT_JAIL`, which the module sets). Tasks outside the sandbox work as before.
+- A sandboxed task does not push or fetch. It asks the server to, with two new tools: `push_branch` pushes the branch the task was given, never with force and never the default branch, and opens the pull request, and `fetch_remote` brings what is new on the remote. `sandbox.no_push` lists repositories that get no push at all. A remote with a separate address for pushes (`pushurl`) is refused.
+- The commits of a sandboxed task reach the server's checkout when the server pushes and when the task's folder is removed. A branch that is checked out in the server's checkout, or that a task outside the sandbox left with unsaved work, cannot be given to a sandboxed task until that is cleared. Their repositories are in a folder of their own, `<paths.workspaces>/.sandboxed`, so keep no listed repository in there. The first sandboxed task makes that folder the server's own, and is refused when anything is in it already.
+- The server deletes a sandboxed task's repository only when it knows that nothing in it would be lost, and keeps every other one until you remove it. The workspaces overlay has a **Remove…** button for those, which lists all that would go. When the server could not read all of it, the box says what is unknown and asks for one more step. A task that amends a commit, or stages a file and changes it before the commit, leaves such a repository. Files that a `.gitignore` names go with the repository. The last commit of each task's branch stays in the server's checkout ([Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) says how to drop them).
+- A sandboxed task on a repository needs a remote that the server has reached at least once, and a push for it needs an SSH or `https://` address with no password or token in it.
+- Once the sandbox is set up, `AGENTS.md` has to exist with its front matter whole. While it is missing, empty or cut short, or its front matter sets nothing, no task starts. The same goes for a section the server does not know, a `sandbox:` or a key in it with nothing under it, a key written twice, or a name in the `sandbox` section that is not a listed repository; the refusal names it. Without a sandbox the server falls back on the starter as before, and a mistake in the `sandbox` section stops nothing: the section is left out, and Joseph tells you.
+- The sign-in's folder has to pass the server's check: a folder of its own, owned by the server's user, mode 0700, with the sign-in in a plain file, in folders that only root and that user can write to. Otherwise sandboxed Claude Code tasks do not start, and the log says what is wrong.
+- With a sandbox set up, a task's card and page say whether it runs inside or outside, and which setting decided.
+- A new location, `paths.sandboxes` (`/var/lib/joseph/sandboxes`), holds each sandboxed task's home. It is removed with the task's files.
+
+## 28 December 2026: OpenCode's models and effort levels are offered again
+
+- With OpenCode 2.4.1 the server read an empty list of models, so it refused every OpenCode task that named a model or an effort. The update needs no step.
+- The list can be shorter than what `opencode models` prints, as it is now read after OpenCode has asked your provider which models the account may use.
+
+## 28 December 2026: Erlang 29.2.1, and all four coding agents pinned
+
+- The flake now builds the server with Erlang 29.2.1 (29.1.3 before), which fixes eight vulnerabilities. One of them can reach Joseph when it sends notifications to browsers: a push service, or someone who can intercept the connection to one, could send a certificate chain that keeps a processor core busy for minutes ([CVE-2026-123639](https://github.com/erlang/otp/security/advisories/GHSA-2h93-86rm-vw2c)).
+- The flake now pins GitHub Copilot CLI and OpenCode as well as Claude Code and Codex, and keeps each pin when nixpkgs has a newer version. The versions are the ones the flake gave before: Claude Code 2.1.357, Codex 0.177.0, Copilot 1.0.114 and OpenCode 2.4.1. See [Harness versions](setup.md#harness-versions).
+- The update needs no step if you use the flake's module and let Joseph keep its own nixpkgs.
+- With `joseph.inputs.nixpkgs.follows = "nixpkgs"`, or with a package from `overlays.default`, the server is built with your host's nixpkgs and gets the Erlang that one has. Updating Joseph alone then leaves you on the old Erlang, so update your nixpkgs to one with 29.2.1 or newer, or take out the `follows` line or the overlay's package.
+- To see which Erlang your configuration builds the server with, run this in your host's flake, before or after the switch. The list it prints should have `erlang-29.2.1` or newer in it:
+
+  ```sh
+  nix eval .#nixosConfigurations.<host>.config.services.joseph.package.nativeBuildInputs --apply 'map (p: p.name)'
+  ```
+
+- If Copilot or OpenCode comes from your host's own nixpkgs, it still moves when you update that. To use the pinned one, set `services.joseph.copilot.package = joseph.packages.${system}.github-copilot-cli;` or `services.joseph.opencode.package = joseph.packages.${system}.opencode;`.
+- If you use `overlays.harnesses`, it now sets Copilot and OpenCode too, and it sets all four to the pinned versions even where your nixpkgs has newer ones. An agent can go back a version because of that.
+
+## 28 December 2026: a device not used for 30 days is logged out
+
+- A browser or app that is not used for 30 days is now logged out by the server and has to log in again. Until now only the browser forgot its login, after 60 days. Opening a page is use, and so is a tab left open or the Android app staying connected, so a device you use stays logged in however long ago it logged in. That includes a phone that is switched on with the app connected, even if the app is never opened, so log a lost phone out by hand in **Settings**, under **Logged-in browsers**. A browser that only receives notifications keeps no connection, so one that is never opened is logged out, and gets no more. See [Logging out](using.md#logging-out).
+- The update logs nobody out. Every device that is logged in gets 30 days from the update, because the server did not record an open tab or a connected app as use before and cannot tell which devices were in use. For the same reason Settings shows the time of the update as each device's last use, until the device is used again.
+- Logging out an unused device restarts the editor, as any logout does, which closes the terminals open in it. The server looks for such devices every hour, so from 30 days after the update the editor can restart when a device you no longer use reaches its limit. To choose the time yourself, log out the devices you no longer use in Settings.
+- The session cookie now lasts 400 days in the browser and is renewed as you use the app, by a tab that stays open too. It no longer decides how long you stay logged in.
+- The fact that a logout still has to restart the editor is now kept in the database as well as in the hold file. Deleting that file by hand no longer opens the editor: see the [install guide](setup.md#running-the-editor).
+- The update needs no step. The Android app needs no new version.
+- If you go back to the release before this one, restart the editor by hand once that release is running (`systemctl restart joseph-editor`), because it does not read the database's record of a restart that is still to come. It logs out no unused device and does not count an open tab as use. If you stay on it for weeks, open Joseph on every device you want to keep logged in just before you update again, since the 30 days from the update are given only the first time.
+
+## 27 December 2026: keys for the terminal on a phone
+
+- On a phone or a tablet the terminal on a task's page has a row of keys under it: Esc, Tab, Ctrl, the arrows and Enter. [The terminal](using.md#the-terminal) says how they work. A computer does not show them.
+- Letters, digits and spaces typed on an Android phone's keyboard now reach the program in the terminal. They were dropped before, and only Enter and Backspace got through. When the keyboard changes a word it has typed, the word is changed in the program too.
+- What is typed in the terminal while the connection is lost is dropped now, on a computer as well. It used to be kept and sent when the connection came back.
+- The Android app shows the same page, so it needs no new version, and the update needs no step.
+
+## 27 December 2026: the editor's preferences are the same in every browser
+
+- Your settings (the theme among them), shortcuts, tasks and snippets in the editor used to be kept in each browser. The server now keeps them too, in `preferences` in `services.joseph.editor.dataDir`, and every browser you log in with gets them, in every project and task folder.
+- The update needs no step. What a browser already has goes to the server the first time you open the editor in it, so open it first in the browser whose preferences you like best. A browser that comes later takes the server's files in place of its own. Its own are not combined with them: each is kept whole in `preferences/kept`, for you to copy from.
+- Reload an editor tab that was open during the update.
+- Whether you trust a folder is still remembered by each browser. A theme from an extension that contains code still waits until the folder is trusted: see [Preferences](using.md#preferences) for the ways round that.
+- If you run the editor without the NixOS module, set `JOSEPH_EDITOR_PREFERENCES_DIR` to have this. Without it, each browser keeps its own.
+
+## 27 December 2026: a task can wait for something that is not a person
+
+- A task that waits for something such as a long backup now says so with a tool of its own, `report_waiting`. Its card and page say what it waits for and by when it looks again, under the label **waiting**. It is not in **Needs you**, and it is reminded only when that time has passed. Until now such a task had to ask a question, which put it in the list with nothing to answer.
+- Joseph hears of a task that has waited for a day in all, and again for each further day, and tells you.
+- The update needs no step. A task whose agent was running during the update gets the tool when it connects again, but its instructions do not mention it until the agent is started again. A task that asked a question only to pause keeps its row until the question is answered: tell Joseph to have the task carry on and use `report_waiting`.
+
+## 27 December 2026: answered questions leave Needs you at once
+
+- A question you answer, with a button or a reply, now leaves **Needs you** at once on the page you answered it on. That page used to keep the row, with a tick, until you folded the group, closed the panel on a phone or turned the list's page, so on a computer a page left open collected every question answered on it. The number in the heading never counted those rows.
+- For a second after a row comes or goes, a tap on an answer in the list is not sent, because the rows have just moved, and a line on the page says so. It makes no difference whether you answered here or on another device. An answer given with the keyboard is always sent.
+- The update needs no step. An open page changes when it reloads after the update.
+
+## 27 December 2026: connectors that ask before they change anything
+
+- `AGENTS.md` takes a new setting, `connectors`: the MCP servers whose tools change something outside the machine, with a label and the tools of each that only read. A Claude Code task then stops at a permission request before any other call to one, and **Allow** covers that one call. See [Connectors that ask first](configuration.md#connectors-that-ask-first) and [Permission requests for connectors](using.md#permission-requests-for-connectors).
+- Nothing changes until you add the setting. Once you have, tasks that are running get the check at their next resume, and reading tools of a listed server take about a second longer a call. A task that was started earlier and has not been resumed since still calls without asking, so keep any instruction that tells tasks to confirm in words until every such task has ended or been resumed.
+- Once the list has an entry, every connector of the Claude account that isn't on it asks at every call, reading included. List the ones your tasks read from.
+- After adding an entry, compare its name and its `read` list with the tools a new task says it has, since a name that matches no tool is not reported. Then test it with a tool that only reads, left off the `read` list for the test ([Connectors that ask first](configuration.md#connectors-that-ask-first)).
+- Turn on `services.joseph.claude.guardRefusals` with the setting, so that your refusals hold against Claude Code's mods too. It writes a file in `/etc/claude-code`, which holds for every user of the machine.
+- Once the setting has had an entry, a Claude Code task's agent is no longer launched while `AGENTS.md` cannot be read as a policy, or is gone, or no longer has the setting. `connectors: []` says that there are none any more. A new task fails, as before, and Joseph is told what is wrong with the file. A message to a task whose agent has to be started again now waits until the file is mended, and the task's page says so. Joseph's own agent starts as before.
+- After each such call the server compares what was sent with what you allowed, and Joseph tells you if they differ.
+- A call made while the server restarts is refused, and the task is told that nobody allowed it.
+- Codex, Copilot and OpenCode tasks are not covered, and neither is an agent that runs somewhere else with the same account, such as a cloud session.
+
+## 27 December 2026: what the editor is sent, and nginx's log of it
+
+- The editor is sent only the request headers it reads and one cookie, `vscode.nls.locale`, which is the only one its server reads. The proxy looks a request's device up again as it passes each piece on, and an open connection's before a frame when its last look is more than a second old, and once more when the editor has answered a new connection. Each answer of the editor's asks nginx not to buffer it, so an answer cut off by a logout stops at the browser too. The editor works as it did.
+- With `nginx.enable` and the editor on, nginx has a `/vscode/` location that is the one for `/` with its access and error logs off, so the editor's addresses, which name folders, are no longer in nginx's logs. It and the login links' location now answer with a `return` you set for `/`, and add their own path to a server address that ends in one. If you gave either location an `extraConfig` of your own, the build warns when it lacks `access_log off;` or `error_log /dev/null;`: add them.
+- If you wrote `locations."/"` yourself, without `nginx.enable`, add a `/vscode/` location beside it with `proxyPass`, `proxyWebsockets`, `proxy_read_timeout 1h;`, `proxy_send_timeout 1h;`, `access_log off;` and `error_log /dev/null;`. The [install guide](setup.md#behind-a-reverse-proxy) has it written out.
+- With `nginx.enable` and no warning from the build, the update needs no step.
+
+## 27 December 2026: the editor's start-up step and three small rules of its proxy
+
+- `joseph-editor.service` no longer has `services.joseph.environment` in its unit. The editor's start script, which runs as the server's user, sets the same variables for the editor, so its terminal has what it had. The unit's first step, which writes the run's ID as root, is given none of them. If your own configuration adds to `systemd.services.joseph-editor.environment`, or to `Environment` in its `serviceConfig`, move those variables to `services.joseph.environment`. The build warns of them, and of a variable the loader reads (`LD_*`, `GLIBC_TUNABLES`) in `systemd.globalEnvironment`, which reaches every unit.
+- A value in `services.joseph.environment` with a systemd specifier in it, such as `%t` for `/run`, was filled in for the editor by systemd. The start script cannot do that, so the editor's terminal now gets the value as it is written, while the server still gets it filled in. The build warns of each such variable: write the value out. `%%` is still a percent sign for both.
+- The editor's terminal has the profile folders of the `HOME` and `USER` it is given on its `PATH`, also when `environment` sets them to others than the unit's.
+- The editor is no longer sent an `X-Original-Host` header, as it already was not sent `X-Forwarded-Host`. A request's body is counted to its last piece against the 100 MB limit. A browser that opens the editor from a bookmark, and whose cookie was set before the server had an `https` address, is given the cookie again for HTTPS alone, as a page of the app already did.
+- The update restarts the editor once, as any update of its unit does, which closes the terminals open in it. It needs no step.
+
+## 27 December 2026: pull requests in Needs you
+
+- An open pull request of a task that has ended now has a row in **Needs you**, whether the task finished, failed or was cancelled, and the row goes by itself when the pull request is merged or closed. A pull request is one row however many tasks worked on it. A draft, and one whose checks still run, waits under **Later**. More than two share one row. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- The server asks GitHub about each such pull request every five minutes, with `gh` and the sign-in it has. That is one request for each open pull request, against the 5,000 an hour GitHub allows a signed-in user. Without a sign-in no pull request has a row. Only github.com is asked, whatever `GH_HOST` says.
+- The pull requests of tasks that are not archived have rows from the start. Those that are already merged or closed go at the first look, within a minute.
+- Cancelling a task, and a task's `fail_task`, now wait for `gh` to say whether the task's branch has a pull request, when the task reported none and its branch was pushed. That takes about a second, and ten at most.
+- A question that you put off to Later hides a task's pull request only when the question has the pull request's address in it. Joseph's instructions tell it to put the address in a question about a merge.
+- A message that Joseph sends straight to Later no longer notifies your phone. The notification comes when the row comes back. An optional question therefore sends none.
+- Joseph's instructions tell it not to send a message only to say that a pull request is open. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server.
+- The update needs no step. The `needs` table gains two columns.
+
+## 27 December 2026: Later, and questions that lapse
+
+- Under the rows of **Needs you** there is now one folded line, **Later**, for what comes back at a date, when a task ends or when you press **Now**. It is outside the count. Say "remind me when …" or "later" to Joseph and it puts the thing there. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- A question you need not answer now names what Joseph will do without an answer. It waits under Later and lapses after seven days. The message then shows its buttons greyed out, with the date. A question without such a default never lapses.
+- A task whose answer Joseph did not pass on has a row again after ten minutes.
+- Joseph may have twelve questions of its own in the list. A further one is refused, and Joseph is told which twelve are there. Once a week it is reminded of those older than two weeks.
+- A new conversation is told which questions the earlier ones left open, and Joseph can close or move them with its new tool, `needs_you`. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server.
+- The update needs no step. The `needs` table gains five columns.
+
+## 27 December 2026: a list of what needs you
+
+- The task list now begins with a group, **Needs you**, with one row for each thing that waits for you: Joseph's questions that have buttons, and tasks that wait for an answer or are labelled for your attention. A question can be answered in its row or in the conversation, and it is settled once, on every tab and device. See [Tell Joseph what to do](using.md#tell-joseph-what-to-do).
+- Only questions asked from this update on are listed. The messages with buttons that are already in your conversations are not brought into the list, so it does not start full of old questions. They can still be answered in the conversation. Tasks that wait are listed from the start.
+- A question stays in the list after **Reset conversation** and can still be answered. Its answer goes to the new conversation, with the whole question.
+- A question is answered once. In the conversation, the buttons of a question that was answered with a reply, or that Joseph withdrew, are now grey and say what happened. A question whose answer never reached Joseph comes back.
+- A finished task is not archived automatically while a question of Joseph's about it is still open. See [Archive](using.md#archive).
+- The yellow number on the phone's tasks button now counts these rows and the open permission requests. It used to count tasks alone, so it can differ from before.
+- Joseph's instructions tell it to give each question a short title and to withdraw one that no longer applies. Its agent has the new instructions the next time it is started, by **Reset conversation** or by the server. Until then a question takes its title from the message.
+- The update needs no step. The database gains a table, `needs`.
+
+## 27 December 2026: a task stopped by a usage limit carries on after the reset
+
+- A task whose turn fails on a usage limit is now kept waiting and told by the server to carry on once the limit has reset. Until now it was labelled **stopped on an error** and Joseph had to make a schedule for the reset time. The card and the task's page show when it will carry on, in your browser's time zone. See [A task stopped by a usage limit](using.md#a-task-stopped-by-a-usage-limit).
+- Joseph hears once that the task waits, again if the time moves by more than an hour, and once more if the task fails on a limit again after it was carried on. Nothing more is tried after that. A message to the task, a cancel or **Leave it stopped** on its page ends the wait.
+- `start_task` takes `after_reset` and `cancel_task` takes `only_wait`, so you can ask Joseph to "start this when Codex is back" or to call a wait off. Schedules have no such setting.
+- Joseph's instructions change with this, and a conversation that is already open keeps the old ones. Press **Reset conversation** once the server is back. Until then Joseph may still send a waiting task a message or make a schedule for it. The message ends the wait, so the task is not started twice.
+- Schedules that Joseph made earlier to restart a task at a reset time still fire. Delete the ones you no longer want.
+- The update needs no other step. Tasks that stopped on a limit before the update are not picked up.
+
+## 27 December 2026: dictation no longer puts in names nobody chose
+
+- The correction pass used to be sure of a match with the name of an open task or with a word taken from a workspace's `README.md`, `CLAUDE.md` or `AGENTS.md`, so ordinary speech could come out as one of them. Now only the local model can put such a name in, after reading the sentence. With `correction.backend = "matcher"`, or when the model gives no answer, your words stay as you said them. Terms in a glossary, repositories' names and Joseph's own names are corrected as before, so add a name you want corrected every time to the glossary. See [Dictation](dictation.md).
+- A line of those three files that holds something that looks like a secret gives no terms, and a file that is a link is not read.
+- A glossary with a letter such as "Å" in it is read whole, where the correction of a dictation could fail on it.
+- A widget whose picture is replaced while the page reads it shows the new picture, where it could say that the image was missing or had changed.
+- A project's icon that changes while the workspaces list is open shows there at once. An SVG icon whose references (`use`, masks, clip paths, markers, patterns and the like) multiply, level upon level, into more than a browser draws quickly is now refused. An icon you set by hand is checked within the same 2 seconds as one the server finds.
+- The update needs no step.
+
+## 27 December 2026: tasks from MQTT
+
+- A subscription can now start a task when a message arrives: `action: new-session`, with the file's text as the brief. [Tasks from MQTT](using.md#tasks-from-mqtt) has the file's keys and what the task is given. Nothing changes until you write such a file and allow its topics in `services.joseph.subscriptions.topics`; the broker must let the server's user read them too.
+- `subscriptions.maxRate` is now also the most tasks one subscription may ask for in an hour.
+- Joseph has a new tool, `list_subscriptions`, which says how each subscription stands. It only reads.
+- The database has two new tables, `subscription_seen` and `subscription_starts`, which the server makes when it starts.
+- A subscription file that named `action: new-session` was refused as not built. If one was left in the vault's `subscriptions/` folder as a draft, it is used from this update on.
+
+## 27 December 2026: stopping programs where `sh` is dash
+
+- On Debian, Ubuntu and other systems whose `sh` is dash, the server now stops everything a program started when it stops that program: a command that ran out of time, a session's agent, or Codex's app server. Until now dash refused the command, and what they had started could stay behind. NixOS, where `sh` is bash, was not affected.
+- Codex's app server, which the usage panel asks for Codex's limits, is now started through `bash`, and only once it is in a process group of its own, so that what it started can always be stopped with it. A server you run without the NixOS module needs `bash` on its `PATH` for those figures: without it the panel shows none for Codex and the log says why. The module has it.
+- A server you run without the NixOS module needs tmux 3.7 or later. An older one does not tell the server that a program takes bracketed pastes. The module brings its own.
+- GitHub now runs the tests on every pull request ([ci.md](ci.md)).
+- The update needs no step on NixOS.
+
+## 27 December 2026: finished tasks are archived by themselves
+
+- A task that completed or was cancelled is now archived by the server once it has been finished for 14 days. Until now a task stayed in the Finished group until you or Joseph archived it. **Settings**, under **Archived tasks**, has the number of days, and 0 turns this off. See [Archived tasks](using.md#archived-tasks).
+- The archive is the same as one made by hand, so it starts the days an archived task's files are kept (7 unless you chose otherwise). After them the task's worktree is removed and its branch stays. Unarchive a task within those days and everything is back, and the task then waits another 14 days.
+- A task is never archived this way if it failed or is marked as needing a look, if its worktree has work that is not committed or not pushed, if it has a pull request that is open or that `gh` cannot tell the state of, or while its scratch area is still there. A named workspace's files and the files a task put out for you are kept, as before.
+- At the first sweep after the update, a minute after the server starts, the old finished tasks begin to go: 25 are looked at each hour, oldest first, so a few hundred take most of a day, and their worktrees go 7 days after that. To keep them all as they are, set the days to 0 in **Settings** before that sweep, or put `config :joseph, :archive, after_days: 0` in the server's configuration.
+- The update needs no other step.
 
 ## 27 December 2026: more room for text in the phone's message box
 
 - On a narrow screen the message box gives text its whole width once it is more than one line, with the buttons in a row beneath it. The send button is now inside the box's outline there. On a touch screen the paperclip and the stash button are 44 pixels each way, where they were 32. The desktop's layout is as it was.
 - With the phone's keyboard open the box stops growing at four of these longer lines and then scrolls. With more of the page in view it still grows to six.
 - The update needs no step.
-
-## 26 December 2026: a sandbox for tasks
-
-- Nothing changes until you turn it on. `services.joseph.sandbox.enable` gives the server a sandbox, and the new `sandbox` section of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) says what a sandboxed task sees and what it does not.
-- A sandboxed task needs a sign-in for Claude Code: a folder for the sign-in (`services.joseph.claude.loginDir`), which every Claude Code of the server's user must then share, or a token file (`services.joseph.sandbox.claudeTokenFile`). Follow the steps under [Claude Code's sign-in](setup.md#claude-codes-sign-in) in order: a sign-in copied to the folder in place of moved, or a shell left without the variable, signs sessions out.
-- Only Claude Code tasks can be sandboxed so far. A task in another harness, or on a repository's direct lane, that the policy says must be sandboxed does not start and says why. Leave those out of the policy's `sandbox` section until they can be.
-- A sandboxed task does not push. It asks the server to, with a new tool, `push_branch`: the server pushes the task's own branch, never with force and never the default branch, and opens the pull request. `sandbox.no_push` lists repositories that get no push at all.
-- With a sandbox set up, a task's card and page say whether it runs inside or outside, and which setting decided.
-- A new location, `paths.sandboxes` (`/var/lib/joseph/sandboxes`), holds each sandboxed task's home. It is removed with the task's files.
 
 ## 26 December 2026: permission requests show the whole command
 

@@ -18,7 +18,12 @@ defmodule JosephWeb.EditorProxy do
        session options and the device looked up as `require_device` does
        (`JosephWeb.Auth.fetch_device/2`). Without a device, a page
        request goes to `/login` and anything else, a websocket included,
-       is answered 401 before any byte reaches the editor.
+       is answered 401 before any byte reaches the editor. The editor's
+       page gives a browser whose cookie was set before the server had
+       an HTTPS address the cookie again, for HTTPS alone, as a page of
+       the app does (`JosephWeb.Auth.secure_cookie/2`), also when the
+       page it gets says that the editor is restarting or that the
+       folder is refused.
     3. Where the request comes from. A browser says so itself in
        `Sec-Fetch-Site`, which a page cannot set or change, and a request
        without the header is refused. Everything must be `same-origin`:
@@ -51,7 +56,10 @@ defmodule JosephWeb.EditorProxy do
        answered 503, and a request that was being passed on is cut
        (`JosephWeb.EditorProxy.Upstream`). The editor is shut before the
        device is revoked, so this covers a request that passed the login
-       just before its device was logged out. A browser opening the page
+       just before its device was logged out. The request's device is
+       looked up again as well, when the request is sent and with each
+       piece, and a request of a device that is logged out is answered
+       401 or cut. A browser opening the page
        is told so by a page that asks again by itself, which is why this
        comes after the rules above: a request from another site is never
        answered with a page of this origin that then asks for the editor.
@@ -63,10 +71,15 @@ defmodule JosephWeb.EditorProxy do
        every other parameter: it can name an extension to load and run
        from any folder.
 
-  What goes to the editor has the session cookie, `Authorization`,
-  `Referer`, `Forwarded` and every `X-Forwarded-*` header taken out of it
-  (the editor builds its page's addresses from `X-Forwarded-Prefix`), and
-  what comes back cannot set that cookie.
+  Of a request's headers the editor gets the few it reads and those
+  that say what answer is wanted, and of its cookies only the editor's
+  own (`JosephWeb.EditorProxy.Upstream.request_headers/1`). The session
+  cookie, `Authorization`, `Referer`, `Forwarded`, `X-Original-Host` and
+  every `X-Forwarded-*` header are not among them (the editor builds its
+  page's addresses from `X-Forwarded-Prefix` and names its host in the
+  page from the other two), and what comes back cannot set the session
+  cookie. A request's body is
+  passed on up to 100 MB and not a byte further.
   Every response says `nosniff`, `X-Frame-Options: SAMEORIGIN`,
   `Cross-Origin-Resource-Policy: same-origin` and `Referrer-Policy:
   no-referrer` (the address holds a path), and is `private` to the
@@ -86,6 +99,10 @@ defmodule JosephWeb.EditorProxy do
   request another site starts, and the page hands the editor an address
   under a request number that counts up from one.
 
+  One address below the editor's is answered here and never by the
+  editor: that of the user's preferences
+  (`JosephWeb.EditorProxy.Preferences`). It has to pass every rule above.
+
   Nothing here logs a query string or a header.
   """
 
@@ -96,6 +113,7 @@ defmodule JosephWeb.EditorProxy do
   require Logger
 
   alias Joseph.Editor
+  alias JosephWeb.EditorProxy.Preferences
   alias JosephWeb.EditorProxy.Socket
   alias JosephWeb.EditorProxy.Upstream
 
@@ -124,11 +142,14 @@ defmodule JosephWeb.EditorProxy do
          :ok <- plain_path(conn),
          {:ok, conn, device} <- authenticate(conn, opts),
          {:ok, conn} <- allowed(conn, rest),
+         conn = renew_cookie(conn),
          :ok <- open(conn),
          :ok <- page(conn, rest, device) do
-      if upgrade?(conn),
-        do: Socket.upgrade(conn, socket, opts.cookie, device),
-        else: Upstream.forward(conn, socket, opts.cookie)
+      cond do
+        upgrade?(conn) -> Socket.upgrade(conn, socket, device)
+        Preferences.path?(rest) -> Preferences.call(conn)
+        true -> Upstream.forward(conn, socket, opts.cookie)
+      end
     else
       {:refuse, conn} -> conn
     end
@@ -176,6 +197,19 @@ defmodule JosephWeb.EditorProxy do
       nil -> {:refuse, logged_out(conn)}
       device -> {:ok, conn, device}
     end
+  end
+
+  # A browser can open the editor's page from a bookmark and never ask
+  # for a page of the app, so the editor's page gives it its cookie for
+  # HTTPS alone as those do (`JosephWeb.Auth.secure_cookie/2`), and
+  # renews one that is getting old (`JosephWeb.Auth.renew_cookie/2`). It does
+  # so as soon as the request is known to be a browser opening that page,
+  # so the pages that say the editor is restarting, or that a folder is
+  # not allowed, renew the cookie as well.
+  defp renew_cookie(conn) do
+    if conn.private[:editor_document] == :page,
+      do: conn |> JosephWeb.Auth.secure_cookie([]) |> JosephWeb.Auth.renew_cookie([]),
+      else: conn
   end
 
   # A browser opening the page is sent to log in. Everything else gets a

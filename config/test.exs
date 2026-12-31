@@ -6,7 +6,7 @@ import Config
 # to provide built-in test partitioning in CI environment.
 # Run `mix help test` for more information.
 config :joseph, Joseph.Repo,
-  database: Path.expand("../joseph_test.db", __DIR__),
+  database: Path.expand("../joseph_test#{System.get_env("MIX_TEST_PARTITION")}.db", __DIR__),
   pool_size: 5,
   pool: Ecto.Adapters.SQL.Sandbox,
   # A test and the processes it starts share one connection and take
@@ -117,6 +117,15 @@ config :joseph, :messages_watch, nil
 # Nor is anything done behind a test's back about the tasks it closes
 # (Joseph.Tasks.Endings.check/1).
 config :joseph, :endings_watch, nil
+# Tests look at the Needs you list themselves (Joseph.Needs.check/2).
+config :joseph, :needs_watch, nil
+
+# Tests revoke unused devices themselves (Joseph.Auth.revoke_unused/1).
+config :joseph, :device_expiry, nil
+
+# Tests make the passes over tasks that wait for a usage limit to reset
+# themselves (Joseph.Tasks.Resets.run/1).
+config :joseph, :limit_resume, tick: nil
 # A test makes its tries at a copy one after the other.
 config :joseph, :artefact_tries_apart, 0
 config :joseph, :topic_settle_check, nil
@@ -139,6 +148,10 @@ config :joseph, :usage,
 
 # The time limit is longer than in use, for a machine busy with the tests.
 config :joseph, Joseph.Harness.Tmux, socket: test_run, timeout: 10_000
+
+# A file is opened by a helper process, which a busy machine can take more
+# than a second (the limit in use) to start.
+config :joseph, Joseph.VerifiedFile, open_timeout: 5_000
 
 # We don't run a server during test. If one is required,
 # you can enable the server option below.

@@ -9,7 +9,11 @@ These are build notes for people and agents changing the code: what each part do
 `Joseph.Policy`: reads Joseph's `AGENTS.md` from the config location (`JOSEPH_CONFIG_DIR`), falling back to `priv/templates/AGENTS.md`.
 It enforces `delegation.default_harness`, `default_model`, `default_effort`, `reuse`, `when_busy` and `max_concurrent`, the `coordinator` section (`harness`, `model`, `effort`), and `workspaces.default`, `scratch_ttl`, `repo_finish` and `git_mode`.
 `per-topic` is enforced as `per-workspace`.
-Any other key is accepted and ignored, which covers the spec's planned `harnesses`, `interrupts` and `limits`.
+`connectors` is a list of `%{server, label, read, sources}`, and `connector/2` says of a tool's name and the server Claude Code gives for it whether the tool reads (`{:read, connector}`), changes (`{:change, connector}`, which is every tool of a listed server that is not on its `read` list), goes by the connector's name with no certainty that it is the connector's (`{:unsure, connector}`) or belongs to no connector (`nil`, also when the policy cannot be read); the permission request uses it ([harnesses.md](harnesses.md)).
+Two entries that a tool's name or a person could take for each other (the same server, one that begins with the other and `__`, or the same label) are an error of the policy.
+`Joseph.Preferences.connectors/0` gives the list for the launch of a task's agent and keeps, under `policy.connectors`, whether the last policy that could be read had any: a policy that cannot be read is an error there only when it did.
+A file that is missing or has no `connectors` key is an error there too after a policy that had some, and only `connectors: []` takes them away, so a file that was lost or cut short does not launch agents without the gate.
+Any other key is accepted and ignored.
 `Joseph.Tasks.Dispatcher` starts tasks that had to wait.
 Every decision is a `policy_decision` event.
 
@@ -58,5 +62,8 @@ None of this is a documented interface, so check `Joseph.Harness.ClaudeCode.in_u
 Projects: `Joseph.Projects` names the project of a task (the repository of a `repo` workspace or the name of a `named` one, otherwise none).
 Projects have no colours now: the web app colours by topic (below).
 `notify_user` takes an optional `about` (task IDs, task names, project names), which the server stores as `projects` in the `user_notified` event, with the IDs of the tasks it names as `tasks`; without it both are inferred from the turn (`tags/2`, `inferred/1`).
+It also takes `title`, which names a question in the Needs you list, and `replaces`, the seq of an earlier message whose question the new one replaces or withdraws ([conversation.md](conversation.md#what-needs-the-user-josephneeds)).
+With a question it takes `later`, which puts it under Later until a date, a task's end or the user's word, or `default`, which makes it optional, and `needs_you` lists, settles and moves the questions of every conversation and the rows of pull requests.
+`Joseph.Push.Notifier.notification/1` gives no notification for a `user_notified` that has `later`, so a message sent straight to Later reaches the phone only when its row comes back.
 Events from before `tasks` was stored match no task.
 Nothing shows `projects` any more, but it is still stored.

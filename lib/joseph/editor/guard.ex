@@ -47,11 +47,11 @@ defmodule Joseph.Editor.Guard do
   file whose contents differ for each run of the editor. The NixOS module
   has systemd write the unit's invocation ID there as root before each
   start, in a folder the server's user cannot write to, so that user
-  cannot forge the run file. It can still delete the hold file and
-  restart the server (see below). Without a run file
-  the identity is the socket's device, inode and change time, which a
-  process of that user can change (`touch`, or a socket of its own in its
-  place), so it then proves less.
+  cannot forge the run file. It can still delete the hold file and the
+  mark in the database and restart the server (see below). Without a run
+  file the identity is the socket's device, inode and change time, which
+  a process of that user can change (`touch`, or a socket of its own in
+  its place), so it then proves less.
 
   ## What the hold outlives
 
@@ -64,6 +64,16 @@ defmodule Joseph.Editor.Guard do
   between the two starts held, and the worst a crash does is restart the
   editor for a logout that did not happen.
 
+  The file can fail to be written, and a logout is not refused for that.
+  So the write that revokes a device also marks in its row that a restart
+  is owed (`Joseph.Auth.editor_restart_owed?/0`): the one is never in the
+  database without the other. The mark is taken off when the hold is let
+  go. A server that starts with a mark is held, whatever the file says,
+  and one that is running looks for a mark every hour
+  (`Joseph.Auth.Expiry`).
+  The mark does not name a run, so the editor that is there is the one to
+  end, and at worst it is restarted once more than it had to be.
+
   ## What it does not do
 
   A restart ends every device's terminals in the editor, not only the
@@ -72,7 +82,8 @@ defmodule Joseph.Editor.Guard do
   contain someone who had a shell there: a process can leave the control
   group before the restart (`systemd-run --user`, a tmux server of the
   same user, cron), and one running as the server's user can delete the
-  hold file. The login is the boundary, as it is for a task's terminal.
+  hold file and the mark. The login is the boundary, as it is for a
+  task's terminal.
   """
 
   use GenServer
@@ -173,7 +184,7 @@ defmodule Joseph.Editor.Guard do
 
   @doc false
   # For tests: lets go of a hold, whatever the editor is.
-  def reset, do: locked(fn -> put(:open) end)
+  def reset, do: locked(&open/0)
 
   @doc false
   # For tests: forgets what this run of the server knows of the hold, as a
@@ -209,13 +220,8 @@ defmodule Joseph.Editor.Guard do
   defp locked(fun), do: :global.trans({@lock, self()}, fun, [node()])
 
   defp put(:open) do
-    case File.rm(hold_file()) do
-      :ok -> :ok
-      {:error, :enoent} -> :ok
-      {:error, reason} -> Logger.error("Editor: could not remove the hold file (#{reason})")
-    end
-
-    :persistent_term.put(@key, :open)
+    restarted()
+    open()
   end
 
   defp put({:held, identity, _asked} = hold) do
@@ -230,13 +236,64 @@ defmodule Joseph.Editor.Guard do
       {:error, reason} ->
         Logger.error(
           "Editor: could not write the hold file (#{Joseph.Failure.name(reason)}); " <>
-            "the hold will not outlive the server"
+            "after a restart the server has only the database to tell it of a logout"
         )
     end
   end
 
+  defp open do
+    case File.rm(hold_file()) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, reason} -> Logger.error("Editor: could not remove the hold file (#{reason})")
+    end
+
+    :persistent_term.put(@key, :open)
+  end
+
+  # What was kept of a hold. A logout whose restart is owed says no more
+  # than that, so it is a hold on whichever run is there.
+  defp read_hold, do: if(owed?(), do: {:held, nil, nil}, else: read_file())
+
+  # A database that does not answer is a hold, as a file that cannot be
+  # read is. With no editor there is nothing to ask about.
+  defp owed? do
+    Editor.socket() != nil and Joseph.Auth.editor_restart_owed?()
+  rescue
+    error -> unread(:error, error, __STACKTRACE__)
+  catch
+    :exit, reason -> unread(:exit, reason, __STACKTRACE__)
+  end
+
+  defp unread(kind, reason, stacktrace) do
+    Logger.error(
+      "Editor: could not read whether a restart is owed, so it is held shut and restarted: " <>
+        Joseph.Failure.describe(kind, reason, stacktrace)
+    )
+
+    true
+  end
+
+  # A mark that stays costs one restart of the editor more, when the
+  # server next starts or `Joseph.Auth.Expiry` next looks.
+  defp restarted do
+    if Editor.socket(), do: Joseph.Auth.editor_restarted()
+    :ok
+  rescue
+    error -> still_marked(:error, error, __STACKTRACE__)
+  catch
+    :exit, reason -> still_marked(:exit, reason, __STACKTRACE__)
+  end
+
+  defp still_marked(kind, reason, stacktrace) do
+    Logger.error(
+      "Editor: could not record that it has restarted: " <>
+        Joseph.Failure.describe(kind, reason, stacktrace)
+    )
+  end
+
   # What the file says. Anything but no file at all is a hold.
-  defp read_hold do
+  defp read_file do
     file = hold_file()
 
     case File.lstat(file) do

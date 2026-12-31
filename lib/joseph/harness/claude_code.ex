@@ -21,6 +21,15 @@ defmodule Joseph.Harness.ClaudeCode do
   `Joseph.Sessions.answer_permission/4`. When there is no decision the
   prompt stays in the terminal.
 
+  The tools of the policy's connectors are checked before that, by a
+  `PreToolUse` hook that runs `joseph permission gate` for every call to
+  one and refuses it unless the server allows it. Claude Code waits for
+  every hook of that event and lets a refusal stand over whatever else
+  would allow the call, which a `PermissionRequest` hook cannot count on:
+  of several, the first to answer decides. The hook is set to refuse when
+  it fails or runs out of time, and the settings keep hooks switched on
+  whatever the task folder's own settings say.
+
   A message for an agent in the middle of a turn is typed into its prompt
   straight away (`interject/2`), and Claude Code gives it to the agent at
   its next step. It is held back while the screen shows anything but the
@@ -92,7 +101,7 @@ defmodule Joseph.Harness.ClaudeCode do
 
   import Kernel, except: [send: 2]
 
-  alias Joseph.Harness.ClaudeCode.{Screen, Transcript, Trust}
+  alias Joseph.Harness.ClaudeCode.{Login, Managed, Screen, Transcript, Trust}
   alias Joseph.Harness.Tmux
   alias Joseph.Paths
   alias Joseph.Sessions.Session
@@ -178,9 +187,13 @@ defmodule Joseph.Harness.ClaudeCode do
 
   The sign-in is the folder Claude Code keeps it in when that is a
   folder of its own (`login_dir/0`), to write to, since Claude Code
-  renews the sign-in there. Without such a folder it is a token from
-  `:claude_token_file` under `config :joseph, Joseph.Sandbox`, which
-  `launch_env/1` puts in the agent's environment. With neither the
+  renews the sign-in there. The folder is given only when it passes
+  `Joseph.Harness.ClaudeCode.Login.check/1`: a private folder apart from
+  everything else, with a usable sign-in in it. One that fails is
+  `{:error, :no_claude_login}`, with the cause in the log, and the token
+  is not tried in its place. With no folder set, the sign-in is a token
+  from `:claude_token_file` under `config :joseph, Joseph.Sandbox`,
+  which `launch_env/1` puts in the agent's environment. With neither the
   answer is `{:error, :no_claude_login}`.
 
   The instructions (`CLAUDE.md` and `rules`), the skills, commands and
@@ -226,10 +239,11 @@ defmodule Joseph.Harness.ClaudeCode do
       nil ->
         with {:ok, token} <- sandbox_token(), do: {:ok, {:token, token}}
 
+      # Every sandboxed task writes to this folder, so it is given only
+      # when it is a private folder of the sign-in's own with a usable
+      # sign-in in it (`Joseph.Harness.ClaudeCode.Login`).
       dir ->
-        if File.regular?(Path.join(dir, ".credentials.json")),
-          do: {:ok, {:folder, dir}},
-          else: {:error, :no_claude_login}
+        with {:ok, path} <- Login.check(dir), do: {:ok, {:folder, path}}
     end
   end
 
@@ -291,7 +305,7 @@ defmodule Joseph.Harness.ClaudeCode do
 
   @impl true
   def in_use(session, data) do
-    reply = last_reply(transcript_path(session, data))
+    reply = last_reply(session, data)
     hook_effort = is_map(data["effort"]) && data["effort"]["level"]
 
     for {key, value} <- [
@@ -373,6 +387,18 @@ defmodule Joseph.Harness.ClaudeCode do
   # How much of the end of a transcript is searched for the last reply.
   @tail 256 * 1024
 
+  # The model and effort of the last reply in the session's transcript.
+  # An agent in the sandbox can change what is at its transcript's path,
+  # so the end of it is read from the file `Transcript.tail/2` opens.
+  defp last_reply(%Session{sandbox: true} = session, _data) do
+    case Transcript.tail(session, @tail) do
+      {:ok, tail} -> last_reply_in(tail)
+      _ -> %{}
+    end
+  end
+
+  defp last_reply(session, data), do: last_reply(transcript_path(session, data))
+
   # The model and effort of the last reply in a Claude Code transcript.
   defp last_reply(path) when is_binary(path) do
     with ".jsonl" <- Path.extname(path),
@@ -414,10 +440,27 @@ defmodule Joseph.Harness.ClaudeCode do
     end)
   end
 
+  # The connectors' gate is written at every launch, a resume included.
+  # When the policy cannot be read and the last one that could be read
+  # named connectors, nobody knows which tools have to ask, so nothing is
+  # launched: a new task fails with what is wrong, and a message to one
+  # that has to be resumed waits (`Joseph.Sessions.Server`).
   defp launch(session, session_args, prompt, context) do
+    with {:ok, connectors} <- connectors(context),
+         :ok <- if(connectors == [], do: :ok, else: Managed.check()) do
+      launch(session, session_args, prompt, context, connectors)
+    end
+  end
+
+  # Joseph's own agent has no MCP server but the server's, so it needs no
+  # gate and starts whatever state the policy is in.
+  defp connectors(%{role: :coordinator}), do: {:ok, []}
+  defp connectors(%{connectors: connectors}), do: connectors
+
+  defp launch(session, session_args, prompt, context, connectors) do
     config = Application.get_env(:joseph, __MODULE__, [])
     mcp_file = write_json(context, "mcp.json", mcp_config(context))
-    settings_file = write_json(context, "settings.json", settings(context))
+    settings_file = write_json(context, "settings.json", settings(context, connectors))
 
     argv =
       [Keyword.get(config, :command, "claude")] ++
@@ -454,8 +497,13 @@ defmodule Joseph.Harness.ClaudeCode do
   # there is no agent: it would sit at a login screen.
   defp launch_env(%{sandbox: %Joseph.Sandbox{}} = context) do
     case sandbox_login() do
-      {:ok, {:folder, _dir}} ->
-        {:ok, context.env |> login_env() |> Map.put("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")}
+      # The folder is named as it was checked and mounted.
+      {:ok, {:folder, dir}} ->
+        {:ok,
+         Map.merge(context.env, %{
+           "CLAUDE_SECURESTORAGE_CONFIG_DIR" => dir,
+           "CLAUDE_CODE_DISABLE_AUTO_MEMORY" => "1"
+         })}
 
       {:ok, {:token, token}} ->
         {:ok,
@@ -516,25 +564,81 @@ defmodule Joseph.Harness.ClaudeCode do
     %{mcpServers: %{joseph: %{command: context.cli, args: ["mcp"], env: context.env}}}
   end
 
-  defp settings(context) do
+  defp settings(context, connectors) do
     hooks =
       Map.new(@hooks, fn {event, signal} ->
         command = "#{shell_quote(context.cli)} signal #{signal}"
         {event, [%{hooks: [%{type: "command", command: command}]}]}
       end)
 
-    hooks = Map.put(hooks, "PermissionRequest", [%{hooks: [permission_hook(context)]}])
+    hooks = Map.put(hooks, "PermissionRequest", [%{hooks: [permission_hook(context, "")]}])
+
+    hooks =
+      case dialog_hooks(context[:role]) ++ gate(context, connectors) do
+        [] -> hooks
+        before -> Map.put(hooks, "PreToolUse", before)
+      end
+
+    hooks = sent_check(hooks, context, connectors)
 
     # The web app's terminal sends a wheel report for each line the wheel
     # moves. Claude Code would scroll up to six lines for a report that
     # comes soon after another, which made a trackpad run away, so its ramp
     # is turned off and it scrolls one line a report.
-    %{
-      hooks: Map.merge(hooks, dialog_hooks(context[:role])),
-      wheelScrollAccelerationEnabled: false
-    }
+    %{hooks: hooks, wheelScrollAccelerationEnabled: false}
+    |> keep_hooks(connectors)
     |> status_line(context)
   end
+
+  # A gate on every tool of the policy's connectors
+  # (`Joseph.Policy.connector/2`): a `PreToolUse` hook that runs
+  # `joseph permission gate`, which answers with the server's decision
+  # and refuses when it has none. Claude Code runs every hook that matches a
+  # call and waits for them all, and a refusal from one stands whatever
+  # another hook or a saved rule allows, in every permission mode, auto
+  # and bypassPermissions included. So the call waits here for the person,
+  # and the server lets the tools that only read through. Once the hook
+  # has allowed a call Claude Code asks nothing more, unless a rule in its
+  # own settings says `ask`. The pattern names the servers and not their
+  # tools, so that a tool the policy has never heard of asks as well. It
+  # takes in every connector of the person's claude.ai account, listed or
+  # not, so that one added or renamed there asks until it is listed.
+  #
+  # `Managed` looks at what the machine's managed settings mean for the
+  # gate. After the call a second hook, `joseph permission sent`, tells the
+  # server what was sent, for it to compare (`Joseph.Tasks.SentCheck`).
+  #
+  # Claude Code runs a call whose hook failed or ran out of time, unless
+  # the hook says `onFailure: "block"`. The hook is allowed a little
+  # longer than the server allows a request, so it is the server that
+  # gives up first, with words for the agent.
+  defp gate(_context, []), do: []
+
+  defp gate(context, connectors) do
+    hook = Map.put(permission_hook(context, " gate"), :onFailure, "block")
+    [%{matcher: gated(connectors), hooks: [hook]}]
+  end
+
+  defp gated(connectors),
+    do: "^mcp__(#{Enum.map_join(connectors, "|", & &1.server)}|claude_ai_.*)__.*"
+
+  # The agent waits for this hook, because Claude Code drops one that runs
+  # in the background when it exits.
+  defp sent_check(hooks, _context, []), do: hooks
+
+  defp sent_check(hooks, context, connectors) do
+    command = "#{shell_quote(context.cli)} permission sent"
+    check = [%{matcher: gated(connectors), hooks: [%{type: "command", command: command}]}]
+    Map.merge(hooks, %{"PostToolUse" => check, "PostToolUseFailure" => check})
+  end
+
+  # A settings file in the task's folder can turn every hook off, the
+  # gate included. This file is given on the command line, which comes
+  # before the folder's files, so saying here that hooks stay on settles
+  # it. Without connectors nothing is said, and the folder's choice stands
+  # as it always did.
+  defp keep_hooks(settings, []), do: settings
+  defp keep_hooks(settings, _connectors), do: Map.put(settings, :disableAllHooks, false)
 
   # Claude Code gives the plan's five-hour and weekly usage only to a
   # status line command, so every agent gets one that saves it in the
@@ -556,7 +660,7 @@ defmodule Joseph.Harness.ClaudeCode do
       else: settings
   end
 
-  defp dialog_hooks(:coordinator), do: %{}
+  defp dialog_hooks(:coordinator), do: []
 
   # Should one of the dialog tools reach an agent after all, the call is
   # refused and the agent is given the reason, which lets it carry on.
@@ -571,21 +675,17 @@ defmodule Joseph.Harness.ClaudeCode do
 
     command = "printf '%s\\n' #{shell_quote(Jason.encode!(refusal))}"
 
-    %{
-      "PreToolUse" => [
-        %{matcher: Enum.join(@dialog_tools, "|"), hooks: [%{type: "command", command: command}]}
-      ]
-    }
+    [%{matcher: Enum.join(@dialog_tools, "|"), hooks: [%{type: "command", command: command}]}]
   end
 
   # The hook waits for a person, so it is allowed a little longer than the
   # server allows a request before giving up on it.
-  defp permission_hook(context) do
+  defp permission_hook(context, form) do
     allowed = Application.get_env(:joseph, :permission_timeout, :timer.hours(24))
 
     %{
       type: "command",
-      command: "#{shell_quote(context.cli)} permission",
+      command: "#{shell_quote(context.cli)} permission#{form}",
       timeout: div(allowed, 1000) + 60
     }
   end

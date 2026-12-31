@@ -395,7 +395,7 @@ defmodule Joseph.ReactionsTest do
                "emoji" => "👍",
                "label" => "Yes",
                "message_id" => question.seq,
-               "message" => "Merge pull request #31? It has two approvals."
+               "message" => "Merge pull request #31?\n\nIt has two approvals."
              }
 
       # It went the way a typed message goes: into the queue and to the agent.
@@ -424,7 +424,7 @@ defmodule Joseph.ReactionsTest do
                "type" => "user_reaction",
                "emoji" => "👎",
                "message_id" => question.seq,
-               "message" => "Merge pull request #31? It has two approvals."
+               "message" => "Merge pull request #31?\n\nIt has two approvals."
              }
     end
 
@@ -441,20 +441,20 @@ defmodule Joseph.ReactionsTest do
       {:ok, input} = Reactions.choose(joseph(session), question.seq, "👍")
       decoded = Jason.decode!(input.body)
 
-      assert decoded["message"] == "Use this key? [private key redacted]"
+      assert decoded["message"] == "Use this key?\n[private key redacted]"
       refute decoded["label"] =~ "hunter2"
       for line <- body, do: refute(input.body =~ String.slice(line, 0, 16))
     end
 
-    test "quotes only the beginning of a long message", %{session: session} do
+    test "carries a long message whole", %{session: session} do
       {:ok, question} =
         Tasks.notify_user(joseph(session), String.duplicate("word ", 100) <> "Go on?", nil, ["👍"])
 
       {:ok, input} = Reactions.choose(joseph(session), question.seq, "👍")
       %{"message" => quoted} = Jason.decode!(input.body)
 
-      assert String.length(quoted) == 201
-      assert String.ends_with?(quoted, "…")
+      assert String.length(quoted) == 506
+      assert String.ends_with?(quoted, "word Go on?")
     end
 
     test "refuses an emoji the message does not offer", %{session: session, question: question} do
@@ -485,7 +485,7 @@ defmodule Joseph.ReactionsTest do
 
       # Another choice is refused.
       assert Reactions.choose(joseph(session), question.seq, "👎") ==
-               {:error, {:already_answered, "👍"}}
+               {:error, {:answered, "👍 Yes"}}
 
       assert [_] = Sessions.list_inputs(session.id)
 
@@ -511,11 +511,22 @@ defmodule Joseph.ReactionsTest do
       assert {:ok, _} = Reactions.choose(joseph(session), question.seq, "👍")
     end
 
-    test "is refused once the conversation has ended", %{session: session, question: question} do
+    # The question is still on the "Needs you" list, so its answer goes to
+    # the conversation in use, as a reply that carries the question.
+    test "goes to the conversation in use once the one it was asked in has ended", %{
+      session: session,
+      question: question
+    } do
       {:ok, _} = Sessions.cancel(session.id)
 
-      assert {:error, {:not_accepting_input, "cancelled"}} =
-               Reactions.choose(joseph(session), question.seq, "👍")
+      assert {:ok, input} = Reactions.choose(joseph(session), question.seq, "👍")
+      assert input.session_id == Sessions.coordinator().id
+      assert input.session_id != session.id
+      assert input.body =~ ~s(conversation="earlier")
+      assert String.ends_with?(input.body, "👍 Yes")
+
+      assert {:error, {:answered, "👍 Yes"}} =
+               Reactions.choose(joseph(session), question.seq, "👎")
     end
 
     test "starts a turn in which Joseph can answer with a message", %{
@@ -532,7 +543,7 @@ defmodule Joseph.ReactionsTest do
 
     test "explains a refusal in words for the user" do
       assert Reactions.explain(:not_offered) =~ "not one of the choices"
-      assert Reactions.explain({:already_answered, "👍"}) =~ "already been answered with 👍"
+      assert Reactions.explain({:answered, "👍 Yes"}) =~ "answered this already: 👍 Yes"
       assert Reactions.explain({:not_accepting_input, "cancelled"}) =~ "has ended"
       assert Reactions.explain(:anything) =~ "could not be sent"
     end

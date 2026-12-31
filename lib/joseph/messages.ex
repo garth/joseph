@@ -43,8 +43,8 @@ defmodule Joseph.Messages do
   link as well, or when the receiver has been refused completion twice in
   a row for messages on the link. The message that tripped it, and every
   later one on the link in any chain, is held, and Joseph gets one
-  `chain_paused` report. `resume_chain/3` raises the limit that tripped
-  and delivers the link's held messages in order; `end_chain/3` cancels
+  `chain_paused` report. `resume_chain/4` raises the limit that tripped
+  and delivers the link's held messages in order; `end_chain/4` cancels
   the chain's own and refuses further messages in it, and the link's other
   held messages go on. A sender over `limits.task_messages_per_day` is
   refused, with nothing kept of the message, and Joseph is told once a
@@ -1362,6 +1362,7 @@ defmodule Joseph.Messages do
 
     report =
       Map.merge(payload, %{
+        pause: chain.pauses,
         peer: %{id: peer.id, name: shown_name(peer)},
         held: held_count(chain.link_id),
         recent: recent(chain.link_id)
@@ -1404,13 +1405,19 @@ defmodule Joseph.Messages do
   `{:ok, result}` with the chain, the limit, how much was added, how many
   messages went and, as `paused`, a chain that a held message paused
   again.
-  """
-  def resume_chain(caller, ref, extend \\ nil)
 
-  def resume_chain(%Session{kind: "coordinator"} = caller, ref, extend) do
+  `pause` is the number of the pause it is about, as the `chain_paused`
+  report and the user's list give it, and nothing is done unless the chain
+  is in that pause now (`{:error, {:pause_changed, ref}}`), because what
+  was decided was about the time before. `:unsaid` is refused for a chain
+  that is paused, and `nil` checks nothing.
+  """
+  def resume_chain(caller, ref, extend \\ nil, pause \\ nil)
+
+  def resume_chain(%Session{kind: "coordinator"} = caller, ref, extend, pause) do
     with {:ok, id} <- parse_ref(to_string(ref), "c_"),
          {:ok, policy} <- Preferences.policy(),
-         {:ok, chain, added} <- resume(caller, id, extend, policy) do
+         {:ok, chain, added} <- resume(caller, id, extend, policy, pause) do
       link = Repo.get!(Link, chain.link_id)
       released = release(link)
 
@@ -1430,7 +1437,7 @@ defmodule Joseph.Messages do
     end
   end
 
-  def resume_chain(%Session{}, _ref, _extend), do: {:error, :not_joseph}
+  def resume_chain(%Session{}, _ref, _extend, _pause), do: {:error, :not_joseph}
 
   # Hands over the messages waiting on `link`, in the order they were
   # sent, while none of its chains is paused: those held while a chain was
@@ -1555,13 +1562,25 @@ defmodule Joseph.Messages do
     end
   end
 
-  defp resume(caller, id, extend, policy) do
+  # Whether a decision about a chain is about the pause it is in. Asked in
+  # the transaction that acts on it.
+  defp same_pause!(_chain, nil), do: :ok
+  defp same_pause!(%Chain{status: "paused", pauses: pauses}, pauses), do: :ok
+
+  defp same_pause!(%Chain{status: "paused"} = chain, :unsaid),
+    do: Repo.rollback({:pause_unsaid, Chain.ref(chain)})
+
+  defp same_pause!(_chain, :unsaid), do: :ok
+  defp same_pause!(chain, _other), do: Repo.rollback({:pause_changed, Chain.ref(chain)})
+
+  defp resume(caller, id, extend, policy, pause) do
     Repo.transaction(fn ->
       case Repo.get(Chain, id) do
         nil ->
           Repo.rollback({:unknown_chain, Chain.ref(id)})
 
         %Chain{status: "paused"} = chain ->
+          same_pause!(chain, pause)
           {name, added} = extension(chain, extend, policy)
 
           extended =
@@ -1625,11 +1644,14 @@ defmodule Joseph.Messages do
   Ends the chain `ref` on behalf of Joseph's session `caller`, with
   `reason`: its held messages are cancelled, both tasks are told, and
   later messages in it are refused. The link stays, and the messages held
-  on it in other chains are delivered as `resume_chain/3` delivers them.
+  on it in other chains are delivered as `resume_chain/4` delivers them.
   Returns
-  `{:ok, result}`; a chain already ended is left as it is.
+  `{:ok, result}`; a chain already ended is left as it is. `pause` is as
+  `resume_chain/4` takes it.
   """
-  def end_chain(%Session{kind: "coordinator"} = caller, ref, reason) do
+  def end_chain(caller, ref, reason, pause \\ nil)
+
+  def end_chain(%Session{kind: "coordinator"} = caller, ref, reason, pause) do
     reason = end_reason(reason)
 
     with {:ok, id} <- parse_ref(to_string(ref), "c_") do
@@ -1645,6 +1667,8 @@ defmodule Joseph.Messages do
               {chain, [], false}
 
             chain ->
+              same_pause!(chain, pause)
+
               chain =
                 chain
                 |> Ecto.Changeset.change(
@@ -1717,7 +1741,7 @@ defmodule Joseph.Messages do
     end
   end
 
-  def end_chain(%Session{}, _ref, _reason), do: {:error, :not_joseph}
+  def end_chain(%Session{}, _ref, _reason, _pause), do: {:error, :not_joseph}
 
   ## Waiting for replies
 
@@ -1897,6 +1921,43 @@ defmodule Joseph.Messages do
   end
 
   @doc """
+  Every paused chain over an open link, for the rows of the "Needs you"
+  list, oldest first: the chain's reference, the limit that paused it and
+  when, how many times it has paused, what the link is for, both tasks as
+  sessions, and how many messages wait for the chain to go on. A chain
+  whose tasks are both archived is left out.
+  """
+  def paused do
+    from(c in Chain,
+      join: l in Link,
+      on: l.id == c.link_id,
+      where: c.status == "paused" and is_nil(l.ended_at),
+      order_by: [asc: c.paused_at, asc: c.id],
+      select: {c, l}
+    )
+    |> Repo.all()
+    |> Enum.map(fn {chain, link} ->
+      %{
+        chain: Chain.ref(chain),
+        reason: chain.paused_reason,
+        at: chain.paused_at || chain.updated_at,
+        pauses: chain.pauses,
+        purpose: link.purpose,
+        tasks: Enum.map([link.a_id, link.b_id], &Sessions.get_session/1),
+        held:
+          Repo.one(
+            from m in Message,
+              join: c in Chain,
+              on: c.id == m.chain_id,
+              where: c.link_id == ^link.id and m.state == "held",
+              select: count()
+          )
+      }
+    end)
+    |> Enum.reject(fn paused -> Enum.all?(paused.tasks, &(&1.status == "archived")) end)
+  end
+
+  @doc """
   The links of a task for its page: each peer, the purpose, the link's
   state and its chains with their hop counts. Ended links are given too,
   last.
@@ -1960,6 +2021,7 @@ defmodule Joseph.Messages do
     guarded(:end_closed_links, fn -> end_closed_links() end)
     guarded(:stranded, fn -> stranded(now) end)
     guarded(:undelivered, fn -> undelivered(now) end)
+    guarded(:task_waits, fn -> Joseph.Tasks.check_waits(now) end)
 
     case Preferences.policy() do
       {:ok, policy} ->
@@ -2082,6 +2144,7 @@ defmodule Joseph.Messages do
       payload = %{
         chain: Chain.ref(chain),
         limit: chain.paused_reason,
+        pause: chain.pauses,
         peer: %{id: b.id, name: shown_name(b)},
         held: held_count(chain.link_id),
         paused_at: chain.paused_at,

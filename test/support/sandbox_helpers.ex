@@ -34,12 +34,13 @@ defmodule Joseph.SandboxHelpers do
     Application.put_env(:joseph, Joseph.Sandbox, settings)
 
     # The tests run with no MCP listener, and a sandbox needs to know
-    # where the tasks' socket would be.
+    # where the tasks' socket is, so the test says what a listener would.
+    # A test that starts a server afterwards gets that server's own.
     unless Joseph.MCP.tasks_socket_path() do
       socket = Path.join([System.tmp_dir!(), "joseph-test", "mcp", "tasks", "mcp.sock"])
       File.mkdir_p!(Path.dirname(socket))
-      Application.put_env(:joseph, Joseph.MCP, tasks_socket: socket)
-      ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:joseph, Joseph.MCP) end)
+      Joseph.MCP.TasksSocket.offer(socket)
+      ExUnit.Callbacks.on_exit(&Joseph.MCP.TasksSocket.withdraw/0)
     end
 
     ExUnit.Callbacks.on_exit(fn ->

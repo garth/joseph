@@ -42,6 +42,10 @@ defmodule Joseph.Harness do
       it, if any (`Joseph.Attachments.folders_for/2`), for an adapter that
       limits the folders its agent may reach. A message still queued is
       left out: it may be cancelled before the agent gets it
+    * `:connectors` are the policy's connectors, as
+      `Joseph.Preferences.connectors/0` gives them: `{:ok, connectors}`,
+      or the error of a policy that cannot be read. An adapter that checks
+      their tools launches nothing on the error
     * `:sandbox`, only in the context `launch_context/3` gives for a
       session that runs in the sandbox, is the `Joseph.Sandbox` to start
       the agent in. `Joseph.Harness.Tmux.launcher/4` takes it from the
@@ -60,6 +64,7 @@ defmodule Joseph.Harness do
           :role => :coordinator | :worker | :ops,
           :memory => boolean(),
           :attachments => [String.t()],
+          :connectors => {:ok, [map()]} | {:error, term()},
           optional(:sandbox) => Joseph.Sandbox.t()
         }
 
@@ -172,18 +177,12 @@ defmodule Joseph.Harness do
   What the harness's agent needs of the user's inside the sandbox, such
   as its sign-in and the user's instructions: `{:ok, needs}` with the
   folders and files to read (`:read`) and to write to (`:write`), each
-  mounted at its own path, and the links to make in the task's view
-  (`:links`, each `{target, at}`), or `{:error, reason}` for
+  mounted at its own path, or `{:error, reason}` for
   `Joseph.Sandbox.explain/1` when the agent could not sign in there. For
   an adapter whose `capabilities/0` has `sandbox: true`.
   """
   @callback sandbox_needs() ::
-              {:ok,
-               %{
-                 optional(:read) => [String.t()],
-                 optional(:write) => [String.t()],
-                 optional(:links) => [{String.t(), String.t()}]
-               }}
+              {:ok, %{optional(:read) => [String.t()], optional(:write) => [String.t()]}}
               | {:error, term()}
   @optional_callbacks sandbox_needs: 0
 
@@ -769,7 +768,8 @@ defmodule Joseph.Harness do
       instructions: instructions(session),
       role: MCP.role(session),
       memory: Joseph.Memory.enabled?(),
-      attachments: Joseph.Attachments.folders_for(session.id, delivering: delivering)
+      attachments: Joseph.Attachments.folders_for(session.id, delivering: delivering),
+      connectors: Joseph.Preferences.connectors()
     }
   end
 
@@ -863,9 +863,9 @@ defmodule Joseph.Harness do
 
     Nobody reads your terminal. Text you write there reaches nobody, the user included, unless \
     you also send it through one of the joseph MCP tools. Every turn of yours has to call \
-    request_input, complete_task or fail_task. A turn that ends with only text, such as a \
-    question, a summary or "let me know how to proceed", leaves the task sitting with nobody \
-    told. A question dialog or a plan put up for approval in the terminal is answered by \
+    request_input, report_waiting, complete_task or fail_task. A turn that ends with only \
+    text, such as a question, a summary or "let me know how to proceed", leaves the task \
+    sitting with nobody told. A question dialog or a plan put up for approval in the terminal is answered by \
     nobody either, so do not use one.
 
     Report through the joseph MCP tools:
@@ -886,7 +886,17 @@ defmodule Joseph.Harness do
     stays open until it is answered, even if you do more work in the same turn after asking, \
     such as starting a job or writing a progress note: that turn may end with the question \
     still open, so do not ask it again. Call request_input again only for a different \
-    question, which replaces the open one.
+    question, which replaces the open one. It is only for what a person must answer or \
+    decide, because it is put in front of the user as something that waits for them. Never \
+    use it to pause, or to say that nothing is needed.
+    - report_waiting when you can do nothing until something happens that is not a person's \
+    answer, such as a backup or a build that runs for hours. Give what you wait for, in a \
+    few words, and in how many minutes you look again at the latest. Then end your turn. \
+    The user sees it on the task's card and is asked nothing. When the time is up the \
+    server tells you to look again. Your next turn ends the wait, whether a message, a job \
+    of yours in the background or the server starts it, so call it again before that turn \
+    ends if you still wait. Joseph is told once for each day you have waited. While a \
+    question of yours is open it is refused, as the task then waits for the answer.
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
     anything that needs attention. The outcome is what whoever gave you the task reads, so \
     put the result itself in it: the answer, the figures, the findings and the links the \
@@ -930,7 +940,8 @@ defmodule Joseph.Harness do
     localStorage, cookies or form submission. Links to other files in the folder are fine.
 
     Always end a task with complete_task or fail_task, and never stop to wait without \
-    request_input, unless you wait for a peer's reply as described above. If a turn of yours ends with none of the three, the server reminds you \
+    request_input or report_waiting, unless you wait for a peer's reply as described above. \
+    If a turn of yours ends with none of these four, the server reminds you \
     once, and after that passes what you wrote last upstream as it stands.
     """
   end
@@ -947,35 +958,16 @@ defmodule Joseph.Harness do
     and settings for you to read. Where the machine's Nix daemon is in it, a Nix shell can \
     build and fetch as usual. The user's own home folder, keys, other logins and other \
     projects are not in it, and neither are the machine's services. So a program that needs \
-    one of the user's logins does not work, and you have no sign-in for a git remote: the \
-    server pushes your branch for you when you call push_branch. This is on purpose. It is \
+    one of the user's logins does not work, and you have no sign-in for a git remote. This \
+    is on purpose. It is \
     not a fault to repair, so do not look for a way round it. When something you need is \
     missing, do the rest of the work without it, and say plainly in your report what you \
     could not do and what it would have needed. Do not stop or ask for it unless the task \
     cannot be done at all without it.
-    #{memory_rule()}\
     """
   end
 
   defp sandbox_rules(%Session{}), do: ""
-
-  defp memory_rule do
-    case Joseph.Sandbox.scope() do
-      [] ->
-        ""
-
-      _scope ->
-        """
-        The sandbox has a memory limit of #{Joseph.Sandbox.memory_max()} (a percentage is a \
-        share of this machine's memory), counted over everything you run at once, and the \
-        sandboxed tasks on this machine share a larger limit between them. A program that \
-        takes either past its limit is stopped by the system: it ends as "Killed", with exit \
-        status 137, and the rest carries on. When that happens, run less at once (fewer jobs \
-        in a build or a test run), and if the work still does not fit, say in your report \
-        that the memory limit stopped it.
-        """
-    end
-  end
 
   # How to work with the tasks Joseph links this one to
   # (Joseph.Messages). Links can be made after a task starts, so every
@@ -1002,8 +994,8 @@ defmodule Joseph.Harness do
 
     When you have asked a peer something and have nothing else to do until it answers, send \
     the question with expects_reply set to true and end your turn there: that one turn may \
-    end without complete_task, request_input or fail_task. Your task waits for the reply, \
-    which starts your next turn, and Joseph is told if none comes. A held message, or one \
+    end without complete_task, request_input, report_waiting or fail_task. Your task waits \
+    for the reply, which starts your next turn, and Joseph is told if none comes. A held message, or one \
     refused because a chain was paused or ended, is not an error in your work: carry on with \
     what you can do alone. When you finish, say in complete_task what your peers asked and \
     what you agreed with them.
@@ -1045,31 +1037,52 @@ defmodule Joseph.Harness do
   # `workspaces.repo_finish` has it. The server checks the worktree when
   # the task completes, so this tells the agent what the check wants.
   defp repo_finish(%Session{} = session) do
-    with %Workspace{type: "repo"} = workspace <- Workspaces.get(session.workspace_id),
-         finish when finish != "none" <- Joseph.Policy.repo_finish() do
-      if session.sandbox, do: sandbox_finish(workspace), else: lane_finish(workspace, finish)
+    with %Workspace{type: "repo"} = workspace <- Workspaces.get(session.workspace_id) do
+      case {session.sandbox, Joseph.Policy.repo_finish()} do
+        {true, "none"} -> sandbox_repo(workspace)
+        {true, _finish} -> sandbox_repo(workspace) <> sandbox_finish(workspace)
+        {_outside, "none"} -> ""
+        {_outside, finish} -> lane_finish(workspace, finish)
+      end
     else
       _ -> ""
     end
   end
 
+  # A task in the sandbox on a repository works in a repository of its
+  # own (Joseph.Workspaces.Copy), which cannot reach the remote.
+  defp sandbox_repo(%Workspace{branch: branch}) do
+    """
+
+    Your working directory is a git repository of your own for this task, on the branch \
+    #{branch}, which is yours. It was made from the user's repository as the server last \
+    fetched it, and has the remote's branches under the remote's name, such as origin/main. \
+    git fetch, git pull and git push fail in it, since the sandbox has no sign-in for the \
+    remote. When you need the remote's latest commits, as before you merge its default \
+    branch, call fetch_remote and the server brings them. Leave nothing but commits on \
+    #{branch} when the task is over: with changes that are not committed, a stash, or a \
+    branch or tag of your own in it, the folder stays on the user's disk until they \
+    remove it. Files that a .gitignore names are deleted with the folder.
+    """
+  end
+
   # A task in the sandbox has no key or login to push with, so the server
   # pushes its branch (Joseph.Workspaces.Push), unless the policy keeps
-  # the repository's work on the machine.
+  # the repository's work on the machine. A policy that cannot be read
+  # allows no push, as `Joseph.Workspaces.Push` has it.
   defp sandbox_finish(%Workspace{branch: branch, repo: repo}) do
     push? =
-      case Joseph.Policy.load() do
+      case Joseph.Policy.load_own() do
         {:ok, policy} -> Joseph.Policy.push?(policy, repo)
-        _ -> true
+        _ -> false
       end
 
     """
 
-    You are working in a git worktree of a repository, on the branch #{branch}, which is \
-    yours for this task. If you changed anything, commit all of your work on #{branch}. \
+    If you changed anything, commit all of your work on #{branch}. \
     #{sandbox_push(push?)} Do not merge into the default branch.
 
-    complete_task checks the worktree. If it holds changes that are not committed#{if push?, do: " or commits that are not pushed", else: ""}, the task \
+    complete_task checks the repository. If it holds changes that are not committed#{if push?, do: " or commits that are not pushed", else: ""}, the task \
     is not completed and the answer says what is left. A task that changed nothing needs no \
     commit.
     """
@@ -1085,7 +1098,7 @@ defmodule Joseph.Harness do
 
   defp sandbox_push(false) do
     "Work on this repository is not pushed without the user's word, so do not try: the " <>
-      "commits are kept in the repository on this machine. Call complete_task with " <>
+      "branch is kept in the user's repository on this machine. Call complete_task with " <>
       "unpushed_reason saying that this repository's work stays on the machine until the " <>
       "user says otherwise."
   end

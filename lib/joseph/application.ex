@@ -17,6 +17,10 @@ defmodule Joseph.Application do
     Joseph.ServerEnv.forget_secrets()
     warn_without_git_jail()
 
+    # Before any session's process starts: a task that is started again
+    # at boot needs the folder of its socket checked by then.
+    Joseph.MCP.TasksSocket.ready(Joseph.MCP.socket_path())
+
     children = [
       # A tmux server left by an earlier run is not to go on keeping the
       # server's variables for the agents it starts. In a task of its
@@ -83,24 +87,10 @@ defmodule Joseph.Application do
       Supervisor.child_spec({Joseph.Schedules.Store, Joseph.Subscriptions.store_options()},
         id: Joseph.Subscriptions.Store
       ),
-      {Joseph.MCP.Server,
-       socket: Joseph.MCP.socket_path(), tasks_socket: Joseph.MCP.tasks_socket_path()}
+      {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
 
-    children =
-      children ++
-        sweeper() ++
-        icon_backfill() ++
-        notifier() ++
-        scheduler() ++
-        usage() ++
-        widget_stale() ++
-        messages_watch() ++
-        endings_watch() ++
-        topic_settle() ++
-        topic_backfill() ++
-        mqtt() ++
-        [JosephWeb.Endpoint]
+    children = children ++ timed() ++ [JosephWeb.Endpoint]
 
     # The children are independent of one another, so one that stops is
     # started again alone. Supervisor's default intensity, 3 restarts in
@@ -233,7 +223,8 @@ defmodule Joseph.Application do
   # The broker's messages, handed to the subscriptions: only with a broker
   # to connect to. The connection asks the dispatcher for its filters, so
   # a restart of the dispatcher restarts the connection too. The courier
-  # gives the browsers what the dispatcher sent.
+  # gives the browsers what the dispatcher sent, and the starter starts
+  # the tasks of the messages it hands on.
   defp mqtt do
     case Joseph.Subscriptions.mqtt() do
       nil ->
@@ -242,6 +233,7 @@ defmodule Joseph.Application do
       mqtt ->
         children = [
           Joseph.Subscriptions.Courier,
+          Joseph.Subscriptions.Starter,
           Joseph.Subscriptions.Dispatcher,
           {Joseph.Subscriptions.Connection,
            Keyword.take(mqtt, ~w(url username password_file client_id keep_alive)a)}
@@ -256,6 +248,15 @@ defmodule Joseph.Application do
                [children, [strategy: :rest_for_one, name: Joseph.Subscriptions.Supervisor]]}
           }
         ]
+    end
+  end
+
+  # Devices that have gone unused for too long are revoked this often.
+  # Tests do it themselves.
+  defp device_expiry do
+    case Application.get_env(:joseph, :device_expiry, :timer.hours(1)) do
+      nil -> []
+      every -> [{Joseph.Auth.Expiry, every}]
     end
   end
 
@@ -305,6 +306,34 @@ defmodule Joseph.Application do
       nil -> []
       every -> [{Joseph.Tasks.Endings.Watch, every}]
     end
+  end
+
+  @doc """
+  The children that a setting switches on, most of them to do something
+  every so often. The tests switch most of them off, and one of them
+  checks here that a child is started when its setting is there.
+  """
+  def timed do
+    sweeper() ++
+      icon_backfill() ++
+      notifier() ++
+      device_expiry() ++
+      scheduler() ++
+      usage() ++
+      widget_stale() ++
+      messages_watch() ++
+      endings_watch() ++
+      [Joseph.Needs.Watch] ++
+      limit_resets() ++
+      topic_settle() ++
+      topic_backfill() ++
+      mqtt()
+  end
+
+  # Tasks stopped by a usage limit are started again after its reset
+  # (Joseph.Tasks.Resets). Tests make the passes themselves.
+  defp limit_resets do
+    if Joseph.Tasks.Resets.setting(:tick), do: [Joseph.Tasks.Resets], else: []
   end
 
   # Messages nothing has filed under a topic are given the default one

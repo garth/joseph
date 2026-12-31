@@ -78,4 +78,27 @@ defmodule Joseph.PathsTest do
     assert message == "/ belongs to another user"
     refute File.exists?("/joseph-paths-test")
   end
+
+  describe "own_dir/1" do
+    test "makes or closes the folder and leaves its parent as it is", %{base: base} do
+      File.chmod!(base, 0o755)
+      dir = Path.join(base, "own")
+
+      assert Paths.own_dir(dir) == {:ok, dir}
+      assert mode(dir) == 0o700
+      File.chmod!(dir, 0o777)
+      assert Paths.own_dir(dir) == {:ok, dir}
+      assert mode(dir) == 0o700
+      assert mode(base) == 0o755
+    end
+
+    test "refuses a link, and a parent others can write to", %{base: base} do
+      File.mkdir!(Path.join(base, "real"))
+      File.ln_s!("real", Path.join(base, "link"))
+      assert {:error, _} = Paths.own_dir(Path.join(base, "link"))
+
+      File.chmod!(base, 0o777)
+      assert {:error, _} = Paths.own_dir(Path.join(base, "real"))
+    end
+  end
 end

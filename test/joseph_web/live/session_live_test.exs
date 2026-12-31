@@ -24,6 +24,27 @@ defmodule JosephWeb.SessionLiveTest do
     assert has_element?(view, "#terminal-#{task.id}[phx-hook=Terminal][data-token]")
   end
 
+  test "the terminal has a row of touch keys, each with a name, and Ctrl's own keys are hidden",
+       %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    row = "#terminal-#{task.id} #terminal-keys[role=group][aria-label]"
+
+    for name <- ~w(esc tab left up down right enter) do
+      assert has_element?(view, "#{row} [data-terminal-key=#{name}][aria-label]:not([hidden])")
+    end
+
+    for name <- ~w(shift-tab ctrl-c ctrl-d ctrl-o ctrl-t ctrl-x) do
+      assert has_element?(view, "#{row} [data-terminal-key=#{name}][aria-label][hidden]")
+    end
+
+    for name <- ~w(left up down right) do
+      assert has_element?(view, "#terminal-key-#{name}[data-terminal-repeat]")
+    end
+
+    refute has_element?(view, "#terminal-key-enter[data-terminal-repeat]")
+    assert has_element?(view, "#terminal-key-ctrl[data-terminal-ctrl][aria-pressed=false]")
+  end
+
   test "the terminal shows no control button until another window attaches, and the message box says what it is for",
        %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
@@ -215,6 +236,32 @@ defmodule JosephWeb.SessionLiveTest do
              Sessions.list_inputs(task.id)
 
     assert has_element?(view, "#events", "Message from you")
+  end
+
+  test "a message to a task that waits answers the question the page shows, once",
+       %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    refute has_element?(view, "#input-question")
+
+    {:ok, _} = Tasks.request_input(task, "Which branch?")
+    assert has_element?(view, "#input-question", "Answering: Which branch?")
+    [%{seq: old}] = Sessions.list_events(task.id) |> Enum.filter(&(&1.type == "input_requested"))
+
+    {:ok, _} = Tasks.request_input(task, "Which folder?")
+    assert has_element?(view, "#input-question", "Answering: Which folder?")
+    before = length(Sessions.list_inputs(task.id))
+
+    # A page that still shows the first question answers nothing.
+    form = form(view, "#input-form", message: %{body: "main"})
+    render_submit(form, %{message: %{question: "#{old}"}})
+    assert has_element?(view, "#flash-error", "Your text is still in the box.")
+    assert_push_event(view, "composer:refused", %{})
+    assert length(Sessions.list_inputs(task.id)) == before
+
+    view |> form("#input-form", message: %{body: "lib"}) |> render_submit()
+    assert %{sender: "user", body: body} = List.last(Sessions.list_inputs(task.id))
+    assert body =~ "Which folder?"
+    assert body =~ "lib"
   end
 
   test "the workspace has a link to the editor while the server has one and the folder is there",

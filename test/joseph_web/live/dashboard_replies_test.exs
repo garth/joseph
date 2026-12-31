@@ -10,6 +10,7 @@ defmodule JosephWeb.DashboardRepliesTest do
   alias Joseph.Tasks
 
   setup do
+    Joseph.AttachmentFixtures.clear_uploads_on_exit()
     {:ok, session} = Coordinator.ensure_started()
     :ok = Sessions.signal(session.id, "ready")
     %{session: Sessions.get_session(session.id)}
@@ -157,9 +158,9 @@ defmodule JosephWeb.DashboardRepliesTest do
     mine = last_queued(session).seq
     {:ok, view, _html} = live(conn, ~p"/")
 
-    render_hook(view, "reply", %{"seq" => mine})
+    render_hook(view, "reply", %{"key" => "question:#{session.id}:#{mine}"})
     refute has_element?(view, "#message-reply")
-    render_hook(view, "reply", %{"seq" => "nonsense"})
+    render_hook(view, "reply", %{"key" => "question:nonsense"})
     refute has_element?(view, "#message-reply")
   end
 

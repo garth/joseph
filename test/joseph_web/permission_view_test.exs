@@ -115,6 +115,17 @@ defmodule JosephWeb.PermissionViewTest do
       name = "mcp__claude_ai_TicketDesk__get_ticket"
       assert %{tool: "get_ticket", via: "claude_ai_TicketDesk"} = PermissionView.build(name, %{})
 
+      # A connector in the policy goes by what the policy calls it, and
+      # only for a tool that has a server.
+      assert %{via: "Ticket Desk"} = PermissionView.build(name, %{}, connector: "Ticket Desk")
+      assert %{via: nil} = PermissionView.build("Bash", %{}, connector: "Ticket Desk")
+
+      # The label takes the server's place, so the whole of the tool's name
+      # is shown beside it.
+      about = [connector: "Desk", connector_server: "desk"]
+      assert %{tool: "first__send"} = PermissionView.build("mcp__desk__first__send", %{}, about)
+      assert %{tool: "second__send"} = PermissionView.build("mcp__desk__second__send", %{}, about)
+
       input = %{"key" => "WEB-12", "include" => ["comments", "history"], "limit" => 3}
 
       assert [{:list, "include", _}, {:text, "key", "WEB-12"}, {:meta, "limit", "3"}] =
@@ -146,6 +157,23 @@ defmodule JosephWeb.PermissionViewTest do
 
       inner = Jason.encode!(%{"a" => "b"})
       assert [{:text, "filter", ^inner}] = rows("X", %{"filter" => inner})
+    end
+
+    test "an object too deep for fields is not shown as the text that looks like it is" do
+      deep = %{"a" => %{"b" => %{"c" => %{"d" => %{"e" => 1}}}}}
+      [{:code, label, json}] = rows("X", deep)
+      assert label =~ ~r/ \(object\)$/
+
+      path = label |> String.replace_suffix(" (object)", "") |> String.split(".")
+      as_text = put_in(deep, path, json)
+      assert [{_, text_label, ^json}] = rows("X", as_text)
+      assert text_label != label
+
+      # A field cannot take the label either.
+      [last | above] = Enum.reverse(path)
+      named = put_in(deep, Enum.reverse(above), %{(last <> " (object)") => json})
+      assert [{_, named_label, ^json}] = rows("X", named)
+      assert named_label != label
     end
 
     test "every field keeps the name the agent gave it" do
@@ -189,7 +217,7 @@ defmodule JosephWeb.PermissionViewTest do
 
     test "only values nested deeper than the limit are shown as JSON" do
       deep = %{"a" => %{"b" => %{"c" => %{"d" => %{"e" => 1}}}}}
-      assert [{:code, "a.b.c.d", json}] = rows("X", deep)
+      assert [{:code, "a.b.c.d (object)", json}] = rows("X", deep)
       assert json =~ ~s("e": 1)
     end
   end

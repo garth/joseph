@@ -147,6 +147,22 @@ let
     else
       lib.filterAttrs (name: _value: !serverOwn name) env;
 
+  # The same, as the editor's start script hands it to `env`. systemd
+  # takes no variable whose name is not a plain one, and neither does this.
+  # In a unit systemd reads `%%` as a percent sign, so the script is given
+  # one too, and the server and the editor get the same value.
+  editorVariables = lib.mapAttrs (_name: builtins.replaceStrings [ "%%" ] [ "%" ]) (
+    lib.filterAttrs (name: _value: builtins.match "[A-Za-z_][A-Za-z0-9_]*" name != null) editorEnvironment
+  );
+
+  # The variables with a specifier in them (`%t`, `%h`), which systemd
+  # fills in for the server's unit and the script cannot.
+  editorSpecifiers = lib.attrNames (
+    lib.filterAttrs (
+      name: value: editorVariables ? ${name} && lib.hasInfix "%" (builtins.replaceStrings [ "%%" ] [ "" ] value)
+    ) editorEnvironment
+  );
+
   # The editor's Unix socket: in a runtime folder of joseph-editor.service
   # that only the server's user can enter.
   editorSocket = "/run/joseph-editor/editor.sock";
@@ -166,10 +182,11 @@ let
   # terminal of the editor included, from opening the editor again: the
   # login is the boundary (see Joseph.Editor.Guard).
   #
-  # The script runs as root with an empty environment (env -i), so
-  # nothing in services.joseph.environment, such as BASH_ENV or
-  # LD_PRELOAD, reaches it; the ID comes as its one argument, and a
-  # missing or empty one fails the start.
+  # The script runs as root, so it is given nothing of the operator's:
+  # the unit has no `environment` of the module's (the editor's variables
+  # are set by its start script, which runs as the server's user), and
+  # `env -i` takes away what systemd adds. The ID comes as its one
+  # argument, and a missing or empty one fails the start.
   editorRunDir = "/run/joseph-editor-run";
   editorRunFile = "${editorRunDir}/id";
   editorRunScript = pkgs.writeShellScript "joseph-editor-run" ''
@@ -220,6 +237,56 @@ let
   # each listen address when there are no such lines.
   vhost = config.services.nginx.virtualHosts.${cfg.host};
   appLocation = vhost.locations."/";
+  unloggedLocation = path: {
+    proxyPass = lib.mkDefault (proxyPassUnder path appLocation.proxyPass);
+    proxyWebsockets = lib.mkDefault appLocation.proxyWebsockets;
+    recommendedProxySettings = lib.mkDefault appLocation.recommendedProxySettings;
+    basicAuth = lib.mkDefault appLocation.basicAuth;
+    basicAuthFile = lib.mkDefault appLocation.basicAuthFile;
+    # A host that answers for the app itself, as for maintenance, answers
+    # for these addresses too.
+    return = lib.mkDefault appLocation.return;
+    extraConfig = lib.mkMerge [
+      (lib.mkDefault (withoutErrorLog appLocation.extraConfig))
+      (lib.mkDefault ''
+        access_log off;
+        error_log /dev/null;
+      '')
+    ];
+  };
+  # The app's `proxy_pass` for a location at `path`. When the address has
+  # a path of its own, even a lone `/` at the end, nginx puts that
+  # path in place of the location's, so `/vscode/x` would reach the
+  # server as `/x`. The location's path is added to it then. An address
+  # with a variable in it is used as it is written in every location.
+  proxyPassUnder =
+    path: target:
+    let
+      unix = builtins.match "[a-z]+://unix:[^:]*(:(.*))?" target;
+      plain = builtins.match "[a-z]+://[^/]*(.*)" target;
+      own =
+        if unix != null then
+          lib.elemAt unix 1
+        else if plain != null then
+          lib.head plain
+        else
+          "";
+    in
+    if target == null || lib.hasInfix "$" target || own == null || own == "" then
+      target
+    else
+      target + lib.removePrefix "/" path;
+  # The locations whose addresses are kept out of nginx's logs, and those
+  # of them where a host's own extraConfig, which takes the place of the
+  # module's, leaves one of the two settings out.
+  unloggedPaths = [ "/login/link/" ] ++ lib.optional cfg.editor.enable "/vscode/";
+  loggedPaths = lib.filter (
+    path:
+    let
+      text = vhost.locations.${path}.extraConfig;
+    in
+    !(lib.hasInfix "access_log off" text && lib.hasInfix "error_log" text)
+  ) unloggedPaths;
   # nginx's settings without the `error_log` ones. The text is read a word
   # at a time, as nginx reads it: the name in a comment or a value is not
   # the setting, and a `;` in quotes does not end one.
@@ -860,7 +927,10 @@ in
           Where the home folder of each task that runs in the sandbox is
           made (`sandbox.enable`), with its own `/tmp` beside it. It must
           be outside every other location here and every repository. It is
-          removed with the task's other files.
+          removed with the task's other files, which is why the server is
+          told of this folder with `sandbox.enable` off too: turning the
+          sandbox off leaves the homes of earlier tasks to be removed. The
+          folder itself is made only with `sandbox.enable` on.
         '';
       };
     };
@@ -902,78 +972,6 @@ in
           start. Give a path as a string, so that the file is not copied
           into the Nix store, and make it readable by the user the server
           runs as and nobody else.
-        '';
-      };
-      copilotTokenFile = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        example = "/run/secrets/joseph-copilot-token";
-        description = ''
-          A file holding the token a sandboxed GitHub Copilot CLI signs in
-          with: a fine-grained personal access token of the user's GitHub
-          account whose only permission is Copilot Requests, so it can
-          ask Copilot and can do nothing to a repository. Only a token of
-          that kind is taken (it begins `github_pat_`): the tokens `gh`
-          and a classic personal access token give can open the user's
-          repositories as well. A sandboxed task has no view of the user's
-          own Copilot or GitHub login, so without the file a Copilot task
-          that must be sandboxed does not start. docs/setup.md says how to
-          make the token. Give a path as
-          a string, so that the file is not copied into the Nix store, and
-          make it readable by the user the server runs as and nobody else.
-        '';
-      };
-      opencodeAuthFile = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        example = "/run/secrets/joseph-opencode-auth";
-        description = ''
-          A file holding the sign-in a sandboxed OpenCode starts with:
-          what `opencode auth export` printed. OpenCode keeps its sign-ins
-          in the database that holds its conversations, and a sandboxed
-          task has a database of its own, so each start imports the file
-          into it. Without the file an OpenCode task that must be
-          sandboxed does not start. The file may hold API keys and GitHub
-          Copilot's sign-in, which stay as they are. Any other account
-          sign-in (ChatGPT, OpenCode Console, GitLab and the like) is
-          renewed by replacing it, which would sign the user's own
-          OpenCode out, so a file that holds one starts nothing.
-          docs/setup.md says how to export the right ones. Give a path as
-          a string, so that the file is not copied into the Nix store, and
-          make it readable by the user the server runs as and nobody else.
-        '';
-      };
-      memoryMax = mkOption {
-        type = types.nullOr types.str;
-        default = "25%";
-        example = "8G";
-        description = ''
-          The memory one sandboxed task may hold, counted over everything
-          it runs at once: a size such as `8G`, or a share of the
-          machine's memory such as `25%` (systemd's `MemoryMax`). Each
-          sandbox is started in a systemd scope of the user the server
-          runs as, with no swap and room for 8192 processes and threads,
-          and a program that takes the task past the limit is stopped
-          while the rest of the task carries on. `memoryTotal` is the
-          limit on all the tasks together. The module keeps that user's
-          systemd manager running (lingering) while this is set. When the
-          scope cannot be made, a task that must be sandboxed does not
-          start and says why. `null` sets no limit, on one task or on all.
-        '';
-      };
-      memoryTotal = mkOption {
-        type = types.nullOr types.str;
-        default = "60%";
-        example = "24G";
-        description = ''
-          The memory all the sandboxed tasks may hold together, as
-          `memoryMax` is written. Every sandbox's scope is in one slice of
-          the user's systemd manager, `joseph-tasks.slice`, and this is
-          that slice's `MemoryMax`. When the tasks reach it the kernel
-          stops the program that holds the most among them, which may
-          belong to another task than the one that asked for more. The
-          tasks carry on, and the server and everything outside the
-          sandboxes is left alone. `null` sets no limit on the total.
         '';
       };
     };
@@ -1105,11 +1103,11 @@ in
         description = ''
           The Claude Code package. It is added to the PATH of the server
           and its agents and is the command the harness runs. The flake's
-          module sets it to the flake's `claude-code`, which is pinned to
-          a version Joseph needs (`nix/harnesses/default.nix`). `null`
-          looks for `claude` on the PATH, the user's own profile
-          included. Claude Code must be logged in (`claude`, then
-          `/login`) as the user the server runs as.
+          module sets it to the flake's `claude-code`, whose version is
+          pinned (`nix/harnesses/default.nix`). `null` looks for
+          `claude` on the PATH, the user's own profile included. Claude
+          Code must be logged in (`claude`, then `/login`) as the user
+          the server runs as.
         '';
       };
       loginDir = mkOption {
@@ -1123,9 +1121,12 @@ in
           agent that folder and no other part of Claude Code's own, so
           that it has the account's sign-in without the conversations
           and settings beside it. The folder must exist, belong to the
-          user the server runs as and be closed to others, and every
-          other Claude Code that user runs must be given the same
-          variable, or the copies of the sign-in fall out of step.
+          user the server runs as and be closed to others (mode 0700),
+          and the folders above it must be closed to writing by anybody
+          but root and that user, or a sandboxed Claude Code task does
+          not start. Every other
+          Claude Code that user runs must be given the same variable, or
+          the copies of the sign-in fall out of step.
           docs/setup.md has the steps. `null` leaves the sign-in where
           Claude Code keeps it, and a sandboxed agent then needs
           `sandbox.claudeTokenFile`.
@@ -1156,6 +1157,24 @@ in
           wins over this option.
         '';
       };
+
+      guardRefusals = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether to load Claude Code's own guard for mods,
+          `sec-default@builtin`, with a file of managed settings in
+          `/etc/claude-code/managed-settings.d`. With the guard, a call to
+          a connector that you refuse stays refused when a mod (a plugin
+          that hooks into Claude Code itself) would allow it. Turn it on
+          when the policy in AGENTS.md has `connectors`.
+
+          Managed settings hold for every user of the machine, and the
+          guard passes over some hooks of the mods they install, such as
+          those on the system prompt. Hooks in settings files, skills and
+          subagents work as before.
+        '';
+      };
     };
 
     codex = {
@@ -1179,9 +1198,9 @@ in
         description = ''
           The Codex package. It is added to the PATH of the server and its
           agents and is the command the harness runs. The flake's module
-          sets it to the flake's `codex`, which is pinned to a newer
-          release than nixpkgs has (`nix/harnesses/default.nix`). `null`
-          looks for `codex` on the PATH.
+          sets it to the flake's `codex`, whose version is pinned
+          (`nix/harnesses/default.nix`). `null` looks for `codex` on the
+          PATH.
         '';
       };
 
@@ -1210,24 +1229,6 @@ in
         description = ''
           The effort levels (`model_reasoning_effort`) a Codex session may
           ask for. Left empty, the levels the catalogue's models take.
-        '';
-      };
-
-      loginDir = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        example = "/var/lib/joseph/codex-login";
-        description = ''
-          A folder that holds the sign-in sandboxed Codex agents use
-          (`auth.json`) and nothing else. A sandboxed agent is given this
-          folder and, to read, the user's Codex instructions, settings,
-          prompts and skills: not the user's own sign-in, conversations or
-          history. Codex renews the sign-in there. The folder must exist,
-          belong to the user the server runs as and be closed to others,
-          and it is filled once with `CODEX_HOME=<the folder> codex
-          login`. docs/setup.md has the steps. Agents outside the sandbox
-          keep using the user's own sign-in. With `null`, a Codex task
-          that must be sandboxed does not start.
         '';
       };
 
@@ -1300,7 +1301,8 @@ in
           its agents and is the command the harness runs. Left unset,
           `copilot` is looked for on the PATH. The flake has one to set it
           to, `joseph.packages.''${system}.github-copilot-cli`, whose
-          licence is not free but which the flake allows.
+          version is pinned and whose licence, not a free one, the flake
+          allows.
         '';
       };
 
@@ -1394,7 +1396,7 @@ in
           The OpenCode package. It is added to the PATH of the server and its
           agents and is the command the harness runs. Left unset, `opencode`
           is looked for on the PATH. The flake has one to set it to,
-          `joseph.packages.''${system}.opencode`.
+          `joseph.packages.''${system}.opencode`, whose version is pinned.
         '';
       };
 
@@ -1877,8 +1879,10 @@ in
         type = types.str;
         default = "/var/lib/joseph/editor";
         description = ''
-          Where the editor keeps its settings and the extensions the user
-          installs. Under the default, systemd makes it.
+          Where the editor keeps the extensions the user installs, and the
+          server the user's settings, shortcuts, tasks and snippets for
+          every browser (in `preferences`). Under the default, systemd
+          makes it.
         '';
       };
 
@@ -1925,10 +1929,10 @@ in
         type = types.ints.positive;
         default = 12;
         description = ''
-          The most notifications one subscription may send in an hour.
-          A subscription's file can ask for fewer with `rate`, never
-          more, so that a task writing to the vault cannot lift the
-          limit.
+          The most notifications one subscription may send in an hour,
+          or the most tasks it may ask for. A subscription's file can
+          ask for fewer with `rate`, never more, so that a task writing
+          to the vault cannot lift the limit.
         '';
       };
 
@@ -2097,6 +2101,10 @@ in
             JOSEPH_UPLOADS_DIR = cfg.paths.uploads;
             JOSEPH_VAULT_DIR = cfg.paths.vault;
             JOSEPH_CONFIG_DIR = cfg.paths.config;
+            # Named with the sandbox off as well: the homes of tasks that
+            # ran in it are still there, and are removed with their files.
+            # Nothing is made there until the sandbox is on.
+            JOSEPH_SANDBOXES_DIR = cfg.paths.sandboxes;
             JOSEPH_RUNTIME_DIR = "/run/joseph/sessions";
             JOSEPH_MCP_SOCKET = "/run/joseph/mcp.sock";
             JOSEPH_CLI = "${cfg.package}/bin/joseph";
@@ -2114,29 +2122,13 @@ in
               # The sandbox for tasks. Which tasks run in it is the
               # policy's to say (AGENTS.md).
               JOSEPH_TASK_SANDBOX = lib.getExe cfg.sandbox.package;
-              JOSEPH_SANDBOXES_DIR = cfg.paths.sandboxes;
             }
             // lib.optionalAttrs (cfg.sandbox.claudeTokenFile != null) {
               JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE = cfg.sandbox.claudeTokenFile;
             }
-            // lib.optionalAttrs (cfg.sandbox.copilotTokenFile != null) {
-              JOSEPH_SANDBOX_COPILOT_TOKEN_FILE = cfg.sandbox.copilotTokenFile;
-            }
-            // lib.optionalAttrs (cfg.sandbox.opencodeAuthFile != null) {
-              JOSEPH_SANDBOX_OPENCODE_AUTH_FILE = cfg.sandbox.opencodeAuthFile;
-            }
-            // lib.optionalAttrs (cfg.sandbox.memoryMax != null) {
-              # Each sandbox starts in a scope of the user's systemd
-              # manager, which holds the limit.
-              JOSEPH_SANDBOX_MEMORY_MAX = cfg.sandbox.memoryMax;
-              JOSEPH_SANDBOX_SCOPE = "${config.systemd.package}/bin/systemd-run";
-            }
           )
           // lib.optionalAttrs (cfg.claude.loginDir != null) {
             JOSEPH_CLAUDE_LOGIN_DIR = cfg.claude.loginDir;
-          }
-          // lib.optionalAttrs (cfg.codex.loginDir != null) {
-            JOSEPH_CODEX_LOGIN_DIR = cfg.codex.loginDir;
           }
           // lib.optionalAttrs (cfg.claude.package != null) {
             JOSEPH_CLAUDE_COMMAND = lib.getExe cfg.claude.package;
@@ -2236,16 +2228,9 @@ in
         };
       }
 
-      (mkIf (cfg.sandbox.enable && cfg.sandbox.memoryMax != null) {
-        # A sandbox's memory limit is held by a scope of the user's own
-        # systemd manager, which has to be running when no one is logged in.
-        users.users.${cfg.user}.linger = lib.mkDefault true;
-
-        # Every sandbox's scope is in this slice (`Joseph.Sandbox.slice/0`),
-        # so its limit is the one on all the sandboxed tasks together.
-        systemd.user.slices.joseph-tasks = mkIf (cfg.sandbox.memoryTotal != null) {
-          description = "Joseph's sandboxed tasks";
-          sliceConfig.MemoryMax = cfg.sandbox.memoryTotal;
+      (lib.mkIf cfg.claude.guardRefusals {
+        environment.etc."claude-code/managed-settings.d/50-joseph.json".text = builtins.toJSON {
+          prependPlugins = [ "sec-default@builtin" ];
         };
       })
 
@@ -2260,32 +2245,6 @@ in
               Claude Code task that the policy says must be sandboxed will not start.
               docs/setup.md says how to give the sign-in a folder of its own.
             ''
-          ++ lib.optional (cfg.sandbox.enable && cfg.codex.enable && cfg.codex.loginDir == null) ''
-            services.joseph.sandbox.enable is on without services.joseph.codex.loginDir.
-            A sandboxed task has no view of the user's own Codex login, so a Codex
-            task that the policy says must be sandboxed will not start.
-            docs/setup.md says how to make a sign-in for sandboxed tasks.
-          ''
-          ++
-            lib.optional
-              (cfg.sandbox.enable && cfg.copilot.enable && cfg.sandbox.copilotTokenFile == null)
-              ''
-                services.joseph.sandbox.enable is on without
-                services.joseph.sandbox.copilotTokenFile. A sandboxed task has no view of
-                the user's own Copilot or GitHub login, so a Copilot task that the policy
-                says must be sandboxed will not start. docs/setup.md says how to make a
-                token for sandboxed tasks.
-              ''
-          ++
-            lib.optional
-              (cfg.sandbox.enable && cfg.opencode.enable && cfg.sandbox.opencodeAuthFile == null)
-              ''
-                services.joseph.sandbox.enable is on without
-                services.joseph.sandbox.opencodeAuthFile. A sandboxed task has no view of
-                the user's own OpenCode sign-ins, so an OpenCode task that the policy says
-                must be sandboxed will not start. docs/setup.md says how to export a
-                sign-in for sandboxed tasks.
-              ''
           ++ lib.optional (!loopback && !lib.hasPrefix "https://" (toString cfg.url)) ''
             services.joseph listens on ${cfg.listenAddress}, which is not a loopback
             address, and `url` is not an https:// address. The web app speaks plain
@@ -2308,6 +2267,14 @@ in
             of the module's and sets no proxy_read_timeout. nginx then closes a
             quiet websocket after a minute, and a terminal left idle drops. Add
             "proxy_read_timeout 1h;" and "proxy_send_timeout 1h;" to it.
+          ''
+          ++ lib.optional (cfg.nginx.enable && loggedPaths != [ ]) ''
+            services.joseph.nginx.enable is on, but this host's own extraConfig for
+            ${lib.concatStringsSep " and " loggedPaths} on
+            services.nginx.virtualHosts."${cfg.host}" takes the place of the
+            module's, and nginx logs the addresses asked for there again. They
+            hold login tokens, or the folders and tokens of the editor. Add
+            "access_log off;" and "error_log /dev/null;" to it.
           ''
           ++ lib.optional (cfg.nginx.enable && !lib.hasPrefix "https://" (toString cfg.url)) ''
             services.joseph.nginx.enable is on, but services.joseph.url is not an
@@ -2372,20 +2339,10 @@ in
             # host's changes to it included, with both logs off. `access_log
             # off` puts out any other access log beside it, but nginx writes
             # to every error log a location names, so a host's is left out.
-            locations."/login/link/" = {
-              proxyPass = lib.mkDefault appLocation.proxyPass;
-              proxyWebsockets = lib.mkDefault appLocation.proxyWebsockets;
-              recommendedProxySettings = lib.mkDefault appLocation.recommendedProxySettings;
-              basicAuth = lib.mkDefault appLocation.basicAuth;
-              basicAuthFile = lib.mkDefault appLocation.basicAuthFile;
-              extraConfig = lib.mkMerge [
-                (lib.mkDefault (withoutErrorLog appLocation.extraConfig))
-                (lib.mkDefault ''
-                  access_log off;
-                  error_log /dev/null;
-                '')
-              ];
-            };
+            locations."/login/link/" = unloggedLocation "/login/link/";
+            # The editor's addresses name folders and hold the tokens its
+            # connections come back with, so they are not logged either.
+            locations."/vscode/" = mkIf cfg.editor.enable (unloggedLocation "/vscode/");
           };
         };
       })
@@ -2453,11 +2410,54 @@ in
       })
 
       (mkIf cfg.editor.enable {
+        # The editor's unit is to hold no variables but the PATH NixOS
+        # makes for it, since its first command runs as root. The module
+        # keeps to that; this says so when a host's configuration does not.
+        warnings =
+          let
+            unit = config.systemd.services.joseph-editor;
+            given =
+              lib.subtractLists [ "PATH" ] (lib.attrNames unit.environment)
+              ++ lib.optional (
+                lib.filter (entry: entry != "") (lib.toList (unit.serviceConfig.Environment or [ ])) != [ ]
+              ) "Environment in its serviceConfig"
+              ++ lib.optional (unit.serviceConfig ? EnvironmentFile) "an EnvironmentFile"
+              ++ lib.optional (unit.serviceConfig ? PassEnvironment) "PassEnvironment";
+            # What systemd gives every unit, of which a program's loader
+            # reads these before the program starts.
+            loader = lib.filter (name: builtins.match "LD_.*|GLIBC_TUNABLES" name != null) (
+              lib.attrNames config.systemd.globalEnvironment
+            );
+          in
+          lib.optional (given != [ ]) ''
+            systemd.services.joseph-editor is given variables by this host's
+            configuration (${lib.concatStringsSep ", " given}). systemd hands a
+            unit's variables to each of its commands, and the first command of
+            this unit runs as root. Put variables for the editor's terminal in
+            services.joseph.environment, which the editor's own start script
+            sets as the server's user.
+          ''
+          ++ lib.optional (loader != [ ]) ''
+            systemd.globalEnvironment sets ${lib.concatStringsSep ", " loader} for
+            every unit, and the first command of joseph-editor.service runs as
+            root. The loader reads such a variable before that command starts,
+            so the command cannot clear it. Set it on the units that need it
+            instead.
+          ''
+          ++ lib.optional (editorSpecifiers != [ ]) ''
+            services.joseph.environment sets ${lib.concatStringsSep ", " editorSpecifiers}
+            with a systemd specifier (a "%" and a letter). systemd fills it in
+            for the server, but the editor is given its variables by its start
+            script, so its terminal gets the value as it is written. Write the
+            value out, such as /run for %t, so that both get the same.
+          '';
+
         systemd.services.joseph.environment = {
           JOSEPH_EDITOR_SOCKET = editorSocket;
           JOSEPH_EDITOR_RESTART_FILE = editorRestartFile;
           JOSEPH_EDITOR_RUN_FILE = editorRunFile;
           JOSEPH_EDITOR_HOLD_FILE = editorHoldFile;
+          JOSEPH_EDITOR_PREFERENCES_DIR = "${cfg.editor.dataDir}/preferences";
         };
 
         # openvscode-server for the web app to serve under /vscode
@@ -2479,14 +2479,24 @@ in
           ++ cfg.extraPackages;
 
           # The editor's terminal gets what a task's shell gets: the
-          # operator's variables, less the server's own.
-          environment = editorEnvironment;
-
+          # operator's variables, less the server's own. They are given
+          # here, by the script that runs as the server's user, and not in
+          # the unit's `environment`: systemd hands that to every command
+          # of the unit, the one that runs as root included, and that one
+          # is to be given nothing of the operator's, cleared or not. `env`
+          # sets them for the editor alone, so the shell that runs this
+          # script is not changed by them either.
           script = ''
-            export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
+            # The profiles are those of the home and the user the editor
+            # is given, where `environment` names others than the unit's.
+            home=${lib.escapeShellArg (editorVariables.HOME or "")}
+            user=${lib.escapeShellArg (editorVariables.USER or "")}
+            export PATH="$PATH:''${home:-$HOME}/.nix-profile/bin:/etc/profiles/per-user/''${user:-$USER}/bin:/run/wrappers/bin:/run/current-system/sw/bin"
             # The editor does not start over a socket a killed one left behind.
             rm -f ${lib.escapeShellArg editorSocket}
-            exec ${cfg.editor.package}/bin/openvscode-server ${
+            exec ${pkgs.coreutils}/bin/env ${
+              lib.escapeShellArgs (lib.mapAttrsToList (name: value: "${name}=${value}") editorVariables)
+            } ${cfg.editor.package}/bin/openvscode-server ${
               lib.escapeShellArgs (
                 [
                   "--socket-path"
@@ -2511,9 +2521,9 @@ in
           serviceConfig = {
             User = cfg.user;
             Group = cfg.group;
-            # As root ("+") and with an empty environment, before each
-            # start: this run's ID, where the server reads it and its user
-            # cannot write it.
+            # As root ("+"), before each start: this run's ID, where the
+            # server reads it and its user cannot write it. The unit has
+            # none of the operator's variables for it to be given.
             ExecStartPre = [ "+${pkgs.coreutils}/bin/env -i ${editorRunScript} \${INVOCATION_ID}" ];
             # The socket's folder, for the server's user alone. It goes
             # when the service stops, and the socket with it.

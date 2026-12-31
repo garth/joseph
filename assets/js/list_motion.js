@@ -20,7 +20,9 @@
 //
 // An item that LiveView moves is taken out and put back, which drops the
 // focus. `ListMotion` gives it back to the element that had it, when that
-// is still in the list and nothing else has taken it.
+// is still in the list and nothing else has taken it. When the element has
+// gone from the page, `heir`, if the list has one, says what takes the
+// focus instead (keep_focus.js).
 
 export const ENTER_MS = 240
 export const LEAVE_MS = 220
@@ -85,16 +87,23 @@ export const reduced = () =>
 
 export class ListMotion {
   // `name` starts the ids of the animations (`<name>-enter`,
-  // `<name>-leave`); the ghosts' ids start with the list's own.
-  constructor(el, {name}) {
+  // `<name>-leave`); the ghosts' ids start with the list's own. `heir` is
+  // given the id of the item that held the focus and the ids of the list's
+  // items before and after the change, and gives back an element or null.
+  constructor(el, {name, heir = null}) {
     this.el = el
     this.name = name
+    this.heir = heir
     this.seen = this.read()
     this.ghostCount = 0
     this.focused = null
+    this.focusedItem = null
 
     this.onFocusIn = (event) => {
       this.focused = event.target
+      let item = event.target
+      while (item.parentElement && item.parentElement !== this.el) item = item.parentElement
+      this.focusedItem = item.id
     }
     // A focus that went to another element, or that the reader took away
     // from an item still in the list, is not to be given back. One that
@@ -127,7 +136,7 @@ export class ListMotion {
     const before = this.seen
     const now = this.read()
     this.seen = now
-    this.refocus()
+    this.refocus(before, now)
 
     const ghosts = Array.from(this.el.querySelectorAll(":scope > [data-ghost]"))
 
@@ -257,11 +266,18 @@ export class ListMotion {
     if (!placed || el !== null) this.el.appendChild(ghost)
   }
 
-  refocus() {
+  refocus(before, now) {
     const el = this.focused
     const active = document.activeElement
-    if (!el || active === el || !el.isConnected || !this.el.contains(el)) return
+    if (!el || active === el) return
     if (active && active !== document.body) return
+    if (!el.isConnected || !this.el.contains(el)) {
+      if (!this.heir) return
+      this.focused = null
+      const ids = (items) => items.map((item) => item.id)
+      this.heir(this.focusedItem, ids(before), ids(now))?.focus()
+      return
+    }
     if (el.closest("[inert]")) return
     el.focus({preventScroll: true})
   }

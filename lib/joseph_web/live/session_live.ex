@@ -16,7 +16,9 @@ defmodule JosephWeb.SessionLive do
   alias Joseph.Workspaces.Icons
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
+  alias JosephWeb.NeedsActions
   alias JosephWeb.TerminalChannel
+  alias JosephWeb.TerminalComponents
 
   # Statuses in which the agent has a terminal to attach to.
   @live ~w(starting running waiting_input idle)
@@ -121,7 +123,11 @@ defmodule JosephWeb.SessionLive do
           </div>
 
           <p class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-muted">
-            <.status status={@session.status} attention={@session.attention} />
+            <.status
+              status={@session.status}
+              attention={@session.attention}
+              wait_for={@session.wait_for}
+            />
             <span>
               {session_kind(@session)}
               <span :if={@session.harness} id="session-settings">
@@ -222,7 +228,13 @@ defmodule JosephWeb.SessionLive do
 
         <section
           :if={
-            @session.attention not in [nil, "awaiting_peer", "message_unconfirmed", "message_waiting"]
+            @session.attention not in [
+              nil,
+              "awaiting_peer",
+              "waiting",
+              "message_unconfirmed",
+              "message_waiting"
+            ]
           }
           id="attention"
           role="status"
@@ -230,14 +242,39 @@ defmodule JosephWeb.SessionLive do
         >
           <p class="flex items-center gap-2 font-semibold text-warning">
             <.icon name="hero-exclamation-triangle-mini" class="size-4 shrink-0" />
-            {attention_heading(@session.attention)}
+            {JosephWeb.Attention.heading(@session.attention)}
           </p>
-          <p class="mt-1 text-ink">{attention_advice(@session.attention)}</p>
+          <p class="mt-1 text-ink">{JosephWeb.Attention.advice(@session.attention)}</p>
           <pre
             :if={@attention_message}
             id="attention-message"
             class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
           >{@attention_message}</pre>
+        </section>
+
+        <%!-- A task that waits for something it named that is not a person. --%>
+        <section :if={@wait} id="task-wait" role="status" class="glass glass-card p-3.5">
+          <.task_wait id="task-wait-line" wait={@wait} class="text-sm text-ink" />
+          <p class="mt-1 text-sm text-ink-muted">
+            Nothing is needed from you. A message to the task ends the wait.
+          </p>
+        </section>
+
+        <%!-- A task that waits for its harness's usage limit to reset. --%>
+        <section
+          :if={@session.wait_for}
+          id="reset-wait"
+          role="status"
+          class="glass glass-card flex flex-wrap items-center gap-x-4 gap-y-2 p-3.5"
+        >
+          <.reset_wait
+            id="reset-wait-line"
+            session={@session}
+            class="min-w-0 flex-1 text-sm text-ink"
+          />
+          <.action id="cancel-reset-wait" phx-click="cancel_wait">
+            {if @session.status == "queued", do: "Start now", else: "Leave it stopped"}
+          </.action>
         </section>
 
         <.message_status
@@ -318,7 +355,8 @@ defmodule JosephWeb.SessionLive do
               phx-update="ignore"
               data-topic={"terminal:#{@session.id}"}
               data-token={@terminal_token}
-              class="glass glass-thick glass-smoked overflow-hidden"
+              data-terminal
+              class="glass glass-thick glass-smoked overflow-clip"
             >
               <div class="flex items-center gap-2 border-b border-white/10 py-1.5 pl-4 pr-2 text-xs text-[#a6adc8]">
                 <span data-terminal-state class="flex items-center gap-1.5">Connecting</span>
@@ -365,6 +403,7 @@ defmodule JosephWeb.SessionLive do
                 </div>
               </div>
               <div data-terminal-screen class="h-[32rem] overflow-auto p-2"></div>
+              <TerminalComponents.terminal_keys />
             </div>
             <div
               :if={not @terminal?}
@@ -391,7 +430,26 @@ defmodule JosephWeb.SessionLive do
                 aria-label="Message to the agent"
                 aria-describedby="input-help"
                 placeholder="Message the agent: logged, and delivered when it is ready"
-              />
+              >
+                <%!-- A message to a task that waits at a question is its
+                answer, and names the question. The box sends the one that
+                was here when its text was begun (Composer in hooks.js). --%>
+                <:above>
+                  <input
+                    type="hidden"
+                    name="message[question]"
+                    value={@question && @question.seq}
+                    data-question={if @question, do: @question.seq, else: ""}
+                  />
+                  <p
+                    :if={@question}
+                    id="input-question"
+                    class="line-clamp-3 basis-full px-1.5 text-xs break-words text-ink-muted"
+                  >
+                    Answering: <span class="text-ink">{@question.payload["question"]}</span>
+                  </p>
+                </:above>
+              </.composer>
               <p id="input-help" class="px-1.5 pb-0.5 text-xs text-ink-muted">
                 A message here is queued, recorded in the log and dropped only if you say so. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
               </p>
@@ -565,20 +623,39 @@ defmodule JosephWeb.SessionLive do
       device = socket.assigns.current_device.id
       key = message_key(message)
 
+      # The question the page showed when the message was begun.
+      question =
+        with number when is_binary(number) <- message["question"],
+             {seq, ""} <- Integer.parse(number),
+             do: seq,
+             else: (_ -> nil)
+
       send = fn attachments ->
         Sessions.send_input(id, %{
           body: text,
           sender: "user",
           device: device,
           idempotency_key: key,
-          attachments: attachments
+          attachments: attachments,
+          question: question
         })
       end
 
-      case AttachmentUploads.deliver(socket, id, device, key, send) do
+      admit = fn ->
+        Joseph.Needs.admit(Sessions.get_session(id), "user", %{body: text, question: question})
+      end
+
+      case AttachmentUploads.deliver(socket, id, device, key, send, admit) do
         # Nothing was sent, and the box keeps what was typed.
         {:held, socket} ->
           {:noreply, socket}
+
+        {:refused, reason, socket} ->
+          {:noreply,
+           socket
+           |> load(Sessions.get_session(id))
+           |> push_event("composer:refused", %{})
+           |> put_flash(:error, "#{NeedsActions.explain(reason)} Your text is still in the box.")}
 
         {_sent_or_failed, socket} ->
           {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
@@ -606,6 +683,21 @@ defmodule JosephWeb.SessionLive do
       end
 
     {:noreply, socket}
+  end
+
+  # Ends the task's wait for a usage limit to reset: a task that had not
+  # started starts now, and one that stopped on the limit stays stopped.
+  def handle_event("cancel_wait", _params, socket) do
+    id = socket.assigns.session.id
+    meta = %{sender: "user", device: socket.assigns.current_device.id}
+
+    try do
+      Sessions.limit_wait(id, {:cancel, meta})
+    catch
+      :exit, _reason -> {:error, :unavailable}
+    end
+
+    {:noreply, load(socket, Sessions.get_session(id))}
   end
 
   def handle_event("delete_files", _params, socket) do
@@ -646,8 +738,10 @@ defmodule JosephWeb.SessionLive do
   end
 
   @impl true
-  def handle_info({:workspace_icon, _kind, _name}, socket),
-    do: {:noreply, assign_workspace(socket, socket.assigns.workspace)}
+  def handle_info({:workspace_icon, _kind, _name}, socket) do
+    send_update(JosephWeb.WorkspacesComponent, id: "workspaces-menu", icon_changed: true)
+    {:noreply, assign_workspace(socket, socket.assigns.workspace)}
+  end
 
   def handle_info({:session_event, %{seq: seq} = event}, socket) do
     # An event written while the page was subscribing can arrive twice.
@@ -706,7 +800,8 @@ defmodule JosephWeb.SessionLive do
     |> assign(:session, session)
     |> assign(:terminal?, session.status in @live and session.harness != nil)
     |> assign(:accepts_input?, session.status not in ~w(completed failed cancelled archived))
-    |> assign(:attention_message, attention_message(session))
+    |> assign(:attention_message, JosephWeb.Attention.message(session))
+    |> assign(:wait, Sessions.waits([session])[session.id])
     |> assign(:note, latest_note(session))
     |> assign(:quiet_since, session_quiet_since(session))
     |> assign_workspace(Workspaces.get(session.workspace_id))
@@ -714,6 +809,7 @@ defmodule JosephWeb.SessionLive do
     |> assign_topics(session)
     |> assign(:permissions, permissions)
     |> assign(:permission_views, JosephWeb.PermissionComponents.views(permissions, known))
+    |> assign(:question, Joseph.Needs.unanswered(session))
     |> assign(:unconfirmed, Sessions.unconfirmed_input(session.id))
     |> assign(:waiting, Sessions.waiting_message(session))
     |> assign(:peers, Messages.page_links(session.id))
@@ -759,78 +855,6 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp session_quiet_since(_session), do: nil
-
-  # What a worker that stopped without a report wrote last, which is what
-  # the person looking at it most wants to read.
-  defp attention_message(%Session{attention: "stopped_without_report", id: id}) do
-    id
-    |> Sessions.recent_events(20)
-    |> Enum.reverse()
-    |> Enum.find_value(fn
-      %{type: "stopped_without_report"} = event -> get(event, "last_message")
-      _ -> nil
-    end)
-  end
-
-  # The error a turn ended in.
-  defp attention_message(%Session{attention: "turn_failed", id: id}) do
-    last_event(id, "turn_failed", fn event ->
-      [get(event, "error"), get(event, "message")] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
-    end)
-  end
-
-  # The end of the agent's screen, where the prompt it waits at is.
-  defp attention_message(%Session{attention: "blocked", id: id}) do
-    last_event(id, "blocked", fn event -> get(event, "screen") || get(event, "message") end)
-  end
-
-  defp attention_message(_session), do: nil
-
-  defp last_event(id, type, fun) do
-    id
-    |> Sessions.recent_events(20)
-    |> Enum.reverse()
-    |> Enum.find_value(fn
-      %{type: ^type} = event -> fun.(event)
-      _ -> nil
-    end)
-  end
-
-  defp attention_heading("stopped_without_report"), do: "Stopped without a report"
-  defp attention_heading("stalled"), do: "Running, but gone quiet"
-  defp attention_heading("turn_failed"), do: "Stopped on an error"
-  defp attention_heading("blocked"), do: "Waiting at a prompt in its terminal"
-  defp attention_heading("peer_no_reply"), do: "No reply from its peer"
-  defp attention_heading(_attention), do: "Needs a look"
-
-  defp attention_advice("stopped_without_report"),
-    do:
-      "The task's turn ended and it neither asked for input nor finished. " <>
-        "Joseph has been told. The task does nothing until it gets a message."
-
-  defp attention_advice("stalled"),
-    do:
-      "The task is in a turn, but its log and its terminal have shown nothing new " <>
-        "for a long time. It may be stuck at a prompt. Look at the terminal."
-
-  defp attention_advice("turn_failed"),
-    do:
-      "The task's turn ended in an error, so it reported nothing. Joseph has been told. " <>
-        "The task does nothing until it gets a message, and a message makes it try again."
-
-  defp attention_advice("blocked"),
-    do:
-      "The task's agent put up a prompt that only someone at its terminal can answer. " <>
-        "Joseph has been told. Answer it in the terminal. This note stays until the turn " <>
-        "ends, even after the prompt has been answered."
-
-  defp attention_advice("peer_no_reply"),
-    do:
-      "The task sent another task a question and stopped to wait for the reply, which " <>
-        "did not come in time. Joseph has been told. The task does nothing until it gets " <>
-        "a message."
-
-  defp attention_advice(_attention), do: nil
 
   # The kind of session, shown before its harness, model and effort. The
   # kind of Joseph's own session is left out, because the heading already
@@ -878,6 +902,7 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "permission_answered"} = event),
     do: "Permission: #{get(event, "behavior")}"
 
+  defp event_title(%{type: "unapproved_call"}), do: "Connector call not as you allowed it"
   defp event_title(%{type: "pr_recorded"}), do: "Pull request"
 
   defp event_title(%{type: "progress"} = event),
@@ -898,8 +923,18 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "message_sent"}), do: "Message to a peer"
   defp event_title(%{type: "peer_linked"}), do: "Linked to a peer"
   defp event_title(%{type: "peer_unlinked"}), do: "Link to a peer ended"
+  defp event_title(%{type: "wait_declared"}), do: "Waits for something"
+  defp event_title(%{type: "wait_started"}), do: "Waiting"
+  defp event_title(%{type: "wait_over"}), do: "Time to look again"
+  defp event_title(%{type: "still_waiting"}), do: "Still waiting"
   defp event_title(%{type: "peer_wait_over"}), do: "No reply from its peer in time"
   defp event_title(%{type: "peer_link_refused"}), do: "A peer could not be linked"
+
+  defp event_title(%{type: "limit_wait", payload: %{"action" => "cancelled"}}),
+    do: "No longer waits for the usage limit"
+
+  defp event_title(%{type: "limit_wait"}), do: "Waits for the usage limit to reset"
+  defp event_title(%{type: "limit_resumed"}), do: "The usage limit has reset"
   defp event_title(%{type: type}), do: type |> String.replace("_", " ") |> String.capitalize()
 
   defp event_detail(%{type: "status_changed"} = event), do: get(event, "reason")
@@ -970,6 +1005,49 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp event_detail(%{type: "permission_answered"} = event), do: get(event, "message")
+
+  defp event_detail(%{type: "unapproved_call"} = event) do
+    fault =
+      case get(event, "fault") do
+        "changed" -> "What was sent isn't what you allowed."
+        "refused" -> "The call was made, though it wasn't allowed."
+        _not_asked -> "The call was made, and you weren't asked."
+      end
+
+    failed =
+      get(event, "failed") && "The tool answered with an error, so it may have done nothing."
+
+    [get(event, "tool"), fault, failed] |> Enum.filter(&is_binary/1) |> Enum.join("\n")
+  end
+
+  defp event_detail(%{type: "limit_wait"} = event) do
+    case get(event, "action") do
+      "cancelled" ->
+        "Ended by #{who(get(event, "sender"))}."
+
+      _waiting ->
+        basis =
+          case get(event, "basis") do
+            "error" -> "the time the error gave"
+            "usage" -> "the usage figures"
+            _assumed -> "a guess, since no reset time is known"
+          end
+
+        "#{get(event, "harness")}, until #{utc(get(event, "until"))}, from #{basis}."
+    end
+  end
+
+  defp event_detail(%{type: "wait_declared"} = event) do
+    wait = Sessions.wait(event)
+    "Waits for #{wait.reason}, looks again by #{utc(wait.until)}."
+  end
+
+  defp event_detail(%{type: "wait_over"}), do: "The server told the task to look again."
+
+  defp event_detail(%{type: "still_waiting"} = event),
+    do: "Joseph was told that the task has waited for #{get(event, "hours")} hours in all."
+
+  defp event_detail(%{type: "limit_resumed"}), do: "The task was told to carry on, or started."
   defp event_detail(%{type: "harness_started"} = event), do: get(event, "native_session_id")
 
   defp event_detail(%{type: "settings_in_use"} = event) do
@@ -991,9 +1069,11 @@ defmodule JosephWeb.SessionLive do
 
   defp event_detail(%{type: "turn_failed"} = event) do
     action =
-      if get(event, "action") == "reported",
-        do: "The turn ended in an error. Reported upstream.",
-        else: "The turn ended in an error again. Already reported, so only written down."
+      case get(event, "action") do
+        "waiting" -> "A usage limit ended the turn. The task waits for it to reset."
+        "reported" -> "The turn ended in an error. Reported upstream."
+        _noted -> "The turn ended in an error again. Already reported, so only written down."
+      end
 
     [action, get(event, "error"), get(event, "message")]
     |> Enum.reject(&is_nil/1)
@@ -1087,7 +1167,7 @@ defmodule JosephWeb.SessionLive do
   defp peer_where(%{type: type}), do: "#{type} workspace"
 
   defp chain_title(%{status: "paused", paused_reason: reason}),
-    do: "Paused by #{reason}. Joseph decides whether it goes on."
+    do: "Paused by #{reason}. You or Joseph can let it go on or end it."
 
   defp chain_title(%{status: "ended", ended_reason: reason}), do: "Ended: #{reason}"
   defp chain_title(_chain), do: nil
@@ -1100,6 +1180,15 @@ defmodule JosephWeb.SessionLive do
   # when the event has just been written.
   defp request_fields(event),
     do: Map.new(JosephWeb.PermissionView.fields(), &{&1, get(event, &1)})
+
+  # The log's details are plain text, so an instant in one is given in UTC
+  # and says so. The line above the log has it in the browser's zone.
+  defp utc(text) do
+    case DateTime.from_iso8601(to_string(text)) do
+      {:ok, at, _offset} -> Calendar.strftime(at, "%H:%M UTC on %-d %B %Y")
+      _error -> text
+    end
+  end
 
   defp get(event, key) do
     case event.payload do

@@ -91,35 +91,6 @@ defmodule Joseph.Harness.Copilot do
   as "Session in use", is found on the screen (`screen_waiting/1`) and
   reported as blocked.
 
-  ## In the sandbox
-
-  An agent in the sandbox (`Joseph.Sandbox`) has a home of its own, so
-  its Copilot folder is `.copilot` there, whatever `:home` says, and
-  holds only its own conversations. The user's `config.json`, which
-  holds their signed-in accounts, is not in it, and neither is anything
-  of the GitHub CLI's. The agent signs in with a token the server reads
-  from a file at each start (`:copilot_token_file` under `config :joseph,
-  Joseph.Sandbox`) and gives it as `COPILOT_GITHUB_TOKEN`: a token made
-  for Copilot's requests alone, never the user's GitHub login. Only a
-  fine-grained personal access token is taken (`github_pat_`), which can
-  be made with the "Copilot Requests" permission and nothing else: the
-  tokens `gh` and a classic personal access token give open the user's
-  repositories as well, and are refused (`:copilot_token_kind`). With no
-  such token nothing is started. The user's instructions, agents, skills
-  and hooks are there to read (`sandbox_needs/0`); their settings are
-  not.
-
-  Nothing is written for the folder's trust, since the file Copilot
-  keeps it in would be one the task can write to. With `"allow-tools"`
-  or `"allow-all"` the agent is given `COPILOT_ALLOW_ALL=true`, which
-  has Copilot trust its working directory without asking, and
-  `"allow-tools"` passes `--allow-all-paths` in place of the folders,
-  because the sandbox is what limits the files there. With `"ask"`
-  Copilot asks about the folder at the terminal the first time, and
-  remembers the answer in the task's own home. The git hooks against a
-  force push are left out: a sandboxed task has nothing to push with,
-  and the server pushes for it.
-
   Every agent is launched with `--no-ask-user`, which takes away
   Copilot's question form: nobody sits at the terminal to answer it.
 
@@ -223,19 +194,21 @@ defmodule Joseph.Harness.Copilot do
   Nobody reads this terminal: not the user and not Joseph. A reply you write here is seen \
   by nobody. What you find or do reaches someone only through a call to a joseph tool. In \
   this terminal the joseph tools are named joseph-complete_task, joseph-request_input, \
-  joseph-fail_task and joseph-report_progress, and every turn of yours must call one of \
-  the first three. The tools for linked tasks are joseph-send_message and \
+  joseph-fail_task, joseph-report_waiting and joseph-report_progress, and every turn of \
+  yours must call one of the first four. The tools for linked tasks are joseph-send_message and \
   joseph-list_peers.
   """
 
   @worker_closing """
   Before a turn of yours ends, check that you called joseph-complete_task, \
-  joseph-request_input or joseph-fail_task in it, and if you did not, call one now: a reply \
-  left in the terminal is never seen. The one turn that may end without them is one that sent \
+  joseph-request_input, joseph-report_waiting or joseph-fail_task in it, and if you did \
+  not, call one now: a reply left in the terminal is never seen. The one turn that may end \
+  without them is one that sent \
   a peer a message with expects_reply set to true and now waits for its answer. In \
   complete_task, put the result itself in outcome, not an account of the work. \
   A question asked with joseph-request_input stays open until it is answered, even if \
-  you do more work in the same turn after asking, so do not ask it again.
+  you do more work in the same turn after asking, so do not ask it again. To wait for \
+  something that is not a person, call joseph-report_waiting, never joseph-request_input.
   """
 
   @brief_footer """
@@ -243,7 +216,8 @@ defmodule Joseph.Harness.Copilot do
   From the Joseph server: nobody reads this terminal. When the work is done, call \
   joseph-complete_task with the result itself (the answer, figures, findings, links) in \
   outcome. If you need an answer first, call joseph-request_input once: the question stays \
-  open while you do anything else in that turn. If you cannot finish, call joseph-fail_task.\
+  open while you do anything else in that turn. If you must wait for something that is not a \
+  person, call joseph-report_waiting. If you cannot finish, call joseph-fail_task.\
   """
 
   @impl true
@@ -306,44 +280,7 @@ defmodule Joseph.Harness.Copilot do
 
   @impl true
   def capabilities,
-    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
-
-  # The user's settings (`settings.json`) are not among them: they can
-  # hold keys and name MCP servers. Their hooks are, and run inside.
-  @user_files ~w(copilot-instructions.md instructions agents skills hooks)
-
-  @doc """
-  What an agent needs of the user's inside the sandbox
-  (`c:Joseph.Harness.sandbox_needs/0`): a token to sign in with, or the
-  answer is `{:error, reason}`, and the user's own instructions, agents,
-  skills and hooks in `~/.copilot`, each mounted to read at its own
-  path. The user's settings, `config.json`, which holds their signed-in
-  accounts, their MCP servers and their conversations are not among
-  them. The model is the task's, which the server passes at the start.
-  """
-  @impl true
-  def sandbox_needs do
-    with {:ok, _token} <- sandbox_token() do
-      folder = Path.join(Joseph.Sandbox.user_home(), ".copilot")
-
-      {:ok,
-       %{
-         read:
-           for(name <- @user_files, path = Path.join(folder, name), File.exists?(path), do: path)
-       }}
-    end
-  end
-
-  # The server cannot ask what a token may do without using it, so it
-  # goes by the kind: only a fine-grained token can be one for Copilot's
-  # requests alone.
-  defp sandbox_token do
-    case Joseph.Sandbox.token(:copilot_token_file) do
-      {:ok, "github_pat_" <> _ = token} -> {:ok, token}
-      {:ok, _other} -> {:error, :copilot_token_kind}
-      :error -> {:error, :no_copilot_token}
-    end
-  end
+    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
 
   @impl true
   def transcript(session, opts), do: Transcript.read(session, opts)
@@ -827,8 +764,9 @@ defmodule Joseph.Harness.Copilot do
         Keyword.get(config, :args, []) ++
         if(prompt, do: ["--interactive=" <> prompt], else: [])
 
-    with {:ok, env} <- launch_env(context, instructions_dir, config),
-         :ok <- trust(config, context, session) do
+    env = launch_env(context, instructions_dir, config)
+
+    with :ok <- trust(config, context, session) do
       Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
     end
   end
@@ -842,11 +780,7 @@ defmodule Joseph.Harness.Copilot do
   end
 
   defp role_args(_role, config, context) do
-    # In the sandbox the files an agent reaches are the sandbox's to limit.
-    dirs =
-      if sandboxed?(context) and permissions(config) == "allow-tools",
-        do: ["--allow-all-paths"],
-        else: Enum.flat_map(readable(context), &["--add-dir", &1])
+    dirs = Enum.flat_map(readable(context), &["--add-dir", &1])
 
     deny =
       if block_force_push?(config),
@@ -921,27 +855,6 @@ defmodule Joseph.Harness.Copilot do
   # Copilot uses the folder whose state file and logs Joseph reads. A
   # worker kept from force pushes runs git with the hooks of
   # `git_hooks/1`.
-  #
-  # An agent in the sandbox has a home of its own, and its Copilot folder
-  # is the one there. It signs in with the token from the file, and with
-  # nothing there is no agent: it would sit at a login screen.
-  defp launch_env(%{sandbox: %Joseph.Sandbox{}} = context, instructions_dir, config) do
-    case sandbox_token() do
-      {:ok, token} ->
-        trusted =
-          if permissions(config) == "ask", do: %{}, else: %{"COPILOT_ALLOW_ALL" => "true"}
-
-        {:ok,
-         context.env
-         |> Map.put("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", instructions_dir)
-         |> Map.put("COPILOT_GITHUB_TOKEN", token)
-         |> Map.merge(trusted)}
-
-      {:error, reason} ->
-        {:error, {:sandbox, reason}}
-    end
-  end
-
   defp launch_env(context, instructions_dir, config) do
     name = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS"
     theirs = if Joseph.ServerEnv.own?(name), do: nil, else: System.get_env(name)
@@ -958,18 +871,16 @@ defmodule Joseph.Harness.Copilot do
       end
 
     if context[:role] != :coordinator and block_force_push?(config),
-      do: {:ok, Map.merge(env, git_hooks_env(write_git_hooks(context)))},
-      else: {:ok, env}
+      do: Map.merge(env, git_hooks_env(write_git_hooks(context))),
+      else: env
   end
-
-  defp sandboxed?(context), do: match?(%{sandbox: %Joseph.Sandbox{}}, context)
 
   ## Trust
 
   # The task's folder is trusted for this session until it stops (see
   # `Joseph.Harness.Copilot.Trust`), unless a person trusted it already.
   defp trust(config, context, session) do
-    if Keyword.get(config, :trust, true) and not sandboxed?(context) do
+    if Keyword.get(config, :trust, true) do
       Trust.acquire(Path.expand(context.cwd), session.id, trust_file(config),
         legacy: trust_roots(),
         alive?: &holds_trust?/1

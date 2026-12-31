@@ -25,6 +25,7 @@ defmodule Joseph.ServerEnvTest do
     "JOSEPH_VAULT_DIR" => "/var/lib/joseph/vault",
     "JOSEPH_EDITOR_SOCKET" => "/run/joseph-editor/editor.sock",
     "JOSEPH_EDITOR_RESTART_FILE" => "/run/joseph/editor-restart",
+    "JOSEPH_EDITOR_PREFERENCES_DIR" => "/var/lib/joseph/editor/preferences",
     "JOSEPH_URL" => "https://joseph.example",
     # The server's own socket path: an agent gets the one its launcher
     # exports, whatever this says.
@@ -903,7 +904,8 @@ defmodule Joseph.ServerEnvTest do
         runtime_dir: runtime,
         env: Map.put(@agent, "OUT", dir),
         cli: "/opt/joseph/bin/joseph",
-        instructions: "Be a worker."
+        instructions: "Be a worker.",
+        connectors: {:ok, []}
       }
 
       assert {:ok, _native_id} = ClaudeCode.start(session, "Do the task.", context)
@@ -998,7 +1000,7 @@ defmodule Joseph.ServerEnvTest do
     # harness keeps its login, the standard folders and `gh`'s host.
     @shared ~w(
       CLAUDE_CONFIG_DIR CODEX_HOME COPILOT_HOME COPILOT_CUSTOM_INSTRUCTIONS_DIRS
-      XDG_RUNTIME_DIR XDG_DATA_HOME XDG_CONFIG_HOME
+      HOME XDG_RUNTIME_DIR XDG_DATA_HOME XDG_CONFIG_HOME
       MIX_ESBUILD_PATH MIX_TAILWIND_PATH GH_HOST
     )
 

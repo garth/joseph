@@ -15,10 +15,15 @@ defmodule JosephWeb.EditorProxy.Socket do
       (`Joseph.Editor.Guard.subscribe/0`), and closes on either;
     * it subscribes to both before anything else and then looks the
       device up again, so a logout that came between the proxy's check
-      and the subscription is not missed;
+      and the subscription is not missed, and once more when the editor
+      has answered the upgrade, before any frame is passed;
     * it looks the device up again every `@recheck` ms, in case a
-      broadcast never arrived. The server keeps no expiry for a session
-      besides the device being revoked, so this is all there is to check.
+      broadcast never arrived, and before it passes a frame either way
+      when the last look is more than `@frame_recheck` ms old, so typing
+      and a terminal's output cost one look a second at most. The same
+      look finds a device that has gone unused for too long, and the one
+      every `@recheck` ms notes that this one is in use
+      (`Joseph.Auth.check_in/1`).
 
   Closing the websocket ends this connection and nothing else. The
   editor keeps a terminal running for a browser that comes back, which is
@@ -28,9 +33,10 @@ defmodule JosephWeb.EditorProxy.Socket do
   the browser's side is closed too.
 
   The editor is asked for the same path and query the browser asked for,
-  with the browser's headers less the session cookie and the websocket's
-  own (`Sec-WebSocket-*`), so no extension or subprotocol is agreed with
-  the editor on the browser's behalf.
+  with the headers `JosephWeb.EditorProxy.Upstream.request_headers/1`
+  passes. The websocket's own (`Sec-WebSocket-*`) are not among them, so
+  no extension or subprotocol is agreed with the editor on the browser's
+  behalf.
   """
 
   @behaviour WebSock
@@ -46,17 +52,16 @@ defmodule JosephWeb.EditorProxy.Socket do
   @max_frame 128 * 1024 * 1024
   # How often an open websocket's device is looked up again.
   @recheck 30_000
+  # How old the last look may be when a frame is passed.
+  @frame_recheck 1_000
 
   @doc "Takes the browser's upgrade for a request the proxy has checked, from `device`."
-  def upgrade(conn, socket, cookie, device) do
+  def upgrade(conn, socket, device) do
     state = %{
       socket: socket,
       device: device.id,
       target: Upstream.target(conn),
-      headers:
-        conn
-        |> Upstream.request_headers(cookie)
-        |> Enum.reject(fn {name, _} -> String.starts_with?(name, "sec-websocket-") end)
+      headers: Upstream.request_headers(conn)
     }
 
     WebSockAdapter.upgrade(conn, __MODULE__, state,
@@ -75,17 +80,23 @@ defmodule JosephWeb.EditorProxy.Socket do
     # between the proxy's own checks and here is seen one way or the other.
     :ok = JosephWeb.Endpoint.subscribe(Joseph.Auth.live_socket_id(device))
     :ok = Joseph.Editor.Guard.subscribe()
+    Joseph.Auth.check_in(device)
 
+    if close = shut(device) do
+      {:stop, :normal, close, %{mint: nil}}
+    else
+      Process.send_after(self(), :check_device, recheck())
+      connect(socket, target, headers, device)
+    end
+  end
+
+  # The close a websocket of `device` is to be given now, if any: the
+  # device is logged out, or the editor is shut for a restart.
+  defp shut(device) do
     cond do
-      not Joseph.Auth.active_device?(device) ->
-        {:stop, :normal, {1008, "This device has been logged out"}, %{mint: nil}}
-
-      Joseph.Editor.Guard.held?() ->
-        {:stop, :normal, {1012, "The editor is restarting"}, %{mint: nil}}
-
-      true ->
-        Process.send_after(self(), :check_device, recheck())
-        connect(socket, target, headers, device)
+      not Joseph.Auth.active_device?(device) -> {1008, "This device has been logged out"}
+      Joseph.Editor.Guard.held?() -> {1012, "The editor is restarting"}
+      true -> nil
     end
   end
 
@@ -95,7 +106,15 @@ defmodule JosephWeb.EditorProxy.Socket do
          {:ok, mint, status, resp_headers, early} <- handshake(mint, ref, {nil, nil, []}),
          {:ok, mint, websocket} <- Mint.WebSocket.new(mint, ref, status, resp_headers),
          {:ok, mint} <- Mint.HTTP.set_mode(mint, :active) do
-      incoming(%{mint: mint, ref: ref, websocket: websocket, device: device}, early)
+      state = %{mint: mint, ref: ref, websocket: websocket, device: device, looked: now()}
+
+      # The editor can be slow to answer, and a logout or a restart in
+      # that time is still a message waiting. So both are looked at again
+      # before what came with the editor's answer is passed on, and the
+      # age of the last look is counted from this one.
+      if close = shut(device),
+        do: {:stop, :normal, close, state},
+        else: incoming(%{state | looked: now()}, early)
     else
       error ->
         Logger.warning("Editor: the editor refused a websocket (#{reason(error)})")
@@ -104,6 +123,19 @@ defmodule JosephWeb.EditorProxy.Socket do
   end
 
   defp recheck, do: Application.get_env(:joseph, :editor, [])[:recheck] || @recheck
+  defp now, do: System.monotonic_time(:millisecond)
+
+  # The state for a device that is still logged in, looked up again when
+  # the last look is old, and `nil` for one that is not.
+  defp logged_in(state) do
+    old = Application.get_env(:joseph, :editor, [])[:frame_recheck] || @frame_recheck
+
+    cond do
+      now() - state.looked < old -> state
+      Joseph.Auth.active_device?(state.device) -> %{state | looked: now()}
+      true -> nil
+    end
+  end
 
   # Reads the editor's answer to the upgrade. Frames that arrived with it
   # are kept for `incoming/2`.
@@ -147,8 +179,11 @@ defmodule JosephWeb.EditorProxy.Socket do
 
   @impl true
   def handle_in({data, opcode: opcode}, state) when opcode in [:text, :binary] do
-    case send_frame(state, {opcode, data}) do
-      {:ok, state} -> {:ok, state}
+    with %{} = state <- logged_in(state),
+         {:ok, state} <- send_frame(state, {opcode, data}) do
+      {:ok, state}
+    else
+      nil -> {:stop, :normal, {1008, "This device has been logged out"}, state}
       {:error, state, _reason} -> {:stop, :normal, {1011, "The editor went away"}, state}
     end
   end
@@ -164,7 +199,7 @@ defmodule JosephWeb.EditorProxy.Socket do
     do: {:stop, :normal, {1012, "The editor is restarting"}, state}
 
   def handle_info(:check_device, state) do
-    if Joseph.Auth.active_device?(state.device) do
+    if Joseph.Auth.check_in(state.device) do
       Process.send_after(self(), :check_device, recheck())
       {:ok, state}
     else
@@ -173,6 +208,13 @@ defmodule JosephWeb.EditorProxy.Socket do
   end
 
   def handle_info(message, state) do
+    case logged_in(state) do
+      nil -> {:stop, :normal, {1008, "This device has been logged out"}, state}
+      state -> from_editor(message, state)
+    end
+  end
+
+  defp from_editor(message, state) do
     case Mint.WebSocket.stream(state.mint, message) do
       {:ok, mint, responses} ->
         data = for {:data, ref, data} <- responses, ref == state.ref, into: "", do: data

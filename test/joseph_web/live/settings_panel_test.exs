@@ -76,6 +76,28 @@ defmodule JosephWeb.SettingsPanelTest do
     assert Joseph.Preferences.archive_days() == 0
   end
 
+  test "the days after which a finished task is archived are shown and saved", %{conn: conn} do
+    view = open_settings(conn)
+    assert has?(view, "#archive-after-days[value='14'][min='0'][max='365']")
+    # Archiving starts the days the files are kept for, and the text says so.
+    assert has?(view, "#archive", "Archiving starts the days above")
+
+    send_event(view, "archive_after_save", %{"archive_after" => %{"days" => "30"}})
+    assert Joseph.Preferences.archive_after_days() == 30
+    assert has?(view, "#archive-after-days[value='30']")
+
+    for bad <- ["366", "-1", "1.5", "soon"] do
+      send_event(view, "archive_after_save", %{"archive_after" => %{"days" => bad}})
+      assert has?(view, "#archive-after-form", "Give a whole number of days from 0 to 365.")
+      assert Joseph.Preferences.archive_after_days() == 30
+    end
+
+    send_event(view, "archive_after_save", %{"archive_after" => %{"days" => "0"}})
+    assert Joseph.Preferences.archive_after_days() == 0
+    # The other setting is as it was.
+    assert has?(view, "#archive-days[value='0']")
+  end
+
   test "a browser that logged in with a link sets a password without giving one",
        %{conn: conn} do
     view = open_settings(conn)

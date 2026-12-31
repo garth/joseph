@@ -8,8 +8,13 @@ defmodule Joseph.StandInAgent do
   message on its command line, the argument after `--`, counts as one. While
   there is a file `dialog` it shows a dialog in place of the box, and an
   Enter then writes `APPROVED` to `heard`. What the box holds is in the
-  file `box`.
+  file `box`, which is written before the box is drawn. The server reads
+  the screen, so a test whose next step depends on what the server sees
+  there waits for `shows?/2` and not for the file.
   """
+
+  alias Joseph.Harness.ClaudeCode.Screen
+  alias Joseph.Harness.Tmux
 
   @doc "Writes the program, a bash script, in `dir` and returns its path."
   def write!(dir) do
@@ -81,6 +86,21 @@ defmodule Joseph.StandInAgent do
     case File.read(Path.join(dir, "box")) do
       {:ok, text} -> text
       _ -> ""
+    end
+  end
+
+  @doc """
+  Whether the session's screen shows its input box with `text` in it, read
+  from tmux as the server reads it. An empty box shows a suggestion, which
+  counts as `""`. The file `box` has the text by then too.
+  """
+  def shows?(session, text) do
+    with {:ok, screen} <- Tmux.capture(session, escapes: true) do
+      screen = Screen.without_suggestion(screen)
+      empty? = Screen.state(screen) == :prompt
+      if text == "", do: empty?, else: not empty? and screen =~ "❯\u00a0#{text}\n"
+    else
+      _ -> false
     end
   end
 

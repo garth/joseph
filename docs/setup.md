@@ -21,13 +21,13 @@ The words these guides use:
 
 On NixOS the flake brings everything the server and its agents run, and the module puts it on their `PATH`:
 
-- tmux and git, and jq for the usage panel's Claude figures.
+- tmux (3.7 or later) and git, and jq for the usage panel's Claude figures.
 - bubblewrap, in which the server runs its own git commands (see [How the server uses git](#how-the-server-uses-git)). It needs user namespaces, which NixOS allows by default.
 - GNU coreutils: `timeout` puts a time limit on git commands and, with `kill`, on the small `sh` helpers that open the files the server reads from the vault and the files areas (on Linux the server never opens such a file itself, so a FIFO put in its place cannot hold it up), `df` tells the clean-up of archived tasks when a disk runs short, and Copilot's catalogue and usage figures need a `dd` that takes `iflag=count_bytes`.
 - Claude Code, at the version the flake pins ([Harness versions](#harness-versions)). Workers run as the user the server runs as, with that user's tools, files and logins, so Claude Code is logged in as that user.
 - OpenAI's Codex CLI, pinned the same way and offered as the harness `codex` whether or not anyone has logged in to it. Log in with `codex login` before you choose it, or a task in it waits at Codex's sign-in screen; `codex.enable = false` stops offering it. See [Codex](harnesses.md#codex).
 - GitHub's CLI, `gh`, which workers open pull requests with.
-- Optionally, GitHub Copilot CLI and OpenCode. The flake has a package for each; set `copilot.package` and `opencode.package` to offer them as the harnesses `copilot` and `opencode`. Copilot is signed in with `copilot login` or a `gh` sign-in. OpenCode can sign in to a model provider (`opencode auth login`) but need not: any provider OpenCode supports will do, without one it has only its own free models, and a model on your own hardware needs no sign-in. See [GitHub Copilot](harnesses.md#github-copilot), [OpenCode](harnesses.md#opencode) and [Local models](harnesses.md#local-models).
+- Optionally, GitHub Copilot CLI and OpenCode. The flake has a package for each; set `copilot.package` and `opencode.package` to offer them as the harnesses `copilot` and `opencode`. Copilot is signed in with `copilot login` or a `gh` sign-in. OpenCode can sign in to a model provider (`opencode auth login`) but need not: any provider OpenCode supports will do, without one it has only its own free models, which a task has to name, and a model on your own hardware needs no sign-in. See [GitHub Copilot](harnesses.md#github-copilot), [OpenCode](harnesses.md#opencode) and [Local models](harnesses.md#local-models).
 
 You bring:
 
@@ -36,7 +36,7 @@ You bring:
 - A browser. Notifications, dictation and installing the app need the app to be reached over HTTPS, or from `localhost`. From any other device that means a host name, a certificate and a proxy in front: see [Behind a reverse proxy](#behind-a-reverse-proxy).
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 
-Without the NixOS module (a release or a checkout you run yourself), put tmux, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself, and set `JOSEPH_GIT_JAIL` to the path of `bwrap`. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
+Without the NixOS module (a release or a checkout you run yourself), put bash, tmux 3.7 or later, git, coreutils, jq, `gh` and the harness CLIs on the server's `PATH` yourself, and set `JOSEPH_GIT_JAIL` to the path of `bwrap`. Claude Code must be 2.1.354 or later for Opus 5.6. The server offers `codex`, `copilot` and `opencode` when it finds them on its `PATH` at start.
 
 ### What a task can reach
 
@@ -120,13 +120,42 @@ The licences of Joseph, Claude Code and Copilot are not free ones. The flake all
 
 ### Harness versions
 
-nixpkgs is often behind the harnesses, and Joseph needs recent ones: Claude Code 2.1.354 is the first that knows Opus 5.6. So the flake pins Claude Code and Codex to releases it names in `nix/harnesses/default.nix`, 2.1.357 and 0.177.0 at the time of writing, and the flake's module sets `claude.package` and `codex.package` to them. Where nixpkgs has caught up with a pin, its own package is used.
+Joseph depends on details of each harness that can change from one version to the next, so the flake pins all four, each on its own. An update of the flake's nixpkgs moves none of them, whether nixpkgs' version is older or newer than the pin.
+
+| Harness | Version | Where the pin is |
+| --- | --- | --- |
+| Claude Code | 2.1.357 (Opus 5.6 needs 2.1.354 or later) | `nix/harnesses/claude-code-manifest.json` |
+| Codex | 0.177.0 | `codexVersion` and its hashes in `nix/harnesses/default.nix` |
+| GitHub Copilot CLI | 1.0.114 | `copilotVersion` and its hashes in `nix/harnesses/default.nix` |
+| OpenCode | 2.4.1 | the commit in the address of the input `nixpkgs-opencode` in `flake.nix` |
+
+The flake's module sets `claude.package` and `codex.package` to its builds. It leaves `copilot.package` and `opencode.package` unset, so set those two as well if you want the pinned versions. A Copilot or OpenCode that comes from the host's own nixpkgs moves when the host's nixpkgs does.
 
 - `nix flake update joseph` brings the pins of the newer Joseph along with it.
-- `packages.<system>.claude-code`, `.codex`, `.github-copilot-cli` and `.opencode` are the builds the module runs, for use elsewhere on the host, and `overlays.harnesses` puts the two pinned ones into a nixpkgs of your own.
-- To run another build, set `claude.package` or `codex.package` yourself. `null` makes the server look for the command on the `PATH`.
+- `packages.<system>.claude-code`, `.codex`, `.github-copilot-cli` and `.opencode` are the pinned builds, for those options or for use elsewhere on the host, and `overlays.harnesses` puts all four into a nixpkgs of your own.
+- To run another build, set `claude.package`, `codex.package`, `copilot.package` or `opencode.package` yourself. `null` makes the server look for the command on the `PATH`.
 
-`nix build .#checks.x86_64-linux.harnesses` builds the pinned CLIs and checks their versions, and `nix build .#checks.x86_64-linux.install` starts a NixOS machine with nothing but the flake's module and checks that the server answers and the CLIs are installed (it needs KVM).
+`nix build .#checks.x86_64-linux.harnesses` builds the pinned CLIs, checks their versions and checks that a newer nixpkgs would not move them, and `nix build .#checks.x86_64-linux.install` starts a NixOS machine with nothing but the flake's module and checks that the server answers and the CLIs are installed (it needs KVM).
+
+#### Raising an agent's version
+
+Raise one agent at a time, in a checkout of this repository:
+
+1. Read the agent's release notes from the pinned version to the new one. The transcripts, hooks, plugins and screens that Joseph reads are not stable interfaces, so look for changes to those and to the command line. [harnesses.md](architecture/harnesses.md) says what each adapter relies on.
+2. Change the pin named in the table above. The comments at the top of `nix/harnesses/default.nix` say how, with the commands that print the new hashes. For OpenCode, put a newer nixpkgs commit in the input's address and run `nix flake lock`. Raise the version in `expected` in `nix/tests/harnesses.nix` as well, or the check in step 4 fails.
+3. Check the version, which should have changed for that agent only: `nix eval --raw .#<package>.version`, with `claude-code`, `codex`, `github-copilot-cli` or `opencode` as `<package>`.
+4. Run `nix build .#checks.x86_64-linux.harnesses`, then `mix test test/joseph/harness`. For Claude Code, run `nix shell .#claude-code -c mix test test/joseph/harness/claude_code/connector_gate_test.exs` too, which puts the new version first on the `PATH`. Without `nix shell` the test runs the Claude Code the host has installed, or is skipped if there is none.
+5. Start a trial server and give the agent a task: one that asks for a permission, asks a question and completes. A trial server runs the agent it finds on the `PATH`, which can be the host's old one, so name the new build in the same shell, after `. dev/isolated-env.sh` (which drops every `JOSEPH_*` variable) and before `mix phx.server`:
+
+   ```sh
+   export JOSEPH_CLAUDE_COMMAND=$(nix build --no-link --print-out-paths .#claude-code)/bin/claude
+   "$JOSEPH_CLAUDE_COMMAND" --version
+   ```
+
+   For the others it is `JOSEPH_CODEX_COMMAND` with `.#codex` and `bin/codex`, `JOSEPH_COPILOT_COMMAND` with `.#github-copilot-cli` and `bin/copilot`, and `JOSEPH_OPENCODE_COMMAND` with `.#opencode` and `bin/opencode`. Leave `JOSEPH_CODEX`, `JOSEPH_COPILOT` or `JOSEPH_OPENCODE` unset for the agent you try, because `0` turns it off.
+6. Update the version in the table above, and add a note to [upgrading.md](upgrading.md) if anything changes for the user.
+
+To update everything else, run `nix flake update nixpkgs`, then set the Erlang and Elixir versions in `.github/actions/setup/action.yml` to the ones the new nixpkgs has, and the esbuild and Tailwind versions in `config/config.exs` likewise.
 
 ### Behind a reverse proxy
 
@@ -183,6 +212,19 @@ The module warns at build time when nginx does not listen for HTTPS on the virtu
         error_log /dev/null;
       '';
     };
+
+    # With the editor on. Its addresses name folders and hold its
+    # connections' tokens, so they are not logged either.
+    virtualHosts."joseph.example".locations."/vscode/" = {
+      proxyPass = "http://127.0.0.1:4000";
+      proxyWebsockets = true;
+      extraConfig = ''
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+        access_log off;
+        error_log /dev/null;
+      '';
+    };
   };
 }
 ```
@@ -191,9 +233,10 @@ The module warns at build time when nginx does not listen for HTTPS on the virtu
 - With `forceSSL` nginx answers plain HTTP with a redirect from a server of its own, which has the usual access log. The links that Joseph shows begin with the address in `services.joseph.url`, so keep that an `https` one: a link opened over `http` is logged there, and has crossed the network in the clear.
 - `proxyWebsockets` matters: the pages, the terminal, dictation and the editor all use WebSockets, and without it the app falls back to long polling and the terminal and the editor do not work.
 - The pages' WebSocket is compressed (permessage-deflate), which makes the first reply of a long conversation about an eighth of its size. nginx needs no setting for it: it hands the browser's offer to the server and passes the frames on as they are. A proxy that takes `Sec-WebSocket-Extensions` out of the request only turns the compression off.
-- The location for `/` covers everything else, `/vscode` included. The editor needs no location of its own, since its pages and its websocket come through the app (see [The editor](#running-the-editor)).
+- The location for `/` covers everything else. The editor's pages and its websocket come through the app (see [The editor](#running-the-editor)), and its addresses name the folders you open and hold the tokens its connections come back with. So with the editor on, `nginx.enable` adds a `/vscode/` location that is the one for `/` with both logs off, as for login links. If you set `locations."/"` up without `nginx.enable`, add the `/vscode/` location above yourself. It needs `proxyWebsockets` and the two one-hour timeouts, because the editor's connection is a WebSocket that can sit quiet, both `access_log off;` and `error_log /dev/null;`, and what you set for `/` about who may connect.
+- The module's two locations follow the one for `/`. When the server's address there ends in a path, even a lone `/`, they add their own path to it, since nginx would otherwise cut it off. A `return` you set for `/`, as for maintenance, answers for them too. An `extraConfig` of your own on one of them takes the place of the module's, the log settings included, and the build warns when it leaves one of the two out.
 - `url` must be the address in the browser's address bar, scheme and all. Login links and the addresses of tasks' files are made from it, the session cookie is `Secure` when it is `https`, and the app's sockets refuse any other origin. If you also reach the app by another address, such as an IP address on a private network, list it in `origins`.
-- When a device is logged out, a file on its way to it stops only if the proxy does not buffer responses. The server turns that off in nginx for each file it sends (`x-accel-buffering`). In another proxy, turn it off yourself.
+- When a device is logged out, a file on its way to it stops only if the proxy does not buffer responses. The server turns that off in nginx for each file it sends and for each answer of the editor's (`x-accel-buffering`). In another proxy, turn it off yourself.
 - Attaching files needs no larger `client_max_body_size` (see [Attaching files](using.md#attaching-files)).
 - With a certificate from a private CA, each device has to trust that CA, and the Android app is built with it (see [Building it](android.md#building-it)).
 
@@ -203,6 +246,7 @@ After the first `nixos-rebuild switch`, as the user the service runs as:
 
 1. Sign in to Claude Code: run `claude` once and follow its login (`sudo -u joseph -i claude` with the default account). Joseph and its tasks use that login.
    The module also makes Claude Code compact at about 200000 tokens (`claude.autoCompactWindow`; see [Compaction of Claude Code sessions](configuration.md#compaction-of-claude-code-sessions)).
+   If the account has connectors that change things in other services, decide which of them ask you first (see [Connectors that ask first](configuration.md#connectors-that-ask-first)) and turn on `claude.guardRefusals` with that list.
 2. Sign in to GitHub: `gh auth login`. Tasks open pull requests with `gh` and push with that user's credentials, so check that the user can push to each listed repository (see [How a task in a repository ends](configuration.md#how-a-task-in-a-repository-ends)).
 3. For the `codex` harness: `codex login` (see [Codex](harnesses.md#codex)). It is installed already; `codex.enable = false` leaves it out.
 4. If you want the `copilot` harness: nothing more when `gh auth status` shows you signed in, otherwise `copilot login` (see [GitHub Copilot](harnesses.md#github-copilot)).
@@ -228,7 +272,7 @@ The app is at <http://localhost:4000>. Joseph's agent starts with the server. In
 
 With `services.joseph.editor.enable = true`, a workspace opens in VS Code in the browser. [The editor](using.md#the-editor) in the user guide says how it is used and what its limits are.
 
-The editor is [openvscode-server](https://github.com/gitpod-io/openvscode-server), run as `joseph-editor.service` by the account the server runs as. Its version is the one in the host's nixpkgs, so it changes only when you update that. Telemetry is off. Extensions come from [Open VSX](https://open-vsx.org), not Microsoft's marketplace, which only Microsoft's own builds may use; the ones you install are kept in `editor.dataDir` and run as that account.
+The editor is [openvscode-server](https://github.com/gitpod-io/openvscode-server), run as `joseph-editor.service` by the account the server runs as. Its version is the one in the host's nixpkgs, so it changes only when you update that. Telemetry is off. Extensions come from [Open VSX](https://open-vsx.org), not Microsoft's marketplace, which only Microsoft's own builds may use; the ones you install are kept in `editor.dataDir` and run as that account. Your settings, shortcuts, tasks and snippets are in `preferences` in the same folder, for every browser ([Preferences](using.md#preferences)). Settings can hold a token, so only that account can read them. The server never clears `preferences/kept`, where it puts the files that lost to another browser's and those that were deleted. It takes up to 1,000 files and 50 MB. When it is full, the log says `a preference was not saved (kept_full)`, and the file in question stays as it is in its browser until you delete what you no longer need from the folder.
 
 How it is kept private:
 
@@ -239,9 +283,9 @@ How it is kept private:
 - A link names a workspace, never a path: `/code/<workspace id>` or `/code/repo/<name>`. The server looks up the folder and checks it before it sends the browser to `/vscode/?folder=<path>`, and checks the folder again when the editor's page is asked for. A folder opens only when it is a workspace the server knows, or inside one: a listed repository's checkout, a task's worktree, a scratch area, a named workspace, or the private folder of a task with no workspace. It must be in `paths.workspaces`, `paths.scratch` or the vault's `workspaces` folder (a listed checkout may be wherever `repos` puts it), written with no `..`, and with no symbolic link anywhere on the way down. **Open Folder** inside the editor is held to the same rule, and a `.code-workspace` file or an empty window is refused.
 - The editor's address takes `folder` and nothing else. VS Code would also read a `payload` there, which can name an extension to load and run, so an address with one is refused.
 - A file from a workspace never opens as a page of the app, where a script in it could act as you. The editor's previews run in a separate origin (`vscode-cdn.net`, Microsoft's host for them), so the browser needs the internet for a Markdown preview or an extension's page.
-- Your session cookie is not passed to the editor, nor is an `Authorization` header, the address of the page you came from, or what a proxy in front of the server said of the request (`Forwarded`, `X-Forwarded-*`). The server logs which folder a browser opened and why a request was refused, never a query string or a header.
+- The editor is sent only the request headers it reads and the one cookie its server reads, `vscode.nls.locale`, which holds the display language. Your session cookie stays with the server, and so do an `Authorization` header, the address of the page you came from, and what a proxy in front of the server said of the request (`Forwarded`, `X-Forwarded-*`, `X-Original-Host`). A request's body is passed on up to 100 MB; the editor moves files over its websocket, which has no such limit. The server logs which folder a browser opened and why a request was refused, never a query string or a header.
 - Logging a device out, from its own menu or in the settings, restarts the editor. Its connections are closed at once, and so is every other browser's, and nobody is let back in until the editor has restarted, which takes a second or two; a browser that opens the editor meanwhile gets a page that says so and tries again by itself. The restart ends every terminal open in the editor and whatever runs in it, on every device, so save your files before you log a device out. This is deliberate: the editor keeps a terminal running after its browser has gone, a closed connection does not end it, and the editor cannot say which browser opened which.
-- The editor is shut before the device is logged out, and the server keeps that in a file (`/run/joseph/editor-hold`), so restarting the server does not open the editor again. It opens only when the server sees another run of `joseph-editor.service`: systemd writes the unit's invocation ID to `/run/joseph-editor-run/id` as root before each start, where the server's account can read it and cannot change it. That account still owns the hold file and can restart the server, so this does not stop someone with a shell as that account from opening the editor again (see below). If the restart never happens (the path unit is stopped, say), `/vscode` answers 503 until you restart the editor yourself: `systemctl restart joseph-editor`.
+- The editor is shut before the device is logged out, and the server keeps that in a file (`/run/joseph/editor-hold`) and in the database, so restarting the server does not open the editor again. It opens only when the server sees another run of `joseph-editor.service`: systemd writes the unit's invocation ID to `/run/joseph-editor-run/id` as root before each start, where the server's account can read it and cannot change it. That step is the unit's only one as root and is given none of `services.joseph.environment`: the editor's own start script, which runs as the server's account, sets those variables for the editor. Keep it so, and set no `systemd.services.joseph-editor.environment` of your own. That account still owns the hold file and the database and can restart the server, so this does not stop someone with a shell as that account from opening the editor again (see below). If the restart never happens (the path unit is stopped, say), `/vscode` answers 503 until you restart the editor yourself: `systemctl restart joseph-editor`.
 
 What it does not do: the restart at a logout ends what a terminal started in the ordinary way, which is everything in the editor's control group. It does not contain someone who had a shell there. A process can leave that group before the restart (`systemd-run --user`, a tmux server of the same account, cron), and one running as the server's account can delete the server's own files. As with a task's terminal, the login is the boundary: log a device out because you no longer use it, and do not count on that to undo what was done from it.
 
@@ -265,7 +309,9 @@ Run that way, the editor also has to be restarted when a device is logged out. N
 
 How the server tells one run from the next: name a file in `JOSEPH_EDITOR_RUN_FILE` and have whatever starts the editor write something new there before each start, a random ID for instance. It proves the most when the server's account cannot write it, as in the NixOS module. Without it the server goes by the socket file (its device, inode and change time), which any process of that account can change, so a terminal left running in the editor could make the server open it again. A logout while the server cannot tell which run is there (no socket, or no run file yet) costs a second restart: the first run it sees may be the old one.
 
-The hold is kept in `JOSEPH_EDITOR_HOLD_FILE`, or `editor-hold` in the runtime location, so it is still there after the server restarts. Delete that file only when you have restarted the editor yourself and the server cannot see that you did.
+The hold is kept in `JOSEPH_EDITOR_HOLD_FILE`, or `editor-hold` in the runtime location, so it is still there after the server restarts. The database has a mark as well, in case the file cannot be written. Clear them only when you have restarted the editor yourself and the server cannot see that you did: stop the server, delete the file, run `UPDATE devices SET editor_restart_owed = 0` on the database and start the server again.
+
+Name a folder in `JOSEPH_EDITOR_PREFERENCES_DIR` to have the server keep the editor's settings, shortcuts, tasks and snippets for every browser. The folder has to belong to the server's account, which closes it to everyone else, and neither it nor a folder above it may be one that others can write to or a symbolic link of a user's. The log says `the preferences cannot be kept` and why when it is not. Without the variable, each browser has its own.
 
 In development the editor works only at the address the server is configured with, `http://localhost:<PORT>`, since its websockets must come from that origin. `http://127.0.0.1:<PORT>` is another origin and gets no terminal.
 
@@ -304,7 +350,7 @@ Without the NixOS module, run `nix/speech/joseph_speech.py` with a Python that h
 
 ## Connecting to an MQTT broker
 
-The server can listen to an MQTT broker on the same machine and notify your devices when a message arrives, such as one from NUT when the UPS goes on battery. [Notifications from MQTT](using.md#notifications-from-mqtt) covers the subscription files.
+The server can listen to an MQTT broker on the same machine and notify your devices when a message arrives, such as one from NUT when the UPS goes on battery, or start a task ([Tasks from MQTT](using.md#tasks-from-mqtt)). [Notifications from MQTT](using.md#notifications-from-mqtt) covers the subscription files.
 
 1. Give the server a way into the broker that can read the topics it needs and write nothing. The server's agents run as the server's user, so any password the server can read, they can read too, a systemd credential included. The safer way has no password: a Unix socket listener that takes anonymous clients, lets them read only the topics the server needs, and only the server's user may open. With NixOS's Mosquitto:
 
@@ -343,7 +389,9 @@ The server can listen to an MQTT broker on the same machine and notify your devi
 
 The connection is plain MQTT 3.1.1 with no TLS, so the server refuses a broker that is not on the same machine. A password is kept out of the server's log.
 
-`subscriptions.maxRate` (12) is the most notifications one subscription may send in an hour, and `subscriptions.totalRate` (30) the most for all of them together. A subscription file can ask for fewer, never more.
+`subscriptions.maxRate` (12) is the most notifications one subscription may send in an hour, or the most tasks it may ask for, and `subscriptions.totalRate` (30) the most notifications for all of them together. A subscription file can ask for fewer, never more.
+
+A subscription that starts tasks gives whoever can publish to its topics a way to start an agent on this machine, with the message in its brief. Allow such a subscription only topics whose publishers you trust, and give the server's broker user read access to those topics alone.
 
 ## Health check
 
@@ -392,12 +440,12 @@ The server runs git itself, to make and remove worktrees, to see what a task has
 - Before a fetch the server checks that nothing it would write in the repository's git folder (its objects, the remote's branches and their logs) is a link, and refuses the fetch if something is. A link put there in the instant between that check and the fetch is not caught.
 - A fetch by the server updates the remote's branches (`refs/remotes/<remote>/*`) and nothing else, whatever fetch refspec the repository has.
 - Git LFS and git-crypt work through filters, and the server's git runs neither. A worktree the server makes for a repository that uses Git LFS has the pointers until someone runs `git lfs pull` in it. For git-crypt it has the encrypted text, and `git-crypt unlock` does not work in such a worktree, so give a repository that uses git-crypt the direct lane, `mode = "direct"` ([Git modes](configuration.md#git-modes)), and unlock its checkout yourself. Until a git command of yours or an agent's refreshes the checkout's index, the server can count files under such a filter as uncommitted and refuse to fast-forward the checkout; `git status` in the checkout clears it. With the sandbox on, the server's fast-forward of a direct-lane checkout then writes the pointers over the Git LFS files it changes, and `git status` calls the checkout clean, so run `git lfs pull` there after each sync. Expect the same of git-crypt's encrypted text, which has not been tried.
-- Remotes may use `file`, `git`, `http`, `https` and `ssh`. For another, set `GIT_ALLOW_PROTOCOL` in `services.joseph.environment` to the whole list, separated by colons.
+- Remotes may use `file`, `git`, `http`, `https` and `ssh`. For another, set `GIT_ALLOW_PROTOCOL` in `services.joseph.environment` to the whole list, separated by colons. A redirect from an `https://` address to an `http://` one is not followed, whatever the list says. A remote whose own address is `http://` is fetched from as usual.
 - Commands on local files run in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox. If it cannot start, those commands fail, and so do tasks in a repository. On a host without user namespaces, turn it off with `services.joseph.environment.JOSEPH_GIT_JAIL = ""`. Without it the server logs a warning at start. Git run without the sandbox still uses none of a repository's programs, but a fetch then keeps the settings the server writes for it in a private folder of the temporary folder, where another program running as the same user could change them while git runs.
 - A fetch over SSH uses the SSH configuration of the user the server runs as and the system's, includes and host key checks among them. In the sandbox SSH would refuse an included file that belongs to root, so the server gives it a read-only copy at the same path. OpenSSH's own rule still holds: a configuration file that somebody other than its owner can write to is refused.
 - To find those files the server runs `ssh -G` before each fetch, outside the sandbox and with five seconds to answer. The commands of any `Match exec` in the SSH configuration therefore run twice for a fetch, the first time outside the sandbox. If they take longer than the five seconds, SSH gets no copies, and a fetch that needs one fails.
 - An address that git's settings for the system or the server rewrite to SSH (`url.<base>.insteadOf`) is not covered. The server looks at the address the repository has, so SSH gets no copies for such a fetch, and it fails in the sandbox if the SSH configuration includes a file of root's. Give the remote its SSH address instead.
-- When a fetch fails before a task's worktree is made, the task starts from what was last fetched, and `start_task`'s result, the task's brief and the journal say so. The reason is one of four: the server's own SSH setup did not allow it, the remote did not accept the server's sign-in, the remote could not be reached or did not answer in time, or a problem the server does not recognise. On the direct lane the task is not started. To see what git says itself, run `git -C <checkout> fetch` as the user the server runs as.
+- When a fetch fails before a task's worktree is made, the task starts from what was last fetched, and `start_task`'s result, the task's brief and the journal say so. The reason is one of five: the server's own SSH setup did not allow it, the remote did not accept the server's sign-in, the remote redirected from HTTPS to plain HTTP, the remote could not be reached or did not answer in time, or a problem the server does not recognise. On the direct lane the task is not started. To see what git says itself, run `git -C <checkout> fetch` as the user the server runs as.
 - A remote's host has ten seconds to take the connection, for each of its addresses, and a fetch has a minute in all. A `ConnectTimeout` in the SSH configuration replaces the ten seconds. When the SSH configuration reaches the host through a `ProxyCommand` or a `ProxyJump`, only the minute applies, unless you set a `ConnectTimeout`.
 - When the files that join a worktree to its repository do not agree, the server does not run git there. The journal has a line that begins "Git was not run in", which says which file is wrong. A refusal's reason, in a task's brief or what Joseph is told, is in the server's own words and never quotes the repository; the journal has the detail.
 - Every git command of the server runs through `sh` with `set -o pipefail`. The NixOS module puts bash on the service's path. Without it, the `sh` on the server's path must have `pipefail` (dash has it from 0.5.12, which Ubuntu 22.04 does not ship), or every git command of the server fails with status 125.
@@ -406,41 +454,47 @@ The server runs git itself, to make and remove worktrees, to see what a task has
 
 A task can run in a sandbox made with [bubblewrap](https://github.com/containers/bubblewrap): a view of the machine that holds the task's own folders and the system's programs, as the same user and with no extra privilege. It is off until you turn it on, in two places.
 
-1. On the server: `services.joseph.sandbox.enable = true;`, and a sign-in for each harness whose tasks are to run in it: [Claude Code's](#claude-codes-sign-in), [Codex's](#codexs-sign-in), [Copilot's token](#copilots-token) and [OpenCode's](#opencodes-sign-in). This alone changes no task. A harness with no sign-in set up for the sandbox still works outside it.
-2. In the policy: the [`sandbox` section](configuration.md#the-sandbox-for-tasks) of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. To try it on one repository, write `sandbox: {repos: {<name>: on}}`. To turn it off again, take the entry out or write `off`. Tasks started after the change follow it, and a task that is running stays as it started.
+1. On the server: `services.joseph.sandbox.enable = true;`, and one of the two sign-ins under [Claude Code's sign-in](#claude-codes-sign-in). This alone changes no task.
+2. In the policy: the [`sandbox` section](configuration.md#the-sandbox-for-tasks) of `AGENTS.md` says which tasks run in it, by repository or by kind of workspace. Once the server has a sandbox, `AGENTS.md` has to be there and whole: with the file missing or empty, or its front matter cut short, setting nothing or holding a section the server does not know, no task starts until it is put right, because the starter the server would otherwise fall back on sandboxes nothing. To try it on one repository, write `sandbox: {repos: {<name>: on}}`. To turn it off again, take the entry out or write `off`. Tasks started after the change follow it, and a task that is running stays as it started.
 
 What a sandboxed task has:
 
-- Its workspace, its files area and the files attached to its messages. In a worktree it can commit, branch, fetch from the repository's own objects and rebase, and it cannot change the repository's configuration or hooks.
+- Its workspace, its files area and the files attached to its messages. On a repository the workspace is a repository of the task's own, made for it from the server's checkout, with the remote's branches and tags as the server last saw them. A repository whose remote the server has never reached starts no sandboxed task until it has answered once. The task commits, branches and rebases there as usual. Nothing of the server's checkout is in its view: not its settings or hooks, and not the branches and worktrees of other tasks.
 - A home folder and a `/tmp` of its own, kept until the task's files are removed.
 - The system's programs: `/nix/store`, `/run/current-system` and the usual paths. A Nix shell works where the Nix daemon does not trust the server's user (see below).
 - The network, as outside. The sandbox does not limit what a task connects to.
 - A few of your git settings, to read: the name and address for its commits, and plain choices such as `pull.rebase` and `init.defaultBranch`. The server copies those into a file of its own for the task. Your settings files themselves are not there, so an address with a token in it, a credential helper, an alias or an included file stays outside. Your `ignore` and `attributes` in `.config/git` are there to read.
-- Your own instructions for its harness, to read. A hook among them runs inside the sandbox.
-  - Claude Code: `CLAUDE.md`, `rules`, `skills`, `commands`, `agents` and `settings.json` in `~/.claude`.
-  - Codex: `AGENTS.md`, `prompts` and your skills in `~/.codex`.
-  - Copilot: `copilot-instructions.md`, `instructions`, `agents`, `skills` and `hooks` in `~/.copilot`.
-  - OpenCode: `AGENTS.md`, `agents`, `commands` and `skills` in `~/.config/opencode`.
-- Not the settings files of Codex, Copilot and OpenCode (`config.toml`, `settings.json`, `opencode.json`): they can hold keys and name MCP servers. The task's model and effort are the ones Joseph chose for it, which the server passes at the start. A provider or an MCP server that only those files define is not there for a sandboxed task.
-- The sign-in of its own harness, and no other harness's.
+- For Claude Code, your own instructions for it, to read: `CLAUDE.md`, `rules`, `skills`, `commands`, `agents` and `settings.json` in `~/.claude`. A hook the settings name runs inside the sandbox.
 - The folders the policy gives it (`sandbox.folders`).
 - Its tools for Joseph, through a socket of the server's that serves sandboxed tasks only.
 
 What it does not have: the rest of your home (keys, logins, shell history, other programs' settings), other tasks' folders, other repositories, the vault, the server's database, key and sockets, `/run/secrets` and the like, your session's runtime folder (tmux, D-Bus, systemd), and any process outside it.
 
-So nothing you would not hand to a task belongs in the files it can read. Keep tokens and keys out of Claude Code's `settings.json` and out of your instructions, agents and skills: use a file elsewhere, or a variable of the server's.
+So nothing you would not hand to a task belongs in the files it can read. Keep tokens out of Claude Code's `settings.json`: use a file elsewhere.
 
-**Memory.** Each sandboxed task may hold a quarter of the machine's memory, counted over everything it runs at once, and no swap (`services.joseph.sandbox.memoryMax`, `"25%"` by default; `"8G"` and the like set a size, `null` no limit). When a task goes past it, the system stops the program that holds the most, usually a compiler or a test run, and the rest of the task carries on. The program ends as "Killed", and the agent is told beforehand what that means, so it can run less at once and say so in its report. If the agent itself is stopped, the task fails and its failure names the limit and how to raise it.
+**Pushing and fetching.** A sandboxed task has no key or login for a remote, so `git push` and `git fetch` do not work inside. It commits, and asks the server to push its branch and open the pull request (`push_branch`), or to bring what is new on the remote (`fetch_remote`). For a push the server first takes the branch as it stands into its own checkout, and pushes that commit: what the task does to its repository afterwards changes nothing that is sent. It pushes the branch the task was given and no other, never with force, never the default branch and with no tags, the way it fetches ([How the server uses git](#how-the-server-uses-git)): to an allowed host, with none of the repository's own settings or hooks. Where it pushes is read in the server's own checkout of the repository, the one `repos` lists, and nothing in the task's folder changes it. A remote that has a separate address for pushes (`pushurl`) is refused, and so is one with a password or a token in its address: take it out with `git remote set-url` and leave the sign-in to git's credential helper. The address has to be an SSH one or `https://`. One that begins with `http://` or `git://` is refused. The pull request is opened with `gh` as the server's user. List a repository under `sandbox.no_push` in the policy and nothing of its sandboxed tasks is pushed.
 
-All the sandboxed tasks together may hold `services.joseph.sandbox.memoryTotal`, `"60%"` of the machine's memory by default, so that the server and the rest of the machine keep the remainder however many tasks run. When the tasks reach it, the system stops the program that holds the most among all of them, which may be another task's than the one that asked for more; every task carries on with what is left of it, and one whose agent was stopped fails and says that it was the total. Run fewer large tasks at once, or raise the total, if that happens. A task may also have 8192 processes and threads at once, which is far more than a build or a test run takes: a program that starts new ones without end is refused more and harms nothing else.
+**Protect the default branch.** The server asks the remote which branch is its default just before a push and refuses to push to that one. If somebody makes the task's branch the default in the moment between, the server does not notice. A branch protection rule or a ruleset on GitHub that refuses direct pushes to the default branch closes that gap, and is worth having for any repository that agents work on.
 
-The limits are held by systemd for the server's user, whose own systemd manager has to be running with nobody logged in. The module sees to that (lingering); elsewhere, run `loginctl enable-linger <user>` once. Where no such limit can be set, a task that must be sandboxed does not start and says why.
+**Git's own sandbox.** The server works on a sandboxed task's repository only inside the sandbox it runs its own git in (`JOSEPH_GIT_JAIL`, which the NixOS module sets). A server without it starts no sandboxed task on a repository.
 
-**Pushing.** A sandboxed task has no key or login for a remote. It commits, and asks the server to push its branch and open the pull request (`push_branch`). The server pushes that branch only, never with force and never the default branch, the way it fetches ([How the server uses git](#how-the-server-uses-git)): to an allowed host, with none of the repository's own settings or hooks. Where it pushes is read in the server's own checkout of the repository, the one `repos` lists, and nothing in the task's folder changes it. The pull request is opened with `gh` as the server's user. List a repository under `sandbox.no_push` in the policy and nothing of its sandboxed tasks is pushed.
+**What it costs.** A task's own repository takes longer to make than a worktree and has git storage of its own: for Joseph's repository about a second and 21 MB a task, against a tenth of a second and next to nothing. The storage goes when the task's files are removed. The task's commits reach the server's checkout when the server pushes and when the task's folder is removed, and not before, so a branch that was never pushed is in the checkout only after the task has been archived and cleaned up.
 
-**Nix.** The daemon's socket is in the sandbox only when Nix does not trust the user the server runs as (`nix store info --json` says `"trusted": false`). A trusted user can have the daemon run anything, so for one the socket is left out and Nix does not work inside. Keep the server's user out of `nix.settings.trusted-users`.
+**What is kept.** After a task is archived and its days are over, the server deletes its repository only when it knows that nothing in it would be lost. It keeps one with files that are not committed, with another branch, tag, stash or worktree, with work that no branch leads to (an amended or rebased commit leaves some, and so does a file that was staged and then changed before the commit), with a filled submodule, with a changed setting, a hook or any other file in its git folder that the server does not know the purpose of, or with a branch that the checkout's own branch of that name has parted from. It keeps it as well when it cannot tell, and while a program on the machine still has the folder open. A task that committed its work and left none of these is cleaned up by itself. Files that a `.gitignore` names go with the repository, and so does a repository inside a folder that a `.gitignore` names. Kept ones take disk space until you remove them, with **Remove…** in the [workspaces overlay](using.md#repositories-the-server-kept).
 
-**What is not there yet.** A task on the direct lane of a repository does not start when the policy says it must be sandboxed, and says why. So does a task in a harness that has no sign-in for the sandbox. The status line's usage figures, Claude Code's and OpenCode's plugins, Copilot's MCP settings and Codex's history are not inside, and browser tests have not been tried there. Nothing limits a task's use of the processor or the disk.
+The last commit the server took from each task's branch stays in its checkout of the repository, under `refs/joseph/taken/<the task's folder>/<commit>`, also after the branch and the task's repository are gone. These names cost next to nothing for work that was merged. To see them, and to drop them all once you are sure you need none:
+
+```sh
+git -C /path/to/checkout for-each-ref refs/joseph/taken
+git -C /path/to/checkout for-each-ref --format='delete %(refname)' refs/joseph/taken |
+  git -C /path/to/checkout update-ref --stdin
+```
+
+Git then removes commits that nothing else leads to when it next tidies up.
+
+**Nix.** The daemon's socket is in the sandbox only when the daemon itself says it does not trust the user the server runs as (`nix store info --json --store unix:///nix/var/nix/daemon-socket/socket` says `"trusted": false`). If the question fails or is not answered in time, the socket is left out. A trusted user can have the daemon run anything, so for one the socket is left out and Nix does not work inside. Keep the server's user out of `nix.settings.trusted-users`.
+
+**What is not there yet.** Only Claude Code can be sandboxed. A task in another harness, or on the direct lane of a repository, is refused when the policy says it must be sandboxed, and the refusal says why. A branch that is checked out in the server's checkout, or that still has a worktree with unsaved work from a task outside the sandbox, is refused in the same way. The status line's usage figures and Claude Code's plugins are not inside, and browser tests have not been tried there.
 
 A task's card and page say **In the sandbox** or **Outside the sandbox**, with the setting that decided.
 
@@ -460,6 +514,8 @@ Every Claude Code that runs as the server's user must use the same folder, your 
    mv ~/.claude/.credentials.json /var/lib/joseph/claude-login/
    ```
 
+   The server checks the folder whenever a sandboxed task starts. It has to be a folder of its own and not a link, belong to the server's user, be closed to everyone else (mode 0700) and hold a sign-in in a plain file. The folders above it have to belong to root or the server's user and be closed to writing by anybody else, `/tmp` and the like excepted. It may not be your home, Claude Code's own folder or one of the server's folders, nor be inside one of them, the database's folder excepted. If it fails the check, sandboxed Claude Code tasks do not start, and the server's log says what is wrong.
+
 3. Set `services.joseph.claude.loginDir = "/var/lib/joseph/claude-login";` and, for your own shells, the same value as `CLAUDE_SECURESTORAGE_CONFIG_DIR` (in NixOS, `environment.sessionVariables` or your shell's profile).
 4. Rebuild, start the server, and check with `claude auth status` in a new shell.
 
@@ -476,93 +532,6 @@ The token file below keeps your own sign-in out of the tasks' reach, at the cost
 **A token file** (`services.joseph.sandbox.claudeTokenFile`), used when there is no folder. `claude setup-token` prints a token that lasts a year. Put it alone in a file only the server's user can read. Nothing else needs to change, and a sandboxed task then has no part in your own sign-in. A session signed in this way does not get the connectors of your claude.ai account.
 
 With neither, a Claude Code task that must be sandboxed does not start.
-
-### Codex's sign-in
-
-A sandboxed Codex has no view of your `~/.codex/auth.json`. It signs in from a folder of its own that holds a second sign-in to the same account, which every sandboxed Codex task shares and renews. Your own sign-in stays where it is, for Codex outside the sandbox and for your shells. The second is a sign-in like one made on another machine.
-
-1. Make the folder, closed to others, as the user the server runs as:
-
-   ```sh
-   install -d -m 0700 /var/lib/joseph/codex-login
-   ```
-
-2. Sign in to it once. `CODEX_HOME` makes Codex keep this one sign-in there and leaves `~/.codex` alone:
-
-   ```sh
-   CODEX_HOME=/var/lib/joseph/codex-login codex login
-   ```
-
-   On a machine with no browser, add `--device-auth`. If your Codex keeps sign-ins in the system's keyring, the folder stays empty: add `-c cli_auth_credentials_store=file` after `login`.
-
-3. Look at what is there: `ls -A /var/lib/joseph/codex-login`. Keep `auth.json` and delete anything else Codex left, since every sandboxed Codex task can read the folder.
-4. Set `services.joseph.codex.loginDir = "/var/lib/joseph/codex-login";` and rebuild.
-
-Every sandboxed Codex task can read and write that folder. So a task that follows instructions hidden in something it reads could use the account or send the sign-in elsewhere, as with Claude Code's folder, and a task can remove the file, which signs the sandboxed Codex tasks out until you repeat step 2. Removing the file does not end the use of a copy that was taken: if you think one was, end the account's sessions with the provider as well.
-
-Without the folder, or with no `auth.json` in it, a Codex task that must be sandboxed does not start.
-
-### Copilot's token
-
-A sandboxed Copilot has no view of your GitHub login: not `gh`'s, and not the accounts Copilot itself keeps in `~/.copilot/config.json`. It signs in with a token you make once, which can ask Copilot and can do nothing else on GitHub.
-
-1. Open <https://github.com/settings/personal-access-tokens/new> (on GitHub: your picture, **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**, **Generate new token**).
-2. **Token name**: one you will recognise, such as `joseph-sandbox-copilot`. **Expiration**: your choice. When it runs out, sandboxed Copilot tasks stop at the sign-in until you replace the file.
-3. **Resource owner**: your own account, not an organisation. The permission below is offered only for a token your own account owns.
-4. **Repository access**: **Public repositories**. The token needs no repository of yours.
-5. **Permissions**: choose the **Account** tab, click **Add permissions** and tick **Copilot Requests**. Add nothing else, and nothing under **Repositories**.
-6. **Generate token**, and copy it. It begins `github_pat_`, and the server takes no other kind: a classic token (`ghp_`), or the one `gh auth token` prints (`gho_`), cannot be limited to Copilot, and a Copilot task that must be sandboxed does not start with one.
-7. Put it alone in a file that only the server's user can read, without it passing through your shell's history:
-
-   ```sh
-   install -m 0600 /dev/null /var/lib/joseph/copilot-token
-   cat > /var/lib/joseph/copilot-token    # paste, Enter, Ctrl-D
-   ```
-
-8. Set `services.joseph.sandbox.copilotTokenFile = "/var/lib/joseph/copilot-token";` and rebuild. A secrets manager's file does as well.
-
-The server reads the file at each start, so a new token needs no restart. A sandboxed Copilot task can read its token, and the sandbox does not limit the network, so a task that was led astray could send it elsewhere. Whoever has it can spend your Copilot allowance and nothing more, until you delete the token on the same GitHub page.
-
-The server checks the token's kind and cannot see which permissions it has. A fine-grained token with more permissions works too, and gives every sandboxed Copilot task those permissions, so keep to the one.
-
-Without the file, or with a token of another kind in it, a Copilot task that must be sandboxed does not start and says which.
-
-### OpenCode's sign-in
-
-OpenCode keeps its sign-ins in the database that also holds its conversations, so a sandboxed OpenCode task has a database of its own, and each start imports a sign-in that you exported once.
-
-Two kinds of sign-in can go inside, because a copy of them stays good:
-
-- an API key, for any provider;
-- GitHub Copilot's sign-in, which OpenCode keeps as one token that is never renewed. It can use Copilot and read your GitHub profile, and nothing else on GitHub.
-
-The other account sign-ins (ChatGPT, OpenCode's own console, GitLab, xAI, DigitalOcean, Poe, Snowflake) are renewed by replacing a token. A task that renewed its copy would sign your own OpenCode out, and every other task with it, so the server refuses a file that holds one. So do sign-ins that only point at another program's login (Claude Code's, an AWS profile, the Azure CLI), which is not in the sandbox. For those providers, give the sandbox an API key.
-
-1. See what OpenCode is signed in to, as the user the server runs as: `opencode auth list`.
-2. Export the sign-in the sandboxed tasks are to use, into a file only that user can read:
-
-   ```sh
-   install -m 0600 /dev/null /var/lib/joseph/opencode-auth.json
-   opencode auth export <name> > /var/lib/joseph/opencode-auth.json
-   ```
-
-   `<name>` is the provider's name or ID as the list shows it, such as `github-copilot`. Without a name every sign-in is exported. To export all of them and keep only the two kinds that can go inside:
-
-   ```sh
-   opencode auth export \
-     | jq '[.[] | select(.value.type == "key" or (.integrationID == "github-copilot" and .value.expires == 0))]' \
-     > /var/lib/joseph/opencode-auth.json
-   ```
-
-   Every sandboxed OpenCode task has every sign-in in the file, so leave out what tasks do not need.
-
-3. Set `services.joseph.sandbox.opencodeAuthFile = "/var/lib/joseph/opencode-auth.json";` and rebuild.
-
-The file holds the keys themselves, so treat it as one. A sandboxed OpenCode task can read what was imported, and could send it elsewhere, as above.
-
-The models a sandboxed OpenCode task can use are those of the providers in the file. Your `opencode.json` is not in the sandbox, so a provider that only it defines, such as a model you host yourself, is not there. Where OpenCode needs no sign-in at all the file is still needed and says so: an export with nothing in it, `[]`.
-
-Without the file, or with a sign-in of another kind in it, an OpenCode task that must be sandboxed does not start and names the providers at fault.
 
 ## Where things are kept
 
@@ -599,6 +568,7 @@ The server makes no backups of its own, so a rebuilt server has what you bring b
 | The machine and the service's settings | Your host's flake | `nixos-rebuild`, or `nixos-anywhere` on a new machine. |
 | Schedules, named workspaces, artefacts, dictation's word lists, memory, widgets | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
 | `AGENTS.md` | The config folder (`paths.config`) | From your own copy. Keeping the folder in a git repository with a remote is the simplest. Without the file, the starter policy applies. |
+| The editor's settings, shortcuts, snippets and extensions | `editor.dataDir` | From a backup of the directory, if you make one. Without it, the settings, shortcuts and snippets come back from a browser that has them when you open the editor there, and you install the extensions again. |
 | Files attached to messages | The uploads location (`paths.uploads`) | From a backup of the directory, if you make one. Without it, restored conversations name their attachments and show them as deleted. |
 | Sessions, logs (and with them the history of conversations with Joseph), logged-in devices, stashed drafts, the choices under **Settings** | The database (`paths.database`) | From a backup of the file. Without one the server starts empty, and you log in again with `joseph login`. |
 

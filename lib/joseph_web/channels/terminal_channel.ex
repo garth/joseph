@@ -46,7 +46,7 @@ defmodule JosephWeb.TerminalChannel do
     with {:ok, {^session_id, device_id}} <-
            Phoenix.Token.verify(JosephWeb.Endpoint, @salt, token, max_age: @max_age),
          :ok <- JosephWeb.Endpoint.subscribe(Auth.live_socket_id(device_id)),
-         true <- Auth.active_device?(device_id),
+         true <- Auth.check_in(device_id),
          {:ok, terminal} <- Terminal.attach(session_id, client) do
       reply = %{
         snapshot: Base.encode64(terminal.snapshot),
@@ -131,7 +131,7 @@ defmodule JosephWeb.TerminalChannel do
     do: {:stop, :normal, socket}
 
   def handle_info(:check_device, socket) do
-    if Auth.active_device?(socket.assigns.device_id) do
+    if Auth.check_in(socket.assigns.device_id) do
       check_later()
       {:noreply, socket}
     else

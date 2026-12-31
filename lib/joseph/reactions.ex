@@ -281,35 +281,84 @@ defmodule Joseph.Reactions do
   to Joseph's session as an input from the user. `meta` may carry the
   `:device` it came from.
 
-  Only an emoji that message offers is taken, and a message is answered
-  this way once. Returns `{:ok, input}`. A repeat of the choice already
-  made returns the same input and sends nothing more. Otherwise
+  Only an emoji that message offers is taken, and a question has one
+  answer (`Joseph.Needs.admit/3`, which decides it where the answer is
+  queued). Returns `{:ok, input}`. A repeat of the choice already made
+  returns the same input and sends nothing more. Otherwise
   `{:error, reason}`, where `reason` is `:not_offered`,
-  `{:already_answered, emoji}` or a reason `Joseph.Sessions.send_input/2`
-  gives, and `explain/1` has words for each.
+  `{:answered, words}` with the answer the question has, `:closed` for a
+  question that Joseph withdrew or asked again or that its task settled,
+  or a reason `Joseph.Sessions.send_input/2` gives, and `explain/1` has
+  words for each.
+
+  A conversation that has ended takes no input. A question of such a
+  conversation that is still open in the "Needs you" list
+  (`Joseph.Needs`) is answered in the conversation in use, as a reply
+  that carries the question (`Joseph.Replies`) and whose text is the
+  button's emoji and label.
   """
-  def choose(%Session{kind: "coordinator", id: id}, message, emoji, meta \\ %{})
+  def choose(session, message, emoji, meta \\ %{})
+
+  def choose(%Session{kind: "coordinator", id: id} = session, message, emoji, meta)
       when is_integer(message) do
-    with {:ok, event, option} <- find_option(id, message, emoji) do
-      reaction = %{emoji: option["emoji"], label: option["label"], message: message}
-      body = body(reaction, event.payload["message"])
+    if Session.closed?(session),
+      do: choose_earlier(id, message, emoji, meta),
+      else: choose_now(id, message, emoji, meta)
+  end
 
-      attrs = %{
-        body: body,
-        sender: "user",
+  # The label is stored text that goes back into an agent's context, so
+  # it is masked, as `body/2` masks it.
+  defp choose_earlier(id, message, emoji, meta) do
+    with {:ok, _event, option} <- find_option(id, message, emoji) do
+      text =
+        [option["emoji"], masked(option["label"])] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+
+      text
+      |> Joseph.Coordinator.send_message(%{
         device: meta[:device],
-        idempotency_key: "reaction:#{message}",
-        reaction: reaction
-      }
-
-      case Sessions.send_input(id, attrs) do
-        {:ok, %Input{body: ^body} = input} -> {:ok, input}
-        # The key was used before, by another choice for the same message.
-        {:ok, %Input{}} -> {:error, {:already_answered, chosen(id, message)}}
-        {:error, reason} -> {:error, reason}
-      end
+        reply_to: %{session: id, message: message, chosen: option["emoji"]}
+      })
+      |> outcome(id, message, emoji)
     end
   end
+
+  defp choose_now(id, message, emoji, meta) do
+    with {:ok, event, option} <- find_option(id, message, emoji) do
+      reaction = %{emoji: option["emoji"], label: option["label"], message: message}
+
+      id
+      |> Sessions.send_input(%{
+        body: body(reaction, event.payload["message"]),
+        sender: "user",
+        device: meta[:device],
+        # A message from before the list was kept has no row there, and
+        # only this key lets it be answered once.
+        idempotency_key: if(Joseph.Needs.get(id, message), do: nil, else: "reaction:#{message}"),
+        reaction: reaction
+      })
+      |> outcome(id, message, emoji)
+    end
+  end
+
+  defp outcome({:error, {:answered, _words}} = refused, id, message, emoji) do
+    case Joseph.Needs.answer(id, message) do
+      %{chosen: ^emoji, session_id: session, input_seq: seq} ->
+        {:ok, Repo.get_by!(Input, session_id: session, seq: seq)}
+
+      _another ->
+        refused
+    end
+  end
+
+  # Why a settled question takes no answer: it lapsed, or it was closed.
+  defp outcome({:error, :question_settled}, id, message, _emoji) do
+    case Joseph.Needs.closed(id, message) do
+      %{settled_how: "lapsed"} -> {:error, :lapsed}
+      _other -> {:error, :closed}
+    end
+  end
+
+  defp outcome(result, _id, _message, _emoji), do: result
 
   defp find_option(session_id, message, emoji) do
     with %Event{type: "user_notified"} = event <- Sessions.get_event(session_id, message),
@@ -321,18 +370,6 @@ defmodule Joseph.Reactions do
     end
   end
 
-  defp chosen(session_id, message) do
-    Repo.all(
-      from e in Event,
-        where: e.session_id == ^session_id and e.type == "input_queued" and e.sender == "user",
-        order_by: [desc: e.seq],
-        select: e.payload
-    )
-    |> Enum.find_value(fn payload ->
-      with %{"message" => ^message, "emoji" => emoji} <- payload["reaction"], do: emoji
-    end)
-  end
-
   # What Joseph's agent reads. Reports from tasks reach it as JSON objects
   # with a type, and so does this, with the type first.
   defp body(reaction, text) do
@@ -341,7 +378,7 @@ defmodule Joseph.Reactions do
       emoji: reaction.emoji,
       label: masked(reaction.label),
       message_id: reaction.message,
-      message: text |> masked() |> opening()
+      message: masked(text)
     ]
     |> Enum.reject(fn {_key, value} -> value == nil end)
     |> Jason.OrderedObject.new()
@@ -377,16 +414,33 @@ defmodule Joseph.Reactions do
   @doc "Why `choose/4` refused, in words for the user."
   def explain(:not_offered), do: "That reaction is not one of the choices for this message."
 
-  def explain({:already_answered, emoji}) when is_binary(emoji),
-    do: "This message has already been answered with #{emoji}."
+  def explain({:answered, words}) when is_binary(words),
+    do: "You have answered this already: #{words}"
 
-  def explain({:already_answered, _emoji}), do: "This message has already been answered."
+  def explain({:answered, _words}), do: "You have answered this already."
+
+  def explain(:unconfirmed) do
+    "Your first answer may have arrived. Say first whether it should be sent again or dropped."
+  end
+
+  def explain(:no_commit) do
+    "GitHub has not said yet which commit the pull request is at. Try again in a minute, or " <>
+      "answer in words."
+  end
+
+  def explain(:closed),
+    do: "This question is no longer open, so the answer was not sent."
+
+  def explain(:lapsed) do
+    "This question has lapsed and Joseph went on without an answer, so yours was not " <>
+      "sent. Send Joseph a message if it should still count."
+  end
 
   def explain({:not_accepting_input, _status}),
     do: "Joseph's conversation has ended, so the reaction was not sent."
 
   def explain(:unanswered),
-    do: "Joseph's session is slow to answer. Press the reaction again: it is sent once at most."
+    do: "Joseph's session is slow to answer. If your answer does not show, press it again."
 
   def explain(_other), do: "The reaction could not be sent."
 
@@ -415,12 +469,32 @@ defmodule Joseph.Reactions do
   @doc """
   The reactions in a list of a session's events, oldest first, as a map
   from the number of the message's event to its reaction. Joseph's latest
-  reaction to a message is the one that counts.
+  reaction to a message is the one that counts, and a choice of the
+  user's whose input was cancelled, dropped or left undelivered does not.
   """
   def of(events) do
-    for event <- events, {seq, reaction} <- List.wrap(target(event)), into: %{} do
-      {seq, reaction}
-    end
+    {reactions, _inputs} =
+      Enum.reduce(events, {%{}, %{}}, fn event, {reactions, inputs} ->
+        case {target(event), event} do
+          {{seq, reaction}, %{type: "input_queued", payload: %{"input_seq" => input}}} ->
+            {Map.put(reactions, seq, reaction), Map.put(inputs, input, seq)}
+
+          {{seq, reaction}, _event} ->
+            {Map.put(reactions, seq, reaction), inputs}
+
+          # A choice that never reached Joseph is no answer: its question
+          # is open again (`Joseph.Needs`).
+          {nil, %{type: type, payload: %{"input_seq" => input}}}
+          when type in ["input_cancelled", "input_dropped", "input_undelivered"] and
+                 is_map_key(inputs, input) ->
+            {Map.delete(reactions, inputs[input]), inputs}
+
+          _other ->
+            {reactions, inputs}
+        end
+      end)
+
+    reactions
   end
 
   @doc """

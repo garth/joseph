@@ -454,6 +454,9 @@ defmodule Joseph.Schedules.Scheduler do
   defp usec(nil), do: nil
   defp usec(%DateTime{microsecond: {value, _precision}} = at), do: %{at | microsecond: {value, 6}}
 
+  @doc "Says in words why a task could not be started, for a report and the log."
+  def explain(reason), do: error(reason)
+
   defp error(:start_unanswered),
     do:
       "the server took too long to answer, so it is not known whether the task was started. " <>

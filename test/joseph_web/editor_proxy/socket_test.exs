@@ -8,6 +8,7 @@ defmodule JosephWeb.EditorProxy.SocketTest do
   use JosephWeb.ConnCase
 
   import ExUnit.CaptureLog
+  import Joseph.DeviceHelpers
 
   alias Joseph.EditorUpstream
 
@@ -52,28 +53,35 @@ defmodule JosephWeb.EditorProxy.SocketTest do
   defp open(port, path, headers) do
     {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", port, mode: :passive, protocols: [:http1])
     {:ok, conn, ref} = Mint.WebSocket.upgrade(:ws, conn, path, headers)
-    {conn, status, resp_headers} = answer(conn, ref, nil, nil)
+    {conn, status, resp_headers, data} = answer(conn, ref, nil, nil, "")
 
     case Mint.WebSocket.new(conn, ref, status, resp_headers) do
-      {:ok, conn, websocket} -> {:ok, %{conn: conn, ref: ref, websocket: websocket, buffer: []}}
-      {:error, _conn, _reason} -> {:refused, status}
+      {:ok, conn, websocket} ->
+        {:ok, websocket, frames} = Mint.WebSocket.decode(websocket, data)
+        {:ok, %{conn: conn, ref: ref, websocket: websocket, buffer: frames}}
+
+      {:error, _conn, _reason} ->
+        {:refused, status}
     end
   end
 
-  defp answer(conn, _ref, status, headers) when status != nil and headers != nil,
-    do: {conn, status, headers}
+  # The first frame can come in the same read as the headers, so what
+  # follows them is kept.
+  defp answer(conn, _ref, status, headers, data) when status != nil and headers != nil,
+    do: {conn, status, headers, data}
 
-  defp answer(conn, ref, status, headers) do
+  defp answer(conn, ref, status, headers, data) do
     {:ok, conn, responses} = Mint.WebSocket.recv(conn, 0, 5_000)
 
-    {status, headers} =
-      Enum.reduce(responses, {status, headers}, fn
-        {:status, ^ref, status}, {_, headers} -> {status, headers}
-        {:headers, ^ref, headers}, {status, _} -> {status, headers}
+    {status, headers, data} =
+      Enum.reduce(responses, {status, headers, data}, fn
+        {:status, ^ref, status}, {_, headers, data} -> {status, headers, data}
+        {:headers, ^ref, headers}, {status, _, data} -> {status, headers, data}
+        {:data, ^ref, more}, {status, headers, data} -> {status, headers, data <> more}
         _other, acc -> acc
       end)
 
-    answer(conn, ref, status, headers)
+    answer(conn, ref, status, headers, data)
   end
 
   defp say(client, frame) do
@@ -99,14 +107,17 @@ defmodule JosephWeb.EditorProxy.SocketTest do
     path = "/vscode/oss-dev?reconnectionToken=abc&reconnection=false"
 
     {:ok, client} =
-      open(port, path, [@origin, {"cookie", session <> "; vscode-theme=dark"}])
+      open(port, path, [
+        @origin,
+        {"cookie", session <> "; vscode-theme=dark; vscode.nls.locale=de"}
+      ])
 
     # The editor's first frame says what reached it.
     {{:text, account}, client} = frame(client)
     account = Jason.decode!(account)
     assert account["path"] == "/vscode/oss-dev"
     assert account["query"] == "reconnectionToken=abc&reconnection=false"
-    assert account["headers"]["cookie"] == "vscode-theme=dark"
+    assert account["headers"]["cookie"] == "vscode.nls.locale=de"
     assert account["headers"]["origin"] == "http://localhost:4002"
     # No extension is agreed with the editor on the browser's behalf.
     refute Map.has_key?(account["headers"], "sec-websocket-extensions")
@@ -248,6 +259,72 @@ defmodule JosephWeb.EditorProxy.SocketTest do
 
     Joseph.Repo.update_all(Joseph.Auth.Device, set: [revoked_at: DateTime.utc_now()])
     assert {{:close, 1008, _reason}, _client} = frame(client)
+  end
+
+  test "an open websocket is use of its device, and does not bring back one that is logged out",
+       %{port: port, socket: socket} do
+    {cookie, device} = another_browser()
+    EditorUpstream.configure(socket, recheck: 30)
+    {:ok, client} = open(port, "/vscode/oss-dev", [@origin, cookie])
+    {{:text, _account}, client} = frame(client)
+
+    almost_unused(device)
+    Process.sleep(150)
+    assert just_used?(device)
+
+    then = unused(device)
+    assert {{:close, 1008, _reason}, _client} = frame(client)
+    assert last_used(device) == then
+    assert {:refused, 401} = open(port, "/vscode/oss-dev", [@origin, cookie])
+  end
+
+  test "opening a websocket is use of its device", %{port: port, socket: socket} do
+    {cookie, device} = another_browser()
+    EditorUpstream.configure(socket, recheck: 60_000)
+    almost_unused(device)
+
+    {:ok, client} = open(port, "/vscode/oss-dev", [@origin, cookie])
+    {{:text, _account}, _client} = frame(client)
+    assert just_used?(device)
+  end
+
+  test "a frame from a device whose logout was never heard is not passed on", %{
+    port: port,
+    cookie: cookie,
+    socket: socket
+  } do
+    EditorUpstream.configure(socket, frame_recheck: 0)
+    {:ok, client} = open(port, "/vscode/oss-dev", [@origin, cookie])
+    {{:text, _account}, client} = frame(client)
+    client = say(client, {:text, "still here"})
+    assert {{:text, "still here"}, client} = frame(client)
+
+    Joseph.Repo.update_all(Joseph.Auth.Device, set: [revoked_at: DateTime.utc_now()])
+    client = say(client, {:text, "typed after the logout"})
+    assert {{:close, 1008, _reason}, _client} = frame(client)
+    assert_received {:editor_frame, "still here"}
+    refute_received {:editor_frame, "typed after the logout"}
+  end
+
+  # The look before the editor was asked counted as fresh once the editor
+  # had answered, however long that took, and what came with the answer
+  # was passed on before a waiting logout was heard.
+  test "a logout while the editor answers the upgrade passes no frame", %{
+    port: port,
+    cookie: cookie
+  } do
+    {:ok, client} = open(port, "/vscode/logged-out-handshake", [@origin, cookie])
+    assert {{:close, 1008, _reason}, _client} = frame(client)
+  end
+
+  test "a restart while the editor answers the upgrade passes no frame", %{
+    port: port,
+    cookie: cookie
+  } do
+    capture_log(fn ->
+      {:ok, client} = open(port, "/vscode/held-handshake", [@origin, cookie])
+      assert {{:close, 1012, _reason}, _client} = frame(client)
+    end)
   end
 
   # The Copilot review's last item: the editor going away with no close

@@ -19,31 +19,88 @@ defmodule JosephWeb.JosephComponents do
   """
   attr :status, :string, required: true
   attr :attention, :string, default: nil
+  attr :wait_for, :string, default: nil, doc: "the harness whose limit the task waits for"
 
   def status(assigns) do
     ~H"""
     <span
       data-attention={@attention}
+      data-reset-wait={@wait_for}
       data-tone={attention_tone(@attention) || status_tone(@status)}
       data-live={@status in ~w(starting running) && !@attention}
-      title={attention_title(@attention)}
+      title={attention_title(@attention) || wait_title(@wait_for)}
       class="glass-chip"
     >
       <span class="dot" />
-      {attention_label(@attention) || status_label(@status)}
+      {attention_label(@attention) || wait_label(@wait_for) || status_label(@status)}
     </span>
     """
   end
 
-  defp attention_label("stopped_without_report"), do: "stopped, no report"
-  defp attention_label("stalled"), do: "running, gone quiet"
-  defp attention_label("turn_failed"), do: "stopped on an error"
-  defp attention_label("blocked"), do: "waiting at a prompt"
-  defp attention_label("awaiting_peer"), do: "waiting for a peer"
-  defp attention_label("peer_no_reply"), do: "no reply from its peer"
-  defp attention_label("message_unconfirmed"), do: "did a message arrive?"
-  defp attention_label("message_waiting"), do: "cannot take a message"
-  defp attention_label(_attention), do: nil
+  # A task that waits for a usage limit to reset needs nobody, so it
+  # keeps the colour of its status.
+  defp wait_label(nil), do: nil
+  defp wait_label(_harness), do: "waiting for a reset"
+
+  defp wait_title(nil), do: nil
+
+  defp wait_title(harness),
+    do: "The task waits for the usage limit of #{harness} to reset. The server then starts it."
+
+  @doc """
+  The line that says a task waits for its harness's usage limit to reset
+  and until about when (`Joseph.Tasks.Resets`), in the browser's time
+  zone. Nothing for a task that does not wait.
+  """
+  attr :id, :string, required: true
+  attr :session, :map, required: true
+  attr :class, :any, default: "text-xs text-ink-muted"
+
+  def reset_wait(assigns) do
+    ~H"""
+    <p :if={@session.wait_for} id={@id} class={["flex items-start gap-1.5", @class]}>
+      <.icon name="hero-clock-mini" class="mt-px size-3.5 shrink-0" />
+      <span class="min-w-0 break-words">
+        {if @session.status == "queued", do: "Starts", else: "Carries on"} once the usage limit of {@session.wait_for} has reset<span :if={
+          @session.wait_until
+        }>, about <.clock id={"#{@id}-at"} at={@session.wait_until} /></span>
+      </span>
+    </p>
+    """
+  end
+
+  @doc """
+  The line that says what a task waits for that is not a person, and by
+  when it looks again (`Joseph.Tasks.declare_wait/4`), in the browser's
+  time zone. `wait` is from `Joseph.Sessions.waits/1`. Nothing for a task
+  that does not wait.
+  """
+  attr :id, :string, required: true
+  attr :wait, :map, required: true
+  attr :class, :any, default: "text-xs text-ink-muted"
+
+  def task_wait(assigns) do
+    ~H"""
+    <p :if={@wait} id={@id} class={["flex items-start gap-1.5", @class]}>
+      <.icon name="hero-clock-mini" class="mt-px size-3.5 shrink-0" />
+      <span class="min-w-0 break-words">
+        Waits for {@wait.reason}, looks again by <.clock id={"#{@id}-until"} at={@wait.until} />
+      </span>
+    </p>
+    """
+  end
+
+  @doc "A task's `attention` in a few words, or `nil` for none."
+  def attention_label("stopped_without_report"), do: "stopped, no report"
+  def attention_label("stalled"), do: "running, gone quiet"
+  def attention_label("turn_failed"), do: "stopped on an error"
+  def attention_label("blocked"), do: "waiting at a prompt"
+  def attention_label("awaiting_peer"), do: "waiting for a peer"
+  def attention_label("waiting"), do: "waiting"
+  def attention_label("peer_no_reply"), do: "no reply from its peer"
+  def attention_label("message_unconfirmed"), do: "did a message arrive?"
+  def attention_label("message_waiting"), do: "cannot take a message"
+  def attention_label(_attention), do: nil
 
   defp attention_title("stopped_without_report"),
     do:
@@ -62,6 +119,11 @@ defmodule JosephWeb.JosephComponents do
   defp attention_title("awaiting_peer"),
     do: "The task sent another task a question and waits for its reply."
 
+  defp attention_title("waiting"),
+    do:
+      "The task waits for something that is not a person. It carries on by itself, and the " <>
+        "server has it look again when its time is up."
+
   defp attention_title("peer_no_reply"),
     do:
       "The task waited for another task's reply, which did not come in time. It waits for a message."
@@ -75,10 +137,10 @@ defmodule JosephWeb.JosephComponents do
 
   defp attention_title(_attention), do: nil
 
-  # A task that waits for its peer needs nobody, so it keeps the colour of
-  # its status.
+  # A task that waits for its peer, or for something else that is not a
+  # person, needs nobody, so it keeps the colour of its status.
   defp attention_tone(nil), do: nil
-  defp attention_tone("awaiting_peer"), do: nil
+  defp attention_tone(waits) when waits in ["awaiting_peer", "waiting"], do: nil
   defp attention_tone(_attention), do: "warning"
 
   defp status_label("waiting_input"), do: "waiting for input"
@@ -716,6 +778,13 @@ defmodule JosephWeb.JosephComponents do
   with the rule of the policy that decided, which is why. Nothing is
   drawn for a session with no rule: one started on a server that has no
   sandbox, or before it had one, and Joseph's own.
+
+  A task that must be sandboxed is said to be in the sandbox only once
+  its agent has started there, which is when the session has the
+  harness's ID for it: the server records that with a start the sandbox
+  confirmed from inside (`Joseph.Harness.Tmux.start/3`). Until then, and
+  for a task whose start failed, the mark says that the sandbox is
+  required.
   """
   attr :session, :map, required: true
   attr :id, :string, required: true
@@ -723,26 +792,40 @@ defmodule JosephWeb.JosephComponents do
   attr :class, :any, default: nil
 
   def sandbox_mark(assigns) do
+    assigns = assign(assigns, :state, sandbox_state(assigns.session))
+
     ~H"""
     <p
       :if={@session.sandbox_rule}
       id={@id}
-      data-sandbox={if @session.sandbox, do: "inside", else: "outside"}
+      data-sandbox={@state}
       title={"The policy decided: #{@session.sandbox_rule}"}
       class={["flex items-center gap-1.5 text-xs text-ink-muted", @class]}
     >
       <.icon
-        name={if @session.sandbox, do: "hero-shield-check-mini", else: "hero-shield-exclamation-mini"}
-        class={if @session.sandbox, do: "size-3.5 shrink-0", else: "size-3.5 shrink-0 text-warning"}
+        name={
+          if @state == "inside", do: "hero-shield-check-mini", else: "hero-shield-exclamation-mini"
+        }
+        class={
+          if @state == "outside", do: "size-3.5 shrink-0 text-warning", else: "size-3.5 shrink-0"
+        }
       />
       <span class="min-w-0 break-words">
-        {if @session.sandbox, do: "In the sandbox", else: "Outside the sandbox"}
+        {sandbox_label(@state)}
         <span :if={@rule}>({@session.sandbox_rule})</span>
         <span :if={!@rule} class="sr-only">({@session.sandbox_rule})</span>
       </span>
     </p>
     """
   end
+
+  defp sandbox_state(%{sandbox: true, native_session_id: id}) when is_binary(id), do: "inside"
+  defp sandbox_state(%{sandbox: true}), do: "required"
+  defp sandbox_state(_session), do: "outside"
+
+  defp sandbox_label("inside"), do: "In the sandbox"
+  defp sandbox_label("required"), do: "Sandbox required"
+  defp sandbox_label("outside"), do: "Outside the sandbox"
 
   @doc """
   A link to a task's pull request, which opens in a new tab. Only an
@@ -1263,12 +1346,18 @@ defmodule JosephWeb.JosephComponents do
     """
   end
 
-  # The buttons go with the card, so the focus moves to `message_status/1`,
-  # and not to a box, which would open a phone's keyboard.
-  defp settle(session_id, hold, action) do
+  defp settle(session_id, hold, action),
+    do: resolve(%{session: session_id, hold: hold, action: action, focus: "#message-status"})
+
+  @doc """
+  What a button that settles a held message does. The buttons go with the
+  answer, so the keyboard's focus moves to `focus`, which is no box, since
+  that would open a phone's keyboard.
+  """
+  def resolve(%{focus: focus} = message) do
     "resolve_message"
-    |> JS.push(value: %{session: session_id, hold: hold, action: action})
-    |> JS.focus(to: "#message-status")
+    |> JS.push(value: Map.delete(message, :focus))
+    |> JS.focus(to: focus)
   end
 
   @doc """
@@ -1376,6 +1465,26 @@ defmodule JosephWeb.JosephComponents do
   def waiting_reason("dialog"),
     do:
       "The terminal shows a prompt, or a screen the server does not know. Answer or close it there."
+
+  def waiting_reason("first_message"),
+    do:
+      "OpenCode has not yet taken the message it was started with, and later ones wait for " <>
+        "that. If it stays so, OpenCode may not have loaded the server's plugin, which sends " <>
+        "that message and keeps the task to its model. Don't type in the terminal then: cancel " <>
+        "the task and start a new one."
+
+  def waiting_reason("policy"),
+    do:
+      "The agent has to be started again, and the policy in AGENTS.md cannot be read, so " <>
+        "the server does not know which of its tools must ask first. The message goes in " <>
+        "once the file is mended. A file that lost its list of connectors counts as one that " <>
+        "cannot be read."
+
+  def waiting_reason("gate_off"),
+    do:
+      "The agent has to be started again, and Claude Code's managed settings on this machine " <>
+        "switch off the hook that asks you before a connector is used. The message goes in " <>
+        "once those settings are changed."
 
   def waiting_reason(_reason), do: nil
 

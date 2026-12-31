@@ -9,7 +9,11 @@ defmodule Joseph.EditorUpstream do
   `/vscode/set-cookie`, `/vscode/big`, `/vscode/no-content`,
   `/vscode/cut`, and `/vscode/held-first` and `/vscode/held-midway`,
   during which a device is logged out (the editor is held shut) before
-  the answer begins or half way through it. An answer has the type its path's ending names (`.html`,
+  the answer begins or half way through it. `/vscode/logged-out-first`
+  and `/vscode/logged-out-midway` log every device out at those moments
+  and leave the editor open, and a websocket at `/vscode/held-handshake`
+  or `/vscode/logged-out-handshake` does the same before the upgrade is
+  answered. An answer has the type its path's ending names (`.html`,
   `.svg`, `.js`), as the editor's have, and a file under `static` says it
   may be cached by anyone, as the editor's package files do.
   """
@@ -90,6 +94,12 @@ defmodule Joseph.EditorUpstream do
     end)
   end
 
+  @doc "Has the editor's page answer with `html` until the test ends."
+  def page(html) do
+    Application.put_env(:joseph, __MODULE__, html)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:joseph, __MODULE__) end)
+  end
+
   @impl true
   def init(test_pid), do: test_pid
 
@@ -109,7 +119,15 @@ defmodule Joseph.EditorUpstream do
 
     cond do
       get_req_header(conn, "upgrade") != [] ->
-        WebSockAdapter.upgrade(conn, Joseph.EditorUpstream.Echo, account, [])
+        # A logout, or the editor being shut, while the editor is still
+        # answering the upgrade.
+        if conn.request_path in ["/vscode/held-handshake", "/vscode/logged-out-handshake"],
+          do: log_out(conn.request_path)
+
+        WebSockAdapter.upgrade(conn, Joseph.EditorUpstream.Echo, {account, test_pid}, [])
+
+      page = conn.request_path == "/vscode/" && Application.get_env(:joseph, __MODULE__) ->
+        conn |> put_resp_header("content-type", "text/html") |> send_resp(200, page)
 
       conn.request_path == "/vscode/set-cookie" ->
         conn
@@ -136,17 +154,18 @@ defmodule Joseph.EditorUpstream do
         {:ok, _conn} = chunk(conn, "half")
         exit(:shutdown)
 
-      # The editor is shut, as at a logout, before any of the answer.
-      conn.request_path == "/vscode/held-first" ->
-        Joseph.Editor.Guard.restart()
+      # The editor is shut, as at a logout, or every device is logged out
+      # with the editor left open, before any of the answer.
+      conn.request_path in ["/vscode/held-first", "/vscode/logged-out-first"] ->
+        log_out(conn.request_path)
         send_resp(conn, 200, "what the logged-out device asked for")
 
       # And between two pieces of it, once the first has gone through.
-      conn.request_path == "/vscode/held-midway" ->
+      conn.request_path in ["/vscode/held-midway", "/vscode/logged-out-midway"] ->
         conn = send_chunked(conn, 200)
         {:ok, conn} = chunk(conn, "before")
         Process.sleep(100)
-        Joseph.Editor.Guard.restart()
+        log_out(conn.request_path)
         {:ok, conn} = chunk(conn, "after")
         conn
 
@@ -160,6 +179,11 @@ defmodule Joseph.EditorUpstream do
         |> send_resp(200, Jason.encode!(account))
     end
   end
+
+  defp log_out("/vscode/held-" <> _), do: Joseph.Editor.Guard.restart()
+
+  defp log_out(_path),
+    do: Joseph.Repo.update_all(Joseph.Auth.Device, set: [revoked_at: DateTime.utc_now()])
 
   defp type(path) do
     case Path.extname(path) do

@@ -150,7 +150,7 @@ defmodule JosephWeb.DictationChannel do
            Phoenix.Token.verify(JosephWeb.Endpoint, @salt, token, max_age: @max_age),
          # Subscribed first, so that a logout after the check is seen.
          :ok <- JosephWeb.Endpoint.subscribe(Auth.live_socket_id(device)),
-         true <- Auth.active_device?(device),
+         true <- Auth.check_in(device),
          {:ok, _owner} <- register(device, id) do
       Process.send_after(self(), :too_long, :timer.seconds(Dictation.max_seconds() + 30))
       check_later()
@@ -538,7 +538,7 @@ defmodule JosephWeb.DictationChannel do
     do: fail(socket, "unauthorised")
 
   def handle_info(:check_device, socket) do
-    if Auth.active_device?(socket.assigns.device) do
+    if Auth.check_in(socket.assigns.device) do
       check_later()
       {:noreply, socket}
     else
