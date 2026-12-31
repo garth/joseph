@@ -2315,9 +2315,10 @@ defmodule JosephWeb.DashboardLive do
       {:held, socket} ->
         {:noreply, socket}
 
-      # What the reply answers has an answer or is over. The box keeps what
-      # was typed, still as that reply, so that it is refused again until
-      # the reader makes it a message of its own.
+      # A repeat of the last reply, or a reply to a task's question or a pull
+      # request that has an answer or is over. The box keeps what was typed,
+      # still as that reply, so that it is refused again until the reader
+      # makes it a message of its own.
       {:refused, reason, socket} ->
         {:noreply,
          socket

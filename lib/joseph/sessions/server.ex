@@ -1458,16 +1458,27 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # An answer of the user's to a question that is settled is refused here,
-  # in the transaction that would settle it, so that one question is
-  # answered once (`Joseph.Needs.admit/3`).
+  # What an input answers is decided here, in the transaction that settles
+  # it, so that one question is answered once: a second button is refused,
+  # and a second reply is marked as a further one (`Joseph.Needs.admit/3`),
+  # unless it only repeats the one before.
   defp queue_input(state, changeset, attrs) do
     sender = Ecto.Changeset.get_field(changeset, :sender)
 
     transact(state, fn state ->
       case Joseph.Needs.admit(state.session, sender, attrs) do
-        {:ok, answers} -> queue_input!(state, changeset, attrs, answers)
-        {:error, _reason} = refused -> {refused, state}
+        {:ok, %{follows: _} = follows} ->
+          body = Joseph.Needs.carry(Ecto.Changeset.get_field(changeset, :body), follows)
+
+          if Joseph.Needs.repeated?(state.session.id, body),
+            do: {{:error, {:answered, attrs[:text]}}, state},
+            else: queue_input!(state, changeset, attrs, follows)
+
+        {:ok, answers} ->
+          queue_input!(state, changeset, attrs, answers)
+
+        {:error, _reason} = refused ->
+          {refused, state}
       end
     end)
   end
@@ -1498,7 +1509,12 @@ defmodule Joseph.Sessions.Server do
           |> Joseph.Attachments.payload(attrs)
           |> Joseph.Topics.payload(attrs)
           |> Joseph.Replies.payload(attrs)
-          |> then(&if(answers, do: Map.put(&1, :answers, answers), else: &1))
+          |> then(fn payload ->
+            # A further reply claims nothing (`Joseph.Needs.project/2`).
+            if match?(%{keys: _}, answers),
+              do: Map.put(payload, :answers, answers),
+              else: payload
+          end)
       })
 
     # A peer's message names the input it became, which is how it is told

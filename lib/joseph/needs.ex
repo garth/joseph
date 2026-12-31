@@ -49,6 +49,13 @@ defmodule Joseph.Needs do
   `askable/2` refuses a question of Joseph's that the user has an answer
   to on its way.
 
+  A button is refused once its question has an answer or is over. A typed
+  reply is not: it goes to Joseph as a *further reply*, which claims no
+  matter, settles no row and opens none. `carry/2` writes the answer that
+  came first, or how the question closed, into its `<joseph-reply-to>` line,
+  and the commits the question was about after its text, so that it cannot
+  pass for an approval of a newer one.
+
   An answer that goes to Joseph settles every open question that has one
   of its keys. An answer that goes to a task leaves the question open until
   the task goes on. Joseph may pass on to a task what the user answered:
@@ -612,7 +619,11 @@ defmodule Joseph.Needs do
 
   Returns `{:ok, answers}`, which the input's event keeps and
   `project/2` reads, or `{:ok, nil}` for an input that answers nothing.
-  An input is refused with `{:error, reason}`:
+  `{:ok, %{follows: earlier}}` is a further reply: typed words about a
+  question that has an answer or is over. `earlier` has the question's
+  `keys`, and `answer`, the first answer's words, or `closed`, how it was
+  settled without one. No event keeps it. Any other input is refused with
+  `{:error, reason}`:
 
     * `{:answered, words}`, the matter has an answer;
     * `:unconfirmed`, it has one that was typed and not confirmed, and the
@@ -629,9 +640,29 @@ defmodule Joseph.Needs do
       {:ok, answers}
     else
       nil -> {:ok, nil}
-      refused -> {:error, refused}
+      refused -> further(session, attrs, refused)
     end
   end
+
+  # Typed words about a question of Joseph's still go to Joseph when it
+  # has an answer or is over. A button of an earlier conversation's
+  # question is sent as a reply too, and its choice is made once.
+  defp further(%Session{kind: "coordinator", id: id}, %{reply_to: %{message: seq} = reply}, why)
+       when why == :question_settled or elem(why, 0) == :answered do
+    need = Repo.get_by(Need, session_id: reply[:session] || id, seq: seq, kind: "question")
+
+    earlier =
+      case why do
+        {:answered, words} -> %{answer: words}
+        :question_settled -> %{closed: need.settled_how}
+      end
+
+    if reply[:chosen],
+      do: {:error, why},
+      else: {:ok, %{follows: Map.put(earlier, :keys, need.keys)}}
+  end
+
+  defp further(_session, _attrs, why), do: {:error, why}
 
   # What stands in the way of an answer to `keys`. An unclear answer does
   # not, unless its input is held for the user to say what becomes of it.
@@ -758,9 +789,13 @@ defmodule Joseph.Needs do
   `body`, the text of an input, with what the input answers beside it: for
   Joseph the pull requests and their commits, and for a task the question,
   so that the agent can take the answer for no other. A command of the
-  task's agent, which begins with a slash, goes as it is.
+  task's agent, which begins with a slash, goes as it is. A further reply
+  also gets what came before it in its first line (`Joseph.Replies.follow/2`).
   """
   def carry(body, nil), do: body
+
+  def carry(body, %{follows: %{keys: keys} = earlier}),
+    do: body |> Joseph.Replies.follow(earlier) |> carry(%{keys: keys})
 
   def carry(body, %{keys: ["task:" <> _], question: question}) do
     if String.starts_with?(body, "/"),
@@ -775,6 +810,30 @@ defmodule Joseph.Needs do
       end
 
     body <> Enum.join(commits)
+  end
+
+  @doc """
+  Whether the user's last reply to the same message, in the session `id`,
+  said what `body` says, a further reply as `carry/2` gives it. The same
+  words sent from two devices at once are then one message. A reply that
+  was cancelled or did not arrive does not count.
+  """
+  def repeated?(id, body) do
+    body = Joseph.Replies.unmarked(body)
+    [line, _text] = String.split(body, ">", parts: 2)
+
+    last =
+      Repo.one(
+        from i in Joseph.Sessions.Input,
+          where: i.session_id == ^id and i.sender == "user",
+          where: i.state in ["queued", "sent", "unconfirmed", "delivered"],
+          where: fragment("substr(?, 1, ?) = ?", i.body, ^String.length(line), ^line),
+          order_by: [desc: i.seq],
+          limit: 1,
+          select: i.body
+      )
+
+    last != nil and Joseph.Replies.unmarked(last) == body
   end
 
   defp quoted(text), do: text |> String.split("\n") |> Enum.map_join("\n", &"> #{&1}")
