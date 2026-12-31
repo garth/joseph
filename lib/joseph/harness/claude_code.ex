@@ -201,12 +201,14 @@ defmodule Joseph.Harness.ClaudeCode do
   own path, so the user's standing rules hold in the sandbox and nothing
   in it can change them. The user's `settings.json` is not among them: it
   can hold keys, in its `env` and in the commands of its hooks. A file
-  with its deny and ask rules, its restrictive switches, its auto mode
-  rules and its attribution setting is mounted to read in its place
-  (`Joseph.Harness.ClaudeCode.UserSettings`), and the user's own hooks do
-  not run inside. When those rules cannot be read the answer is
-  `{:error, :claude_settings}`, and when they turn off the permission mode
-  tasks start in it is `{:error, {:claude_mode, mode, switch}}`.
+  with its deny and ask rules, its restrictive switches, its limits on MCP
+  servers, its auto mode rules and its attribution setting is mounted to
+  read in its place (`Joseph.Harness.ClaudeCode.UserSettings`), and the
+  user's own hooks do not run inside. When those rules cannot be read the answer is
+  `{:error, :claude_settings}`. When they turn off the permission mode
+  tasks start in it is `{:error, {:claude_mode, mode, switch}}`, and with a
+  setting that holds an agent back and cannot go inside
+  `{:error, {:claude_setting, key}}`.
   """
   @impl true
   def sandbox_needs do

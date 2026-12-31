@@ -110,6 +110,33 @@ defmodule Joseph.Sandbox.LauncherTest do
     refute File.exists?(Path.join(dir, "sandbox.args"))
   end
 
+  test "a launcher that could not be written leaves neither the token nor the brief", %{dir: dir} do
+    left = fn ->
+      Enum.filter(~w(sandbox.args sandbox.agent), &File.exists?(Path.join(dir, &1)))
+    end
+
+    env = %{"JOSEPH_MCP_TOKEN" => @token}
+
+    # Refused after the brief was written.
+    assert_raise ArgumentError, fn ->
+      Tmux.launcher(dir, ["claude", "the brief"], %{"A B" => "x"}, %{sandbox: sandbox()})
+    end
+
+    assert left.() == []
+
+    # Something in the way of a file that is written after both of them.
+    for name <- ~w(sandbox.inside launch.sh) do
+      File.mkdir_p!(Path.join([dir, name, "in-the-way"]))
+
+      assert_raise File.Error, fn ->
+        Tmux.launcher(dir, ["claude", "the brief"], env, %{sandbox: sandbox()})
+      end
+
+      assert left.() == []
+      File.rm_rf!(Path.join(dir, name))
+    end
+  end
+
   # A sandbox that bubblewrap can make here, with `out` to write in.
   defp real_sandbox(dir, out, more \\ []) do
     %Sandbox{
@@ -242,11 +269,13 @@ defmodule Joseph.Sandbox.LauncherTest do
       {status, File.read!(inside), File.read(Path.join(out, "ran"))}
     end
 
-    assert start.(~s(echo "$1" > "#{out}/first"; unset KEPT)) == {0, "inside\n", {:ok, "ran \n"}}
+    assert start.(~s(echo "$1" > "#{out}/first"; unset KEPT)) ==
+             {0, "preparing\nprepared\ninside\n", {:ok, "ran \n"}}
+
     assert File.read!(Path.join(out, "first")) == "sh\n"
     File.rm!(Path.join(out, "ran"))
 
-    assert start.("return 1") == {71, "", {:error, :enoent}}
+    assert start.("return 1") == {71, "preparing\n", {:error, :enoent}}
   end
 
   # The server judges a folder and bubblewrap mounts it a moment later.

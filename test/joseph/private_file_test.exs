@@ -55,6 +55,22 @@ defmodule Joseph.PrivateFileTest do
     assert File.ls!(theirs) == ["message"]
   end
 
+  test "makes it at the path it is given, one that ends in a slash too", %{dir: dir} do
+    # There is no such file to replace, and what is made on the way there is
+    # inside the folder the path names and not beside it.
+    folder = Path.join(dir, "folder")
+    File.mkdir_p!(folder)
+
+    seen = fn ->
+      assert File.ls!(dir) == ["folder"]
+      assert [".joseph-" <> _] = File.ls!(folder)
+      {:error, :seen}
+    end
+
+    assert {:error, :seen} = PrivateFile.write(folder <> "/", "text", before_rename: seen)
+    assert File.ls!(folder) == []
+  end
+
   test "says why it could not write", %{dir: dir} do
     assert {:error, :enoent} = PrivateFile.write(Path.join([dir, "missing", "x"]), "x")
   end

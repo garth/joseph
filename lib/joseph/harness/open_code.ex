@@ -584,6 +584,7 @@ defmodule Joseph.Harness.OpenCode do
 
   # How much longer than another a start may take, for the import. OpenCode
   # runs three times, half a second each on a machine that is not busy.
+  # The tests set `:sandbox_import_wait` to wait less.
   @import_wait_ms 30_000
 
   defp sandboxed(env, %{sandbox: %Joseph.Sandbox{}} = context) do
@@ -787,11 +788,17 @@ defmodule Joseph.Harness.OpenCode do
     with {:ok, env, context} <- sandboxed(env, context),
          :ok <- write_first_message(session, context.runtime_dir, prompt) do
       launcher = Tmux.launcher(context.runtime_dir, argv, env, context)
-      wait = if context[:prepare], do: @import_wait_ms, else: 0
 
-      with {:error, {:sandbox, :not_prepared}} <-
-             Tmux.start(session, launcher, context.cwd, prepare_wait: wait),
-           do: {:error, {:sandbox, :opencode_import}}
+      wait =
+        if context[:prepare],
+          do: Keyword.get(config, :sandbox_import_wait, @import_wait_ms),
+          else: 0
+
+      case Tmux.start(session, launcher, context.cwd, prepare_wait: wait) do
+        {:error, {:sandbox, :not_prepared}} -> {:error, {:sandbox, :opencode_import}}
+        {:error, {:sandbox, :prepare_timeout}} -> {:error, {:sandbox, :opencode_import_timeout}}
+        started -> started
+      end
     end
   end
 

@@ -425,6 +425,27 @@ defmodule Joseph.SandboxOpenCodeTest do
     assert Sandbox.explain(:no_opencode_login) =~ "JOSEPH_SANDBOX_OPENCODE_AUTH_FILE"
   end
 
+  test "an import that hangs is said to be one, and leaves nothing", context do
+    %{session: session} = context
+    stand_in(context.command, "#!/bin/sh\nexec sleep 60\n")
+    tmux = Application.get_env(:joseph, Joseph.Harness.Tmux)
+    on_exit(fn -> Application.put_env(:joseph, Joseph.Harness.Tmux, tmux) end)
+    Application.put_env(:joseph, Joseph.Harness.Tmux, Keyword.put(tmux, :launch_wait, 2_000))
+    Application.put_env(:joseph, OpenCode, command: context.command, sandbox_import_wait: 1_000)
+
+    {:ok, launch} = Harness.launch_context(session, OpenCode, [])
+    {result, log} = with_log(fn -> OpenCode.start(session, "the brief", launch) end)
+    assert result == {:error, {:sandbox, :opencode_import_timeout}}
+    assert log =~ "did not end in time"
+    refute log =~ "Bubblewrap did not start"
+    assert OpenCode.status(session) == :exited
+    assert Sandbox.explain(:opencode_import_timeout) =~ "did not finish importing"
+    assert Sandbox.explain(:opencode_import_timeout) =~ "Nothing was started."
+
+    for name <- ~w(launch.sh sandbox.args sandbox.agent),
+        do: refute(File.exists?(Path.join(launch.runtime_dir, name)))
+  end
+
   test "a task whose sign-in was refused has not started, and says why", context do
     %{auth_file: auth_file, bin: bin} = context
     harnesses = Application.get_env(:joseph, :harnesses)

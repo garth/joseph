@@ -32,7 +32,7 @@ defmodule Joseph.PrivateFile do
   link leads. The folder has to be on the same file system as the path.
   """
   def write(path, data, opts \\ []) do
-    beside = Path.join(Keyword.get(opts, :temp_in, Path.dirname(path)), Path.basename(path))
+    beside = if dir = opts[:temp_in], do: Path.join(dir, Path.basename(path)), else: path
     folder = "#{beside}.joseph-#{System.unique_integer([:positive])}"
     temp = Path.join(folder, "new")
     check = Keyword.get(opts, :before_rename, fn -> :ok end)

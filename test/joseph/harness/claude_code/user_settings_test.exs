@@ -53,7 +53,10 @@ defmodule Joseph.Harness.ClaudeCode.UserSettingsTest do
       "attribution" => %{"aLaterKey" => "invented-secret"},
       "env" => %{"KEY" => "invented-secret"},
       "hooks" => %{"Stop" => [%{"hooks" => [%{"command" => "invented-secret"}]}]},
-      "disableAllHooks" => true,
+      "disableAllHooks" => false,
+      "allowManagedHooksOnly" => true,
+      "sandbox" => %{"enabled" => false, "autoAllowBashIfSandboxed" => true},
+      "enabledMcpjsonServers" => ["invented-secret"],
       "apiKeyHelper" => "invented-secret",
       "awsAuthRefresh" => "invented-secret",
       "statusLine" => %{"type" => "command", "command" => "invented-secret"},
@@ -132,6 +135,8 @@ defmodule Joseph.Harness.ClaudeCode.UserSettingsTest do
     limits = %{
       "disableAutoMode" => "disable",
       "useAutoModeDuringPlan" => false,
+      "enableAllProjectMcpServers" => false,
+      "disableSkillShellExecution" => true,
       "permissions" => %{
         "disableAutoMode" => "disable",
         "disableBypassPermissionsMode" => "disable",
@@ -147,6 +152,8 @@ defmodule Joseph.Harness.ClaudeCode.UserSettingsTest do
     # The value that asks for no limit is what a task has without it.
     write(file, %{
       "useAutoModeDuringPlan" => true,
+      "enableAllProjectMcpServers" => true,
+      "disableSkillShellExecution" => false,
       "permissions" => %{
         "denyInsteadOfPrompting" => false,
         "blockReadsOutsideWorkingDirectories" => false,
@@ -161,6 +168,10 @@ defmodule Joseph.Harness.ClaudeCode.UserSettingsTest do
           {"disableAutoMode", true},
           {"disableAutoMode", "invented-secret"},
           {"useAutoModeDuringPlan", "false"},
+          {"enableAllProjectMcpServers", "false"},
+          {"disableSkillShellExecution", 1},
+          {"disableAllHooks", "true"},
+          {"sandbox", true},
           {"permissions.disableAutoMode", false},
           {"permissions.disableBypassPermissionsMode", true},
           {"permissions.denyInsteadOfPrompting", "true"},
@@ -176,6 +187,94 @@ defmodule Joseph.Harness.ClaudeCode.UserSettingsTest do
       assert log =~ "settings.json could not be used"
       refute log =~ "invented-secret"
     end
+  end
+
+  # The command that starts the server's own MCP server in a task.
+  defp own_command, do: [Application.fetch_env!(:joseph, :cli), "mcp"]
+
+  test "carries the lists that keep MCP servers out", %{settings: file} do
+    other = %{"serverCommand" => ["/invented/server", "--flag"]}
+    joseph = %{"serverName" => "joseph"}
+
+    for lists <- [
+          %{"disabledMcpjsonServers" => ["invented"]},
+          %{"deniedMcpServers" => []},
+          %{
+            "deniedMcpServers" => [
+              %{"serverName" => "invented"},
+              %{"serverUrl" => "https://*.example.com/*"},
+              other
+            ]
+          },
+          # Not the command the server's own is started with.
+          %{"deniedMcpServers" => [%{"serverCommand" => ["mcp" | own_command()]}]},
+          %{"allowedMcpServers" => [joseph]},
+          %{"allowedMcpServers" => [joseph, %{"serverUrl" => "https://mcp.example.com/*"}]},
+          %{"allowedMcpServers" => [%{"serverCommand" => own_command()}, other]}
+        ] do
+      write(file, lists)
+      assert UserSettings.read() == {:ok, lists}
+    end
+  end
+
+  test "a limit that cannot go inside is refused by its key", %{settings: file} do
+    other = %{"serverCommand" => ["/invented/server"]}
+    joseph = %{"serverName" => "joseph"}
+
+    for {key, values} <- %{
+          # The server's own hooks would be off too.
+          "disableAllHooks" => [true],
+          # Limits of a sandbox that is off count when a project turns it on.
+          "sandbox" => [
+            %{"enabled" => true},
+            %{"enabled" => false, "filesystem" => %{"denyRead" => ["/invented"]}},
+            %{"network" => %{"deniedDomains" => ["example.com"]}},
+            %{"autoAllowBashIfSandboxed" => false}
+          ],
+          # Each keeps out the server a task reports through.
+          "deniedMcpServers" => [[joseph], [%{"serverCommand" => own_command()}]],
+          "allowedMcpServers" => [
+            [],
+            [%{"serverName" => "invented"}],
+            [%{"serverUrl" => "https://mcp.example.com/*"}],
+            # With a command on the list, a name lets in no server that is
+            # started by one.
+            [joseph, other]
+          ]
+        },
+        value <- values do
+      write(file, %{key => value})
+      assert {key, UserSettings.read()} == {key, {:error, {:claude_setting, key}}}
+    end
+  end
+
+  test "names the keys it leaves out that may hold an agent back, and no more of them",
+       %{settings: file} do
+    level = Logger.level()
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: level) end)
+
+    write(file, %{
+      "model" => "invented-secret",
+      "disableAutoMode" => "disable",
+      "aLaterLimit" => "invented-secret",
+      "hooks" => %{"Stop" => "invented-secret"},
+      "sk-invented-secret" => 1,
+      "permissions" => %{"deny" => [], "allow" => ["invented-secret"], "aLaterLimit" => true},
+      "autoMode" => %{"allow" => ["$defaults"], "another" => "invented-secret"}
+    })
+
+    log = capture_log(fn -> assert {:ok, _} = UserSettings.read() end)
+
+    assert log =~
+             "may hold an agent back: aLaterLimit, autoMode.another, hooks, " <>
+               "permissions.aLaterLimit, 1 more"
+
+    refute log =~ "invented-secret"
+
+    # With nothing to name there is nothing to say.
+    write(file, %{"model" => "invented", "disableAutoMode" => "disable"})
+    assert capture_log(fn -> assert {:ok, _} = UserSettings.read() end) == ""
   end
 
   test "says which switch turns off the mode a task starts in" do
@@ -228,7 +327,15 @@ defmodule Joseph.Harness.ClaudeCode.UserSettingsTest do
       ~s({"autoMode": {"classifyAllShell": "invented-secret"}}),
       ~s({"attribution": "invented-secret"}),
       ~s({"attribution": {"commit": ["invented-secret"]}}),
-      ~s({"includeCoAuthoredBy": "invented-secret"})
+      ~s({"includeCoAuthoredBy": "invented-secret"}),
+      ~s({"disabledMcpjsonServers": "invented-secret"}),
+      ~s({"disabledMcpjsonServers": [{"serverName": "invented-secret"}]}),
+      ~s({"deniedMcpServers": "invented-secret"}),
+      ~s({"deniedMcpServers": ["invented-secret"]}),
+      ~s({"deniedMcpServers": [{"serverName": "invented-secret", "serverUrl": "x"}]}),
+      ~s({"deniedMcpServers": [{"serverCommand": "invented-secret"}]}),
+      ~s({"allowedMcpServers": [{"serverCommand": []}]}),
+      ~s({"allowedMcpServers": [{"name": "invented-secret"}]})
     ]
 
     for text <- broken do

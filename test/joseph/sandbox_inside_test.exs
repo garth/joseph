@@ -718,6 +718,28 @@ defmodule Joseph.SandboxInsideTest do
     end
   end
 
+  test "a limit of the user's that cannot go inside stops the start and is named", context do
+    %{session: session, home: home} = context
+
+    for {key, value} <- [
+          {"disableAllHooks", true},
+          {"sandbox", %{enabled: true}},
+          {"deniedMcpServers", [%{serverName: "joseph"}]},
+          {"allowedMcpServers", []}
+        ] do
+      File.write!(Path.join(home, ".claude/settings.json"), Jason.encode!(%{key => value}))
+      reason = {:claude_setting, key}
+      assert Harness.launch_context(session, ClaudeCode, []) == {:error, {:sandbox, reason}}
+      assert Sandbox.explain(reason) =~ key
+      assert Sandbox.explain(reason) =~ "settings.json"
+      assert Sandbox.explain(reason) =~ "Nothing was started."
+
+      # An agent outside the sandbox starts as it always has.
+      assert {:ok, _launch} =
+               Harness.launch_context(%{session | sandbox: false}, ClaudeCode, [])
+    end
+  end
+
   @tag :capture_log
   test "when the user's own rules cannot be read, nothing is started", context do
     %{session: session, command: command, home: home} = context

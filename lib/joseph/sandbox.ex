@@ -1184,6 +1184,26 @@ defmodule Joseph.Sandbox do
         "stop to ask before nearly every step. Take the switch out, or turn the sandbox off " <>
         "for this kind of task in AGENTS.md"
 
+  defp why({:claude_setting, "disableAllHooks"}),
+    do:
+      "your own settings for Claude Code turn off every hook: disableAllHooks is set in " <>
+        "settings.json. That stops the server's own hooks too, which tell it when a turn " <>
+        "begins and ends. Take the setting out, or turn the sandbox off for this kind of " <>
+        "task in AGENTS.md"
+
+  defp why({:claude_setting, "sandbox"}),
+    do:
+      "your own settings for Claude Code have limits for its own sandbox: they are under " <>
+        "sandbox in settings.json. The server does not carry them into this sandbox, so the " <>
+        "task would have run without them. Take them out, or turn this sandbox off for this " <>
+        "kind of task in AGENTS.md"
+
+  defp why({:claude_setting, key}),
+    do:
+      "your own settings for Claude Code keep out the MCP server named joseph, which a task " <>
+        "reports through: #{key} in settings.json does. Let that server in there, or turn " <>
+        "the sandbox off for this kind of task in AGENTS.md"
+
   defp why({:holds_sign_in, path, key}),
     do:
       "the folder #{path}, which the task would be given, holds #{sign_in_file(key)} or a " <>
@@ -1195,6 +1215,12 @@ defmodule Joseph.Sandbox do
       "OpenCode could not import the sign-in it is given there " <>
         "(services.joseph.sandbox.opencodeAuthFile, or JOSEPH_SANDBOX_OPENCODE_AUTH_FILE). " <>
         "Export it again with the installed OpenCode, and leave what it prints as it is"
+
+  defp why(:opencode_import_timeout),
+    do:
+      "OpenCode did not finish importing the sign-in it is given there in the time it has " <>
+        "for that. The sandbox itself was made. The machine may be busy, so try again. If " <>
+        "it happens each time, see whether opencode auth import works outside the sandbox"
 
   defp why(:no_codex_login),
     do:
