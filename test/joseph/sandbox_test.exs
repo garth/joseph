@@ -633,6 +633,100 @@ defmodule Joseph.SandboxTest do
       assert {:ok, _sandbox} = Sandbox.plan(session, Harness.context(session), %{})
     end
 
+    test "starts nothing with a sign-in in what the harness is given, by a link or not" do
+      session = task()
+      dir = Path.join(System.tmp_dir!(), "joseph-test/held-#{System.unique_integer([:positive])}")
+      [login, apart, read] = for name <- ~w(login apart read), do: Path.join(dir, name)
+      for path <- [login, apart, Path.join(read, "deep")], do: File.mkdir_p!(path)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      settings = Application.get_env(:joseph, Sandbox)
+      write_policy("sandbox:\n  default: on\n")
+
+      plan = fn key, file, needs ->
+        Application.put_env(:joseph, Sandbox, [{key, file} | settings])
+        Sandbox.plan(session, Harness.context(session), needs)
+      end
+
+      token = fn path ->
+        File.write!(path, "an invented token")
+        path
+      end
+
+      in_login = token.(Path.join(login, "token"))
+      in_read = token.(Path.join(read, "deep/token"))
+      free = token.(Path.join(apart, "token"))
+
+      # A link outside that leads in, one inside that leads out, and a
+      # folder that is a link.
+      File.ln_s!(in_login, Path.join(apart, "leads-in"))
+      File.ln_s!(free, Path.join(login, "leads-out"))
+      File.ln_s!(login, Path.join(apart, "folder"))
+      File.ln_s!(free, Path.join(read, "leads-out"))
+      workspace = Path.join(Harness.context(session).cwd, "token")
+
+      for {key, words} <- [
+            claude_token_file: "Claude Code's token",
+            copilot_token_file: "Copilot's token",
+            opencode_auth_file: "OpenCode's sign-in"
+          ] do
+        for file <- [
+              in_login,
+              Path.join(apart, "leads-in"),
+              Path.join(login, "leads-out"),
+              Path.join(apart, "folder/token"),
+              # One that is not there yet could be made there.
+              Path.join(login, "none")
+            ] do
+          reason = {:holds_sign_in, login, key}
+          assert plan.(key, file, %{write: [login]}) == {:error, reason}
+          assert Sandbox.explain(reason) =~ "#{login}, which the task would be given, holds"
+          assert Sandbox.explain(reason) =~ words
+          assert Sandbox.explain(reason) =~ "Nothing was started."
+        end
+
+        assert plan.(key, in_read, %{read: [read]}) == {:error, {:holds_sign_in, read, key}}
+
+        assert plan.(key, token.(workspace), %{}) ==
+                 {:error, {:holds_sign_in, Path.dirname(workspace), key}}
+
+        # Apart from all that the task has it is no matter, and neither is a
+        # link to it in a folder the task can only read.
+        for file <- [free, Path.join(read, "leads-out")],
+            do: assert({:ok, _} = plan.(key, file, %{write: [login], read: [read]}))
+      end
+    end
+
+    test "gives the server's own files read-only, in a folder that stays where it is" do
+      session = task()
+      home = Path.join(System.tmp_dir!(), "joseph-test/own-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(home)
+      on_exit(fn -> File.rm_rf!(home) end)
+      settings = Application.get_env(:joseph, Sandbox)
+      Application.put_env(:joseph, Sandbox, [{:user_home, home} | settings])
+      files = [{"invented.json", "invented text", Path.join(home, ".agent/settings.json")}]
+
+      plan = fn -> Sandbox.plan(session, Harness.context(session), %{files: files}) end
+      assert {:ok, sandbox} = plan.()
+
+      # The text is in a file beside the task's home, which it cannot reach.
+      theirs = Sandbox.home(session.id)
+      file = Path.join(Path.dirname(theirs), "invented.json")
+      assert File.read!(file) == "invented text"
+      assert {file, Path.join(home, ".agent/settings.json")} in pairs(sandbox.args, "--ro-bind")
+
+      # A mount point cannot be moved, so the folder is one, and what is
+      # there is compared with what the server saw.
+      folder = Path.join(theirs, ".agent")
+      assert {folder, Path.join(home, ".agent")} in pairs(sandbox.args, "--bind")
+      assert List.keymember?(sandbox.pins, Path.join(home, ".agent"), 0)
+
+      for change <- [&File.ln_s!(home, &1), &File.write!(&1, "in the way")] do
+        File.rm_rf!(folder)
+        change.(folder)
+        assert plan.() == {:error, :home_changed}
+      end
+    end
+
     test "gives git a few of the user's settings and none of the user's files" do
       session = task()
 

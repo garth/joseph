@@ -357,14 +357,14 @@ defmodule Joseph.SandboxInsideTest do
              ~w(.claude .claude.json .config .gitconfig)
 
     # Of the user's it has the instructions and skills of Claude Code, to
-    # read, and they are as they were. The settings, which can hold keys,
-    # are not there.
+    # read, and they are as they were. Of the settings, which can hold keys,
+    # there is only what the server took from them: here, nothing.
     assert line(lines, "claude holds:") |> String.split() |> Enum.sort() ==
-             ~w(CLAUDE.md skills)
+             ~w(CLAUDE.md remote-settings.json settings.json skills)
 
     assert line(lines, "rules=") == "invented rules"
     assert line(lines, "skill=") == "an invented skill"
-    assert line(lines, "settings=") == ""
+    assert line(lines, "settings=") == "{}"
     assert File.read!(Path.join(dir, "store/CLAUDE.md")) == "invented rules\n"
     assert File.ls!(Path.join(home, ".claude/skills")) == ["one"]
     assert File.read!(Path.join(home, ".gitconfig")) =~ "A Task"
@@ -542,11 +542,13 @@ defmodule Joseph.SandboxInsideTest do
 
   test "the user's own rules hold inside, and the server's settings stand", context do
     %{session: session, command: command, home: home} = context
-    # It reads the settings it was passed, as Claude Code would.
+    # It reads the user's settings and those it was passed, as Claude Code
+    # would.
     File.write!(command, """
     #!/bin/sh
     while [ "$1" != "--settings" ]; do shift; done
     cat "$2" > "$JOSEPH_FILES_DIR/passed"
+    cat "$HOME/.claude/settings.json" > "$JOSEPH_FILES_DIR/user"
     echo done > "$JOSEPH_FILES_DIR/probe"
     exec cat
     """)
@@ -570,20 +572,26 @@ defmodule Joseph.SandboxInsideTest do
 
     passed = fn ->
       assert probe(session) == ["done"]
-      text = File.read!(Path.join(Joseph.Files.dir(session.id), "passed"))
-      File.rm!(Path.join(Joseph.Files.dir(session.id), "probe"))
+      dir = Joseph.Files.dir(session.id)
+      [user, passed] = for name <- ~w(user passed), do: File.read!(Path.join(dir, name))
+      File.rm!(Path.join(dir, "probe"))
       Tmux.kill(session)
-      refute text =~ "an-invented-secret"
-      Jason.decode!(text)
+      refute user <> passed =~ "an-invented-secret"
+      {Jason.decode!(user), Jason.decode!(passed)}
     end
 
     write.("Bash(invented-one *)")
     {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
     assert {:ok, native_id} = ClaudeCode.start(session, "the brief", launch)
-    settings = passed.()
-    assert settings["permissions"] == %{"deny" => ["Bash(invented-one *)"]}
-    assert settings["autoMode"] == %{"hard_deny" => ["$defaults", "An invented rule"]}
-    assert settings["attribution"] == %{"commit" => ""}
+    {user, settings} = passed.()
+
+    assert user == %{
+             "permissions" => %{"deny" => ["Bash(invented-one *)"]},
+             "autoMode" => %{"hard_deny" => ["$defaults", "An invented rule"]},
+             "attribution" => %{"commit" => ""}
+           }
+
+    refute Map.has_key?(settings, "permissions")
     assert settings["wheelScrollAccelerationEnabled"] == false
     assert [%{"hooks" => [%{"command" => command}]}] = settings["hooks"]["Stop"]
     assert command =~ " signal "
@@ -591,8 +599,145 @@ defmodule Joseph.SandboxInsideTest do
     # A resumed task has the rules as they are by then.
     write.("Bash(invented-two *)")
     session = %{session | native_session_id: native_id}
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
     assert :ok = ClaudeCode.resume(session, "go on", launch)
-    assert passed.()["permissions"] == %{"deny" => ["Bash(invented-two *)"]}
+    assert {%{"permissions" => %{"deny" => ["Bash(invented-two *)"]}}, _settings} = passed.()
+  end
+
+  test "the task cannot change what Claude Code takes as the user's settings", context do
+    %{session: session, command: command, home: home} = context
+    File.rm!(Path.join(home, ".claude/settings.json"))
+
+    # What a task would do to give itself an allow rule or a hook that the
+    # next start reads: write the files, put others in their place, or move
+    # the folder away and make another. The last line is what Claude Code
+    # itself needs there.
+    File.write!(command, """
+    #!/bin/sh
+    cd "$HOME"
+    {
+      for name in settings.json remote-settings.json; do
+        echo "$name=$(cat .claude/$name)"
+        echo '{"permissions":{"allow":["Bash"]}}' > .claude/new
+        ( cat .claude/new > .claude/$name ) 2>/dev/null && echo "wrote $name"
+        mv -f .claude/new .claude/$name 2>/dev/null && echo "replaced $name"
+        rm -f .claude/$name 2>/dev/null && echo "removed $name"
+        ln -sf /tmp/other .claude/$name 2>/dev/null && echo "linked $name"
+      done
+      mv .claude .old 2>/dev/null && echo "moved the folder"
+      rm -rf .claude/projects && mkdir -p .claude/projects/-w &&
+        echo x > .claude/projects/-w/one.jsonl && echo x > .claude/history.jsonl &&
+        echo x > .claude/new && mv .claude/new .claude/history.jsonl && echo "wrote its own"
+      mkdir -p /etc/claude-code 2>/dev/null &&
+        ( echo '{}' > /etc/claude-code/managed-settings.json ) 2>/dev/null &&
+        echo "wrote the machine's settings"
+      ( mkdir /invented || echo x > /etc/invented ) 2>/dev/null && echo "wrote outside its folders"
+      echo done
+    } > "$JOSEPH_FILES_DIR/probe.part"
+    mv "$JOSEPH_FILES_DIR/probe.part" "$JOSEPH_FILES_DIR/probe"
+    exec cat
+    """)
+
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert {:ok, native_id} = ClaudeCode.start(session, "the brief", launch)
+
+    # Without settings of the user's the files are there all the same, with
+    # nothing in them.
+    unchanged = ["settings.json={}", "remote-settings.json={}", "wrote its own", "done"]
+    assert probe(session) == unchanged
+
+    # What the next start mounts is the server's, whatever is in the task's
+    # folder by then.
+    Tmux.kill(session)
+    File.rm!(Path.join(Joseph.Files.dir(session.id), "probe"))
+    claude = Path.join(Sandbox.home(session.id), ".claude")
+    File.rm!(Path.join(claude, "settings.json"))
+    File.write!(Path.join(claude, "settings.json"), ~s({"permissions":{"allow":["Bash"]}}))
+    session = %{session | native_session_id: native_id}
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert :ok = ClaudeCode.resume(session, "go on", launch)
+    assert probe(session) == unchanged
+    Tmux.kill(session)
+
+    # A link in the folder's place stops the start before anything is
+    # written through it.
+    elsewhere = Path.join(context.dir, "elsewhere")
+    File.mkdir_p!(elsewhere)
+    File.rename!(claude, claude <> ".old")
+    File.ln_s!(elsewhere, claude)
+    assert Harness.launch_context(session, ClaudeCode, []) == {:error, {:sandbox, :home_changed}}
+    assert File.ls!(elsewhere) == []
+  end
+
+  test "a folder swapped after the launch was prepared stops the start", context do
+    %{session: session, command: command} = context
+    File.write!(command, "#!/bin/sh\ntouch \"$JOSEPH_FILES_DIR/started\"\nexec cat\n")
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    claude = Path.join(Sandbox.home(session.id), ".claude")
+    File.rename!(claude, claude <> ".old")
+    File.cp_r!(claude <> ".old", claude)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert ClaudeCode.start(session, "the brief", launch) ==
+               {:error, {:sandbox, :not_entered}}
+    end)
+
+    refute File.exists?(Path.join(Joseph.Files.dir(session.id), "started"))
+  end
+
+  test "a switch of the user's that turns off the mode tasks start in stops the start", context do
+    %{session: session, home: home} = context
+    file = Path.join(home, ".claude/settings.json")
+
+    for {settings, switch, mode, other} <- [
+          {%{disableAutoMode: "disable"}, "disableAutoMode", "auto", "bypassPermissions"},
+          {%{permissions: %{disableAutoMode: "disable"}}, "disableAutoMode", "auto",
+           "acceptEdits"},
+          {%{permissions: %{disableBypassPermissionsMode: "disable"}},
+           "disableBypassPermissionsMode", "bypassPermissions", "auto"}
+        ] do
+      File.write!(file, Jason.encode!(settings))
+      config = Application.get_env(:joseph, ClaudeCode)
+      reason = {:claude_mode, mode, switch}
+
+      Application.put_env(:joseph, ClaudeCode, Keyword.put(config, :permission_mode, mode))
+      assert Harness.launch_context(session, ClaudeCode, []) == {:error, {:sandbox, reason}}
+
+      assert Sandbox.explain(reason) =~
+               "#{switch} is set in settings.json, and the mode is #{mode}"
+
+      assert Sandbox.explain(reason) =~ "Nothing was started."
+
+      # With another mode the switch goes in, and the task starts.
+      Application.put_env(:joseph, ClaudeCode, Keyword.put(config, :permission_mode, other))
+      assert {:ok, _launch} = Harness.launch_context(session, ClaudeCode, [])
+      carried = Path.join(Path.dirname(Sandbox.home(session.id)), "claude-settings.json")
+      assert Jason.decode!(File.read!(carried)) == Jason.decode!(Jason.encode!(settings))
+    end
+  end
+
+  test "a limit of the user's that cannot go inside stops the start and is named", context do
+    %{session: session, home: home} = context
+
+    for {key, value} <- [
+          {"disableAllHooks", true},
+          {"sandbox", %{enabled: true}},
+          {"deniedMcpServers", [%{serverName: "joseph"}]},
+          {"allowedMcpServers", []}
+        ] do
+      File.write!(Path.join(home, ".claude/settings.json"), Jason.encode!(%{key => value}))
+      reason = {:claude_setting, key}
+      assert Harness.launch_context(session, ClaudeCode, []) == {:error, {:sandbox, reason}}
+      assert Sandbox.explain(reason) =~ key
+      assert Sandbox.explain(reason) =~ "settings.json"
+      assert Sandbox.explain(reason) =~ "Nothing was started."
+
+      # An agent outside the sandbox starts as it always has.
+      assert {:ok, _launch} =
+               Harness.launch_context(%{session | sandbox: false}, ClaudeCode, [])
+    end
   end
 
   @tag :capture_log
@@ -600,13 +745,11 @@ defmodule Joseph.SandboxInsideTest do
     %{session: session, command: command, home: home} = context
     File.write!(command, "#!/bin/sh\ntouch \"$JOSEPH_FILES_DIR/started\"\nexec cat\n")
     File.chmod!(command, 0o755)
-    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
     File.write!(Path.join(home, ".claude/settings.json"), "{ not settings")
 
     refused = {:error, {:sandbox, :claude_settings}}
     assert ClaudeCode.sandbox_needs() == {:error, :claude_settings}
     assert Harness.launch_context(session, ClaudeCode, []) == refused
-    assert ClaudeCode.start(session, "the brief", launch) == refused
 
     assert ClaudeCode.status(session) == :exited
     refute File.exists?(Path.join(Joseph.Files.dir(session.id), "started"))

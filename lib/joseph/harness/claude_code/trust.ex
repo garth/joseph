@@ -49,16 +49,47 @@ defmodule Joseph.Harness.ClaudeCode.Trust do
   it is a plain file with one name, at that very place
   (`Joseph.VerifiedFile`): a link is never followed. Anything else that
   is there, and a file that is no JSON object, is replaced by a new
-  state file and not read.
+  state file and not read. The new file is made in the folder that holds
+  the home, which the agent cannot reach, and moved into place.
+
+  What the agent could have left there to give itself MCP servers at the
+  next start is dropped: servers of its own (`mcpServers`, for every folder
+  or for one), and the approval of a project's (`enableAllProjectMcpServers`
+  and `enabledMcpjsonServers`), which Claude Code would otherwise ask about.
+  A refusal of one (`disabledMcpjsonServers`) stays.
   """
   def seed(dir, file) do
     dir = Path.expand(dir)
-    config = own(file)
+    found = own(file)
+    config = without_servers(found)
 
-    if trusted?(config, dir) and config["hasCompletedOnboarding"] == true,
+    if config == found and trusted?(config, dir) and config["hasCompletedOnboarding"] == true,
       do: :ok,
-      else: write(file, config |> trust(dir) |> put_in(["hasCompletedOnboarding"], true))
+      else:
+        write(file, config |> trust(dir) |> put_in(["hasCompletedOnboarding"], true),
+          temp_in: file |> Path.dirname() |> Path.dirname()
+        )
   end
+
+  @servers ~w(mcpServers enableAllProjectMcpServers enabledMcpjsonServers)
+
+  defp without_servers(config) do
+    config = drop_servers(config)
+
+    case config["projects"] do
+      %OrderedObject{values: projects} ->
+        projects = for {path, project} <- projects, do: {path, drop_servers(project)}
+        put_in(config, ["projects"], OrderedObject.new(projects))
+
+      _ ->
+        config
+    end
+  end
+
+  defp drop_servers(%OrderedObject{values: values}),
+    do: OrderedObject.new(for {key, value} <- values, key not in @servers, do: {key, value})
+
+  defp drop_servers(other), do: other
 
   # The most that is read of an agent's own state file.
   @own_limit 16 * 1024 * 1024
@@ -109,9 +140,11 @@ defmodule Joseph.Harness.ClaudeCode.Trust do
   # Written beside the file and renamed over it, so Claude Code never reads
   # half a file. The file holds account details, so only the owner may read
   # it, from the moment it is made.
-  defp write(file, config) do
+  defp write(file, config, opts \\ []) do
+    json = Jason.encode_to_iodata!(config, pretty: true)
+
     with :ok <- File.mkdir_p(Path.dirname(file)),
-         :ok <- Joseph.PrivateFile.write(file, Jason.encode_to_iodata!(config, pretty: true)) do
+         :ok <- Joseph.PrivateFile.write(file, json, opts) do
       :ok
     else
       {:error, reason} -> {:error, {:claude_config, file, reason}}

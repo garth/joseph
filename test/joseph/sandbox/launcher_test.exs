@@ -5,6 +5,7 @@ defmodule Joseph.Sandbox.LauncherTest do
   use ExUnit.Case, async: true
 
   import Joseph.SandboxHelpers
+  import Joseph.SandboxInside, only: [wait_for: 1]
 
   alias Joseph.Harness.Tmux
   alias Joseph.Sandbox
@@ -41,7 +42,7 @@ defmodule Joseph.Sandbox.LauncherTest do
     assert script =~
              ~s(exec '/somewhere/bwrap' --clearenv "$@" --json-status-fd 7 --args 9 -- /bin/sh -c ')
 
-    assert script =~ ~s(' sh '' -- 'claude' '--flag'\n)
+    assert String.ends_with?(script, "' sh ''\n")
     assert script =~ "exec 8> '#{dir}/sandbox.inside' 7> '#{dir}/sandbox.status'"
     # What the agent keeps of the server's environment is named, one by one.
     assert script =~ ~s(if [ "${PATH+x}" ]; then set -- "$@" --setenv PATH "$PATH"; fi)
@@ -62,6 +63,13 @@ defmodule Joseph.Sandbox.LauncherTest do
     assert {"HOME", "/home/someone"} in settings
     assert String.ends_with?(File.read!(file), <<0>>)
 
+    # The agent's command, which has the brief in it, is not in the launcher
+    # but in a private file that the shell inside reads.
+    refute script =~ "--flag"
+    agent = Path.join(dir, "sandbox.agent")
+    assert Bitwise.band(File.stat!(agent).mode, 0o777) == 0o600
+    assert File.read!(agent) =~ ~r/\Aset -- 'claude' '--flag'\n/
+
     # Where the sandbox says it is there is private too, and empty.
     inside = Path.join(dir, "sandbox.inside")
     assert %File.Stat{mode: mode, size: 0} = File.stat!(inside)
@@ -76,11 +84,12 @@ defmodule Joseph.Sandbox.LauncherTest do
     assert File.read!(inside) == ""
   end
 
-  test "a start that is given up leaves neither file behind", %{dir: dir} do
+  test "a start that is given up leaves none of the files behind", %{dir: dir} do
     Tmux.launcher(dir, ["claude"], %{"JOSEPH_MCP_TOKEN" => @token}, %{sandbox: sandbox()})
     Tmux.remove_launcher(dir)
-    refute File.exists?(Path.join(dir, "sandbox.args"))
-    refute File.exists?(Path.join(dir, "launch.sh"))
+
+    for name <- ~w(sandbox.args sandbox.agent launch.sh),
+        do: refute(File.exists?(Path.join(dir, name)))
   end
 
   test "a name that is no name, or a zero byte, is refused before anything is written", %{
@@ -99,6 +108,33 @@ defmodule Joseph.Sandbox.LauncherTest do
     end
 
     refute File.exists?(Path.join(dir, "sandbox.args"))
+  end
+
+  test "a launcher that could not be written leaves neither the token nor the brief", %{dir: dir} do
+    left = fn ->
+      Enum.filter(~w(sandbox.args sandbox.agent), &File.exists?(Path.join(dir, &1)))
+    end
+
+    env = %{"JOSEPH_MCP_TOKEN" => @token}
+
+    # Refused after the brief was written.
+    assert_raise ArgumentError, fn ->
+      Tmux.launcher(dir, ["claude", "the brief"], %{"A B" => "x"}, %{sandbox: sandbox()})
+    end
+
+    assert left.() == []
+
+    # Something in the way of a file that is written after both of them.
+    for name <- ~w(sandbox.inside launch.sh) do
+      File.mkdir_p!(Path.join([dir, name, "in-the-way"]))
+
+      assert_raise File.Error, fn ->
+        Tmux.launcher(dir, ["claude", "the brief"], env, %{sandbox: sandbox()})
+      end
+
+      assert left.() == []
+      File.rm_rf!(Path.join(dir, name))
+    end
   end
 
   # A sandbox that bubblewrap can make here, with `out` to write in.
@@ -142,14 +178,14 @@ defmodule Joseph.Sandbox.LauncherTest do
     assert "PATH=#{System.get_env("PATH")}" in seen
     refute Enum.any?(seen, &String.starts_with?(&1, "LEFT_OUT="))
     refute Enum.any?(seen, &String.starts_with?(&1, "JOSEPH_SECRET"))
-    # Neither the file of options nor the one the sandbox reports in is
-    # left open for the agent.
+    # Neither the file of options, nor the one with the agent's command, nor
+    # the one the sandbox reports in is left open for the agent.
     open = out |> Path.join("fds") |> File.read!() |> String.split()
-    refute "9" in open
-    refute "8" in open
+    for descriptor <- ~w(6 8 9), do: refute(descriptor in open)
 
     refute File.exists?(path)
     refute File.exists?(Path.join(dir, "sandbox.args"))
+    refute File.exists?(Path.join(dir, "sandbox.agent"))
     # The sandbox said from inside that it was there.
     assert File.read!(Path.join(dir, "sandbox.inside")) == "inside\n"
   end
@@ -188,6 +224,58 @@ defmodule Joseph.Sandbox.LauncherTest do
     assert {_, status} = run(sh, path)
     assert status in [126, 127]
     assert File.read!(inside) == ""
+  end
+
+  @tag skip: !usable?() && "bubblewrap cannot make a sandbox here"
+  test "run for real, only the agent itself has the brief on its command line", %{dir: dir} do
+    out = Path.join(dir, "out")
+    File.mkdir_p!(out)
+    brief = "an invented brief, it's #{System.unique_integer([:positive])}\n$HOME `id`"
+
+    # The agent says what it was given, and stays until it is told to end.
+    script = ~s(printf %s "$1" > "#{out}/given"; until [ -e "#{out}/end" ]; do sleep 0.05; done)
+    agent = ["sh", "-c", script, "agent", brief]
+    [sh, path] = Tmux.launcher(dir, agent, %{}, %{sandbox: real_sandbox(dir, out)})
+    refute File.read!(path) =~ "an invented brief"
+
+    run = Task.async(fn -> run(sh, path) end)
+    assert wait_for(fn -> File.read(Path.join(out, "given")) == {:ok, brief} end)
+
+    # The sandbox's own processes are there to be looked at, and of all that
+    # run only the agent has the brief.
+    lines = for file <- Path.wildcard("/proc/[0-9]*/cmdline"), do: File.read(file)
+    lines = for {:ok, line} <- lines, do: String.split(line, <<0>>)
+    assert Enum.any?(lines, &(bwrap() in &1))
+    marked = Enum.filter(lines, fn line -> Enum.any?(line, &(&1 =~ brief)) end)
+    assert [["sh", "-c", ^script, "agent", ^brief | _]] = marked
+
+    File.write!(Path.join(out, "end"), "")
+    assert {_, 0} = Task.await(run)
+  end
+
+  @tag skip: !usable?() && "bubblewrap cannot make a sandbox here"
+  test "run for real, what has to be done first is done, or there is no agent", %{dir: dir} do
+    out = Path.join(dir, "out")
+    File.mkdir_p!(out)
+    inside = Path.join(dir, "sandbox.inside")
+    agent = ["sh", "-c", ~s(echo "ran $KEPT" > "#{out}/ran"; sleep 0.5)]
+
+    # It has the agent's command as its arguments, and what it sets or takes
+    # away the agent has.
+    start = fn prepare ->
+      note = %{sandbox: real_sandbox(dir, out), prepare: prepare}
+      [sh, path] = Tmux.launcher(dir, agent, %{"KEPT" => "an invented key"}, note)
+      {_output, status} = run(sh, path)
+      {status, File.read!(inside), File.read(Path.join(out, "ran"))}
+    end
+
+    assert start.(~s(echo "$1" > "#{out}/first"; unset KEPT)) ==
+             {0, "preparing\nprepared\ninside\n", {:ok, "ran \n"}}
+
+    assert File.read!(Path.join(out, "first")) == "sh\n"
+    File.rm!(Path.join(out, "ran"))
+
+    assert start.("return 1") == {71, "preparing\n", {:error, :enoent}}
   end
 
   # The server judges a folder and bubblewrap mounts it a moment later.

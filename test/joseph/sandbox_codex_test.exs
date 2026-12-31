@@ -17,7 +17,7 @@ defmodule Joseph.SandboxCodexTest do
 
   @thread "0198a3c4-5d6e-7f80-91a2-b3c4d5e6f708"
   @linked "0198a3c4-5d6e-7f80-91a2-b3c4d5e6f709"
-  @sign_in ~s({"invented":"shared sign-in"})
+  @sign_in ~s({"OPENAI_API_KEY":"an invented shared key"})
 
   setup do
     task =

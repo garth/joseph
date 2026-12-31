@@ -11,7 +11,12 @@ defmodule Joseph.Harness.OpenCode.Transcript do
   A session in the sandbox (`Joseph.Sandbox`) has its database in its own
   home, with settings and plugins the task can write beside it, so its
   export runs in the sandbox too (`Joseph.Sandbox.run_in_home/4`), and
-  the server only reads what it prints.
+  the server only reads what it prints. OpenCode makes a database where it
+  finds none, and a log, folders and settings beside it. So the export
+  runs only when the task's database is there, and is told to keep all the
+  rest in the sandbox's `/run`, which goes when it ends. The database is
+  the one in the home and no copy, so what an agent at work has written to
+  SQLite's write-ahead log is read too.
 
   The format is not a documented interface. This is what OpenCode 2.3
   writes: `info`, the session, and `messages`, in order, each with a
@@ -81,8 +86,21 @@ defmodule Joseph.Harness.OpenCode.Transcript do
     ErlangError -> {:error, :missing}
   end
 
-  defp run(%{sandbox: true} = session, command, args, opts, _dir),
-    do: Joseph.Sandbox.run_in_home(session, command, args, opts)
+  # Run by the shell in the sandbox, where the task's home is and where a
+  # link the task made leads nowhere outside it.
+  @if_there ~s([ -f "$OPENCODE_DB" ] || exit 1; exec "$@")
+
+  defp run(%{sandbox: true} = session, command, args, opts, _dir) do
+    database = Path.join(Joseph.Sandbox.user_home(), ".local/share/opencode/opencode.db")
+
+    env =
+      [{"OPENCODE_DB", database}] ++
+        for name <- ~w(DATA STATE CACHE CONFIG),
+            do: {"XDG_#{name}_HOME", "/run/opencode/" <> String.downcase(name)}
+
+    args = ["-c", @if_there, "sh", command | args]
+    Joseph.Sandbox.run_in_home(session, "/bin/sh", args, [env: env] ++ opts)
+  end
 
   defp run(_session, command, args, opts, dir),
     do: Joseph.Command.run(command, args, [cd: dir] ++ opts)

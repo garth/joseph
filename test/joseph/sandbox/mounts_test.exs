@@ -29,7 +29,8 @@ defmodule Joseph.Sandbox.MountsTest do
     # the one tmux gave.
     refute "--unshare-net" in args
     refute "--share-net" in args
-    assert Enum.take(args, -2) == ["--chdir", "/w"]
+    # Bubblewrap's own root is closed once everything is mounted in it.
+    assert Enum.take(args, -4) == ["--remount-ro", "/", "--chdir", "/w"]
   end
 
   test "the home is the task's own at the user's path, and /tmp its own" do
