@@ -81,7 +81,8 @@ defmodule Joseph.SandboxCopilotTest do
       echo "token=$COPILOT_GITHUB_TOKEN"
       echo "allow=$COPILOT_ALLOW_ALL"
       echo "hooks=$(env | grep -c core.hooksPath)"
-      echo "arguments:$*"
+      # Not echo, which in some shells turns \\n in a word into a new line.
+      printf 'arguments:%s\\n' "$*"
       echo "copilot holds:$(ls -A "$copilot" | sort | tr '\\n' ' ')"
       echo "rules=$(cat "$copilot/copilot-instructions.md")"
       echo "skill=$(cat "$copilot/skills/one/SKILL.md")"
@@ -170,7 +171,7 @@ defmodule Joseph.SandboxCopilotTest do
     stand_in(context.command, """
     #!/bin/sh
     echo "allow=$COPILOT_ALLOW_ALL" > "$JOSEPH_FILES_DIR/probe.part"
-    echo "arguments:$*" >> "$JOSEPH_FILES_DIR/probe.part"
+    printf 'arguments:%s\\n' "$*" >> "$JOSEPH_FILES_DIR/probe.part"
     mv "$JOSEPH_FILES_DIR/probe.part" "$JOSEPH_FILES_DIR/probe"
     exec cat
     """)

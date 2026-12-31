@@ -102,7 +102,8 @@ defmodule Joseph.SandboxOpenCodeTest do
     {
       echo "home=$HOME"
       echo "names:$(env | cut -d= -f1 | sort | tr '\\n' ' ')"
-      echo "arguments:$*"
+      # Not echo, which in some shells turns \\n in a word into a new line.
+      printf 'arguments:%s\\n' "$*"
       echo "imported=$(cat "$data/imported")"
       echo "data holds:$(ls -A "$data" | tr '\\n' ' ')"
       echo "hooks=$(env | grep -c core.hooksPath)"

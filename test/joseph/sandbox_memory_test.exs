@@ -51,9 +51,10 @@ defmodule Joseph.SandboxMemoryTest do
 
       stand_in(context.command, """
       #!/bin/sh
-      tail /dev/zero
+      # From a pipe: not every tail keeps what it reads from a device.
+      head -c 200000000 /dev/zero | tail > /dev/null
       echo "status=$?" > "$JOSEPH_FILES_DIR/probe.part"
-      echo "arguments:$(echo "$*" | tr '\\n' ' ')" >> "$JOSEPH_FILES_DIR/probe.part"
+      echo "arguments:$(printf '%s' "$*" | tr '\\n' ' ')" >> "$JOSEPH_FILES_DIR/probe.part"
       echo "names:$(env | cut -d= -f1 | sort | tr '\\n' ' ')" >> "$JOSEPH_FILES_DIR/probe.part"
       [ -e /proc/self/fd/9 ] && echo "the options file is still open" >> "$JOSEPH_FILES_DIR/probe.part"
       mv "$JOSEPH_FILES_DIR/probe.part" "$JOSEPH_FILES_DIR/probe"
@@ -115,7 +116,9 @@ defmodule Joseph.SandboxMemoryTest do
       #!/bin/sh
       echo started > "$JOSEPH_FILES_DIR/probe"
       sleep 1
-      exec tail /dev/zero
+      # The shell itself, which is the agent here, takes 200 MB.
+      kept=$(head -c 200000000 /dev/zero | tr '\\0' a)
+      echo "survived" > "$JOSEPH_FILES_DIR/probe"
       """)
 
       assert {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])

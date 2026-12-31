@@ -70,7 +70,8 @@ defmodule Joseph.SandboxCodexTest do
     {
       echo "home=$HOME"
       echo "names:$(env | cut -d= -f1 | sort | tr '\\n' ' ')"
-      echo "arguments:$*"
+      # Not echo, which in some shells turns \\n in a word into a new line.
+      printf 'arguments:%s\\n' "$*"
       echo "codex holds:$(ls -A "$codex" | sort | tr '\\n' ' ')"
       echo "skills:$(ls -A "$codex/skills" | sort | tr '\\n' ' ')"
       echo "link=$(readlink "$codex/auth.json")"
