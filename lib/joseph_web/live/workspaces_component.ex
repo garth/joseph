@@ -260,9 +260,16 @@ defmodule JosephWeb.WorkspacesComponent do
          %{} = workspace <- kept(socket, id) do
       {:noreply,
        socket
-       |> assign(:removal, %{removal | busy: true})
+       |> assign(removal: %{removal | busy: true}, said: nil)
        |> start_async(:removal, fn ->
-         {id, Workspaces.discard(workspace, loss, unknown: removal.unknown)}
+         # In a process of its own, so that a page that goes, as when a
+         # phone loses its connection, does not stop a deletion half way.
+         deletion =
+           Task.Supervisor.async_nolink(Joseph.Sessions.CleanupSupervisor, fn ->
+             Workspaces.discard(workspace, loss, unknown: removal.unknown)
+           end)
+
+         {id, Task.await(deletion, :infinity)}
        end)}
     else
       _ -> {:noreply, socket}
@@ -283,7 +290,11 @@ defmodule JosephWeb.WorkspacesComponent do
 
       {%{id: ^id} = removal, {:changed, loss}} ->
         removal = %{removal | loss: loss, changed: true, unknown: false, busy: false}
-        {:noreply, assign(socket, :removal, removal)}
+
+        # Beside the box too, which is not on the page when the overlay was
+        # closed meanwhile.
+        said = "Nothing was removed: something in the repository has changed."
+        {:noreply, assign(socket, removal: removal, said: said)}
 
       {%{id: ^id}, {:kept, reason}} ->
         {:noreply,

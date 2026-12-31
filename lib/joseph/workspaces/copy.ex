@@ -824,7 +824,10 @@ defmodule Joseph.Workspaces.Copy do
     all_writable(path)
 
     with {:ok, _} = done <- File.rm_rf(path) do
-      File.rm(path <> ".given")
+      with {:error, reason} when reason != :enoent <- File.rm(path <> ".given") do
+        Logger.warning("The server could not delete #{path}.given: #{reason}")
+      end
+
       done
     end
   end

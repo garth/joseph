@@ -57,6 +57,14 @@ defmodule JosephWeb.WorkspacesRemovalTest do
     Application.put_env(:joseph, :git_jail, jail)
   end
 
+  defp wait_until(check, tries \\ 250) do
+    cond do
+      check.() -> :ok
+      tries == 0 -> flunk("waited in vain")
+      true -> Process.sleep(20) && wait_until(check, tries - 1)
+    end
+  end
+
   defp git!(dir, args) do
     args = ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.com" | args]
     {output, 0} = System.cmd("git", args, stderr_to_stdout: true)
@@ -171,6 +179,68 @@ defmodule JosephWeb.WorkspacesRemovalTest do
     push_to(view, "#workspaces-menu", "open")
     render_async(view, 5_000)
     assert text(view, "workspaces", "#workspaces-status") =~ "other was removed"
+  end
+
+  test "a removal that stopped for a change says so when the overlay opens again", context do
+    %{conn: conn, kept: kept, base: base} = context
+    view = open(conn)
+    go = Path.join(base, "go")
+    late = Path.join([Copy.root(), ".removing", "app", Path.basename(kept.path), "late.txt"])
+    before_deletion(base, "while [ ! -e '#{go}' ]; do sleep 0.05; done; echo x > '#{late}'")
+    id = "ws-" <> kept.id
+
+    act(view, "removal", %{"id" => id})
+    push_to(view, "#workspaces-menu", "remove", %{"id" => id})
+    push_to(view, "#workspaces-menu", "close")
+    File.touch!(go)
+    render_async(view, 5_000)
+    push_to(view, "#workspaces-menu", "open")
+    render_async(view, 5_000)
+
+    said = text(view, "workspaces", "#workspaces-status")
+    assert said =~ "Nothing was removed: something in the repository has changed"
+    assert File.exists?(Path.join(kept.path, "late.txt"))
+  end
+
+  test "two pages that remove the same repository do it once", context do
+    %{conn: conn, kept: kept, base: base} = context
+    [first, second] = [open(conn), open(conn)]
+    go = Path.join(base, "go")
+    before_deletion(base, "while [ ! -e '#{go}' ]; do sleep 0.05; done")
+    id = "ws-" <> kept.id
+
+    for view <- [first, second], do: act(view, "removal", %{"id" => id})
+
+    for view <- [first, second],
+        do: push_to(view, "#workspaces-menu", "remove", %{"id" => id})
+
+    File.touch!(go)
+    for view <- [first, second], _ <- 1..2, do: render_async(view, 5_000)
+
+    said = for view <- [first, second], do: text(view, "workspaces", "#workspaces-status")
+    assert Enum.count(said, &(&1 =~ "task was removed")) == 1
+    assert Enum.count(said, &(&1 =~ "the workspace is gone already")) == 1
+    refute File.exists?(kept.path)
+  end
+
+  test "a removal goes on when the page that began it goes", context do
+    %{conn: conn, kept: kept, base: base} = context
+    view = open(conn)
+    [go, began] = for name <- ~w(go began), do: Path.join(base, name)
+    before_deletion(base, "touch '#{began}'; while [ ! -e '#{go}' ]; do sleep 0.05; done")
+    id = "ws-" <> kept.id
+    act(view, "removal", %{"id" => id})
+    push_to(view, "#workspaces-menu", "remove", %{"id" => id})
+    wait_until(fn -> File.exists?(began) end)
+
+    Process.flag(:trap_exit, true)
+    ref = Process.monitor(view.pid)
+    Process.exit(view.pid, {:shutdown, :closed})
+    assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+    File.touch!(go)
+
+    wait_until(fn -> Workspaces.get(kept.id).removed_at != nil end)
+    refute File.exists?(kept.path)
   end
 
   test "the box says when the server could not read all of it", %{conn: conn, kept: kept} do

@@ -4,6 +4,7 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
   # always has.
   use Joseph.DataCase
 
+  import ExUnit.CaptureLog
   import Joseph.SessionHelpers
 
   alias Joseph.Harness.Fake
@@ -80,6 +81,20 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
     File.rename!(mine.path <> ".given", Path.join(removing, Path.basename(mine.path) <> ".given"))
     File.chmod!(removing, 0o000)
     removing
+  end
+
+  # Has `script` run each time the server asks git for its worktrees.
+  defp before_listing(base, script) do
+    path = Path.join(base, "slow-bwrap")
+
+    File.write!(path, """
+    #!/bin/sh
+    case "$*" in *"worktree list"*) #{script} ;; esac
+    exec #{System.find_executable("bwrap")} "$@"
+    """)
+
+    File.chmod!(path, 0o700)
+    Application.put_env(:joseph, :git_jail, path)
   end
 
   defp registered(source), do: git!(source, ["worktree", "list", "--porcelain"])
@@ -565,9 +580,14 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
           end
         ]
 
-        swept = Workspaces.sweep_missing()
+        # The branch asked for in the other form gets the same answer.
+        other = if workspace.copy, do: &worktree/1, else: &own/1
+        answers = if(workspace.branch, do: [other.(workspace.branch)], else: []) ++ answers
+
+        {swept, log} = with_log(fn -> Workspaces.sweep_missing() end)
         released = Workspaces.release(workspace)
         File.chmod!(parent, mode)
+        assert log =~ "could not look at #{workspace.path}: permission denied"
 
         for answer <- answers do
           assert {:error, {:git, reason}} = answer
@@ -579,6 +599,97 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
         assert Workspaces.get(workspace.id).removed_at == nil
         assert Workspaces.occupy(workspace, fn _ -> :used end) == :used
       end
+    end
+
+    test "never forgets a workspace while the folder that holds it is not there", context do
+      assert {:ok, mine} = own("task-one")
+      assert {:ok, shared} = worktree("task-two")
+      assert {:ok, scratch} = Workspaces.create(%{type: "scratch"})
+      assert {:ok, gone} = own("task-three")
+      File.rm_rf!(gone.path)
+      assert {:ok, nothing} = Workspaces.would_lose(gone)
+
+      # As when the disk they are on is not mounted.
+      for {workspace, disk} <- [
+            {mine, Copy.root()},
+            {shared, Path.dirname(shared.path)},
+            {scratch, Path.dirname(scratch.path)}
+          ] do
+        File.rename!(disk, disk <> "-away")
+        on_exit(fn -> File.rename(disk <> "-away", disk) end)
+
+        occupied = Workspaces.occupy(workspace, fn _ -> :used end)
+
+        kept =
+          [Workspaces.release(workspace)] ++
+            if workspace.copy,
+              do: [Workspaces.would_lose(workspace), Workspaces.discard(workspace, nothing)],
+              else: []
+
+        swept = Workspaces.sweep_missing()
+        File.rename!(disk <> "-away", disk)
+
+        assert {:error, {:git, reason}} = occupied
+        assert reason =~ "#{Path.dirname(workspace.path)}, is not there"
+        for answer <- kept, do: assert({:kept, _reason} = answer)
+        refute workspace.id in Enum.map(swept, & &1.id)
+        assert Workspaces.get(workspace.id).removed_at == nil
+        assert Workspaces.occupy(workspace, fn _ -> :used end) == :used
+      end
+
+      assert registered(context.source) =~ shared.path
+    end
+
+    test "never forgets a repository that waits to be put back where a link leads nowhere" do
+      assert {:ok, mine} = own("task-one")
+      aside = Path.join([Copy.root(), ".removing", "app", Path.basename(mine.path)])
+      File.mkdir_p!(Path.dirname(aside))
+      for end_of <- ["", ".given"], do: File.rename!(mine.path <> end_of, aside <> end_of)
+      File.ln_s!("/nowhere", mine.path)
+
+      assert Workspaces.sweep_missing() == []
+      assert {:error, {:git, reason}} = Workspaces.occupy(mine, fn _ -> :used end)
+      assert reason =~ "is not a folder"
+      assert {:kept, _reason} = Workspaces.release(mine)
+      assert Workspaces.get(mine.id).removed_at == nil
+
+      File.rm!(mine.path)
+      assert Workspaces.occupy(mine, fn _ -> :used end) == :used
+      assert File.dir?(mine.path)
+    end
+
+    test "leaves a worktree that comes back while the server asks git about it", context do
+      for look <- [&Workspaces.release/1, &Workspaces.occupy(&1, fn _ -> :used end), :sweep] do
+        assert {:ok, shared} = worktree("task-two")
+        away = Path.join(context.base, "away")
+        File.rename!(shared.path, away)
+        before_listing(context.base, "[ -d '#{away}' ] && mv '#{away}' '#{shared.path}'")
+        if look == :sweep, do: assert(Workspaces.sweep_missing() == []), else: look.(shared)
+
+        assert File.exists?(Path.join(shared.path, "a.txt"))
+        assert registered(context.source) =~ shared.path
+        assert Workspaces.get(shared.id).removed_at == nil
+        assert Workspaces.occupy(shared, fn _ -> :used end) == :used
+      end
+    end
+
+    test "keeps the row of a missing worktree while git cannot be asked about it", context do
+      assert {:ok, shared} = worktree("task-two")
+      File.rm_rf!(shared.path)
+      git = Path.join(context.source, ".git")
+      File.rename!(git, git <> "-away")
+
+      log = capture_log(fn -> assert Workspaces.sweep_missing() == [] end)
+      assert log =~ "is not a git repository"
+      assert {:error, _reason} = Workspaces.occupy(shared, fn _ -> :used end)
+      assert Workspaces.get(shared.id).removed_at == nil
+
+      # Git still had its branch, and lets go of it now.
+      File.rename!(git <> "-away", git)
+      assert registered(context.source) =~ shared.path
+      assert [%Workspace{}] = Workspaces.sweep_missing()
+      refute registered(context.source) =~ shared.path
+      assert {:ok, _new} = worktree("task-two")
     end
 
     test "does not use a repository whose record waits to be put back" do
@@ -630,6 +741,7 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
         # One that was made while the workspaces were kept somewhere else.
         if branch == "task-two" do
           gone = Path.join(context.base, "gone/.sandboxed/app/task-two")
+          File.mkdir_p!(Path.dirname(gone))
           mine |> Ecto.Changeset.change(path: gone) |> Joseph.Repo.update!()
         end
 

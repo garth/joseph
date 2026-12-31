@@ -4,6 +4,8 @@ defmodule Joseph.Workspaces.CopyTest do
   # remote, and the task's repository made from it.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias Joseph.Workspaces.{Copy, Git}
 
   @moduletag :bwrap
@@ -853,6 +855,15 @@ defmodule Joseph.Workspaces.CopyTest do
 
       assert {:kept, {:partly_removed, :eacces}} = Copy.delete(path, check)
       assert File.ls!(Path.join(shut, Path.basename(path))) == []
+    end
+
+    test "says in the log when its record could not be deleted with it", %{path: path} do
+      File.rm!(path <> ".given")
+      File.mkdir!(path <> ".given")
+      log = capture_log(fn -> assert :ok = Copy.delete(path, fn _ -> {:ok, nil} end) end)
+      refute File.exists?(path)
+      assert log =~ "could not delete"
+      assert log =~ Path.basename(path) <> ".given"
     end
 
     test "puts it back after the server stopped in the middle", %{path: path} do

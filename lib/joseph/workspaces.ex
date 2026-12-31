@@ -796,7 +796,7 @@ defmodule Joseph.Workspaces do
       with {:ok, workspace} <- kept_copy(workspace),
            :ok <- if(shown.unread == [] or opts[:unknown], do: :ok, else: {:kept, :unknown}),
            :ok <- discard_seen(workspace, shown) do
-        mark_removed(workspace)
+        mark_gone(workspace)
       end
     end)
   end
@@ -817,15 +817,14 @@ defmodule Joseph.Workspaces do
   defp kept_copy(%Workspace{id: id}) do
     case get(id) do
       %Workspace{copy: true, removed_at: nil} = workspace ->
-        cond do
-          in_use?(workspace) ->
-            {:kept, :in_use}
-
-          there?(workspace) and match?({:error, _}, placed(workspace)) ->
-            {:kept, {:copy_outside, workspace.path}}
-
-          true ->
-            put_back(workspace)
+        with false <- in_use?(workspace),
+             :there <- presence(workspace),
+             :ok <- placed(workspace) do
+          {:ok, workspace}
+        else
+          true -> {:kept, :in_use}
+          :gone -> {:ok, workspace}
+          {:error, reason} -> {:kept, reason}
         end
 
       %Workspace{removed_at: nil} ->
@@ -833,17 +832,6 @@ defmodule Joseph.Workspaces do
 
       _gone ->
         {:kept, :already_removed}
-    end
-  end
-
-  # A repository that is not at its path is gone only when it does not wait
-  # to be put back there either. One that is there may still lack the
-  # server's record of it, and without that everything in it looks like the
-  # task's own work.
-  defp put_back(workspace) do
-    case Copy.put_back(workspace.path) do
-      :ok -> {:ok, workspace}
-      {:error, reason} -> {:kept, reason}
     end
   end
 
@@ -896,8 +884,8 @@ defmodule Joseph.Workspaces do
   branch, than the copy given: a worktree relabelled with the branch it
   has checked out is no longer the one asked for. A task's own repository
   that could not be put back whole (`Joseph.Workspaces.Copy.put_back/1`)
-  gives that error, and `fun` is not called. So does a directory that the
-  server cannot look at, which it does not take for gone.
+  gives that error, and `fun` is not called. So does a directory that is
+  not certainly gone, such as one the server cannot look at.
   """
   def occupy(%Workspace{} = workspace, fun) when is_function(fun, 1) do
     locked(workspace, fn ->
@@ -951,53 +939,70 @@ defmodule Joseph.Workspaces do
   # A worktree that git still holds after the prune, as it does a locked
   # one (on a disk that is not mounted, say), may come back, and its branch
   # cannot have another worktree meanwhile, so its row stays as it is:
-  # `{:error, {:worktree_held, path, branch}}`. So does the row of a task's
-  # own repository that could not be put back (`Copy.put_back/1`), and of
-  # any whose directory cannot be looked at (`looked_at/1`).
+  # `{:error, {:worktree_held, path, branch}}`. So does the row of one that
+  # git cannot be asked about, and of any that is not certainly gone
+  # (`presence/1`).
   defp put_right_missing(%Workspace{} = workspace) do
-    with :ok <- looked_at(workspace), do: forget_missing(workspace)
-  end
-
-  defp forget_missing(workspace) do
-    case forget_worktree(workspace) do
-      {:error, {:worktree_held, _path, _branch}} = held ->
-        held
-
-      {:error, _reason} = not_back when workspace.copy ->
-        not_back
-
-      _forgotten ->
-        {:removed, workspace} = mark_removed(workspace)
-        note_removal(workspace, "missing")
-        {:ok, workspace}
+    with :gone <- presence(workspace),
+         forgotten = forget_worktree(workspace),
+         :gone <- presence(workspace),
+         :ok <- forgotten,
+         {:removed, workspace} <- mark_gone(workspace) do
+      note_removal(workspace, "missing")
+      {:ok, workspace}
+    else
+      :there -> {:error, still_there(workspace)}
+      {:kept, reason} -> {:error, reason}
+      {:error, _reason} = error -> error
     end
   end
 
-  # `:ok` for a directory that is there or is certainly gone. Any other
-  # answer, as when the folder it is in cannot be read, says nothing about
-  # the files, so the workspace is kept.
-  defp looked_at(%Workspace{path: path}) do
-    case File.stat(path) do
-      {:ok, %File.Stat{type: :directory}} -> :ok
-      {:error, :enoent} -> :ok
-      {:ok, _not_a_directory} -> not_looked_at(path, :enotdir)
-      {:error, reason} -> not_looked_at(path, reason)
+  # Whether the workspace's files are there, which every path that marks
+  # one removed asks: `:there`, `:gone`, or an error when nobody can tell.
+  # It is gone only when the folder it was in is there, as it is not when
+  # its disk is not mounted, and nothing is at its path, a link that leads
+  # nowhere included. A task's own repository may also wait to be put back.
+  defp presence(%Workspace{path: path} = workspace) do
+    with :ok <- if(workspace.copy, do: Copy.put_back(path), else: :ok) do
+      case {File.stat(Path.dirname(path)), File.lstat(path)} do
+        {_folder, {:ok, _}} ->
+          :there
+
+        {{:ok, _}, {:error, :enoent}} ->
+          :gone
+
+        {{:error, :enoent}, _} ->
+          {:error,
+           {:git,
+            "the folder that holds it, #{Path.dirname(path)}, is not there, so its files may " <>
+              "be on a disk that is not mounted. If they are gone for good, make that folder again"}}
+
+        {_folder, {:error, reason}} ->
+          {:error, {:git, "the server could not look at #{path}: #{:file.format_error(reason)}"}}
+      end
     end
   end
 
-  defp not_looked_at(path, reason),
-    do: {:error, {:git, "the server could not look at #{path}: #{:file.format_error(reason)}"}}
+  # Marks the workspace removed if it is gone, looked at just before.
+  defp mark_gone(workspace) do
+    case presence(workspace) do
+      :gone -> mark_removed(workspace)
+      :there -> {:kept, still_there(workspace)}
+      {:error, reason} -> {:kept, reason}
+    end
+  end
+
+  defp still_there(%Workspace{path: path}) do
+    if File.dir?(path),
+      do: :workspace_changed,
+      else: {:git, "what is at #{path} is not a folder"}
+  end
 
   # Removes a worktree and git's record of it, and checks that git has let
   # go of its branch.
-  # A task's own repository is not on git's list of worktrees, but it may
-  # wait to be put back. One that is back now was not missing after all.
-  defp forget_worktree(%Workspace{type: "repo", copy: true, path: path}) do
-    with :ok <- Copy.put_back(path),
-         do: if(File.dir?(path), do: {:error, :workspace_changed}, else: :ok)
-  end
+  defp forget_worktree(%Workspace{type: "repo", copy: false} = workspace) do
+    %{repo: repo, path: path, branch: branch} = workspace
 
-  defp forget_worktree(%Workspace{type: "repo", repo: repo, path: path, branch: branch}) do
     with {:ok, source} <- source(repo),
          :ok <- Git.remove_worktree(source, path) do
       if Git.worktree_registered?(source, path),
@@ -1101,10 +1106,11 @@ defmodule Joseph.Workspaces do
   working in is left to that session.
 
   Each one is put right under its lock, as `occupy/2` does: git's record
-  of a worktree is pruned and the sessions that used it are told. A
-  directory whose parent is missing too is left alone, since the disk
-  that holds it may only be unmounted, and so is a worktree that git
-  still holds after the prune. The `Joseph.Workspaces.Sweeper` runs this
+  of a worktree is pruned and the sessions that used it are told. One
+  that is not certainly gone is left alone and the reason is logged, as
+  for a directory whose parent is missing too, since the disk that holds
+  it may only be unmounted. So is a worktree that git still holds after
+  the prune. The `Joseph.Workspaces.Sweeper` runs this
   a minute after the server starts and with every sweep after that.
   """
   def sweep_missing do
@@ -1115,6 +1121,7 @@ defmodule Joseph.Workspaces do
         from w in Workspace,
           as: :workspace,
           where: w.type in ["scratch", "repo"] and is_nil(w.removed_at),
+          where: not is_nil(w.path),
           where: is_nil(w.lane) or w.lane != "direct",
           where:
             not exists(
@@ -1124,22 +1131,25 @@ defmodule Joseph.Workspaces do
           order_by: [w.inserted_at, w.id]
       )
 
-    for workspace <- candidates,
-        gone?(workspace),
-        {:ok, workspace} <- [put_right_if_missing(workspace)],
-        do: workspace
+    answers =
+      for workspace <- candidates, missing?(workspace), do: put_right_if_missing(workspace)
+
+    # Once for each reason: a disk that is not mounted can hold hundreds.
+    for reason <- Enum.uniq(for {:error, reason} <- answers, do: reason) do
+      Logger.warning("A missing workspace was not marked removed: #{reason_text(reason)}")
+    end
+
+    for {:ok, workspace} <- answers, do: workspace
   end
 
-  defp gone?(%Workspace{path: path} = workspace) when is_binary(path),
-    do: missing?(workspace) and File.dir?(Path.dirname(path))
-
-  defp gone?(_workspace), do: false
+  defp reason_text({:git, reason}), do: reason
+  defp reason_text(reason), do: explain(reason) || inspect(reason)
 
   defp put_right_if_missing(workspace) do
     locked(workspace, fn ->
       case get(workspace.id) do
         %Workspace{removed_at: nil} = current ->
-          if gone?(current), do: put_right_missing(current), else: :present
+          if missing?(current), do: put_right_missing(current), else: :present
 
         _removed ->
           :already_removed
@@ -1213,7 +1223,7 @@ defmodule Joseph.Workspaces do
 
   defp remove(%Workspace{type: "scratch", path: path} = workspace) do
     case File.rm_rf(path) do
-      {:ok, _} -> mark_removed(workspace)
+      {:ok, _} -> mark_gone(workspace)
       {:error, reason, file} -> {:kept, {:file, file, reason}}
     end
   end
@@ -1232,22 +1242,21 @@ defmodule Joseph.Workspaces do
     # The folder of all of them is asked for first: without it, as on a disk
     # that is not there, a repository that cannot be found is not gone.
     with :ok <- placed(workspace),
-         :ok <- Copy.put_back(path),
-         true <- there?(workspace),
+         :there <- presence(workspace),
          {:ok, source} <- source(workspace.repo),
          :ok <- Copy.delete(path, &settled.(source, &1)) do
-      mark_removed(workspace)
+      mark_gone(workspace)
     else
-      false -> mark_removed(workspace)
+      :gone -> mark_gone(workspace)
       {:kept, _reason} = kept -> kept
       {:error, reason} -> {:kept, reason}
     end
   end
 
   defp remove(%Workspace{type: "repo"} = workspace) do
-    with :ok <- looked_at(workspace),
+    with looked when looked in [:there, :gone] <- presence(workspace),
          :ok <- forget_worktree(workspace) do
-      mark_removed(workspace)
+      mark_gone(workspace)
     else
       {:error, reason} -> {:kept, reason}
     end
@@ -1426,12 +1435,22 @@ defmodule Joseph.Workspaces do
         if copy?, do: add_copy(source, repo, branch), else: add_worktree(source, repo, branch)
 
       %Workspace{copy: kept} = workspace when kept != copy? ->
-        case release(workspace) do
+        looked = locked(workspace, fn -> presence(workspace) end)
+
+        case with(at when at in [:there, :gone] <- looked, do: release(workspace)) do
           {:removed, _workspace} when tries > 1 ->
             branch_worktree(source, repo, branch, copy?, tries - 1)
 
           {:kept, :already_removed} when tries > 1 ->
             branch_worktree(source, repo, branch, copy?, tries - 1)
+
+          # These have a reason of their own, whichever form was asked for.
+          {:error, _reason} = error ->
+            error
+
+          {:kept, reason}
+          when elem(reason, 0) in [:partly_removed, :worktree_held, :copy_outside] ->
+            {:error, reason}
 
           _kept ->
             {:error, {:workspace_form, repo, branch, copy?}}
@@ -1994,6 +2013,12 @@ defmodule Joseph.Workspaces do
     do:
       "the worktree for #{branch} at #{path} has #{current} checked out now, so the task " <>
         "was not started there. Start it again to get a worktree of its own on #{branch}"
+
+  def explain({:unknown_repo, name}), do: "no repository called #{name} is configured"
+  def explain({:not_a_repository, path}), do: "#{path} is not a git repository"
+
+  def explain(:workspace_changed),
+    do: "the workspace changed while the server looked at it. Try again"
 
   def explain({:worktree_held, path, branch}),
     do:

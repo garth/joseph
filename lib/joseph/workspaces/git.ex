@@ -595,7 +595,10 @@ defmodule Joseph.Workspaces.Git do
       run(dir, ["worktree", "remove", path])
     else
       with {:ok, listing} <- output(dir, ["worktree", "list", "--porcelain"]) do
-        if listed?(listing, path), do: run(dir, ["worktree", "remove", path])
+        # Looked at again, as git deletes a worktree that is back by now.
+        if listed?(listing, path) and File.lstat(path) == {:error, :enoent},
+          do: run(dir, ["worktree", "remove", path])
+
         :ok
       end
     end
