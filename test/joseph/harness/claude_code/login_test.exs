@@ -3,13 +3,14 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
   # to write to, so these say which folders and which files are taken.
   # Every sign-in here is invented, and every folder is the test's own,
   # the user's home included. Not async: the folders are application
-  # config.
+  # config. The folder of Codex's sign-in is checked by the same code.
   use ExUnit.Case
 
   import ExUnit.CaptureLog
 
   alias Joseph.Harness.ClaudeCode
   alias Joseph.Harness.ClaudeCode.Login
+  alias Joseph.Harness.Codex
 
   @token "invented-access-token-NEVER-IN-THE-LOG"
   @sign_in Jason.encode!(%{"claudeAiOauth" => %{"accessToken" => @token}})
@@ -304,6 +305,90 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
       File.rm!(Login.file(login))
       File.write!(Login.file(login), @sign_in)
       assert {{:error, :no_claude_login}, log} = needs()
+      assert log =~ "a link is not followed"
+    end
+  end
+
+  describe "the folder of Codex's sign-in" do
+    setup %{dir: dir, home: home} do
+      codex = private!(Path.join(dir, "codex-login"))
+      File.write!(Path.join(codex, "auth.json"), ~s({"invented":"#{@token}"}))
+      Application.put_env(:joseph, Codex, home: Path.join(dir, "codex-home"))
+      File.mkdir_p!(Path.join(home, ".codex"))
+
+      on_exit(fn ->
+        Application.delete_env(:joseph, :codex_login_dir)
+        Application.delete_env(:joseph, Codex)
+      end)
+
+      %{codex: codex}
+    end
+
+    defp codex_needs(folder) do
+      Application.put_env(:joseph, :codex_login_dir, folder)
+      {result, log} = with_log(fn -> Codex.sandbox_needs() end)
+      refute log =~ @token
+      {result, log}
+    end
+
+    test "that is private and holds a sign-in is given to write to", %{codex: codex} do
+      assert {{:ok, needs}, ""} = codex_needs(codex)
+      assert inspect(needs) =~ codex
+      assert Login.check_codex(codex) == {:ok, codex}
+    end
+
+    test "is refused when it is open to others, or a link", %{dir: dir, codex: codex} do
+      File.ln_s!(codex, Path.join(dir, "codex-link"))
+      assert {{:error, :no_codex_login}, log} = codex_needs(Path.join(dir, "codex-link"))
+      assert log =~ "symbolic link"
+
+      File.chmod!(codex, 0o750)
+      assert {{:error, :no_codex_login}, log} = codex_needs(codex)
+      assert log =~ "JOSEPH_CODEX_LOGIN_DIR"
+      assert log =~ "closed to them (mode 0700)"
+    end
+
+    test "is refused when it is Codex's own folder or Claude Code's sign-in",
+         %{dir: dir, home: home, login: login} do
+      own = Path.join(home, ".codex")
+      configured = Path.join(dir, "codex-home")
+
+      for {folder, words} <- [
+            {own, "Codex's own folder"},
+            {Path.join(own, "login"), "Codex's own folder"},
+            {configured, "Codex's own folder"},
+            {login, "the other agent's sign-in"},
+            {Path.join(login, "codex"), "the other agent's sign-in"}
+          ] do
+        File.write!(Path.join(private!(folder), "auth.json"), "{}")
+        assert {{:error, :no_codex_login}, log} = codex_needs(folder)
+        assert log =~ words
+      end
+
+      # The same the other way round: Claude Code's sign-in is not given
+      # from Codex's folders.
+      for {folder, reason} <- [{own, :codex_folder}, {login, :other_sign_in}] do
+        Application.put_env(:joseph, :codex_login_dir, login)
+        assert Login.folder(folder) == {:error, reason}
+      end
+    end
+
+    test "has to hold a JSON object in a plain auth.json", %{dir: dir, codex: codex} do
+      file = Path.join(codex, "auth.json")
+
+      for text <- ["", "not JSON", "[]", ~s("#{@token}")] do
+        File.write!(file, text)
+        assert {{:error, :no_codex_login}, log} = codex_needs(codex)
+        assert log =~ "is not JSON"
+      end
+
+      File.rm!(file)
+      assert {{:error, :no_codex_login}, log} = codex_needs(codex)
+      assert log =~ "auth.json is not in it"
+
+      File.write!(Path.join(dir, "elsewhere.json"), "{}")
+      File.ln_s!(Path.join(dir, "elsewhere.json"), file)
+      assert {{:error, :no_codex_login}, log} = codex_needs(codex)
       assert log =~ "a link is not followed"
     end
   end

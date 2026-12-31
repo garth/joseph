@@ -223,7 +223,7 @@ The waits are set in the server's configuration, in milliseconds or `nil` to tur
 
 ### Tasks in the sandbox
 
-Where the server has a sandbox for tasks, each task's card and page carry a mark: **In the sandbox**, or **Outside the sandbox** with the policy's setting that decided, such as `sandbox.default=off`. A task that must be sandboxed says **Sandbox required** until its agent has started inside. A sandboxed task works in its own folders and cannot read the rest of your files. On a repository it has a repository of its own, and the server pushes its branch and fetches for it. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) has what it sees and how to choose which tasks run in it. A server with no sandbox shows no mark.
+Where the server has a sandbox for tasks, each task's card and page carry a mark: **In the sandbox**, or **Outside the sandbox** with the policy's setting that decided, such as `sandbox.default=off`. A task that must be sandboxed says **Sandbox required** until its agent has started inside. A sandboxed task works in its own folders and cannot read the rest of your files. On a repository it has a repository of its own, and the server pushes its branch and fetches for it. It has a limit on the memory it may hold, and a task that fails because of it says so, with the limit. [Running tasks in a sandbox](setup.md#running-tasks-in-a-sandbox) has what it sees and how to choose which tasks run in it. A server with no sandbox shows no mark.
 
 #### Repositories the server kept
 

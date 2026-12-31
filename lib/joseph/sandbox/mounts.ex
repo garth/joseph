@@ -16,6 +16,12 @@ defmodule Joseph.Sandbox.Mounts do
       task's view of the attachments, and a folder of the policy's, which
       is taken from where it really is and put at the path the policy
       names
+    * `:links`, as `{target, at}`: links made in the task's view, such as
+      one from where a program looks for its sign-in to the file in the
+      folder that holds it. Bubblewrap makes the link itself, inside the
+      view, so the server writes nothing into a folder the task can write
+      to. A link that is there already and names the same file is left;
+      anything else at its place stops the launch
     * `:cwd`, where its agent starts
 
   and adds what every task gets from the system, read-only: the Nix
@@ -71,6 +77,7 @@ defmodule Joseph.Sandbox.Mounts do
       etc() ++
       current_system() ++
       binds(folders) ++
+      Enum.flat_map(Map.get(spec, :links, []), fn {target, at} -> ["--symlink", target, at] end) ++
       ["--chdir", cwd]
   end
 

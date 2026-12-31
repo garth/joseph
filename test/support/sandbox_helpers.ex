@@ -27,11 +27,17 @@ defmodule Joseph.SandboxHelpers do
   `config :joseph, Joseph.Sandbox`), and takes it down afterwards with
   the sandboxes the test made. The Nix daemon is not asked whether it
   trusts the user, so its socket stays out, unless `:nix` names a
-  program to ask.
+  program to ask. A `CLAUDE_CONFIG_DIR` of whoever runs the tests is out
+  of the way for as long, so that no test reads their settings.
   """
   def set_up(settings \\ []) do
     settings = settings |> Keyword.put_new(:command, bwrap()) |> Keyword.put_new(:nix, false)
     Application.put_env(:joseph, Joseph.Sandbox, settings)
+
+    if dir = System.get_env("CLAUDE_CONFIG_DIR") do
+      System.delete_env("CLAUDE_CONFIG_DIR")
+      ExUnit.Callbacks.on_exit(fn -> System.put_env("CLAUDE_CONFIG_DIR", dir) end)
+    end
 
     # The tests run with no MCP listener, and a sandbox needs to know
     # where the tasks' socket is, so the test says what a listener would.

@@ -21,8 +21,10 @@ defmodule Joseph.Harness.ClaudeCode.Login do
       others (mode 0700);
     * not the user's home, and not a folder that holds it;
     * not Claude Code's own folder (`~/.claude`, and `CLAUDE_CONFIG_DIR`
-      when the server has one), nor inside it, nor a folder that holds
-      it: the conversations and settings there are not for a task;
+      when the server has one) or Codex's (`~/.codex`, and `CODEX_HOME`),
+      nor inside one, nor a folder that holds one: the conversations and
+      settings there are not for a task;
+    * apart from the folder of the other agent's sign-in in the same way;
     * apart from the server's own folders (the runtime folder, the
       files, the attachments, the configuration, the vault, the
       sandboxes, the workspaces and the scratch folders): neither inside
@@ -46,6 +48,10 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   `check/1` is what a sandboxed start asks: the folder, and a sign-in in
   the file (`sign_in/1`). What is wrong goes to the log in the server's
   own words, and never anything the file holds.
+
+  Codex's sign-in for sandboxed tasks is kept the same way, in a folder of
+  its own with `auth.json` in it (`Joseph.Harness.Codex.login_dir/0`), and
+  `check_codex/1` asks the same of it.
   """
 
   import Bitwise
@@ -56,6 +62,7 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   alias Joseph.Workspaces.Git.Dirs
 
   @name ".credentials.json"
+  @codex_name "auth.json"
   @max_bytes 1_048_576
 
   # A test puts something in the file's place just before it is opened,
@@ -101,23 +108,52 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   end
 
   @doc """
+  As `check/1`, for the folder of Codex's sign-in: `{:ok, path}`, or
+  `{:error, :no_codex_login}` with the cause in the log.
+  """
+  def check_codex(dir) do
+    with {:ok, path} <- folder(dir, Joseph.Harness.ClaudeCode.login_dir()),
+         {:ok, %{text: text}} <- read(path, @codex_name),
+         {:ok, %{}} <- Jason.decode(text) do
+      {:ok, path}
+    else
+      problem ->
+        reason =
+          case problem do
+            {:error, reason} when not is_struct(reason) -> reason
+            _not_an_object -> :not_json
+          end
+
+        Logger.error(
+          "Sandbox: the folder of Codex's sign-in (JOSEPH_CODEX_LOGIN_DIR) was not " <>
+            "given to a task: " <> String.replace(explain(reason), @name, @codex_name)
+        )
+
+        {:error, :no_codex_login}
+    end
+  end
+
+  @doc """
   Whether `dir` may be the sign-in's folder of sandboxed tasks (see the
   moduledoc): `{:ok, path}` with the folder's real path, which is the one
   that was checked and the one to use from here on, or `{:error, reason}`
-  for `explain/1`.
+  for `explain/1`. `other` is the folder of the other agent's sign-in,
+  when there is one.
   """
-  def folder(dir) when is_binary(dir) do
+  def folder(dir, other \\ Joseph.Harness.Codex.login_dir())
+
+  def folder(dir, other) when is_binary(dir) do
     with :ok <- plain_path(dir),
          path = Path.expand(dir),
          :ok <- private(path),
          :ok <- steady(path),
          real = Dirs.real(path),
-         :ok <- apart(real) do
+         :ok <- apart(real, other) do
       {:ok, real}
     end
   end
 
-  def folder(_dir), do: {:error, :not_absolute}
+  def folder(_dir, _other), do: {:error, :not_absolute}
 
   defp plain_path(dir) do
     if Path.type(dir) == :absolute and Enum.all?(Path.split(dir), &(&1 not in [".", ".."])),
@@ -166,17 +202,23 @@ defmodule Joseph.Harness.ClaudeCode.Login do
     if steady?, do: :ok, else: {:error, :replaceable}
   end
 
-  defp apart(real) do
+  defp apart(real, other) do
     home = Dirs.real(Joseph.Sandbox.user_home())
 
     cond do
       within?(home, real) ->
         {:error, :home}
 
-      Enum.any?(claude_folders(home), &(within?(real, &1) or within?(&1, real))) ->
+      Enum.any?(claude_folders(home), &touches?(real, &1)) ->
         {:error, :claude_folder}
 
-      root = Enum.find(roots(), fn {_key, path} -> within?(real, path) or within?(path, real) end) ->
+      Enum.any?(codex_folders(home), &touches?(real, &1)) ->
+        {:error, :codex_folder}
+
+      is_binary(other) and touches?(real, Dirs.real(other)) ->
+        {:error, :other_sign_in}
+
+      root = Enum.find(roots(), fn {_key, path} -> touches?(real, path) end) ->
         {:error, {:server_folder, elem(root, 0)}}
 
       within?(database_dir(), real) ->
@@ -199,6 +241,12 @@ defmodule Joseph.Harness.ClaudeCode.Login do
       | for(dir <- configured, is_binary(dir) and dir != "", do: Dirs.real(dir))
     ]
   end
+
+  defp codex_folders(home),
+    do: [Path.join(home, ".codex"), Dirs.real(Joseph.Harness.Codex.Transcript.home())]
+
+  # Whether one of the two folders is the other, or is in it.
+  defp touches?(one, two), do: within?(one, two) or within?(two, one)
 
   defp roots, do: for({key, _words} <- @roots, do: {key, Dirs.real(Paths.get(key))})
 
@@ -237,10 +285,9 @@ defmodule Joseph.Harness.ClaudeCode.Login do
 
   @doc """
   Reads the sign-in's file in the folder `dir`, or the file `name` there:
-  `{:ok, %{text: text,
-  mtime: seconds}}`, with the time the file was last written, or
-  `{:error, reason}`: `:no_file`, `:refused` (not a plain file with one
-  name at that place, or one that could not be opened in time),
+  `{:ok, %{text: text, mtime: seconds}}`, with the time the file was last
+  written, or `{:error, reason}`: `:no_file`, `:refused` (not a plain file
+  with one name at that place, or one that could not be opened in time),
   `:file_not_owned`, `:file_open_to_writing`, `:too_large`, or what the
   read gave.
 
@@ -321,6 +368,14 @@ defmodule Joseph.Harness.ClaudeCode.Login do
     do:
       "it is Claude Code's own folder, or is inside it or holds it, and the sign-in has to " <>
         "be in a folder of its own"
+
+  def explain(:codex_folder),
+    do:
+      "it is Codex's own folder, or is inside it or holds it, and the sign-in has to be in " <>
+        "a folder of its own"
+
+  def explain(:other_sign_in),
+    do: "it is the folder of the other agent's sign-in, or is inside it or holds it"
 
   def explain({:server_folder, :database}), do: "it is the database's folder, or holds it"
 

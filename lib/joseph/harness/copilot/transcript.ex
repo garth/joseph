@@ -10,6 +10,9 @@ defmodule Joseph.Harness.Copilot.Transcript do
   and no path from the agent or from a hook is ever followed.
   `<COPILOT_HOME>` is `COPILOT_HOME`, or `.copilot` in the home directory,
   unless `:home` under `config :joseph, Joseph.Harness.Copilot` names it.
+  A session in the sandbox (`Joseph.Sandbox`) has its Copilot folder in
+  its own home, which the task can write to, so its log is opened and read
+  as `Joseph.Harness.TranscriptFile` says.
 
   The format has a schema in the CLI's package
   (`schemas/session-events.schema.json`) but is not a documented
@@ -37,6 +40,7 @@ defmodule Joseph.Harness.Copilot.Transcript do
   an entry and cannot be read is counted and skipped.
   """
 
+  alias Joseph.Harness.TranscriptFile
   alias Joseph.Sessions.Session
   alias Joseph.Transcript
 
@@ -55,31 +59,33 @@ defmodule Joseph.Harness.Copilot.Transcript do
   gives it.
   """
   def read(%Session{} = session, opts \\ []) do
-    with {:ok, path} <- path(session) do
-      state =
-        path
-        |> File.stream!()
-        |> Enum.reduce(%{window: Transcript.new(opts), calls: %{}, skipped: 0}, &line/2)
+    state = %{window: Transcript.new(opts), calls: %{}, skipped: 0}
 
+    with {:ok, path} <- path(session),
+         {:ok, state} <-
+           TranscriptFile.with_open(session, path, fn file ->
+             TranscriptFile.reduce(file, state, &line/2)
+           end) do
       {:ok, state.window |> Transcript.finish() |> Map.put(:skipped, state.skipped)}
     end
-  rescue
-    File.Error -> {:error, :missing}
   end
 
   @doc """
   Where the session's log is: `{:ok, path}`, `{:error, :not_started}` for
   a session with no session ID, or `{:error, :missing}`.
   """
-  def path(%Session{native_session_id: native_id}) do
+  def path(%Session{native_session_id: native_id} = session) do
     with true <- is_binary(native_id),
          {:ok, id} <- Ecto.UUID.cast(native_id) do
-      path = Path.join([home(), "session-state", id, "events.jsonl"])
+      path = Path.join([home(session), "session-state", id, "events.jsonl"])
       if regular?(path), do: {:ok, path}, else: {:error, :missing}
     else
       _ -> {:error, :not_started}
     end
   end
+
+  defp home(%Session{sandbox: true, id: id}), do: Path.join(Joseph.Sandbox.home(id), ".copilot")
+  defp home(%Session{}), do: home()
 
   # A link could point anywhere, so only a plain file counts.
   defp regular?(path), do: match?({:ok, %File.Stat{type: :regular}}, File.lstat(path))
@@ -110,27 +116,23 @@ defmodule Joseph.Harness.Copilot.Transcript do
   later reply.
   """
   def in_use(%Session{} = session) do
-    with {:ok, path} <- path(session) do
-      path
-      |> tail_lines()
-      |> Enum.reduce(%{}, fn line, acc ->
-        with true <-
-               String.contains?(line, [
-                 ~s("type":"session.start"),
-                 ~s("type":"session.model_change"),
-                 ~s("type":"session.resume"),
-                 ~s("type":"assistant.message")
-               ]),
-             {:ok, %{"type" => type, "data" => %{} = data}} <- Jason.decode(line) do
-          in_use(type, data, acc)
-        else
-          _ -> acc
-        end
-      end)
-      |> Map.filter(fn {_key, value} -> is_binary(value) and value != "" end)
-    else
-      _ -> %{}
-    end
+    session
+    |> backwards(@tail, &Enum.reverse/1, [])
+    |> Enum.reduce(%{}, fn line, acc ->
+      with true <-
+             String.contains?(line, [
+               ~s("type":"session.start"),
+               ~s("type":"session.model_change"),
+               ~s("type":"session.resume"),
+               ~s("type":"assistant.message")
+             ]),
+           {:ok, %{"type" => type, "data" => %{} = data}} <- Jason.decode(line) do
+        in_use(type, data, acc)
+      else
+        _ -> acc
+      end
+    end)
+    |> Map.filter(fn {_key, value} -> is_binary(value) and value != "" end)
   end
 
   defp in_use("session.model_change", data, acc) do
@@ -170,21 +172,20 @@ defmodule Joseph.Harness.Copilot.Transcript do
   """
   def pending_permissions(%Session{} = session) do
     with {:ok, path} <- path(session),
-         {:ok, %File.Stat{size: size}} <- File.stat(path),
-         true <- size <= @scan_limit || {:error, :too_large} do
-      pending =
-        path
-        |> File.stream!()
-        |> Enum.reduce([], fn line, pending ->
-          if String.contains?(line, ["permission.", "session.start", "session.resume"]),
-            do: permission_entry(line, pending),
-            else: pending
-        end)
-
+         {:ok, pending} <- TranscriptFile.with_open(session, path, &pending/1) do
       {:ok, Enum.reverse(pending)}
     end
-  rescue
-    File.Error -> {:error, :missing}
+  end
+
+  defp pending(%{size: size}) when size > @scan_limit, do: {:error, :too_large}
+
+  defp pending(file) do
+    TranscriptFile.reduce(file, [], fn line, pending ->
+      if is_binary(line) and
+           String.contains?(line, ["permission.", "session.start", "session.resume"]),
+         do: permission_entry(line, pending),
+         else: pending
+    end)
   end
 
   # The requests still waiting, newest first, after one line of the log.
@@ -216,30 +217,19 @@ defmodule Joseph.Harness.Copilot.Transcript do
   `@scan_limit` bytes of log.
   """
   def last_message(%Session{} = session) do
-    with {:ok, path} <- path(session) do
-      path
-      |> reverse_lines(@scan_limit)
-      |> Enum.find_value(fn line ->
-        with true <-
-               String.contains?(line, [~s("type":"user.message"), ~s("type":"assistant.message")]),
-             {:ok, %{"type" => type, "data" => %{} = data}} <- Jason.decode(line) do
-          case {type, data["content"]} do
-            {"user.message", content} when is_binary(content) and content != "" ->
-              {:found, nil}
+    find = fn lines -> Enum.find_value(lines, &reply/1) end
+    with {:found, content} <- backwards(session, @scan_limit, find, nil), do: content
+  end
 
-            {"assistant.message", content} when is_binary(content) and content != "" ->
-              {:found, content}
-
-            _ ->
-              nil
-          end
-        else
-          _ -> nil
-        end
-      end)
-      |> case do
-        {:found, content} -> content
-        nil -> nil
+  defp reply(line) do
+    with true <-
+           String.contains?(line, [~s("type":"user.message"), ~s("type":"assistant.message")]),
+         {:ok, %{"type" => type, "data" => %{"content" => content}}}
+         when is_binary(content) and content != "" <- Jason.decode(line) do
+      case type do
+        "user.message" -> {:found, nil}
+        "assistant.message" -> {:found, content}
+        _ -> nil
       end
     else
       _ -> nil
@@ -256,33 +246,32 @@ defmodule Joseph.Harness.Copilot.Transcript do
   `since` was in an earlier turn.
   """
   def turn_outcome(%Session{} = session) do
-    with {:ok, path} <- path(session) do
-      path
-      |> reverse_lines(@scan_limit)
-      |> Stream.map(&marker/1)
-      |> Stream.reject(&is_nil/1)
-      |> Enum.reduce_while(:pending, fn
-        {:start, _at}, :pending ->
-          {:halt, :pending}
+    backwards(session, @scan_limit, &outcome/1, :pending)
+  end
 
-        {:stop, _at}, :pending ->
-          {:halt, :completed}
+  defp outcome(lines) do
+    lines
+    |> Stream.map(&marker/1)
+    |> Stream.reject(&is_nil/1)
+    |> Enum.reduce_while(:pending, fn
+      {:start, _at}, :pending ->
+        {:halt, :pending}
 
-        {:error, at, data}, :pending ->
-          {:cont, {:failed, failure(data) |> Map.put(:at, at) |> Map.put(:since, nil)}}
+      {:stop, _at}, :pending ->
+        {:halt, :completed}
 
-        {:start, _at}, failed ->
-          {:cont, failed}
+      {:error, at, data}, :pending ->
+        {:cont, {:failed, failure(data) |> Map.put(:at, at) |> Map.put(:since, nil)}}
 
-        {_end, at, _data}, {:failed, failure} ->
-          {:halt, {:failed, %{failure | since: at}}}
+      {:start, _at}, failed ->
+        {:cont, failed}
 
-        {:stop, at}, {:failed, failure} ->
-          {:halt, {:failed, %{failure | since: at}}}
-      end)
-    else
-      _ -> :pending
-    end
+      {_end, at, _data}, {:failed, failure} ->
+        {:halt, {:failed, %{failure | since: at}}}
+
+      {:stop, at}, {:failed, failure} ->
+        {:halt, {:failed, %{failure | since: at}}}
+    end)
   end
 
   # What a line of the log says about where a turn begins or ends.
@@ -351,71 +340,61 @@ defmodule Joseph.Harness.Copilot.Transcript do
     end
   end
 
-  defp tail_lines(path), do: path |> reverse_lines(@tail) |> Enum.reverse()
+  # What `fun` makes of the last `limit` bytes of the session's log, given
+  # as `reverse_lines/2` gives them, or `none` when there is no log.
+  defp backwards(session, limit, fun, none) do
+    with {:ok, path} <- path(session),
+         {:ok, found} <-
+           TranscriptFile.with_open(session, path, &{:ok, fun.(reverse_lines(&1, limit))}) do
+      found
+    else
+      _ -> none
+    end
+  end
 
   @doc """
-  The whole lines of the file at `path`, last first, read backwards from
-  its end in chunks, until `limit` bytes have been read. A line cut by
-  the limit is left out.
+  The whole lines of the open `file` (`Joseph.Harness.TranscriptFile`),
+  last first, read backwards from its end in chunks, until `limit` bytes
+  have been read. A line cut by the limit is left out.
   """
-  def reverse_lines(path, limit) do
+  def reverse_lines(%{fd: fd, size: size}, limit) do
     # The part of a line already read, which began before what was read,
     # is kept as its pieces in the file's order and joined once the line
     # is whole, so a long line is copied once, not again at each chunk.
-    Stream.resource(
-      fn ->
-        case File.open(path, [:read, :binary]) do
-          {:ok, file} ->
-            {:ok, %File.Stat{size: size}} = File.stat(path)
-            {file, size, [], limit}
+    {size, [], limit}
+    |> Stream.unfold(fn
+      :done -> nil
+      {0, carry, _left} -> {lines(carry), :done}
+      {pos, carry, left} -> chunk_before(fd, pos, carry, left)
+    end)
+    |> Stream.flat_map(& &1)
+  end
 
-          {:error, _reason} ->
-            nil
+  defp chunk_before(fd, pos, carry, left) do
+    size = Enum.min([@chunk, pos, left])
+    start = pos - size
+
+    case :file.pread(fd, start, size) do
+      {:ok, data} when is_binary(data) ->
+        {first, emit} = split_chunk(data, carry)
+
+        cond do
+          start == 0 ->
+            {emit ++ lines(first), :done}
+
+          # The limit is reached: the first piece is a whole line only
+          # when a line ended just before it.
+          left - size <= 0 ->
+            whole = if :file.pread(fd, start - 1, 1) == {:ok, "\n"}, do: lines(first), else: []
+            {emit ++ whole, :done}
+
+          true ->
+            {emit, {start, first, left - size}}
         end
-      end,
-      fn
-        nil ->
-          {:halt, nil}
 
-        {_file, _pos, _carry, :done} = state ->
-          {:halt, state}
-
-        {file, 0, carry, _left} ->
-          {lines(carry), {file, 0, [], :done}}
-
-        {file, pos, carry, left} = state ->
-          size = Enum.min([@chunk, pos, left])
-          start = pos - size
-
-          case :file.pread(file, start, size) do
-            {:ok, data} when is_binary(data) ->
-              {first, emit} = split_chunk(data, carry)
-
-              cond do
-                start == 0 ->
-                  {emit ++ lines(first), {file, 0, [], :done}}
-
-                # The limit is reached: the first piece is a whole line only
-                # when a line ended just before it.
-                left - size <= 0 ->
-                  whole =
-                    if :file.pread(file, start - 1, 1) == {:ok, "\n"}, do: lines(first), else: []
-
-                  {emit ++ whole, {file, start, [], :done}}
-
-                true ->
-                  {emit, {file, start, first, left - size}}
-              end
-
-            _ ->
-              {:halt, state}
-          end
-      end,
-      fn
-        {file, _pos, _carry, _left} -> File.close(file)
-        nil -> :ok
-      end
-    )
+      _ ->
+        nil
+    end
   end
 
   # Splits a chunk read before `carry` (the pieces of the line it ends):
@@ -448,6 +427,8 @@ defmodule Joseph.Harness.Copilot.Transcript do
   defp lines(pieces) when is_list(pieces), do: pieces |> IO.iodata_to_binary() |> lines()
   defp lines(""), do: []
   defp lines(line), do: [line]
+
+  defp line(:too_long, state), do: %{state | skipped: state.skipped + 1}
 
   defp line(line, state) do
     if String.contains?(line, @markers) do

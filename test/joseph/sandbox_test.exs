@@ -182,6 +182,9 @@ defmodule Joseph.SandboxTest do
             :direct_lane,
             {:policy_unreadable, ["sandbox must be a mapping, not nil"]},
             :no_claude_login,
+            :claude_settings,
+            {:opencode_login_unusable, ["invented"]},
+            :old_systemd,
             {:folder, "/opt/tools"},
             :no_socket,
             {:home, :eacces},
@@ -594,6 +597,40 @@ defmodule Joseph.SandboxTest do
       write_policy("sandbox:\n  folders:\n    all:\n      - #{folder}\n")
       assert {:ok, sandbox} = Sandbox.plan(session, Harness.context(session), %{write: [login]})
       assert {folder, folder} in pairs(sandbox.args, "--ro-bind")
+    end
+
+    test "starts nothing for a policy's folder that would show another harness's sign-in" do
+      session = task()
+      dir = Path.join(System.tmp_dir!(), "joseph-test/kept-#{System.unique_integer([:positive])}")
+      logins = for name <- ~w(claude codex), do: Path.join(dir, "logins/#{name}")
+      files = for name <- ~w(claude copilot opencode), do: Path.join(dir, "#{name}/token")
+      for path <- [Path.join(dir, "free") | logins], do: File.mkdir_p!(path)
+
+      for file <- files do
+        File.mkdir_p!(Path.dirname(file))
+        File.write!(file, "an invented token")
+      end
+
+      settings = Application.get_env(:joseph, Sandbox)
+      keys = ~w(claude_token_file copilot_token_file opencode_auth_file)a
+      Application.put_env(:joseph, Sandbox, Enum.zip(keys, files) ++ settings)
+
+      for {key, login} <- Enum.zip(~w(claude_login_dir codex_login_dir)a, logins) do
+        Application.put_env(:joseph, key, login)
+        on_exit(fn -> Application.delete_env(:joseph, key) end)
+      end
+
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      for folder <- logins ++ Enum.map(files, &Path.dirname/1) ++ [Path.join(dir, "logins"), dir] do
+        write_policy("sandbox:\n  folders:\n    all:\n      - #{folder}\n")
+
+        assert Sandbox.plan(session, Harness.context(session), %{}) ==
+                 {:error, {:folder, folder}}
+      end
+
+      write_policy("sandbox:\n  folders:\n    all:\n      - #{dir}/free\n")
+      assert {:ok, _sandbox} = Sandbox.plan(session, Harness.context(session), %{})
     end
 
     test "gives git a few of the user's settings and none of the user's files" do

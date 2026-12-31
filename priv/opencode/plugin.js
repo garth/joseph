@@ -576,7 +576,7 @@ let allowed = new Map()
 function share() {
   const { OPENCODE_CONFIG_DIR: own, XDG_CONFIG_HOME: base } = process.env
   const rules = join(own || join(base || join(homedir(), ".config"), "opencode"), "AGENTS.md")
-  const server = JOSEPH.first ? [join(dirname(JOSEPH.first), "instructions.md")] : []
+  const server = JOSEPH.instructions ? [JOSEPH.instructions] : []
   const paths = [rules, ...offered, ...server].concat(JOSEPH.project ? tracked(JOSEPH.project) : [])
 
   const now = new Map()

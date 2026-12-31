@@ -285,7 +285,7 @@ defmodule Joseph.Harness.ClaudeCode.TranscriptTest do
 
     # Puts `this` in the transcript's place once the server has looked at
     # it and before it opens it.
-    defp swap(this), do: Process.put({Transcript, :before_open}, this)
+    defp swap(this), do: Process.put({Joseph.Harness.TranscriptFile, :before_open}, this)
 
     defp said(text, model \\ "claude-opus-5-5") do
       line(%{

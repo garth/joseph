@@ -8,6 +8,11 @@ defmodule Joseph.Harness.OpenCode.Transcript do
   the one the adapter chose (`ses_joseph_` and the Joseph session's ID), so
   nothing an agent wrote is ever passed to the command.
 
+  A session in the sandbox (`Joseph.Sandbox`) has its database in its own
+  home, with settings and plugins the task can write beside it, so its
+  export runs in the sandbox too (`Joseph.Sandbox.run_in_home/4`), and
+  the server only reads what it prints.
+
   The format is not a documented interface. This is what OpenCode 2.3
   writes: `info`, the session, and `messages`, in order, each with a
   `type` and `time.created` in milliseconds:
@@ -51,13 +56,11 @@ defmodule Joseph.Harness.OpenCode.Transcript do
          {:ok, dir} <- OpenCode.command_dir() do
       config = Application.get_env(:joseph, OpenCode, [])
       command = Keyword.get(config, :command, "opencode")
+      args = ["session", "export", native_id, "--standalone"]
+      # A long session's export is large, but not without end.
+      opts = [timeout: @timeout, max_output: 64_000_000]
 
-      case Joseph.Command.run(command, ["session", "export", native_id, "--standalone"],
-             timeout: @timeout,
-             # A long session's export is large, but not without end.
-             max_output: 64_000_000,
-             cd: dir
-           ) do
+      case run(session, command, args, opts, dir) do
         {output, 0} ->
           case Jason.decode(output) do
             {:ok, %{"messages" => messages} = export} when is_list(messages) -> {:ok, export}
@@ -77,6 +80,12 @@ defmodule Joseph.Harness.OpenCode.Transcript do
   rescue
     ErlangError -> {:error, :missing}
   end
+
+  defp run(%{sandbox: true} = session, command, args, opts, _dir),
+    do: Joseph.Sandbox.run_in_home(session, command, args, opts)
+
+  defp run(_session, command, args, opts, dir),
+    do: Joseph.Command.run(command, args, [cd: dir] ++ opts)
 
   @doc "The window `opts` asks for, from a decoded export."
   def window(%{"messages" => messages}, opts) do
