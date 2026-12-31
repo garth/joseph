@@ -75,6 +75,71 @@ defmodule Joseph.Harness.ClaudeCode.TrustTest do
       assert File.stat!(file, time: :posix).inode == before.inode
     end
 
+    test "drops the MCP servers an agent has given itself, and nothing else", %{state: file} do
+      servers = %{"invented" => %{"command" => "/work/invented"}}
+
+      write = fn top, project ->
+        project = Map.merge(%{"hasTrustDialogAccepted" => true, "x" => 1}, project)
+        state = %{"hasCompletedOnboarding" => true, "theme" => "dark"}
+        projects = %{"/work" => project, "/work/below" => project, "/odd" => "text"}
+        File.write!(file, Jason.encode!(Map.merge(Map.put(state, "projects", projects), top)))
+      end
+
+      kept = %{
+        "hasTrustDialogAccepted" => true,
+        "x" => 1,
+        "disabledMcpjsonServers" => ["refused"]
+      }
+
+      for given <- [
+            %{"mcpServers" => servers},
+            %{"enableAllProjectMcpServers" => true},
+            %{"enabledMcpjsonServers" => ["invented"]}
+          ],
+          {top, project} <- [{given, %{}}, {%{}, given}] do
+        write.(top, Map.put(project, "disabledMcpjsonServers", ["refused"]))
+        assert :ok = Trust.seed("/work", file)
+
+        assert Jason.decode!(File.read!(file)) == %{
+                 "hasCompletedOnboarding" => true,
+                 "theme" => "dark",
+                 "projects" => %{"/work" => kept, "/work/below" => kept, "/odd" => "text"}
+               }
+      end
+
+      # The state of the user's own Claude Code is not touched like that.
+      write.(%{"mcpServers" => servers}, %{"enabledMcpjsonServers" => ["invented"]})
+      before = File.read!(file)
+      assert :ok = Trust.ensure("/work", file)
+      assert File.read!(file) == before
+      assert :ok = Trust.ensure("/new", file)
+      state = Jason.decode!(File.read!(file))
+      assert state["mcpServers"] == servers
+      assert state["projects"]["/work"]["enabledMcpjsonServers"] == ["invented"]
+    end
+
+    test "makes nothing in the home but the file itself", %{dir: dir} do
+      # As a sandboxed task's folders are: the home is the task's to write
+      # and the folder around it is not. A task that watched its home could
+      # swap a file the server makes there before it is moved into place.
+      around = Path.join(dir, "sandboxes/one")
+      home = Path.join(around, "home")
+      File.mkdir_p!(home)
+      file = Path.join(home, ".claude.json")
+
+      # With the folder around it closed there is nowhere to make the file,
+      # and the home, which is open, is not used for it.
+      File.chmod!(around, 0o500)
+      on_exit(fn -> File.chmod(around, 0o700) end)
+      assert {:error, {:claude_config, ^file, :eacces}} = Trust.seed("/work", file)
+      assert File.ls!(home) == []
+
+      File.chmod!(around, 0o700)
+      assert :ok = Trust.seed("/work", file)
+      assert File.ls!(home) == [".claude.json"]
+      assert File.ls!(around) == ["home"]
+    end
+
     test "never reads through a link, and puts a file of its own in its place", context do
       %{dir: dir, state: file} = context
       outside = Path.join(dir, "outside")

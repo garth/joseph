@@ -312,7 +312,7 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
   describe "the folder of Codex's sign-in" do
     setup %{dir: dir, home: home} do
       codex = private!(Path.join(dir, "codex-login"))
-      File.write!(Path.join(codex, "auth.json"), ~s({"invented":"#{@token}"}))
+      File.write!(Path.join(codex, "auth.json"), ~s({"OPENAI_API_KEY":"#{@token}"}))
       Application.put_env(:joseph, Codex, home: Path.join(dir, "codex-home"))
       File.mkdir_p!(Path.join(home, ".codex"))
 
@@ -390,6 +390,88 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
       File.ln_s!(Path.join(dir, "elsewhere.json"), file)
       assert {{:error, :no_codex_login}, log} = codex_needs(codex)
       assert log =~ "a link is not followed"
+    end
+  end
+
+  describe "Codex's auth.json" do
+    setup %{dir: dir} do
+      codex = private!(Path.join(dir, "codex-login"))
+      Application.put_env(:joseph, Codex, home: Path.join(dir, "codex-home"))
+      Application.put_env(:joseph, :codex_login_dir, codex)
+
+      on_exit(fn ->
+        for key <- [:codex_login_dir, Codex], do: Application.delete_env(:joseph, key)
+      end)
+
+      %{codex: codex}
+    end
+
+    # An ID token as Codex takes it: three parts, the middle one an object.
+    defp id_token(claims \\ %{"sub" => "invented"}) do
+      part = &Base.url_encode64(Jason.encode!(&1), padding: false)
+      "#{part.(%{"alg" => "none"})}.#{part.(claims)}.c2lnbmF0dXJl"
+    end
+
+    defp tokens(changes \\ %{}) do
+      Map.merge(
+        %{"id_token" => id_token(), "access_token" => @token, "refresh_token" => "rt-invented"},
+        changes
+      )
+    end
+
+    defp check(codex, auth) do
+      File.write!(Path.join(codex, "auth.json"), Jason.encode!(auth))
+      {result, log} = with_log(fn -> Login.check_codex(codex) end)
+      refute log =~ @token
+      refute log =~ "invented"
+      {result, log}
+    end
+
+    test "is taken in each form Codex signs in with", %{codex: codex} do
+      for auth <- [
+            %{"auth_mode" => "chatgpt", "OPENAI_API_KEY" => nil, "tokens" => tokens()},
+            %{
+              "tokens" => tokens(%{"account_id" => "x"}),
+              "last_refresh" => "2026-01-01T00:00:00Z"
+            },
+            %{"auth_mode" => "chatgptAuthTokens", "tokens" => tokens(%{"refresh_token" => ""})},
+            %{"OPENAI_API_KEY" => @token},
+            %{"auth_mode" => "apikey", "OPENAI_API_KEY" => @token},
+            %{"OPENAI_API_KEY" => @token, "tokens" => tokens()},
+            %{"auth_mode" => "chatgpt", "OPENAI_API_KEY" => "", "tokens" => tokens()},
+            %{"auth_mode" => "personalAccessToken", "personal_access_token" => @token},
+            %{"auth_mode" => "agentIdentity", "agent_identity" => @token},
+            %{"bedrock_api_key" => %{"api_key" => @token, "region" => "x"}},
+            %{"OPENAI_API_KEY" => @token, "a_later_key" => 1}
+          ] do
+        assert {{:ok, ^codex}, ""} = check(codex, auth)
+      end
+    end
+
+    test "is refused in a form Codex cannot start with", %{codex: codex} do
+      for auth <- [
+            %{},
+            %{"invented" => @token},
+            %{"tokens" => 42},
+            %{"tokens" => %{}},
+            %{"tokens" => nil},
+            %{"tokens" => tokens(%{"id_token" => @token})},
+            %{"tokens" => tokens(%{"id_token" => "a.b.c"})},
+            %{"tokens" => tokens(%{"id_token" => id_token(["invented"])})},
+            %{"tokens" => tokens(%{"access_token" => ""})},
+            %{"tokens" => tokens(%{"refresh_token" => nil})},
+            %{"tokens" => Map.delete(tokens(), "refresh_token")},
+            %{"OPENAI_API_KEY" => 42},
+            %{"OPENAI_API_KEY" => ""},
+            %{"auth_mode" => "apikey", "tokens" => tokens()},
+            %{"auth_mode" => "chatgpt", "OPENAI_API_KEY" => @token},
+            %{"auth_mode" => "an unknown one", "OPENAI_API_KEY" => @token},
+            %{"OPENAI_API_KEY" => @token, "tokens" => 42}
+          ] do
+        assert {{:error, :no_codex_login}, log} = check(codex, auth)
+        assert log =~ "auth.json in it is not a sign-in Codex can use"
+        assert log =~ "codex login"
+      end
     end
   end
 

@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 31 December 2026: the sandbox for tasks, hardened
+
+- Nothing changes for a server with no sandbox, or for tasks the policy leaves outside it. The sandbox stays off by default, and [the guide](setup.md#running-tasks-in-a-sandbox) still says to leave it off for now. The rest of this note is for a server that has it on.
+- Keep the files with sign-ins for sandboxed tasks (`sandbox.claudeTokenFile`, `sandbox.copilotTokenFile` and `sandbox.opencodeAuthFile`) out of every folder a task is given, such as Codex's `codex.loginDir` or a folder under `sandbox.folders` in AGENTS.md. A task that would see one of them does not start and names the folder.
+- Your restrictive switches in Claude Code's `settings.json` now hold in the sandbox as well. If you have `disableAutoMode` there, no sandboxed Claude Code task starts while the server runs tasks in the `auto` mode, which is the default. The failure names the switch. Take it out, or leave Claude Code's tasks outside the sandbox.
+- The same goes for the limits on MCP servers there (`deniedMcpServers`, `allowedMcpServers`, `disabledMcpjsonServers` and `enableAllProjectMcpServers` as `false`) and for `disableSkillShellExecution`. No sandboxed Claude Code task starts with `disableAllHooks` on, with settings for Claude Code's own `sandbox`, or with a list that keeps out the MCP server named `joseph`. The failure names the setting.
+- A folder of Codex's sign-in whose `auth.json` is JSON but no sign-in Codex can use now stops the start. Run `CODEX_HOME=<the folder> codex login` again.
+- An OpenCode task whose sign-in cannot be imported now fails at the start and says so. Before, it counted as started.
+
 ## 31 December 2026: the sandbox for Codex, Copilot and OpenCode, and a memory limit
 
 - Nothing changes for a server with no sandbox, or for tasks the policy leaves outside it.

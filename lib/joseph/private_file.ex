@@ -24,9 +24,16 @@ defmodule Joseph.PrivateFile do
   and just before it replaces the path: unless it returns `:ok`, nothing
   is replaced and what it returned comes back (a writer that must not
   overwrite a change made by someone else checks for one there).
+
+  With `temp_in:`, the new file is made in a folder there and not beside the
+  path. It is for a path in a folder that somebody else can write to, such
+  as a sandboxed task's home: a name made beside it could be changed for a
+  link before the file is opened, and what is written would go where the
+  link leads. The folder has to be on the same file system as the path.
   """
   def write(path, data, opts \\ []) do
-    folder = "#{path}.joseph-#{System.unique_integer([:positive])}"
+    beside = if dir = opts[:temp_in], do: Path.join(dir, Path.basename(path)), else: path
+    folder = "#{beside}.joseph-#{System.unique_integer([:positive])}"
     temp = Path.join(folder, "new")
     check = Keyword.get(opts, :before_rename, fn -> :ok end)
 

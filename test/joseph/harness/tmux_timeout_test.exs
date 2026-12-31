@@ -317,6 +317,78 @@ defmodule Joseph.Harness.TmuxTimeoutTest do
       assert {:error, _} = Tmux.last_launch(ctx.starting)
     end
 
+    # The options and the brief of a sandboxed launch. The sandbox is never
+    # made here, since these are about who ends up with the files.
+    defp sandboxed(ctx) do
+      sandbox = %Joseph.Sandbox{command: "/invented/bwrap", home: ctx.dir, args: []}
+      note = %{native_session_id: "native", input_seq: 3, sandbox: sandbox}
+      argv = Tmux.launcher(ctx.runtime, ["agent", "the brief"], %{"TOKEN" => "invented"}, note)
+      assert left(ctx) == ~w(launch.sh sandbox.agent sandbox.args)
+      {%{ctx.starting | sandbox: true}, argv}
+    end
+
+    defp left(ctx) do
+      for name <- ~w(launch.sh sandbox.agent sandbox.args),
+          File.exists?(Path.join(ctx.runtime, name)),
+          do: name
+    end
+
+    test "leaves neither the token nor the brief of a sandboxed one", ctx do
+      {session, argv} = sandboxed(ctx)
+      slow(ctx, "new-session", "before")
+      ctx.set.(start_timeout: 500, command: ctx.wrapper)
+      assert {:error, :timeout} = Tmux.start(session, argv, ctx.dir)
+      assert left(ctx) == []
+    end
+
+    test "leaves neither when the claim is gone, or tmux refused", ctx do
+      {session, argv} = sandboxed(ctx)
+      ctx.runtime |> Path.join("launch-*") |> Path.wildcard() |> Enum.each(&File.rm!/1)
+      slow(ctx, "new-session", "before")
+      ctx.set.(start_timeout: 500, command: ctx.wrapper)
+      assert {:error, :launcher_left} = Tmux.start(session, argv, ctx.dir)
+      assert left(ctx) == []
+
+      {session, argv} = sandboxed(ctx)
+      ctx.set.(command: "false")
+      assert {:error, {:tmux, _}} = Tmux.start(session, argv, ctx.dir)
+      assert left(ctx) == []
+    end
+
+    @tag :capture_log
+    test "leaves the files to a sandboxed one that runs after all", ctx do
+      {session, argv} = sandboxed(ctx)
+      claim = fn state -> ctx.runtime |> Path.join("launch-*." <> state) |> Path.wildcard() end
+
+      # A tmux that starts the launcher and then says that it failed. The
+      # launcher has its claim and has read nothing yet: here it does so once
+      # it is looked for, and says what it still found.
+      tmux = Path.join(ctx.dir, "tmux-that-fails")
+      [waiting] = claim.("waiting")
+
+      File.write!(tmux, """
+      #!/bin/sh
+      case "$*" in
+        *new-session*)
+          mv '#{waiting}' '#{String.replace_suffix(waiting, ".waiting", ".ran")}'
+          echo "an invented failure" >&2
+          exit 1 ;;
+        *has-session*|*list-panes*)
+          ls '#{ctx.runtime}' >> '#{ctx.ran}' ;;
+      esac
+      exit 1
+      """)
+
+      File.chmod!(tmux, 0o755)
+      ctx.set.(command: tmux, launch_wait: 300)
+      assert {:error, _} = Tmux.start(session, argv, ctx.dir)
+
+      # They were there while it could still read them, and are gone once the
+      # start had come to nothing.
+      assert File.read!(ctx.ran) =~ "sandbox.args"
+      assert left(ctx) == []
+    end
+
     test "does not end a session of that name that is there", ctx do
       assert :ok = Tmux.start(ctx.starting, ctx.write.(), ctx.dir)
       assert {:error, :timeout} = Tmux.start(ctx.starting, ctx.write.(), ctx.dir)
