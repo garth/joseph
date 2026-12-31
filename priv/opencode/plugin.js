@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path"
 
 const JOSEPH = __JOSEPH__
 
@@ -519,29 +519,37 @@ function learn(paths) {
   }
 }
 
-// The nearest folder with a .git, whatever is in that, from this one up.
-function repository(path) {
+// The nearest folder with a .git, whatever is in that, from this one up to the
+// first of the `ceilings`, which is not looked in.
+function repository(path, ceilings) {
   try {
     lstatSync(join(path, ".git"))
     return path
   } catch (error) {
     if (!["ENOENT", "ENOTDIR"].includes(error?.code)) return path
   }
-  return path === dirname(path) ? null : repository(dirname(path))
+  const up = dirname(path)
+  return path === up || ceilings.includes(up) ? null : repository(up, ceilings)
 }
 
 // The project's Markdown files in git, or none when the project is in no
 // repository. Git failing in any other way stops the request: without the list,
 // the project's own instructions could be taken out as personal text. Git passes
 // over a damaged .git, and says that there is none or takes one further up. So
-// this looks for it too, and git may look no further than it.
+// this looks for it too, and git may look no further than it, nor further than
+// the caller's own GIT_CEILING_DIRECTORIES allows.
 function tracked(project) {
   const endings = [":(icase)*.md", ":(icase)*.mdc", ":(icase)*.markdown"]
-  const top = repository(project)
+  const ceilings = (process.env.GIT_CEILING_DIRECTORIES ?? "")
+    .split(delimiter)
+    .filter(isAbsolute)
+    .map((path) => unlessGone(() => realpathSync(path), path))
+  const top = repository(project, ceilings)
+  if (top) ceilings.push(dirname(top))
   const git = spawnSync("git", ["-c", "core.fsmonitor=false", "ls-files", "-z", "--", ...endings], {
     cwd: project,
     encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C", ...(top && { GIT_CEILING_DIRECTORIES: dirname(top) }) },
+    env: { ...process.env, LC_ALL: "C", GIT_CEILING_DIRECTORIES: ceilings.join(delimiter) },
     maxBuffer: 64 * 1024 * 1024,
     timeout: JOSEPH.git_timeout ?? 10_000,
   })

@@ -109,6 +109,10 @@ The comparison has these limits. It does not catch, or gets wrong:
 - files other than Markdown in your `skills` and `rules` folders, and folders in them whose name starts with a dot
 - what a personal file said before the task first compared it. What was taken out of a task's requests once is still taken out when you change the file later
 - a shell command that writes a shortened version of a personal file over it. A command is refused when it holds the whole note, or the note's first words and the name of a file with personal text in it, also when the note's lines are broken in other places. A note with other marks between its words, such as a `#` on each line, is not recognised. One without the note is not recognised, and the worker runs as your user
+- an edit to text the worker can see, on a line that also holds text it was not shown. The edit is refused
+- a table row right after a quoted rule. It can lose cells when a number in it, such as a year, is also the one that follows the rule in the personal file
+- two overlapping excerpts of a short personal file. They can be taken out as if they were the whole file
+- an edit that only adds lines to a file with text from a personal file in it, while git can't list the project's files. The edit is refused, although it takes nothing away
 
 An OpenCode task from before the server first kept these files back (29 December 2026) can't be resumed, because OpenCode sends a session's first instructions again with every request. The server says so, and you start a new task.
 

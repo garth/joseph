@@ -513,6 +513,36 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
       text = "Ours. #{@mine}"
       assert left(dir, constants, text) == {"Ours. #{@left_out}", "Ours. #{@left_out}"}
     end
+
+    test "may not look in a folder further up, a rule that is tracked there is left out",
+         %{dir: dir, real: real, constants: constants, script: script} do
+      File.rm_rf!(Path.join(real, "project/.git"))
+      File.write!(Path.join(real, "project/AGENTS.md"), @mine)
+      {_, 0} = System.cmd("git", ["init", "-q", real])
+      {_, 0} = System.cmd("git", ["add", "project/AGENTS.md"], cd: real)
+      File.ln_s!(real, Path.join(real, "elsewhere/link"))
+      request = %{kind: "context", system: [%{type: "text", text: @mine}], messages: []}
+
+      sent = fn ceilings ->
+        env = [{"GIT_CEILING_DIRECTORIES", ceilings}]
+        %{"requests" => [sent]} = screened(dir, constants, %{requests: [request]}, env)
+        assert [%{"text" => text}] = sent["system"]
+        text
+      end
+
+      # With no ceiling, the outer repository is the project's and shares it.
+      assert sent.(nil) == @mine
+      assert sent.(Path.join(real, "elsewhere")) == @mine
+
+      assert sent.(real) == @left_out
+      assert sent.("/nowhere:#{real}/") == @left_out
+      assert sent.(Path.join(real, "elsewhere/link")) == @left_out
+
+      # A ceiling does not hide a damaged repository below it.
+      File.mkdir_p!(Path.join(real, "project/.git"))
+      env = [{"GIT_CEILING_DIRECTORIES", real}]
+      assert_stopped(screened(dir, constants, script, env), "not a git repository")
+    end
   end
 
   test "a file that a personal one includes is personal too, and so is each in its folders",
