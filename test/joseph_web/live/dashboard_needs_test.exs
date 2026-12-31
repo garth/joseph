@@ -457,8 +457,7 @@ defmodule JosephWeb.DashboardNeedsTest do
     assert body =~ ~s(conversation="earlier">The limits are tidy now.<)
   end
 
-  # Finding 8.
-  test "a reply to a question that was settled elsewhere is kept in the box", %{
+  test "a reply to a question that was answered elsewhere meanwhile is still sent", %{
     conn: conn,
     session: session
   } do
@@ -470,30 +469,56 @@ defmodule JosephWeb.DashboardNeedsTest do
 
     # Another device answers with a button meanwhile.
     {:ok, _} = Reactions.choose(Sessions.get_session(session.id), seq, "📦")
-    [answer] = inputs(next)
-
-    html =
-      view |> form("#message-form", message: %{body: "A long, careful answer"}) |> render_submit()
-
-    # Nothing was sent, the box was not cleared, and the page says why in
-    # plain words.
-    assert inputs(next) == [answer]
-    refute_push_event(view, "composer:clear", %{}, 50)
-    assert html =~ "You have answered this already: 📦 32 MB for both"
-    assert html =~ "Your text is still in the box"
-    refute html =~ "question_settled"
-
-    # It is still that reply, so a second press is refused as well.
-    assert has_element?(view, "#message-reply-text", "Which should stay?")
     view |> form("#message-form", message: %{body: "A long, careful answer"}) |> render_submit()
-    assert inputs(next) == [answer]
 
-    # Once the reply is cancelled, it is a message of its own.
-    view |> element("#message-reply-cancel") |> render_click()
-    view |> form("#message-form", message: %{body: "A long, careful answer"}) |> render_submit()
-    assert [^answer, %{payload: %{"body" => "A long, careful answer"} = payload}] = inputs(next)
-    refute Map.has_key?(payload, "reply_to")
+    assert [_tap, %{payload: %{"body" => body, "reply_to" => %{"message" => ^seq}}}] =
+             inputs(next)
+
+    assert body =~ ~s( conversation="earlier" first_answer="📦 32 MB for both">)
+    refute has_element?(view, "#message-reply")
     assert_push_event(view, "composer:clear", %{})
+  end
+
+  test "a message answered with a button keeps Reply, its choice, and takes more replies", %{
+    conn: conn,
+    session: session
+  } do
+    seq = ask(session, "Which should stay?", "Which upload limit?")
+    {:ok, view, _html} = live(conn, ~p"/")
+    view |> element("#messages-#{seq}-reactions-0") |> render_click()
+
+    for words <- ["Sorry, 20 MB", "No, 64 MB"] do
+      view |> element("#messages-#{seq}-reply") |> render_click()
+      assert has_element?(view, "#message-reply-text", "Replying to: Which should stay?")
+      submit(view, words)
+      refute has_element?(view, "#message-reply")
+    end
+
+    assert [_tap, one, two] = inputs(session)
+    assert %{"text" => "Sorry, 20 MB", "reply_to" => %{"message" => ^seq}} = one.payload
+    assert %{"text" => "No, 64 MB", "reply_to" => %{"message" => ^seq}} = two.payload
+    assert has_element?(view, "#messages-#{two.seq}-reply-to q", "Which should stay?")
+
+    assert has_element?(view, "#messages-#{seq}-reactions-0[data-state=chosen][disabled]")
+    assert has_element?(view, "#messages-#{seq}-reactions-1[data-state=off][disabled]")
+    refute has_element?(view, "#needs-count")
+  end
+
+  test "one message pressed twice is sent once, as a further reply too", %{
+    conn: conn,
+    session: session
+  } do
+    seq = ask(session, "Which should stay?", "Which upload limit?")
+    {:ok, _} = Reactions.choose(session, seq, "📦")
+    {:ok, view, _html} = live(conn, ~p"/")
+    message = %{"body" => "Sorry, 20 MB", "key" => String.duplicate("ab", 16)}
+
+    for _ <- 1..2 do
+      view |> element("#messages-#{seq}-reply") |> render_click()
+      view |> form("#message-form") |> render_submit(%{"message" => message})
+    end
+
+    assert [_tap, _one] = inputs(session)
   end
 
   # Findings 11 and 13: every event that marks a task as needing a look
@@ -810,10 +835,11 @@ defmodule JosephWeb.DashboardNeedsTest do
 
   defp bodies(session), do: for(%{payload: %{"body" => body}} <- inputs(session), do: body)
 
-  test "Reply in a question's row makes the next message the answer, once", %{
-    conn: conn,
-    session: session
-  } do
+  test "Reply in a question's row makes the next message the answer, and a later one a further reply",
+       %{
+         conn: conn,
+         session: session
+       } do
     seq = ask(session, "Which should stay?", "Which upload limit?")
     row = row("Which upload limit?")
     :ok = Sessions.signal(session.id, "turn_started")
@@ -837,8 +863,17 @@ defmodule JosephWeb.DashboardNeedsTest do
     refute has_element?(view, "#{row}-reactions")
     refute has_element?(view, "#needs-count")
 
-    assert submit(other, "Make it 20 MB") =~ "You have answered this already: Neither: 50 MB"
+    # The same words from another page are the same message.
+    assert submit(other, "Neither: 50 MB") =~ "You have answered this already: Neither: 50 MB"
+    assert has_element?(other, "#message-reply")
     assert [_] = inputs(session)
+
+    # Other words are a further reply, and leave the row's answer as it is.
+    submit(other, "Make it 20 MB")
+    assert [_, %{payload: %{"body" => body} = further}] = inputs(session)
+    assert body =~ ~s( first_answer="Neither: 50 MB">)
+    refute Map.has_key?(further, "answers")
+    assert has_element?(view, "#{row}[data-answered] #{row}-answer", "Neither: 50 MB")
 
     # Once Joseph has it the row goes.
     :ok = Sessions.signal(session.id, "turn_ended")

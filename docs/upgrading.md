@@ -11,6 +11,11 @@ The notes are kept as they were written, so an older one can name a page that ha
 - A Codex sign-in that lacks something Codex requires, such as a Bedrock access key without its secret, now stops the start. So does a sign-in file for Claude Code or Codex that has the same name twice in one object. Sign in again in that folder.
 - An OpenCode task that was importing its sign-in when the server restarted now fails and says so when the import takes too long. It used to stay at "starting".
 
+## 31 December 2026: reply to a message of Joseph's again
+
+- You can reply to any of Joseph's messages as often as you like, also after you tapped a choice or replied, and after the question closed. Such a reply used to be refused. Joseph is told what you answered first and goes by the latest reply where that can still be done. The buttons still take one choice.
+- The update needs no step. Joseph's agent gets the new instructions when it is next started, as after **Reset conversation**.
+
 ## 31 December 2026: the sandbox for tasks, hardened
 
 - Nothing changes for a server with no sandbox, or for tasks the policy leaves outside it. The sandbox stays off by default, and [the guide](setup.md#running-tasks-in-a-sandbox) still says to leave it off for now. The rest of this note is for a server that has it on.

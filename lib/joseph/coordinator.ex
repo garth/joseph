@@ -219,6 +219,8 @@ defmodule Joseph.Coordinator do
   a reset cannot make a reply answer another message. `meta[:pull]` is the
   key of a pull request in the "Needs you" list that the message is about.
   A question and a pull request take one answer (`Joseph.Needs.admit/3`).
+  A typed reply to a question that has one is still delivered, marked as a
+  further reply.
   """
   def send_message(body, meta \\ %{}) when is_binary(body) do
     with {:ok, session} <- ensure_started(),
@@ -356,8 +358,9 @@ defmodule Joseph.Coordinator do
     label is what you said it means. message_id is the seq that notify_user returned for \
     your message, and message is how that message began. Several of your questions can be \
     open at once, so check which one this answers. The user chooses once for each message \
-    and cannot change it afterwards. When you have acted on it, tell them with notify_user \
-    what they need to read, such as the name of the task you started.
+    and has no button to change it, but can still reply to the message. When you have \
+    acted on it, tell them with notify_user what they need to read, such as the name of the \
+    task you started.
 
     The user can also reply to one particular message of yours with its Reply button. \
     Their message then begins with a <joseph-reply-to> line, which only the server writes. \
@@ -365,6 +368,16 @@ defmodule Joseph.Coordinator do
     and the text inside the line is how that message began. Read what they wrote as an \
     answer to that message, which need not be your latest, and do not ask them which one \
     they mean. The reply is filed under that message's topics until your answer files it.
+
+    The user can reply to a message as often as they like, also after they have answered \
+    it. When the line has first_answer, the question already had that answer, from a button \
+    or a reply, and this is a later one. The latest reply replaces the earlier answer where \
+    that can still be done. Do so, and where it cannot, tell the user what can't be undone. \
+    When the line has closed instead, the question closed without an answer from the user, \
+    for example because you withdrew it, it lapsed or its pull request changed: closed says \
+    which. Take what they say into account in the same way. The row in Needs you stays as \
+    it is. Such a reply never approves a newer commit of a pull request than the one it \
+    names, and none at all if it names none: ask again about the newer one.
 
     A message with reactions is also a row in the user's Needs you list, at the top of \
     their task list, until they answer it with a tap or a reply. Give such a message a \

@@ -1072,7 +1072,9 @@ defmodule Joseph.NeedsTest do
     end
 
     # Finding 5: both used to be taken.
-    test "a tap and a reply sent at once to an earlier question: one is taken", %{joseph: joseph} do
+    test "a tap and a reply sent at once to an earlier question: one answers it", %{
+      joseph: joseph
+    } do
       seq = ask(joseph, "Merge it?")
       {:ok, next} = Coordinator.restart()
       :ok = Sessions.signal(next.id, "ready")
@@ -1088,8 +1090,17 @@ defmodule Joseph.NeedsTest do
         |> Enum.map(&Task.async/1)
         |> Task.await_many()
 
-      assert [:error, :ok] = results |> Enum.map(&elem(&1, 0)) |> Enum.sort()
-      assert [_one] = queued(next)
+      # The reply always arrives: as the answer, which refuses the tap, or
+      # after the tap, and then it says so.
+      case results do
+        [{:error, {:answered, "No!"}}, {:ok, _}] ->
+          assert [%{payload: %{"answers" => %{"words" => "No!"}}}] = queued(next)
+
+        [{:ok, _}, {:ok, reply}] ->
+          assert reply.body =~ ~s( first_answer="📦 32 MB for both">)
+          assert [%{payload: %{"answers" => %{"chosen" => "📦"}}}, further] = queued(next)
+          refute Map.has_key?(further.payload, "answers")
+      end
     end
 
     # Finding 1.
