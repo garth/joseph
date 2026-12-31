@@ -944,9 +944,7 @@ defmodule Joseph.Workspaces do
   # (`presence/1`).
   defp put_right_missing(%Workspace{} = workspace) do
     with :gone <- presence(workspace),
-         forgotten = forget_worktree(workspace),
-         :gone <- presence(workspace),
-         :ok <- forgotten,
+         :ok <- forget_worktree(workspace),
          {:removed, workspace} <- mark_gone(workspace) do
       note_removal(workspace, "missing")
       {:ok, workspace}

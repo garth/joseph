@@ -13,7 +13,8 @@ defmodule Joseph.Harness.OpenCode.ProjectFiles do
   A file or folder is looked at with its links followed. One that is
   outside the checkout, or is a personal one, is left out by itself, with a
   warning in the log. A `CLAUDE.md` with a second name (a hard link) is left
-  out as well, as `Joseph.VerifiedFile` refuses it.
+  out as well, as `Joseph.VerifiedFile` refuses it. In place of one that is
+  too large the worker is given a line that says so.
 
   Both give nothing when the operator has turned OpenCode's project
   settings off (`project?/1`).
@@ -81,6 +82,13 @@ defmodule Joseph.Harness.OpenCode.ProjectFiles do
     case result do
       {:ok, text} ->
         if String.valid?(text), do: {:ok, text}, else: left_out(path, "it is not UTF-8 text")
+
+      {:error, {:too_large, _size}} ->
+        left_out(path, "it is larger than #{@limit} bytes")
+
+        {:ok,
+         "(The Joseph server left this file out because it is larger than #{@limit} bytes. " <>
+           "Read the parts of it that bear on your work.)"}
 
       {:error, reason} when is_binary(reason) ->
         left_out(path, reason)

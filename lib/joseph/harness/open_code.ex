@@ -100,12 +100,19 @@ defmodule Joseph.Harness.OpenCode do
   OpenCode can still come to a personal file another way: a repository's
   or the user's `opencode.json` names it, an `AGENTS.md` or a skill is a
   link to it, or a link changes while the session runs. So the plugin has
-  the last word. In each request, before it is sent, it takes out every
-  section of the instructions that OpenCode read from a personal file, and
-  it removes personal skills, and a project's skills that are links out of
-  the project, from the ones OpenCode offers. A copy of a personal file, or
-  a second name for it (a hard link), is not recognised, nor is what an
-  agent reads with its own tools.
+  the last word. Just before a request is sent it compares every text in it
+  with the text of the personal files and takes out what comes from them,
+  whatever name it came under. That holds for what the user typed and what
+  the agent's tools read too, where a quote of fewer than 40 words stays. If
+  the comparison fails, nothing is sent and the turn ends with an error that
+  says why. The plugin also removes personal skills, and a project's skills
+  that are links out of the project, from the ones OpenCode offers.
+
+  An agent can therefore see a file with a note where text was taken out. So
+  that it does not write that over the real one, the plugin refuses an edit
+  of a personal file, and an edit of another file that takes away text the
+  agent was not shown or puts the note in. `docs/harnesses.md` lists what
+  the comparison misses.
 
   OpenCode writes a session's first instructions down and sends them again
   with every request, along with its skills and what the agent has read, so
