@@ -269,15 +269,16 @@ Every deletion goes through `Copy.delete/2`, which is given the check that has t
 So what is deleted is what was checked, with nothing left that could write to it in between.
 When the second answer is no, the folder goes back.
 `Copy.put_back/1` does that too after a server that stopped halfway, the next time anything takes the workspace's lock.
-When a deletion fails halfway, what is left goes back as well. The server can usually no longer read it as a repository, so it stays until the user removes it with the button below. When a repository cannot go back, or the server cannot look whether one waits in `.removing`, the row stays as it is. `release/1`, `would_lose/1`, `discard/3` and `occupy/2` then give the reason, and the sweep for folders that are gone passes it over. The same holds when only the `.given` file waits there: without it the server would take the branches it gave the repository for the task's own work.
+When a deletion fails halfway, what is left goes back as well, and the answer is `{:kept, {:partly_removed, posix}}`. The server can usually no longer read it as a repository, so it stays until the user removes it with the button below. When a repository cannot go back, or the server cannot look whether one waits in `.removing`, the row stays as it is. `release/1`, `would_lose/1`, `discard/3` and `occupy/2` then give the reason, and the sweep for folders that are gone passes it over. The same holds when only the `.given` file waits there: without it the server would take the branches it gave the repository for the task's own work.
 
 `Joseph.Workspaces.release/1` gives it a check made of `Copy.settled/3`, and `Copy.record/4` to move the checkout's branch on. A branch that could not move keeps the repository.
 A kept one is tried again at every sweep, like a worktree with unsaved work.
 An ordinary finished task, whose work is committed and whose agent has ended, passes all of this and its repository goes by itself, after `git gc` as well.
 A task that amends or rebases its commits, or stages a file and changes it before the commit, leaves the old ones behind, so its repository stays until the user removes it.
 
-A repository that is not at its path counts as gone only while the folder that holds them all is there.
-Without that folder, as when its disk is not mounted, the row stays as it is.
+Whatever marks a workspace removed first asks `presence/1` in `Joseph.Workspaces`, and asks again just before it does so (`mark_gone/1`). This goes for repositories, worktrees and scratch areas.
+A workspace is gone only when the folder it was in is there and nothing is at its path. A link that leads nowhere counts as something. For a repository, nothing may wait in `.removing` either.
+In any other case, as when the disk is not mounted or the server may not read the folder, the row stays as it is and the caller gets the reason.
 
 The user removes a kept repository with the button **Remove…** on its row in the workspaces overlay ([workspaces.md](workspaces.md#the-workspaces-overlay-and-the-shared-overlay-shell)).
 `Workspaces.would_lose/1` gives what `look/3` found, the `taken` ref that holds the branch's last commit, and a digest of the whole folder (`Copy.state/1`), taken before the server looks.

@@ -707,6 +707,7 @@ defmodule Joseph.Sessions.Cleanup do
   end
 
   defp reason_text({:git, output}), do: output
+  defp reason_text({:partly_removed, _posix} = reason), do: Workspaces.explain(reason)
   defp reason_text(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp reason_text(reason), do: inspect(reason)
 

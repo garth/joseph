@@ -587,16 +587,29 @@ defmodule Joseph.Workspaces.Git do
   the worktree has changes that are not committed or files it does not
   track, and nothing is removed then.
 
-  When the directory has gone already, git's record of it is removed. A
-  worktree that is locked keeps its record (`worktree_registered?/2`).
+  When the directory has gone already, it is `forget_worktree/2`.
   """
   def remove_worktree(dir, path) do
-    if File.dir?(path) do
-      run(dir, ["worktree", "remove", path])
-    else
-      with {:ok, listing} <- output(dir, ["worktree", "list", "--porcelain"]) do
-        if listed?(listing, path), do: run(dir, ["worktree", "remove", path])
-        :ok
+    if File.dir?(path),
+      do: run(dir, ["worktree", "remove", path]),
+      else: forget_worktree(dir, path)
+  end
+
+  @doc """
+  Removes git's record of the worktree at `path`, whose directory was seen
+  to be gone. Nothing is removed when something is there again,
+  `{:error, :there}`, or when the worktree is locked, `{:error, :locked}`.
+  """
+  def forget_worktree(dir, path) do
+    with {:ok, worktrees} <- worktrees(dir) do
+      worktree = Enum.find(worktrees, &(&1.path == Dirs.real(path)))
+
+      # Looked at after the listing, as git deletes a worktree that is back.
+      cond do
+        File.lstat(path) != {:error, :enoent} -> {:error, :there}
+        worktree == nil -> :ok
+        worktree.locked -> {:error, :locked}
+        true -> run(dir, ["worktree", "remove", path])
       end
     end
   end
@@ -632,8 +645,8 @@ defmodule Joseph.Workspaces.Git do
 
   @doc """
   The worktrees on git's list for the repository in `dir`, the main one
-  included, each as `%{path: path, branch: branch, prunable: boolean}`,
-  with `branch` `nil` for one on no branch. `{:error, {:git, output}}`
+  included, each as `%{path: path, branch: branch, prunable: boolean,
+  locked: boolean}`, with `branch` `nil` for one on no branch. `{:error, {:git, output}}`
   when the list cannot be read.
   """
   def worktrees(dir) do
@@ -650,7 +663,8 @@ defmodule Joseph.Workspaces.Git do
                %{
                  path: path,
                  branch: Enum.find_value(rest, &branch_line/1),
-                 prunable: Enum.any?(rest, &String.starts_with?(&1, "prunable"))
+                 prunable: Enum.any?(rest, &String.starts_with?(&1, "prunable")),
+                 locked: Enum.any?(rest, &String.starts_with?(&1, "locked"))
                }
              ]
 

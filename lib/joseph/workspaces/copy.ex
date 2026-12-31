@@ -824,7 +824,10 @@ defmodule Joseph.Workspaces.Copy do
     all_writable(path)
 
     with {:ok, _} = done <- File.rm_rf(path) do
-      File.rm(path <> ".given")
+      with {:error, reason} when reason != :enoent <- File.rm(path <> ".given") do
+        Logger.warning("The server could not delete #{path}.given: #{reason}")
+      end
+
       done
     end
   end
@@ -845,7 +848,8 @@ defmodule Joseph.Workspaces.Copy do
   @doc """
   Deletes the task's repository at `path` once `check`, given the folder
   it is in, answers `{:ok, _}`: `:ok`, the answer of `check` when that is
-  another, or `{:kept, reason}`.
+  another, or `{:kept, reason}`. The reason is `{:partly_removed, posix}`
+  when the deletion failed after it had begun, so that files may be gone.
 
   `check` runs twice. After the first yes the server moves the repository
   to a folder of its own that nobody else knows, makes sure that no
@@ -861,7 +865,7 @@ defmodule Joseph.Workspaces.Copy do
              {:ok, _} <- delete(aside(path)) do
           :ok
         else
-          {:error, reason, _file} -> {:kept, {:git, "its folder could not be deleted: #{reason}"}}
+          {:error, reason, _file} -> {:kept, {:partly_removed, reason}}
           other -> other
         end
       after
