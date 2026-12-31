@@ -101,7 +101,7 @@ defmodule Joseph.Harness.ClaudeCode do
 
   import Kernel, except: [send: 2]
 
-  alias Joseph.Harness.ClaudeCode.{Login, Managed, Screen, Transcript, Trust}
+  alias Joseph.Harness.ClaudeCode.{Login, Managed, Screen, Transcript, Trust, UserSettings}
   alias Joseph.Harness.Tmux
   alias Joseph.Paths
   alias Joseph.Sessions.Session
@@ -200,13 +200,17 @@ defmodule Joseph.Harness.ClaudeCode do
   agents are those in the user's `~/.claude`, each mounted to read at its
   own path, so the user's standing rules hold in the sandbox and nothing
   in it can change them. The user's `settings.json` is not among them: it
-  can hold keys, in its `env` and in the commands of its hooks. What the
-  server itself settles for an agent is in the settings file it passes at
-  the start.
+  can hold keys, in its `env` and in the commands of its hooks. Its deny
+  and ask rules, auto mode rules and attribution setting go into the
+  settings file the server passes at the start
+  (`Joseph.Harness.ClaudeCode.UserSettings`), and the user's own hooks do
+  not run inside. When those rules cannot be read the answer is
+  `{:error, :claude_settings}`.
   """
   @impl true
   def sandbox_needs do
-    with {:ok, login} <- sandbox_login() do
+    with {:ok, login} <- sandbox_login(),
+         {:ok, _rules} <- UserSettings.read() do
       folder = Path.join(Joseph.Sandbox.user_home(), ".claude")
 
       files =
@@ -438,8 +442,10 @@ defmodule Joseph.Harness.ClaudeCode do
   # that has to be resumed waits (`Joseph.Sessions.Server`).
   defp launch(session, session_args, prompt, context) do
     with {:ok, connectors} <- connectors(context),
-         :ok <- if(connectors == [], do: :ok, else: Managed.check()) do
-      launch(session, session_args, prompt, context, connectors)
+         :ok <- if(connectors == [], do: :ok, else: Managed.check()),
+         {:ok, rules} <- user_rules(context) do
+      settings = context |> settings(connectors) |> with_rules(rules)
+      launch(session, session_args, prompt, context, settings)
     end
   end
 
@@ -448,10 +454,24 @@ defmodule Joseph.Harness.ClaudeCode do
   defp connectors(%{role: :coordinator}), do: {:ok, []}
   defp connectors(%{connectors: connectors}), do: connectors
 
-  defp launch(session, session_args, prompt, context, connectors) do
+  # An agent outside the sandbox reads the user's settings file itself. One
+  # inside gets the user's rules from the server, read again at each start.
+  defp user_rules(%{sandbox: %Joseph.Sandbox{}}) do
+    with {:error, reason} <- UserSettings.read(), do: {:error, {:sandbox, reason}}
+  end
+
+  defp user_rules(_context), do: {:ok, %{}}
+
+  # Where both say something, the server's own stands.
+  defp with_rules(settings, rules) when rules == %{}, do: settings
+
+  defp with_rules(settings, rules),
+    do: Map.merge(rules, Map.new(settings, fn {key, value} -> {to_string(key), value} end))
+
+  defp launch(session, session_args, prompt, context, settings) do
     config = Application.get_env(:joseph, __MODULE__, [])
     mcp_file = write_json(context, "mcp.json", mcp_config(context))
-    settings_file = write_json(context, "settings.json", settings(context, connectors))
+    settings_file = write_json(context, "settings.json", settings)
 
     argv =
       [Keyword.get(config, :command, "claude")] ++

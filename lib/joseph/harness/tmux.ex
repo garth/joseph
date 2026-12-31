@@ -510,6 +510,9 @@ defmodule Joseph.Harness.Tmux do
   def launcher(runtime_dir, argv, env, note \\ %{}) do
     path = Path.join(runtime_dir, @launcher)
     claim = claim!(runtime_dir, note)
+    # What an earlier launch left word of is not about this one, whatever
+    # limit this one has.
+    File.rm(Joseph.Sandbox.memory_marker(runtime_dir))
 
     run =
       case note[:sandbox] do
@@ -607,7 +610,6 @@ defmodule Joseph.Harness.Tmux do
   # that waits never holds them.
   defp scoped(runtime_dir, scope, open) do
     marker = Joseph.Sandbox.memory_marker(runtime_dir)
-    File.rm(marker)
 
     script = [
       "(\n",

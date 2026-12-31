@@ -97,6 +97,8 @@ defmodule Joseph.SandboxMemoryTest do
       %{session: session} = context
 
       # It reads 200 MB into memory, which a sandbox of 64 MB may not hold.
+      # The task's folders are there once it has been started.
+      assert {:ok, _launch} = Harness.launch_context(session, ClaudeCode, [])
       script = "head -c 200000000 /dev/zero 2>/dev/null | tail > /dev/null; echo status=$?"
 
       assert {"status=137\n", 0} =
@@ -189,6 +191,14 @@ defmodule Joseph.SandboxMemoryTest do
       refute before =~ "exec 9<"
       # Word left by an earlier launch is gone.
       refute File.exists?(Sandbox.memory_marker(dir))
+
+      # So it is when the limit has been taken away since, and for an agent
+      # that has no sandbox.
+      for note <- [%{sandbox: %{sandbox | scope: []}}, %{}] do
+        File.write!(Sandbox.memory_marker(dir), "3 1\n")
+        Joseph.Harness.Tmux.launcher(dir, ["claude"], env, note)
+        refute File.exists?(Sandbox.memory_marker(dir))
+      end
     end
 
     test "that cannot be set starts nothing" do
@@ -209,6 +219,24 @@ defmodule Joseph.SandboxMemoryTest do
 
       assert Sandbox.explain(:no_memory_limit) =~ "JOSEPH_SANDBOX_MEMORY_MAX"
       assert Sandbox.explain(:no_memory_limit) =~ "Nothing was started."
+
+      # A systemd before 254 refuses an option the server gives it, and the
+      # user is told that and not that their systemd manager is missing.
+      dir = Path.join(System.tmp_dir!(), "joseph-test/sbo-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      old = Path.join(dir, "systemd-run")
+
+      stand_in(old, """
+      #!/bin/sh
+      echo "systemd-run: unrecognized option '--expand-environment=no'" >&2
+      exit 1
+      """)
+
+      set_up(memory_max: "50%", scope: old)
+      if usable?(), do: assert(Sandbox.check(session, ClaudeCode) == {:error, :old_systemd})
+      assert Sandbox.explain(:old_systemd) =~ "systemd 254 or later"
+      assert Sandbox.explain(:old_systemd) =~ "Nothing was started."
     end
 
     test "is said to the user when the agent has gone and the launcher left word of it" do

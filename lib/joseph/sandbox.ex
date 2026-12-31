@@ -347,13 +347,18 @@ defmodule Joseph.Sandbox do
 
         case Command.run("sh", args, timeout: @probe_timeout, stderr_to_stdout: true, cd: "/") do
           {_output, 0} -> :ok
-          {_output, _status} -> {:error, :no_memory_limit}
+          {output, _status} -> {:error, no_scope(output)}
           :timeout -> {:error, :no_memory_limit}
         end
     end
   rescue
     ErlangError -> {:error, :no_memory_limit}
   end
+
+  # systemd before 254 does not know the option that keeps it from
+  # replacing words in the brief (`scope/0`), and names it in its answer.
+  defp no_scope(output),
+    do: if(output =~ "expand-environment", do: :old_systemd, else: :no_memory_limit)
 
   @memory_marker "memory-limit"
 
@@ -983,10 +988,13 @@ defmodule Joseph.Sandbox do
   environment only the names in `pass/0`. Where sandboxes have a memory
   limit it runs in a scope of its own with the same limits as a task
   (`scope/0`), and not in the server's.
+
+  It makes no folder: with the task's gone, as after the archive clean-up,
+  the answer is `{:error, :missing}`.
   """
   def run_in_home(%Session{sandbox: true, id: id}, program, args, opts \\ []) do
     with command when is_binary(command) <- command() || {:error, :not_set_up},
-         {:ok, home, tmp} <- folders(id) do
+         {:ok, home, tmp} <- made_folders(id) do
       at = user_home()
 
       env = [{"HOME", at} | for(name <- pass(), value = System.get_env(name), do: {name, value})]
@@ -1052,6 +1060,12 @@ defmodule Joseph.Sandbox do
         "(services.joseph.sandbox.claudeTokenFile, or JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE) " <>
         "has to hold one"
 
+  defp why(:claude_settings),
+    do:
+      "your own rules for Claude Code could not be read from its settings.json (in " <>
+        "~/.claude, or in CLAUDE_CONFIG_DIR), so the task would have run without them: the " <>
+        "server's log says what is wrong with the file"
+
   defp why(:no_codex_login),
     do:
       "Codex has no sign-in to use there. The folder for it " <>
@@ -1082,6 +1096,19 @@ defmodule Joseph.Sandbox do
         "or JOSEPH_SANDBOX_OPENCODE_AUTH_FILE) holds a sign-in that does not stay good in a " <>
         "copy (#{providers |> Enum.uniq() |> Enum.join(", ")}): a task that renewed it would " <>
         "sign your own OpenCode out. Export only API keys and GitHub Copilot's sign-in"
+
+  defp why({:opencode_login_unusable, providers}),
+    do:
+      "the sign-in file for a sandboxed OpenCode (services.joseph.sandbox.opencodeAuthFile, " <>
+        "or JOSEPH_SANDBOX_OPENCODE_AUTH_FILE) holds a sign-in that OpenCode could not " <>
+        "import (#{providers |> Enum.uniq() |> Enum.join(", ")}): each needs an id of its " <>
+        "own, a label, whether it is active, and its key or token. Export it again with " <>
+        "the installed OpenCode, and leave what it prints as it is"
+
+  defp why(:old_systemd),
+    do:
+      "its memory limit needs systemd 254 or later, and this machine's is older. Update " <>
+        "it, or set no limit (services.joseph.sandbox.memoryMax, or JOSEPH_SANDBOX_MEMORY_MAX)"
 
   defp why(:no_memory_limit),
     do:
@@ -1175,6 +1202,16 @@ defmodule Joseph.Sandbox do
         log("the sandbox's folders for #{session_id} could not be made", reason)
         {:error, {:home, reason}}
     end
+  end
+
+  # The same folders as they are, for one who only reads them.
+  defp made_folders(session_id) do
+    dir = Path.join(Paths.get(:sandboxes), session_id)
+    [home, tmp] = for name <- ~w(home tmp), do: Path.join(dir, name)
+
+    if Enum.all?([dir, home, tmp], &match?({:ok, %File.Stat{type: :directory}}, File.lstat(&1))),
+      do: {:ok, home, tmp},
+      else: {:error, :missing}
   end
 
   defp folder(path) do

@@ -88,7 +88,12 @@ defmodule Joseph.Harness.OpenCode.SandboxTest do
     # personal file is there to be read inside.
     write_policy("sandbox:\n  folders:\n    all:\n      - #{task.home}/.claude\n")
 
-    Map.merge(task, %{log: Path.join(dir, "log"), session: %{task.session | model: "standin/m"}})
+    Map.merge(task, %{
+      log: Path.join(dir, "log"),
+      auth_file: auth_file,
+      opencode: opencode,
+      session: %{task.session | model: "standin/m"}
+    })
   end
 
   # Only the process this test started, and only while it is still that one.
@@ -181,5 +186,49 @@ defmodule Joseph.Harness.OpenCode.SandboxTest do
     assert wait_for(fn -> not File.exists?(first) end)
     assert wait_for(fn -> OpenCode.send(session, "Afterwards.") == :ok end)
     refute sent(context, "Afterwards.") =~ "PERSONAL-RULES"
+  end
+
+  test "a resumed task has the sign-in the file holds now, and its conversation",
+       %{session: session, home: home, auth_file: auth_file} = context do
+    entry = fn id, provider, key ->
+      %{
+        id: id,
+        integrationID: provider,
+        label: "default",
+        active: true,
+        value: %{type: "key", key: key}
+      }
+    end
+
+    # The keys OpenCode itself says the task has.
+    keys = fn ->
+      {output, 0} =
+        Sandbox.run_in_home(session, context.opencode, ~w(auth export --standalone),
+          timeout: 30_000
+        )
+
+      for %{"id" => id, "value" => %{"key" => key}} <- Jason.decode!(output), do: {id, key}
+    end
+
+    # One is for a provider OpenCode does not know.
+    first = [entry.("cred_one", "invented", "sk-one"), entry.("cred_two", "openai", "sk-two")]
+    File.write!(auth_file, Jason.encode!(first))
+    launch = launch(session, home)
+    assert {:ok, native_id} = OpenCode.start(session, "FIRST-BRIEF", launch)
+    assert sent(context, "FIRST-BRIEF")
+    assert wait_for(fn -> OpenCode.send(session, "Afterwards.") == :ok end)
+    assert sent(context, "Afterwards.")
+    assert :ok = OpenCode.stop(session)
+    assert Enum.sort(keys.()) == [{"cred_one", "sk-one"}, {"cred_two", "sk-two"}]
+
+    # One key was changed since, and the other taken out.
+    File.write!(auth_file, Jason.encode!([entry.("cred_one", "invented", "sk-changed")]))
+    session = %{session | native_session_id: native_id}
+    assert :ok = OpenCode.resume(session, "GO-ON", launch(session, home))
+    # The request that has the new message has the first one too.
+    requests = context |> sent("GO-ON") |> String.split("\n")
+    assert Enum.find(requests, &(&1 =~ "GO-ON")) =~ "FIRST-BRIEF"
+    assert :ok = OpenCode.stop(session)
+    assert keys.() == [{"cred_one", "sk-changed"}]
   end
 end

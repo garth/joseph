@@ -75,7 +75,10 @@ defmodule Joseph.SandboxOpenCodeTest do
   end
 
   # As `auth import` it keeps what it is given where OpenCode has its
-  # database, and refuses a sign-in that says so. As the agent it reports.
+  # database, passes over what is there already, as OpenCode does, and
+  # refuses a sign-in that says so. `auth export` prints what is kept, each
+  # field on a line of its own, and `api` removes one. As the agent it
+  # reports.
   defp script(%{home: home}) do
     reads = [
       Path.join(home, ".local/share/opencode/opencode.db"),
@@ -92,12 +95,25 @@ defmodule Joseph.SandboxOpenCodeTest do
     """
     #!/bin/sh
     data="$HOME/.local/share/opencode"
-    if [ "$1 $2" = "auth import" ]; then
-      mkdir -p "$data" && cat > "$data/imported"
-      if grep -q refuse "$data/imported"; then echo "Expected a valid sign-in" >&2; exit 1; fi
-      echo "Imported 1 credential"
-      exit 0
-    fi
+    mkdir -p "$data"
+    [ "$1" = auth ] || [ "$1" = api ] && [ "$OPENCODE_CONFIG_CONTENT" ] && exit 1
+    case "$1 $2" in
+      "auth import")
+        if [ -s "$data/imported" ]; then echo "Imported 0 credentials, skipped 2 already present"; exit 0; fi
+        cat > "$data/imported"
+        if grep -q refuse "$data/imported"; then echo "Expected a valid sign-in" >&2; exit 1; fi
+        echo "Imported 1 credential"
+        exit 0 ;;
+      "auth export")
+        [ -e "$data/unreadable" ] && exit 1
+        [ -s "$data/imported" ] || { echo "[]"; exit 0; }
+        tr ',' '\\n' < "$data/imported" | sed -n 's/.*"id":\\("[^"]*"\\).*/    "id": \\1,/p'
+        exit 0 ;;
+      "api --standalone")
+        echo "$3 $4" >> "$HOME/removed"
+        [ -e "$data/stuck" ] || : > "$data/imported"
+        exit 0 ;;
+    esac
     out="$JOSEPH_FILES_DIR"
     {
       echo "home=$HOME"
@@ -156,6 +172,60 @@ defmodule Joseph.SandboxOpenCodeTest do
     assert {:ok, screen} = Joseph.Harness.Tmux.capture(session)
     refute screen =~ "sk-invented"
     refute screen =~ "gho_invented"
+  end
+
+  test "a resumed task has the sign-in the file holds now", context do
+    %{session: session, auth_file: auth_file} = context
+    stand_in(context.command, script(context))
+    {:ok, launch} = Harness.launch_context(session, OpenCode, [])
+    {:ok, native_id} = OpenCode.start(session, "the brief", launch)
+    assert line(probe(session), "imported=") == @sign_in
+    session = %{session | native_session_id: native_id}
+
+    again = fn ->
+      Joseph.Harness.Tmux.kill(session)
+      File.rm(Path.join(Joseph.Files.dir(session.id), "probe"))
+      {:ok, launch} = Harness.launch_context(session, OpenCode, [])
+      assert :ok = OpenCode.resume(session, "go on", launch)
+    end
+
+    # The same IDs with another key, as after the key was changed.
+    changed = String.replace(@sign_in, "sk-invented", "sk-changed")
+    File.write!(auth_file, changed)
+    again.()
+    assert line(probe(session), "imported=") == changed
+
+    home = Sandbox.home(session.id)
+
+    assert File.read!(Path.join(home, "removed")) == """
+           DELETE /api/credential/cred_invented1
+           DELETE /api/credential/cred_invented2
+           """
+
+    # When what is there cannot be listed, or stays, there is no agent: it
+    # would go on with the old key.
+    for name <- ~w(unreadable stuck) do
+      file = Path.join(home, ".local/share/opencode/#{name}")
+      File.write!(file, "")
+      again.()
+      assert wait_for(fn -> OpenCode.status(session) == :exited end)
+      refute File.exists?(Path.join(Joseph.Files.dir(session.id), "probe"))
+      File.rm!(file)
+    end
+  end
+
+  test "reading a conversation after the clean-up makes nothing", context do
+    %{session: session} = context
+    stand_in(context.command, script(context))
+    {:ok, _launch} = Harness.launch_context(session, OpenCode, [])
+    session = %{session | native_session_id: OpenCode.native_id(session)}
+    folder = Path.join(Joseph.Paths.get(:sandboxes), session.id)
+    assert File.dir?(folder)
+
+    :ok = Sandbox.remove(session.id)
+    assert Transcript.export(session) == {:error, :missing}
+    assert Sandbox.run_in_home(session, "true", []) == {:error, :missing}
+    refute File.exists?(folder)
   end
 
   test "the first message is in the task's home, where the plugin can remove it", context do
@@ -245,7 +315,7 @@ defmodule Joseph.SandboxOpenCodeTest do
     stand_in(context.command, script(context))
 
     # A sign-in OpenCode will not import: the agent is not started.
-    File.write!(auth_file, ~s([{"integrationID":"refuse","value":{"type":"key","key":"x"}}]))
+    File.write!(auth_file, String.replace(@sign_in, "sk-invented", "refuse"))
     {:ok, launch} = Harness.launch_context(session, OpenCode, [])
     assert {:ok, _id} = OpenCode.start(session, "the brief", launch)
     assert wait_for(fn -> OpenCode.status(session) == :exited end)
@@ -268,6 +338,45 @@ defmodule Joseph.SandboxOpenCodeTest do
              {:error, {:sandbox, :no_opencode_login}}
 
     assert Sandbox.explain(:no_opencode_login) =~ "JOSEPH_SANDBOX_OPENCODE_AUTH_FILE"
+  end
+
+  test "a sign-in that OpenCode could not import starts nothing", context do
+    %{session: session, auth_file: auth_file} = context
+    stand_in(context.command, script(context))
+    {:ok, launch} = Harness.launch_context(session, OpenCode, [])
+    [key, copilot] = Jason.decode!(@sign_in)
+
+    refused =
+      for(name <- ~w(id label active), do: [Map.delete(key, name)]) ++
+        for(id <- ["", nil, 1, "../session", "a b"], do: [%{key | "id" => id}]) ++
+        [
+          [%{key | "label" => nil}],
+          [%{key | "active" => "yes"}],
+          [%{key | "value" => %{"type" => "key"}}],
+          [%{key | "value" => %{"type" => "key", "key" => ""}}],
+          # Of two with one ID, OpenCode would pass over the second.
+          [key, %{key | "label" => "another"}]
+        ]
+
+    refused =
+      for(list <- refused, do: {list, Enum.map(list, fn _ -> "invented" end)}) ++
+        for name <- ~w(methodID refresh access) do
+          {[key, update_in(copilot["value"], &Map.delete(&1, name))], ["github-copilot"]}
+        end
+
+    for {list, providers} <- refused do
+      File.write!(auth_file, Jason.encode!(list))
+      reason = {:opencode_login_unusable, providers}
+      assert OpenCode.sandbox_needs() == {:error, reason}
+      assert OpenCode.start(session, "the brief", launch) == {:error, {:sandbox, reason}}
+      assert Harness.launch_context(session, OpenCode, []) == {:error, {:sandbox, reason}}
+    end
+
+    text = Sandbox.explain({:opencode_login_unusable, ["invented", "invented"]})
+    assert text =~ "(invented)"
+    assert text =~ "Export it again"
+    assert text =~ "Nothing was started."
+    refute File.exists?(Path.join(Joseph.Files.dir(session.id), "probe"))
   end
 
   test "a sign-in that is renewed by replacing it starts nothing", context do

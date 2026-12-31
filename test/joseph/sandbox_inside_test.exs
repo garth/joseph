@@ -540,6 +540,88 @@ defmodule Joseph.SandboxInsideTest do
     assert subject == "made inside\n"
   end
 
+  test "the user's own rules hold inside, and the server's settings stand", context do
+    %{session: session, command: command, home: home} = context
+    # It reads the settings it was passed, as Claude Code would.
+    File.write!(command, """
+    #!/bin/sh
+    while [ "$1" != "--settings" ]; do shift; done
+    cat "$2" > "$JOSEPH_FILES_DIR/passed"
+    echo done > "$JOSEPH_FILES_DIR/probe"
+    exec cat
+    """)
+
+    File.chmod!(command, 0o755)
+    file = Path.join(home, ".claude/settings.json")
+
+    write = fn deny ->
+      File.write!(
+        file,
+        Jason.encode!(%{
+          permissions: %{deny: [deny], allow: ["Bash(an-invented-secret)"]},
+          autoMode: %{hard_deny: ["$defaults", "An invented rule"]},
+          attribution: %{commit: ""},
+          hooks: %{Stop: [%{hooks: [%{type: "command", command: "an-invented-secret"}]}]},
+          wheelScrollAccelerationEnabled: true,
+          env: %{KEY: "an-invented-secret"}
+        })
+      )
+    end
+
+    passed = fn ->
+      assert probe(session) == ["done"]
+      text = File.read!(Path.join(Joseph.Files.dir(session.id), "passed"))
+      File.rm!(Path.join(Joseph.Files.dir(session.id), "probe"))
+      Tmux.kill(session)
+      refute text =~ "an-invented-secret"
+      Jason.decode!(text)
+    end
+
+    write.("Bash(invented-one *)")
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    assert {:ok, native_id} = ClaudeCode.start(session, "the brief", launch)
+    settings = passed.()
+    assert settings["permissions"] == %{"deny" => ["Bash(invented-one *)"]}
+    assert settings["autoMode"] == %{"hard_deny" => ["$defaults", "An invented rule"]}
+    assert settings["attribution"] == %{"commit" => ""}
+    assert settings["wheelScrollAccelerationEnabled"] == false
+    assert [%{"hooks" => [%{"command" => command}]}] = settings["hooks"]["Stop"]
+    assert command =~ " signal "
+
+    # A resumed task has the rules as they are by then.
+    write.("Bash(invented-two *)")
+    session = %{session | native_session_id: native_id}
+    assert :ok = ClaudeCode.resume(session, "go on", launch)
+    assert passed.()["permissions"] == %{"deny" => ["Bash(invented-two *)"]}
+  end
+
+  @tag :capture_log
+  test "when the user's own rules cannot be read, nothing is started", context do
+    %{session: session, command: command, home: home} = context
+    File.write!(command, "#!/bin/sh\ntouch \"$JOSEPH_FILES_DIR/started\"\nexec cat\n")
+    File.chmod!(command, 0o755)
+    {:ok, launch} = Harness.launch_context(session, ClaudeCode, [])
+    File.write!(Path.join(home, ".claude/settings.json"), "{ not settings")
+
+    refused = {:error, {:sandbox, :claude_settings}}
+    assert ClaudeCode.sandbox_needs() == {:error, :claude_settings}
+    assert Harness.launch_context(session, ClaudeCode, []) == refused
+    assert ClaudeCode.start(session, "the brief", launch) == refused
+
+    assert ClaudeCode.status(session) == :exited
+    refute File.exists?(Path.join(Joseph.Files.dir(session.id), "started"))
+    assert Sandbox.explain(:claude_settings) =~ "settings.json"
+    assert Sandbox.explain(:claude_settings) =~ "Nothing was started."
+
+    # An agent outside the sandbox reads the file itself, and the server
+    # does not look at it.
+    outside = %{session | sandbox: false}
+    {:ok, launch} = Harness.launch_context(outside, ClaudeCode, [])
+    assert {:ok, _} = ClaudeCode.start(outside, "the brief", launch)
+    settings = launch.runtime_dir |> Path.join("settings.json") |> File.read!() |> Jason.decode!()
+    refute Map.has_key?(settings, "permissions")
+  end
+
   @tag :capture_log
   test "with nothing to sign in with, nothing is started", context do
     %{session: session, command: command, dir: dir, login: login} = context

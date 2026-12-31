@@ -469,7 +469,7 @@ What a sandboxed task has:
   - Codex: `AGENTS.md`, `prompts` and your skills in `~/.codex`.
   - Copilot: `copilot-instructions.md`, `instructions`, `agents`, `skills` and `hooks` in `~/.copilot`.
   - OpenCode: `AGENTS.md`, `agents`, `commands` and `skills` in `~/.config/opencode`.
-- Not your settings files for any of the four (Claude Code's and Copilot's `settings.json`, Codex's `config.toml`, OpenCode's `opencode.json`): they can hold keys and name MCP servers. The task's model and effort are the ones Joseph chose for it, which the server passes at the start. A provider or an MCP server that only those files define is not there for a sandboxed task. A sandboxed Claude Code task also goes without the permission rules, the rules for the `auto` mode, the hooks and the choice about attribution lines in your `settings.json`. To have a rule about commits hold there, write it in your `CLAUDE.md`.
+- Not your settings files for any of the four (Claude Code's and Copilot's `settings.json`, Codex's `config.toml`, OpenCode's `opencode.json`): they can hold keys and name MCP servers. The task's model and effort are the ones Joseph chose for it, which the server passes at the start. A provider or an MCP server that only those files define is not there for a sandboxed task. From Claude Code's `settings.json` the server passes on these at each start: your `deny` and `ask` permission rules, your rules for the `auto` mode (`autoMode`), and your choice about attribution lines (`attribution`, or the older `includeCoAuthoredBy`). Nothing else in that file reaches a sandboxed task, your `allow` rules and `env` included, and your own hooks do not run inside. If the file is there and those rules cannot be read, the task does not start and says so.
 - The sign-in of its own harness, and no other harness's.
 - The folders the policy gives it (`sandbox.folders`).
 - Its tools for Joseph, through a socket of the server's that serves sandboxed tasks only.
@@ -478,7 +478,7 @@ What it does not have: the rest of your home (keys, logins, shell history, other
 
 So nothing you would not hand to a task belongs in the files it can read. Keep tokens and keys out of your instructions, agents and skills: use a file elsewhere, or a variable of the server's.
 
-**Memory.** Each sandboxed task may hold a quarter of the machine's memory, counted over everything it runs at once, and no swap (`services.joseph.sandbox.memoryMax`, `"25%"` by default; `"8G"` and the like set a size, `null` no limit). When a task goes past it, the system stops the program that holds the most, usually a compiler or a test run, and the rest of the task carries on. The program ends as "Killed", and the agent is told beforehand what that means, so it can run less at once and say so in its report. If the agent itself is stopped, the task fails and its failure names the limit and how to raise it.
+**Memory.** Each sandboxed task may hold a quarter of the machine's memory, counted over everything it runs at once, and no swap (`services.joseph.sandbox.memoryMax`, `"25%"` by default; `"8G"` and the like set a size, `null` no limit). When a task goes past it, the system stops the program that holds the most, usually a compiler or a test run, and the rest of the task carries on. The program ends as "Killed", and the agent is told beforehand what that means, so it can run less at once and say so in its report. If the agent itself is stopped, the task fails and its failure names the limit and how to raise it. The limit needs systemd 254 or later; on an older one, set it to `null`, or a task that must be sandboxed does not start.
 
 All the sandboxed tasks together may hold `services.joseph.sandbox.memoryTotal`, `"60%"` of the machine's memory by default, so that the server and the rest of the machine keep the remainder however many tasks run. When the tasks reach it, the system stops the program that holds the most among all of them, which may be another task's than the one that asked for more; every task carries on with what is left of it, and one whose agent was stopped fails and says that it was the total. Run fewer large tasks at once, or raise the total, if that happens. A task may also have 8192 processes and threads at once, which is far more than a build or a test run takes: a program that starts new ones without end is refused more and harms nothing else.
 
@@ -628,9 +628,13 @@ The other account sign-ins (ChatGPT, OpenCode's own console, GitLab, xAI, Digita
 
 The file holds the keys themselves, so treat it as one. A sandboxed OpenCode task can read what was imported, and could send it elsewhere, as above.
 
+After you change a key, export again. A task that is resumed takes what the file holds then, and one that is running keeps what it started with.
+
+The keys also stay in each task's own folder, after the task has ended or failed to start, until the clean-up of the archived task removes that folder. No other task can read them there. Use keys made for this, which you can revoke at the provider without touching anything else.
+
 The models a sandboxed OpenCode task can use are those of the providers in the file. Your `opencode.json` is not in the sandbox, so a provider that only it defines, such as a model you host yourself, is not there. Where OpenCode needs no sign-in at all the file is still needed and says so: an export with nothing in it, `[]`.
 
-Without the file, or with a sign-in of another kind in it, an OpenCode task that must be sandboxed does not start and names the providers at fault.
+Without the file, or with a sign-in in it that is of another kind or that OpenCode could not import, an OpenCode task that must be sandboxed does not start and says why, with the providers at fault. In the last case, export again with the installed OpenCode and leave what it prints as it is.
 
 ## Where things are kept
 

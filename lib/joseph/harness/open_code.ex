@@ -487,10 +487,12 @@ defmodule Joseph.Harness.OpenCode do
            File.stat(file),
          {:ok, text} <- File.read(file),
          {:ok, list} when is_list(list) <- Jason.decode(text),
-         [] <- Enum.reject(list, &lasting?/1) do
+         {:kind, []} <- {:kind, Enum.reject(list, &lasting?/1)},
+         {:unusable, []} <- {:unusable, unusable(list)} do
       {:ok, text}
     else
-      [_ | _] = others -> {:error, {:opencode_login_kind, Enum.map(others, &provider/1)}}
+      {:kind, others} -> {:error, {:opencode_login_kind, Enum.map(others, &provider/1)}}
+      {:unusable, others} -> {:error, {:opencode_login_unusable, Enum.map(others, &provider/1)}}
       _ -> {:error, :no_opencode_login}
     end
   end
@@ -508,6 +510,38 @@ defmodule Joseph.Harness.OpenCode do
 
   defp lasting?(_other), do: false
 
+  # The sign-ins `opencode auth import` would refuse, with the whole file,
+  # or would pass over as one it has already. The ID also goes into an
+  # address when the sign-in is replaced (`@import_sign_in`), so it has to be
+  # a plain one, as OpenCode's own are.
+  defp unusable(list) do
+    ids = Enum.frequencies_by(list, & &1["id"])
+    Enum.reject(list, &(importable?(&1) and ids[&1["id"]] == 1))
+  end
+
+  defp importable?(
+         %{"id" => id, "integrationID" => name, "label" => label, "active" => active} = entry
+       )
+       when is_binary(id) and is_binary(name) and is_binary(label) and is_boolean(active) do
+    id =~ ~r/\A[A-Za-z0-9_-]{1,200}\z/ and name != "" and secret?(entry["value"])
+  end
+
+  defp importable?(_other), do: false
+
+  defp secret?(%{"type" => "key", "key" => key}), do: text?(key)
+
+  defp secret?(%{
+         "type" => "oauth",
+         "methodID" => method,
+         "refresh" => refresh,
+         "access" => access
+       }),
+       do: Enum.all?([method, refresh, access], &text?/1)
+
+  defp secret?(_other), do: false
+
+  defp text?(value), do: is_binary(value) and value != ""
+
   # The provider's name as the file has it, if it is a plain one: the
   # text goes in a message to the user.
   defp provider(%{"integrationID" => name}) when is_binary(name) do
@@ -518,12 +552,29 @@ defmodule Joseph.Harness.OpenCode do
 
   # Run in the sandbox before the agent: OpenCode imports the sign-in
   # into the task's own database, and the agent starts without the
-  # variable that held it. One that is there already is left as it is. A
+  # variable that held it. An import passes over a sign-in whose ID is
+  # there already, whatever its key, so the ones an earlier start left are
+  # removed first, and a resumed agent has what the file holds now. They are
+  # removed through OpenCode's own API: `opencode auth logout` knows only
+  # the providers OpenCode lists. The settings in the environment, with the
+  # server's plugin, are for the agent and not for these commands. An import
+  # that still passes one over ends the launch, as any refusal does. A
   # refusal waits a moment before it ends the launch, so that the start is
   # recorded (`Joseph.Harness.Tmux.launcher/4`) and is not taken for a
   # sandbox that could not be made.
   @import_sign_in """
-  printf '%s' "$JOSEPH_OPENCODE_SIGN_IN" | "$1" auth import --standalone >/dev/null || {
+  (
+    unset OPENCODE_CONFIG_CONTENT
+    stored=$("$1" auth export --standalone) || exit 1
+    printf '%s\\n' "$stored" | while read -r name value; do
+      [ "$name" = '"id":' ] || continue
+      id=${value#\\"}
+      id=${id%%\\"*}
+      "$1" api --standalone DELETE "/api/credential/$id" </dev/null >/dev/null || exit 1
+    done || exit 1
+    said=$(printf '%s' "$JOSEPH_OPENCODE_SIGN_IN" | "$1" auth import --standalone) || exit 1
+    case "$said" in *skipped*) exit 1 ;; esac
+  ) || {
     echo "OpenCode could not import the sign-in for sandboxed tasks."
     sleep 1
     exit 1
