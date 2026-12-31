@@ -86,12 +86,18 @@ defmodule Joseph.Harness.Codex do
       leaves it to Codex) and `:network_access` (default `true`) are for
       workers
     * `:args` are extra arguments added to every launch
+
+  A task in the sandbox (`Joseph.Sandbox`) has a Codex folder of its own,
+  in its own home, with its rollouts, and the sign-in from a folder the
+  sandboxed agents share (`sandbox_needs/0`, `login_dir/0`). Codex's own
+  sandbox still runs inside it, with the same arguments.
   """
 
   @behaviour Joseph.Harness
 
   import Kernel, except: [send: 2]
 
+  alias Joseph.Harness.ClaudeCode.Login
   alias Joseph.Harness.Codex.{Config, Screen, Transcript}
   alias Joseph.Harness.Tmux
   alias Joseph.Paths
@@ -219,7 +225,71 @@ defmodule Joseph.Harness.Codex do
 
   @impl true
   def capabilities,
-    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
+    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
+
+  # The user's settings (`config.toml`) are not among them: they can hold
+  # keys, and name MCP servers and programs to run.
+  @user_files ~w(AGENTS.md prompts)
+
+  @doc """
+  What an agent needs of the user's inside the sandbox
+  (`c:Joseph.Harness.sandbox_needs/0`): the sign-in, and the user's own
+  instructions, prompts and skills.
+
+  The sign-in is `auth.json` in a folder of its own (`login_dir/0`),
+  which the agent may write to, since Codex renews the sign-in there and
+  takes its lock beside it. Codex has no setting for where the sign-in
+  is apart from its whole folder, so the task's own Codex folder gets a
+  link to the file, which Codex follows when it reads the sign-in and
+  when it renews it. The folder has to pass the checks Claude Code's does
+  (`Joseph.Harness.ClaudeCode.Login.check_codex/1`). One that fails, or
+  none, is `{:error, :no_codex_login}`, with the cause in the log.
+
+  The user's instructions (`AGENTS.md`) and prompts, and each of the
+  user's skills, are those in `.codex` in the user's home, each mounted
+  to read at its own path. The rest of that folder is not in the
+  sandbox: the user's own sign-in, their conversations, and their
+  settings (`config.toml`), which can hold keys and name MCP servers. The
+  model and the effort are the task's, which the server passes at the
+  start.
+  """
+  @impl true
+  def sandbox_needs do
+    with {:ok, dir} <- Login.check_codex(login_dir()) do
+      folder = Path.join(Joseph.Sandbox.user_home(), ".codex")
+      skills = Path.join(folder, "skills")
+
+      # Codex keeps skills of its own in `.system`, and writes them.
+      names =
+        @user_files ++
+          for name <- list(skills), not String.starts_with?(name, "."), do: "skills/" <> name
+
+      files = for name <- names, path = Path.join(folder, name), File.exists?(path), do: path
+      link = {Path.join(dir, "auth.json"), Path.join(folder, "auth.json")}
+      {:ok, %{read: files, write: [dir], links: [link]}}
+    end
+  end
+
+  defp list(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> Enum.sort(names)
+      {:error, _reason} -> []
+    end
+  end
+
+  @doc """
+  The folder that holds the sign-in sandboxed Codex agents share, when
+  the server is told of one (`config :joseph, :codex_login_dir`, from
+  `JOSEPH_CODEX_LOGIN_DIR`), or `nil`. It holds `auth.json`, as
+  `codex login` writes it with `CODEX_HOME` naming the folder, and
+  nothing else of the user's.
+  """
+  def login_dir do
+    case Application.get_env(:joseph, :codex_login_dir) do
+      dir when is_binary(dir) and dir != "" -> dir
+      _ -> nil
+    end
+  end
 
   @impl true
   def transcript(session, opts), do: Transcript.read(session, opts)
@@ -423,7 +493,7 @@ defmodule Joseph.Harness.Codex do
               {"check_for_update_on_startup", false},
               {[:mcp_servers, :joseph], mcp_server(context)}
             ] ++
-            hooks(context, failed_hook) ++ trust(context)
+            hooks(context, failed_hook) ++ trust(context) ++ sign_in(context)
         ) ++
         Keyword.get(config, :args, []) ++
         if(prompt, do: ["--", prompt], else: [])
@@ -572,6 +642,12 @@ defmodule Joseph.Harness.Codex do
   defp trust(context) do
     [{[:projects], %{context.cwd => %{trust_level: "trusted"}}}]
   end
+
+  # In the sandbox the sign-in is the file the task's Codex folder links
+  # to, so Codex is told to keep it in a file whatever the user's settings
+  # say: there is no keyring there.
+  defp sign_in(%{sandbox: %Joseph.Sandbox{}}), do: [{"cli_auth_credentials_store", "file"}]
+  defp sign_in(_context), do: []
 
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
 end

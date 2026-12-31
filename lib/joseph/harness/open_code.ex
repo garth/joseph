@@ -28,7 +28,9 @@ defmodule Joseph.Harness.OpenCode do
       first message
     * `first-message`, that message: the brief of a new session or the
       message one is resumed with, and empty when there is none. The
-      plugin removes it when it has dealt with it (see Models, below)
+      plugin removes it when it has dealt with it (see Models, below).
+      For a task in the sandbox it is `.joseph-first-message` in the task's
+      own home, as the plugin can remove nothing in this folder from there
     * `instructions.md`, the instructions, which OpenCode adds to the
       system prompt
     * `project.md`, the text of the project's `CLAUDE.md` files, for a
@@ -125,6 +127,40 @@ defmodule Joseph.Harness.OpenCode do
   (`worker_instructions/2`), in general terms. A person's own rules for
   OpenCode go in `~/.config/opencode/AGENTS.md`, which it still reads.
 
+  ## In the sandbox
+
+  An agent in the sandbox (`Joseph.Sandbox`) has a home of its own, so
+  its OpenCode database, where OpenCode keeps both its conversations and
+  its sign-ins, is a new one that holds neither the user's conversations
+  nor their sign-ins. The sign-in comes from a file the user makes once
+  with `opencode auth export` (`:opencode_auth_file` under `config
+  :joseph, Joseph.Sandbox`). The server reads it at each start and gives
+  it to the launch in its environment, and the launch has OpenCode import
+  it (`opencode auth import`) before the agent starts, inside the
+  sandbox, into the task's own database. Without the file nothing is
+  started.
+
+  The file may hold only sign-ins that stay as they are when copied: API
+  keys, and GitHub Copilot's, which in OpenCode is one token that is
+  never renewed (read in OpenCode 2.3.0's own code: a device sign-in
+  with the `read:user` scope, kept with no expiry and no way to renew
+  it). Every other account sign-in (ChatGPT, OpenCode Console, GitLab,
+  xAI and the like) is renewed by replacing its refresh token, so a
+  task that renewed its copy would sign the user's own OpenCode and
+  every other task out. A file that holds one starts nothing
+  (`:opencode_login_kind`).
+
+  The user's instructions, agents, commands and skills in
+  `~/.config/opencode` are there to read (`sandbox_needs/0`). Their
+  settings are not.
+
+  The task can write its database, its settings and its plugins, so the
+  server never runs OpenCode over them outside: a sandboxed session's
+  transcript is exported by an OpenCode that itself runs in the sandbox,
+  with no network (`Joseph.Sandbox.run_in_home/4`). The git hooks against
+  a force push are left out, as a sandboxed task has nothing to push
+  with; the plugin's refusal stays.
+
   ## Models
 
   A model is named as OpenCode names it, `<provider>/<model>`, such as
@@ -194,6 +230,9 @@ defmodule Joseph.Harness.OpenCode do
   # How many times a draft left in the composer is cleared before a
   # message is typed over it.
   @clear_tries 3
+
+  # The launch's first message in a sandboxed task's home.
+  @first_in_home ".joseph-first-message"
 
   @external_resource Path.expand("../../../priv/opencode/plugin.js", __DIR__)
   @plugin File.read!(Path.expand("../../../priv/opencode/plugin.js", __DIR__))
@@ -328,7 +367,7 @@ defmodule Joseph.Harness.OpenCode do
 
     ready =
       cond do
-        File.exists?(first_message(dir)) -> {:hold, :first_message}
+        match?({:ok, _}, File.lstat(first_message(session, dir))) -> {:hold, :first_message}
         state -> :ok
         true -> clear_draft(session, @clear_tries)
       end
@@ -342,8 +381,29 @@ defmodule Joseph.Harness.OpenCode do
   # The file with the first message of the launch, empty when it has none. The
   # plugin removes it once OpenCode has the message, or once it has told the
   # server why not. It is not in the plugin's own folder, which OpenCode
-  # watches so as to load the plugin again when it changes.
-  defp first_message(runtime_dir), do: Path.join(runtime_dir, "first-message")
+  # watches so as to load the plugin again when it changes. An agent in the
+  # sandbox cannot remove anything in the launch folder, so its file is in the
+  # task's own home, where `first_message_inside/2` is the same file as the
+  # agent sees it.
+  defp first_message(%{sandbox: true, id: id}, _runtime_dir),
+    do: Path.join(Joseph.Sandbox.home(id), @first_in_home)
+
+  defp first_message(_session, runtime_dir), do: Path.join(runtime_dir, "first-message")
+
+  defp first_message_inside(%{sandbox: true}, _runtime_dir),
+    do: Path.join(Joseph.Sandbox.user_home(), @first_in_home)
+
+  defp first_message_inside(session, runtime_dir), do: first_message(session, runtime_dir)
+
+  # The home is the task's to write: a folder it left at the path is in the
+  # way. A link is replaced, not followed.
+  defp write_first_message(session, runtime_dir, prompt) do
+    case Joseph.PrivateFile.write(first_message(session, runtime_dir), prompt || "") do
+      :ok -> :ok
+      {:error, _reason} when session.sandbox -> {:error, {:sandbox, :home_changed}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp clear_draft(session, tries) do
     case Tmux.capture(session, escapes: true) do
@@ -384,7 +444,104 @@ defmodule Joseph.Harness.OpenCode do
 
   @impl true
   def capabilities,
-    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
+    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
+
+  # The user's settings (`opencode.json`, `opencode.jsonc`) are not among
+  # them: they can hold keys, and name MCP servers and plugins.
+  @user_files ~w(AGENTS.md agents commands skills)
+
+  # The most a sign-in file may hold: it goes in one environment variable.
+  @sign_in_max 64_000
+
+  @doc """
+  What an agent needs of the user's inside the sandbox
+  (`c:Joseph.Harness.sandbox_needs/0`): a sign-in to import, or the
+  answer is `{:error, reason}`, and the user's own instructions, agents,
+  commands and skills in `~/.config/opencode`, each mounted to read at
+  its own path. The user's settings and their database, with their
+  conversations and sign-ins, are not among them. The model is the
+  task's, which the server passes at the start, so a provider that only
+  the user's settings define is not there.
+  """
+  @impl true
+  def sandbox_needs do
+    with {:ok, _sign_in} <- sandbox_sign_in() do
+      folder = Path.join([Joseph.Sandbox.user_home(), ".config", "opencode"])
+
+      {:ok,
+       %{
+         read:
+           for(name <- @user_files, path = Path.join(folder, name), File.exists?(path), do: path)
+       }}
+    end
+  end
+
+  # What `opencode auth export` printed: a list of sign-ins. An empty one
+  # is the operator's word that the task needs none, as with models the
+  # user hosts. One that would not stay good in a copy refuses the lot.
+  defp sandbox_sign_in do
+    file = Application.get_env(:joseph, Joseph.Sandbox, [])[:opencode_auth_file]
+
+    with true <- is_binary(file) and file != "",
+         {:ok, %File.Stat{type: :regular, size: size}} when size in 1..@sign_in_max <-
+           File.stat(file),
+         {:ok, text} <- File.read(file),
+         {:ok, list} when is_list(list) <- Jason.decode(text),
+         [] <- Enum.reject(list, &lasting?/1) do
+      {:ok, text}
+    else
+      [_ | _] = others -> {:error, {:opencode_login_kind, Enum.map(others, &provider/1)}}
+      _ -> {:error, :no_opencode_login}
+    end
+  end
+
+  # A sign-in that is the same in every copy for as long as it is good:
+  # an API key, or GitHub Copilot's, which OpenCode keeps as one token
+  # with no expiry and never renews.
+  defp lasting?(%{"value" => %{"type" => "key"}}), do: true
+
+  defp lasting?(%{
+         "integrationID" => "github-copilot",
+         "value" => %{"type" => "oauth", "expires" => 0}
+       }),
+       do: true
+
+  defp lasting?(_other), do: false
+
+  # The provider's name as the file has it, if it is a plain one: the
+  # text goes in a message to the user.
+  defp provider(%{"integrationID" => name}) when is_binary(name) do
+    if name =~ ~r/\A[A-Za-z0-9._-]{1,40}\z/, do: name, else: "one with no plain name"
+  end
+
+  defp provider(_other), do: "one with no plain name"
+
+  # Run in the sandbox before the agent: OpenCode imports the sign-in
+  # into the task's own database, and the agent starts without the
+  # variable that held it. One that is there already is left as it is. A
+  # refusal waits a moment before it ends the launch, so that the start is
+  # recorded (`Joseph.Harness.Tmux.launcher/4`) and is not taken for a
+  # sandbox that could not be made.
+  @import_sign_in """
+  printf '%s' "$JOSEPH_OPENCODE_SIGN_IN" | "$1" auth import --standalone >/dev/null || {
+    echo "OpenCode could not import the sign-in for sandboxed tasks."
+    sleep 1
+    exit 1
+  }
+  unset JOSEPH_OPENCODE_SIGN_IN
+  exec "$@"
+  """
+
+  defp sandboxed(argv, env, %{sandbox: %Joseph.Sandbox{}}) do
+    with {:ok, sign_in} <- sandbox_sign_in() do
+      {:ok, ["/bin/sh", "-c", @import_sign_in, "sh" | argv],
+       Map.put(env, "JOSEPH_OPENCODE_SIGN_IN", sign_in)}
+    else
+      {:error, reason} -> {:error, {:sandbox, reason}}
+    end
+  end
+
+  defp sandboxed(argv, env, _context), do: {:ok, argv, env}
 
   @impl true
   def transcript(session, opts), do: Transcript.read(session, opts)
@@ -550,7 +707,6 @@ defmodule Joseph.Harness.OpenCode do
     # The terminal UI is not given it: it would submit the message without
     # the plugin, and on another model.
     plugin_dir = write_plugin(context, session, role, config, force_push_script)
-    Joseph.PrivateFile.write!(first_message(context.runtime_dir), prompt || "")
     instructions = write_instructions(context)
 
     argv =
@@ -565,13 +721,17 @@ defmodule Joseph.Harness.OpenCode do
       |> Map.put("OPENCODE_CONFIG_CONTENT", Jason.encode!(settings))
       |> Map.put("OPENCODE_DISABLE_CLAUDE_CODE", "1")
       |> then(fn env ->
-        if force_push?,
+        # In the sandbox git keeps the sandbox's own settings.
+        if force_push? and not match?(%{sandbox: %Joseph.Sandbox{}}, context),
           do: Map.merge(env, Copilot.git_hooks_env(write_git_hooks(context))),
           else: env
       end)
       |> put_free_models(split_model(Map.get(session, :model)))
 
-    Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
+    with {:ok, argv, env} <- sandboxed(argv, env, context),
+         :ok <- write_first_message(session, context.runtime_dir, prompt) do
+      Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env, context), context.cwd)
+    end
   end
 
   @doc """
@@ -675,7 +835,8 @@ defmodule Joseph.Harness.OpenCode do
 
     constants = %{
       launch: Ecto.UUID.generate(),
-      first: first_message(context.runtime_dir),
+      first: first_message_inside(session, context.runtime_dir),
+      instructions: instructions_file(context),
       resumed: !context[:new_session],
       cli: context.cli,
       session: native_id(session),
@@ -718,11 +879,13 @@ defmodule Joseph.Harness.OpenCode do
 
   # The instructions, and the project's own rules for a worker.
   defp write_instructions(context) do
-    path = Path.join(context.runtime_dir, "instructions.md")
+    path = instructions_file(context)
     File.write!(path, context.instructions)
     File.chmod!(path, 0o600)
     [path | write_project_rules(context[:role], context)]
   end
+
+  defp instructions_file(context), do: Path.join(context.runtime_dir, "instructions.md")
 
   defp write_project_rules(:coordinator, _context), do: []
 

@@ -8,7 +8,8 @@ defmodule Joseph.Harness.Codex.Transcript do
   and the server keeps as the native session ID, so no path from the agent
   or from a hook is ever followed. `<CODEX_HOME>` is `CODEX_HOME`, or
   `.codex` in the home directory, unless `:home` under
-  `config :joseph, Joseph.Harness.Codex` names it.
+  `config :joseph, Joseph.Harness.Codex` names it. For a session in the
+  sandbox it is `.codex` in the task's own home (`sessions_dir/1`).
 
   The format is not a documented interface. This is what Codex 0.177
   writes, and what is read from it. Every line has a `type` and a
@@ -31,6 +32,7 @@ defmodule Joseph.Harness.Codex.Transcript do
   an entry and cannot be read is counted and skipped.
   """
 
+  alias Joseph.Harness.TranscriptFile
   alias Joseph.Sessions.Session
   alias Joseph.Transcript
 
@@ -50,45 +52,44 @@ defmodule Joseph.Harness.Codex.Transcript do
   gives it.
   """
   def read(%Session{} = session, opts \\ []) do
-    with {:ok, path} <- path(session) do
-      state =
-        path
-        |> File.stream!()
-        |> Enum.reduce(%{window: Transcript.new(opts), calls: %{}, skipped: 0}, &line/2)
+    state = %{window: Transcript.new(opts), calls: %{}, skipped: 0}
 
+    with {:ok, path} <- path(session),
+         {:ok, state} <-
+           TranscriptFile.with_open(session, path, fn file ->
+             TranscriptFile.reduce(file, state, &line/2)
+           end) do
       {:ok, state.window |> Transcript.finish() |> Map.put(:skipped, state.skipped)}
     end
-  rescue
-    File.Error -> {:error, :missing}
   end
 
   @doc """
   Where the session's rollout is: `{:ok, path}`, `{:error, :not_started}`
   for a session that has no thread ID yet, or `{:error, :missing}`.
   """
-  def path(%Session{native_session_id: native_id}) do
+  def path(%Session{native_session_id: native_id} = session) do
     with true <- is_binary(native_id),
          {:ok, id} <- Ecto.UUID.cast(native_id) do
-      find(id)
+      find(session, id)
     else
       _ -> {:error, :not_started}
     end
   end
 
-  defp find(id) do
-    key = {__MODULE__, sessions_dir(), id}
+  defp find(session, id) do
+    key = {__MODULE__, sessions_dir(session), id}
 
     case :persistent_term.get(key, nil) do
       path when is_binary(path) ->
-        if regular?(path), do: {:ok, path}, else: search(key, id)
+        if regular?(path), do: {:ok, path}, else: search(session, key, id)
 
       nil ->
-        search(key, id)
+        search(session, key, id)
     end
   end
 
-  defp search(key, id) do
-    [sessions_dir(), "*", "*", "*", "rollout-*-#{id}.jsonl"]
+  defp search(session, key, id) do
+    [sessions_dir(session), "*", "*", "*", "rollout-*-#{id}.jsonl"]
     |> Path.join()
     |> Path.wildcard()
     |> Enum.filter(&regular?/1)
@@ -105,6 +106,16 @@ defmodule Joseph.Harness.Codex.Transcript do
 
   # A link could point anywhere, so only a plain file counts.
   defp regular?(path), do: match?({:ok, %File.Stat{type: :regular}}, File.lstat(path))
+
+  @doc """
+  The folder Codex keeps `session`'s rollouts under. An agent in the
+  sandbox has a home of its own (`Joseph.Sandbox.home/1`), and its
+  rollouts are there.
+  """
+  def sessions_dir(%Session{sandbox: true, id: id}),
+    do: Path.join([Joseph.Sandbox.home(id), ".codex", "sessions"])
+
+  def sessions_dir(%Session{}), do: sessions_dir()
 
   @doc "The folder Codex keeps its rollouts under."
   def sessions_dir, do: Path.join(home(), "sessions")
@@ -129,21 +140,17 @@ defmodule Joseph.Harness.Codex.Transcript do
   `:model` and `:effort` where the rollout names them.
   """
   def last_turn_context(%Session{} = session) do
-    with {:ok, path} <- path(session) do
-      path
-      |> tail_lines()
-      |> Enum.reverse()
-      |> Enum.find_value(%{}, fn line ->
-        with true <- String.contains?(line, ~s("type":"turn_context")),
-             {:ok, %{"type" => "turn_context", "payload" => %{} = payload}} <- Jason.decode(line) do
-          %{model: payload["model"], effort: payload["effort"]}
-        else
-          _ -> nil
-        end
-      end)
-    else
-      _ -> %{}
-    end
+    session
+    |> tail_lines()
+    |> Enum.reverse()
+    |> Enum.find_value(%{}, fn line ->
+      with true <- String.contains?(line, ~s("type":"turn_context")),
+           {:ok, %{"type" => "turn_context", "payload" => %{} = payload}} <- Jason.decode(line) do
+        %{model: payload["model"], effort: payload["effort"]}
+      else
+        _ -> nil
+      end
+    end)
   end
 
   @doc """
@@ -153,13 +160,9 @@ defmodule Joseph.Harness.Codex.Transcript do
   when a later turn has begun, and `:pending` while it has not ended.
   """
   def turn_outcome(%Session{} = session, turn_id) when is_binary(turn_id) do
-    with {:ok, path} <- path(session) do
-      path
-      |> tail_lines()
-      |> Enum.reduce(:pending, &outcome(&1, turn_id, &2))
-    else
-      _ -> :pending
-    end
+    session
+    |> tail_lines()
+    |> Enum.reduce(:pending, &outcome(&1, turn_id, &2))
   end
 
   defp outcome(line, turn_id, acc) do
@@ -186,21 +189,17 @@ defmodule Joseph.Harness.Codex.Transcript do
 
   defp completion(_payload), do: :completed
 
-  defp tail_lines(path) do
-    with {:ok, %File.Stat{size: size}} <- File.stat(path),
-         {:ok, file} <- File.open(path, [:read, :binary]) do
-      try do
-        case :file.pread(file, max(size - @tail, 0), @tail) do
-          {:ok, tail} when is_binary(tail) -> String.split(tail, "\n", trim: true)
-          _ -> []
-        end
-      after
-        File.close(file)
-      end
+  defp tail_lines(session) do
+    with {:ok, path} <- path(session),
+         {:ok, tail} <-
+           TranscriptFile.with_open(session, path, &TranscriptFile.tail(&1, @tail)) do
+      String.split(tail, "\n", trim: true)
     else
       _ -> []
     end
   end
+
+  defp line(:too_long, state), do: %{state | skipped: state.skipped + 1}
 
   defp line(line, state) do
     if String.contains?(line, @markers) do

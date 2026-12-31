@@ -3,6 +3,7 @@ defmodule Joseph.Harness.Copilot.TranscriptTest do
 
   alias Joseph.Harness.Copilot
   alias Joseph.Harness.Copilot.Transcript
+  alias Joseph.Harness.TranscriptFile
   alias Joseph.Sessions.Session
 
   @id "0bc88cf8-4093-4b74-a1f3-d7e2844d78d4"
@@ -170,6 +171,12 @@ defmodule Joseph.Harness.Copilot.TranscriptTest do
     assert Transcript.in_use(session) == %{model: "model-at-the-edge"}
   end
 
+  defp backwards(path, limit) do
+    TranscriptFile.with_open(%Session{}, path, fn file ->
+      file |> Transcript.reverse_lines(limit) |> Enum.to_list()
+    end)
+  end
+
   test "reading backwards gives every line, last first, wherever the chunks fall", %{home: home} do
     path = Path.join(home, "lines.jsonl")
     File.mkdir_p!(home)
@@ -182,7 +189,7 @@ defmodule Joseph.Harness.Copilot.TranscriptTest do
 
     File.write!(path, Enum.map(lines, &[&1, "\n"]))
     expected = lines |> Enum.reject(&(&1 == "")) |> Enum.reverse()
-    assert path |> Transcript.reverse_lines(1_000_000_000) |> Enum.to_list() == expected
+    assert backwards(path, 1_000_000_000) == expected
   end
 
   test "a very long line is read back in time linear in its length", %{home: home} do
@@ -191,7 +198,7 @@ defmodule Joseph.Harness.Copilot.TranscriptTest do
     File.write!(path, [String.duplicate("x", 63 * 1024 * 1024), "\n", "last\n"])
 
     {micros, lines} =
-      :timer.tc(fn -> path |> Transcript.reverse_lines(64 * 1024 * 1024) |> Enum.to_list() end)
+      :timer.tc(fn -> backwards(path, 64 * 1024 * 1024) end)
 
     assert [last, long] = lines
     assert last == "last"

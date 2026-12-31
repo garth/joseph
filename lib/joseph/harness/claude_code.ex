@@ -178,12 +178,12 @@ defmodule Joseph.Harness.ClaudeCode do
   def capabilities,
     do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true, sandbox: true}
 
-  @user_files ~w(CLAUDE.md rules skills commands agents settings.json)
+  @user_files ~w(CLAUDE.md rules skills commands agents)
 
   @doc """
   What an agent needs of the user's inside the sandbox
   (`c:Joseph.Harness.sandbox_needs/0`): the sign-in, and the user's own
-  instructions, skills and settings.
+  instructions and skills.
 
   The sign-in is the folder Claude Code keeps it in when that is a
   folder of its own (`login_dir/0`), to write to, since Claude Code
@@ -197,10 +197,12 @@ defmodule Joseph.Harness.ClaudeCode do
   answer is `{:error, :no_claude_login}`.
 
   The instructions (`CLAUDE.md` and `rules`), the skills, commands and
-  agents, and `settings.json` are those in the user's `~/.claude`, each
-  mounted to read at its own path, so the user's standing rules hold in
-  the sandbox and nothing in it can change them. A hook the settings name
-  runs inside the sandbox, as the agent does.
+  agents are those in the user's `~/.claude`, each mounted to read at its
+  own path, so the user's standing rules hold in the sandbox and nothing
+  in it can change them. The user's `settings.json` is not among them: it
+  can hold keys, in its `env` and in the commands of its hooks. What the
+  server itself settles for an agent is in the settings file it passes at
+  the start.
   """
   @impl true
   def sandbox_needs do
@@ -247,20 +249,9 @@ defmodule Joseph.Harness.ClaudeCode do
     end
   end
 
-  # The token `claude setup-token` makes: one line, with nothing in it
-  # that a token does not have.
+  # The token `claude setup-token` makes.
   defp sandbox_token do
-    file = Application.get_env(:joseph, Joseph.Sandbox, [])[:claude_token_file]
-
-    with true <- is_binary(file) and file != "",
-         {:ok, %File.Stat{type: :regular, size: size}} when size in 1..4096 <- File.stat(file),
-         {:ok, text} <- File.read(file),
-         token = String.trim(text),
-         true <- token =~ ~r/\A[\x21-\x7e]+\z/ do
-      {:ok, token}
-    else
-      _ -> {:error, :no_claude_login}
-    end
+    with :error <- Joseph.Sandbox.token(:claude_token_file), do: {:error, :no_claude_login}
   end
 
   @impl true

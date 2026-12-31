@@ -177,12 +177,18 @@ defmodule Joseph.Harness do
   What the harness's agent needs of the user's inside the sandbox, such
   as its sign-in and the user's instructions: `{:ok, needs}` with the
   folders and files to read (`:read`) and to write to (`:write`), each
-  mounted at its own path, or `{:error, reason}` for
+  mounted at its own path, and the links to make in the task's view
+  (`:links`, each `{target, at}`), or `{:error, reason}` for
   `Joseph.Sandbox.explain/1` when the agent could not sign in there. For
   an adapter whose `capabilities/0` has `sandbox: true`.
   """
   @callback sandbox_needs() ::
-              {:ok, %{optional(:read) => [String.t()], optional(:write) => [String.t()]}}
+              {:ok,
+               %{
+                 optional(:read) => [String.t()],
+                 optional(:write) => [String.t()],
+                 optional(:links) => [{String.t(), String.t()}]
+               }}
               | {:error, term()}
   @optional_callbacks sandbox_needs: 0
 
@@ -964,10 +970,29 @@ defmodule Joseph.Harness do
     missing, do the rest of the work without it, and say plainly in your report what you \
     could not do and what it would have needed. Do not stop or ask for it unless the task \
     cannot be done at all without it.
+    #{memory_rule()}\
     """
   end
 
   defp sandbox_rules(%Session{}), do: ""
+
+  defp memory_rule do
+    case Joseph.Sandbox.scope() do
+      [] ->
+        ""
+
+      _scope ->
+        """
+        The sandbox has a memory limit of #{Joseph.Sandbox.memory_max()} (a percentage is a \
+        share of this machine's memory), counted over everything you run at once, and the \
+        sandboxed tasks on this machine share a larger limit between them. A program that \
+        takes either past its limit is stopped by the system: it ends as "Killed", with exit \
+        status 137, and the rest carries on. When that happens, run less at once (fewer jobs \
+        in a build or a test run), and if the work still does not fit, say in your report \
+        that the memory limit stopped it.
+        """
+    end
+  end
 
   # How to work with the tasks Joseph links this one to
   # (Joseph.Messages). Links can be made after a task starts, so every

@@ -188,7 +188,15 @@ let
     {
       name = "no task sandbox unless turned on";
       ok =
-        !(environment { } ? JOSEPH_TASK_SANDBOX) && !(environment { } ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE);
+        !(environment { } ? JOSEPH_TASK_SANDBOX)
+        && !(environment { } ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)
+        && !(environment { } ? JOSEPH_SANDBOX_COPILOT_TOKEN_FILE)
+        && !(environment { } ? JOSEPH_SANDBOX_OPENCODE_AUTH_FILE)
+        && !(environment { } ? JOSEPH_SANDBOX_MEMORY_MAX)
+        && !(environment { } ? JOSEPH_SANDBOX_SCOPE)
+        && !(environment { } ? JOSEPH_CODEX_LOGIN_DIR)
+        && (system { }).users.users.joseph.linger != true
+        && !((system { }).systemd.user.slices ? joseph-tasks);
     }
     {
       # Turning the sandbox off leaves the homes of earlier tasks, which
@@ -209,7 +217,61 @@ let
         env.JOSEPH_TASK_SANDBOX == "${pkgs.bubblewrap}/bin/bwrap"
         && env.JOSEPH_SANDBOXES_DIR == "/var/lib/joseph/sandboxes"
         && !(env ? JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE)
-        && !(env ? JOSEPH_CLAUDE_LOGIN_DIR);
+        && !(env ? JOSEPH_SANDBOX_COPILOT_TOKEN_FILE)
+        && !(env ? JOSEPH_SANDBOX_OPENCODE_AUTH_FILE)
+        && !(env ? JOSEPH_CLAUDE_LOGIN_DIR)
+        && !(env ? JOSEPH_CODEX_LOGIN_DIR);
+    }
+    {
+      name = "a sandbox has a memory limit, held by the user's systemd manager";
+      ok =
+        let
+          on = system { services.joseph.sandbox.enable = true; };
+          env = on.systemd.services.joseph.environment;
+        in
+        env.JOSEPH_SANDBOX_MEMORY_MAX == "25%"
+        && env.JOSEPH_SANDBOX_SCOPE == "${on.systemd.package}/bin/systemd-run"
+        && on.users.users.joseph.linger
+        # All the tasks together have a limit too, on the slice they share.
+        && on.systemd.user.slices.joseph-tasks.sliceConfig.MemoryMax == "60%";
+    }
+    {
+      name = "the limit on all the sandboxed tasks can be set, and turned off";
+      ok =
+        let
+          slices =
+            total:
+            (system {
+              services.joseph.sandbox = {
+                enable = true;
+                memoryTotal = total;
+              };
+            }).systemd.user.slices;
+        in
+        (slices "24G").joseph-tasks.sliceConfig.MemoryMax == "24G" && !((slices null) ? joseph-tasks);
+    }
+    {
+      name = "the memory limit can be set, and turned off";
+      ok =
+        let
+          sized = environment {
+            services.joseph.sandbox = {
+              enable = true;
+              memoryMax = "8G";
+            };
+          };
+          off = system {
+            services.joseph.sandbox = {
+              enable = true;
+              memoryMax = null;
+            };
+          };
+        in
+        sized.JOSEPH_SANDBOX_MEMORY_MAX == "8G"
+        && !(off.systemd.services.joseph.environment ? JOSEPH_SANDBOX_MEMORY_MAX)
+        && !(off.systemd.services.joseph.environment ? JOSEPH_SANDBOX_SCOPE)
+        && off.users.users.joseph.linger != true
+        && !(off.systemd.user.slices ? joseph-tasks);
     }
     {
       name = "the sandbox's settings reach the server";
@@ -219,12 +281,18 @@ let
             services.joseph.sandbox = {
               enable = true;
               claudeTokenFile = "/run/keys/claude-token";
+              copilotTokenFile = "/run/keys/copilot-token";
+              opencodeAuthFile = "/run/keys/opencode-auth";
             };
             services.joseph.claude.loginDir = "/var/lib/joseph/claude-login";
+            services.joseph.codex.loginDir = "/var/lib/joseph/codex-login";
           };
         in
         env.JOSEPH_SANDBOX_CLAUDE_TOKEN_FILE == "/run/keys/claude-token"
-        && env.JOSEPH_CLAUDE_LOGIN_DIR == "/var/lib/joseph/claude-login";
+        && env.JOSEPH_SANDBOX_COPILOT_TOKEN_FILE == "/run/keys/copilot-token"
+        && env.JOSEPH_SANDBOX_OPENCODE_AUTH_FILE == "/run/keys/opencode-auth"
+        && env.JOSEPH_CLAUDE_LOGIN_DIR == "/var/lib/joseph/claude-login"
+        && env.JOSEPH_CODEX_LOGIN_DIR == "/var/lib/joseph/codex-login";
     }
     {
       name = "claude.package names the command";
