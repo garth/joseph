@@ -696,6 +696,66 @@ defmodule Joseph.SandboxTest do
       end
     end
 
+    test "starts nothing with a sign-in in any mount there is, the system's in /etc included" do
+      session = task()
+      settings = Application.get_env(:joseph, Sandbox)
+      write_policy("sandbox:\n  default: on\n")
+      on_exit(fn -> for key <- [:claude_login_dir, :codex_login_dir], do: put_login(key, nil) end)
+      plan = fn needs -> Sandbox.plan(session, Harness.context(session), needs) end
+
+      assert {:ok, sandbox} = plan.(%{})
+      options = ~w(--bind --ro-bind --ro-bind-try)
+      sources = for option <- options, {from, _to} <- pairs(sandbox.args, option), do: from
+      assert "/etc/passwd" in sources
+      assert Sandbox.home(session.id) in sources
+
+      # Only the names of the files count here. None of them is read, and a
+      # name that nothing has yet stands for a file made there later.
+      for from <- sources, file <- [from, Path.join(from, "an-invented-sign-in")] do
+        for key <- [:claude_token_file, :copilot_token_file, :opencode_auth_file] do
+          Application.put_env(:joseph, Sandbox, [{key, file} | settings])
+          assert {:error, {:holds_sign_in, _path, ^key}} = plan.(%{})
+        end
+
+        Application.put_env(:joseph, Sandbox, settings)
+
+        for key <- [:claude_login_dir, :codex_login_dir] do
+          put_login(key, file)
+          assert {:error, {:holds_sign_in, _path, ^key} = reason} = plan.(%{})
+          assert Sandbox.explain(reason) =~ "the folder of C"
+          put_login(key, nil)
+        end
+      end
+    end
+
+    test "gives a harness its own sign-in's folder, and not the other's" do
+      session = task()
+      dir = Path.join(System.tmp_dir!(), "joseph-test/own-#{System.unique_integer([:positive])}")
+      [claude, codex] = for name <- ~w(claude codex), do: Path.join(dir, name)
+      for path <- [claude, codex], do: File.mkdir_p!(path)
+      write_policy("sandbox:\n  default: on\n")
+      put_login(:claude_login_dir, claude)
+      put_login(:codex_login_dir, codex)
+
+      on_exit(fn ->
+        for key <- [:claude_login_dir, :codex_login_dir], do: put_login(key, nil)
+        File.rm_rf!(dir)
+      end)
+
+      plan = fn needs -> Sandbox.plan(session, Harness.context(session), needs) end
+      assert {:ok, _sandbox} = plan.(%{write: [claude]})
+      assert {:ok, _sandbox} = plan.(%{write: [codex]})
+
+      assert plan.(%{write: [claude], read: [codex]}) ==
+               {:error, {:holds_sign_in, codex, :codex_login_dir}}
+
+      assert plan.(%{write: [codex], read: [dir]}) ==
+               {:error, {:holds_sign_in, dir, :claude_login_dir}}
+    end
+
+    defp put_login(key, nil), do: Application.delete_env(:joseph, key)
+    defp put_login(key, dir), do: Application.put_env(:joseph, key, dir)
+
     test "gives the server's own files read-only, in a folder that stays where it is" do
       session = task()
       home = Path.join(System.tmp_dir!(), "joseph-test/own-#{System.unique_integer([:positive])}")

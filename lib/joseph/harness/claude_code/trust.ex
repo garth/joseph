@@ -49,8 +49,11 @@ defmodule Joseph.Harness.ClaudeCode.Trust do
   it is a plain file with one name, at that very place
   (`Joseph.VerifiedFile`): a link is never followed. Anything else that
   is there, and a file that is no JSON object, is replaced by a new
-  state file and not read. The new file is made in the folder that holds
-  the home, which the agent cannot reach, and moved into place.
+  state file and not read. So is one with a name twice in an object, such as
+  a second `projects`: Claude Code would take the last and this module the
+  first, and what the agent put in the other would stay
+  (`Joseph.StrictJson`). The new file is made in the folder that holds the
+  home, which the agent cannot reach, and moved into place.
 
   What the agent could have left there to give itself MCP servers at the
   next start is dropped: servers of its own (`mcpServers`, for every folder
@@ -98,7 +101,8 @@ defmodule Joseph.Harness.ClaudeCode.Trust do
     read = Joseph.VerifiedFile.read_whole(Path.dirname(file), [Path.basename(file)], @own_limit)
 
     with {:ok, content} <- read,
-         {:ok, %OrderedObject{} = config} <- Jason.decode(content, objects: :ordered_objects) do
+         {:ok, %OrderedObject{} = config} <-
+           Joseph.StrictJson.decode(content, objects: :ordered_objects) do
       config
     else
       _ -> OrderedObject.new([])

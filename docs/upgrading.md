@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 31 December 2026: five more fixes to the sandbox for tasks
+
+- Nothing changes for a server with no sandbox, or for tasks the policy leaves outside it. The sandbox stays off by default, and [the guide](setup.md#running-tasks-in-a-sandbox) still says to leave it off for now. The rest of this note is for a server that has it on.
+- The folders of the second sign-ins (`claude.loginDir` and `codex.loginDir`) now have to be outside every folder that another harness's tasks are given, the system's folders and `/etc` included. A task that would see one of them does not start and names the folder.
+- A Codex sign-in that lacks something Codex requires, such as a Bedrock access key without its secret, now stops the start. So does a sign-in file for Claude Code or Codex that has the same name twice in one object. Sign in again in that folder.
+- An OpenCode task that was importing its sign-in when the server restarted now fails and says so when the import takes too long. It used to stay at "starting".
+
 ## 31 December 2026: the sandbox for tasks, hardened
 
 - Nothing changes for a server with no sandbox, or for tasks the policy leaves outside it. The sandbox stays off by default, and [the guide](setup.md#running-tasks-in-a-sandbox) still says to leave it off for now. The rest of this note is for a server that has it on.

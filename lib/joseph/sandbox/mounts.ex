@@ -3,7 +3,7 @@ defmodule Joseph.Sandbox.Mounts do
   The options that tell bubblewrap what a sandboxed task can see
   (`Joseph.Sandbox`). Nothing is there unless it is named here.
 
-  `args/1` takes what belongs to the task:
+  `list/1` and `args/2` take what belongs to the task:
 
     * `:home`, the task's own home folder, which goes where the server's
       user has theirs, so that every program finds its settings in the
@@ -67,11 +67,22 @@ defmodule Joseph.Sandbox.Mounts do
   @doc "The namespaces a sandbox has of its own, as bubblewrap's options."
   def namespaces, do: @namespaces
 
-  @doc "The system's folders that every task may read, where they exist."
-  def system, do: @system
+  @typedoc """
+  One thing put in the view, as `{mode, from, to}`: `from` outside is at
+  `to` inside, to read or to write. `:read_try` is `:read` for what may not
+  exist, and `:link` is a link at `to` that names `from`, which mounts
+  nothing.
+  """
+  @type mount :: {:read | :read_try | :write | :link, from :: String.t(), to :: String.t()}
 
-  @doc "Bubblewrap's options for a task, as above."
-  def args(%{home: {home, at}, tmp: tmp, cwd: cwd} = spec) do
+  @doc """
+  All that is put in a task's view, in the order bubblewrap does it. The
+  options are made from this list (`args/2`), and it is what
+  `Joseph.Sandbox` checks for sign-ins, so nothing can be mounted that the
+  check has not seen.
+  """
+  @spec list(map()) :: [mount()]
+  def list(%{home: {home, at}, tmp: tmp} = spec) do
     folders =
       [{:write, home, at}, {:write, tmp, "/tmp"}] ++
         for(path <- Map.get(spec, :write, []), do: {:write, path, path}) ++
@@ -79,28 +90,34 @@ defmodule Joseph.Sandbox.Mounts do
         for(path <- Map.get(spec, :read, []), do: {:read, path, path}) ++
         for({from, to} <- Map.get(spec, :read_at, []), do: {:read, from, to})
 
-    @namespaces ++
-      ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/run"] ++
-      Enum.flat_map(@system, &["--ro-bind-try", &1, &1]) ++
+    for(path <- @system, do: {:read_try, path, path}) ++
       etc() ++
       current_system() ++
-      binds(folders) ++
-      Enum.flat_map(Map.get(spec, :links, []), fn {target, at} -> ["--symlink", target, at] end) ++
+      sorted(folders) ++
+      for({target, at} <- Map.get(spec, :links, []), do: {:link, target, at})
+  end
+
+  @doc "Bubblewrap's options for a task, as above, with the mounts in `mounts` (`list/1`)."
+  def args(%{cwd: cwd} = spec, mounts \\ nil) do
+    @namespaces ++
+      ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/run"] ++
+      Enum.flat_map(mounts || list(spec), fn {mode, from, to} -> [option(mode), from, to] end) ++
       ["--remount-ro", "/", "--chdir", cwd]
   end
+
+  defp option(:read), do: "--ro-bind"
+  defp option(:read_try), do: "--ro-bind-try"
+  defp option(:write), do: "--bind"
+  defp option(:link), do: "--symlink"
 
   # A folder inside another is mounted after it, or it would be hidden.
   # Sorting by the number of parts does that, and the sort is stable, so
   # of two entries for one place the later one counts: `:write` is put
   # last.
-  defp binds(folders) do
+  defp sorted(folders) do
     folders
     |> Enum.uniq()
     |> Enum.sort_by(fn {mode, _from, to} -> {length(Path.split(to)), mode == :write} end)
-    |> Enum.flat_map(fn
-      {:read, from, to} -> ["--ro-bind", from, to]
-      {:write, from, to} -> ["--bind", from, to]
-    end)
   end
 
   defp etc do
@@ -110,8 +127,8 @@ defmodule Joseph.Sandbox.Mounts do
 
       cond do
         not File.exists?(real) -> []
-        String.starts_with?(real, "/nix/store/") -> ["--symlink", real, path]
-        true -> ["--ro-bind", real, path]
+        String.starts_with?(real, "/nix/store/") -> [{:link, real, path}]
+        true -> [{:read, real, path}]
       end
     end)
   end
@@ -120,7 +137,7 @@ defmodule Joseph.Sandbox.Mounts do
   # names it.
   defp current_system do
     case File.read_link("/run/current-system") do
-      {:ok, "/nix/store/" <> _ = target} -> ["--symlink", target, "/run/current-system"]
+      {:ok, "/nix/store/" <> _ = target} -> [{:link, target, "/run/current-system"}]
       _ -> []
     end
   end

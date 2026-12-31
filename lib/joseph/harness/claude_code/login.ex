@@ -59,7 +59,7 @@ defmodule Joseph.Harness.ClaudeCode.Login do
 
   require Logger
 
-  alias Joseph.{Paths, VerifiedFile}
+  alias Joseph.{Paths, StrictJson, VerifiedFile}
   alias Joseph.Workspaces.Git.Dirs
 
   @name ".credentials.json"
@@ -129,9 +129,9 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   end
 
   # What each kind of sign-in is kept under in Codex's auth.json, by the
-  # name `auth_mode` has for it. This is what Codex 0.177.0 reads: it
-  # refuses a file with another mode, or with any of these in the wrong
-  # shape.
+  # name `auth_mode` has for it. This is what Codex 0.177.0 reads
+  # (`AuthDotJson` in its `login` crate): it refuses a file with another
+  # mode, with any of these in the wrong shape, or with a name twice.
   @codex_modes %{
     "apikey" => "OPENAI_API_KEY",
     "chatgpt" => "tokens",
@@ -147,9 +147,9 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   # there. An object with nothing in it passes Codex's own check of the
   # file, but no request could be made with it.
   defp codex_sign_in(text) do
-    with {:ok, %{} = auth} <- Jason.decode(text),
+    with {:ok, %{} = auth} <- StrictJson.decode(text),
          kinds = @codex_modes |> Map.values() |> Enum.uniq(),
-         held = Enum.filter(kinds, &(auth[&1] not in [nil, ""])),
+         held = Enum.filter(kinds, &(not empty?(&1, auth[&1]))),
          true <- Enum.all?(held, &codex_kind?(&1, auth[&1])) do
       case auth["auth_mode"] do
         nil when held != [] -> :ok
@@ -158,28 +158,51 @@ defmodule Joseph.Harness.ClaudeCode.Login do
       end
     else
       false -> {:error, :no_codex_sign_in}
+      {:error, :repeated_name} -> {:error, :repeated_name}
       _not_an_object -> {:error, :not_json}
     end
   end
 
+  # A kind that is not there. Only one that is text may be empty text.
+  @codex_text ~w(OPENAI_API_KEY personal_access_token agent_identity)
+
+  defp empty?(kind, value), do: value == nil or (value == "" and kind in @codex_text)
+
   defp held_or_none(true), do: :ok
   defp held_or_none(false), do: {:error, :no_codex_sign_in}
 
-  # Codex reads who is signed in from the ID token as it loads the file.
-  defp codex_kind?("tokens", %{"id_token" => id, "access_token" => access, "refresh_token" => new}),
-       do: jwt?(id) and filled?(access) and is_binary(new)
+  # Whether a kind has what Codex requires of it, and what is optional in
+  # the shape Codex takes. A field with nothing in it passes Codex's own
+  # reading of the file, but no request could be made with it. Codex reads who
+  # is signed in from the ID token as it loads the file.
+  defp codex_kind?("tokens", %{"id_token" => id} = tokens) do
+    jwt?(id) and filled?(tokens["access_token"]) and is_binary(tokens["refresh_token"]) and
+      optional?(tokens, ~w(account_id login_owner_id))
+  end
 
-  defp codex_kind?("tokens", _value), do: false
-  defp codex_kind?("bedrock" <> _, value), do: is_map(value) and value != %{}
+  defp codex_kind?("bedrock_api_key", %{} = key),
+    do: filled?(key["api_key"]) and filled?(key["region"])
 
-  defp codex_kind?("agent_identity", value),
-    do: filled?(value) or (is_map(value) and value != %{})
+  defp codex_kind?("bedrock_access_keys", %{} = keys) do
+    filled?(keys["access_key_id"]) and filled?(keys["secret_access_key"]) and
+      optional?(keys, ~w(session_token))
+  end
 
-  defp codex_kind?(_text, value), do: filled?(value)
+  defp codex_kind?("agent_identity", %{} = record) do
+    Enum.all?(~w(agent_runtime_id agent_private_key), &filled?(record[&1])) and
+      Enum.all?(~w(account_id chatgpt_user_id plan_type), &is_binary(record[&1])) and
+      is_boolean(record["chatgpt_account_is_fedramp"]) and optional?(record, ~w(email task_id))
+  end
+
+  defp codex_kind?(kind, value), do: kind in @codex_text and filled?(value)
+
+  defp optional?(fields, names),
+    do: Enum.all?(names, &(fields[&1] == nil or is_binary(fields[&1])))
 
   defp jwt?(token) do
     with true <- is_binary(token),
-         [_head, claims, _signature] <- String.split(token, "."),
+         [head, claims, signature] when head != "" and signature != "" <-
+           String.split(token, "."),
          {:ok, json} <- Base.url_decode64(claims, padding: false),
          {:ok, %{}} <- Jason.decode(json) do
       true
@@ -322,11 +345,13 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   @doc """
   Whether the file in the folder `dir` holds a sign-in Claude Code can
   use: `:ok`, or `{:error, reason}` for `explain/1`. It is one when the
-  file is JSON with an access token under `claudeAiOauth`.
+  file is JSON with an access token under `claudeAiOauth`, and no name twice
+  in one object, since Claude Code might then read another token than the
+  one looked at (`Joseph.StrictJson`).
   """
   def sign_in(dir) do
     with {:ok, %{text: text}} <- read(dir) do
-      case Jason.decode(text) do
+      case StrictJson.decode(text) do
         {:ok, %{"claudeAiOauth" => %{"accessToken" => token}}}
         when is_binary(token) and token != "" ->
           :ok
@@ -334,8 +359,8 @@ defmodule Joseph.Harness.ClaudeCode.Login do
         {:ok, _other} ->
           {:error, :no_sign_in}
 
-        {:error, _error} ->
-          {:error, :not_json}
+        {:error, reason} ->
+          {:error, reason}
       end
     end
   end
@@ -440,6 +465,9 @@ defmodule Joseph.Harness.ClaudeCode.Login do
     do: "it is inside the server's #{Keyword.fetch!(@roots, key)}, or holds it"
 
   def explain(:no_file), do: "#{@name} is not in it"
+
+  def explain(:repeated_name),
+    do: "#{@name} in it has the same name twice in one object, so it is not clear what it says"
 
   def explain(:refused),
     do:

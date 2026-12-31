@@ -84,6 +84,27 @@ defmodule Joseph.HarnessTest do
     end
   end
 
+  # The server stopped while the agent was being resumed with a message, and
+  # came back when that launch had used up its time.
+  test "a message whose launch in the sandbox failed fails the task and is not typed in" do
+    session = idle_session()
+    Fake.launched({:error, {:sandbox, :opencode_import_timeout}})
+
+    capture_log(fn ->
+      Sessions.send_input(session.id, %{body: "Next", sender: "user"})
+      :sys.get_state(GenServer.whereis(Server.via(session.id)))
+    end)
+
+    assert status(session) == "failed"
+    refute_received {:harness, :send, _id, "Next"}
+    refute Enum.find(Sessions.list_inputs(session.id), &(&1.body == "Next")).state == "delivered"
+
+    assert %{payload: %{"reason" => reason}} =
+             Enum.find(Sessions.list_events(session.id), &(&1.type == "harness_error"))
+
+    assert reason == Joseph.Sandbox.explain(:opencode_import_timeout)
+  end
+
   describe "what is in use" do
     test "is recorded when a signal shows it, and once for each change" do
       session = idle_session()

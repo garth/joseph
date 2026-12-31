@@ -410,6 +410,24 @@ defmodule Joseph.Harness.OpenCode do
     end
   end
 
+  # The plugin removes the file once it has the message. A launch that came
+  # to no agent has no plugin, and the brief is not left in the task's home,
+  # which is kept for as long as the task. Removing follows no link.
+  # Outside the sandbox the file is in the launch folder, and the next launch
+  # writes it anew.
+  defp forget_first_message(%{sandbox: true} = session) do
+    with {:error, reason} when reason != :enoent <- File.rm(first_message(session, nil)) do
+      Logger.warning(
+        "The first message of #{session.id} could not be removed from its home: " <>
+          Joseph.Failure.name(reason)
+      )
+    end
+
+    :ok
+  end
+
+  defp forget_first_message(_session), do: :ok
+
   defp clear_draft(session, tries) do
     case Tmux.capture(session, escapes: true) do
       {:ok, screen} ->
@@ -442,7 +460,11 @@ defmodule Joseph.Harness.OpenCode do
   def interrupt(session), do: Tmux.send_key(session, "Escape")
 
   @impl true
-  def stop(session), do: Tmux.stop(session)
+  def stop(session) do
+    stopped = Tmux.stop(session)
+    if stopped == :ok, do: forget_first_message(session)
+    stopped
+  end
 
   @impl true
   def status(session), do: Tmux.status(session)
@@ -787,19 +809,48 @@ defmodule Joseph.Harness.OpenCode do
 
     with {:ok, env, context} <- sandboxed(env, context),
          :ok <- write_first_message(session, context.runtime_dir, prompt) do
-      launcher = Tmux.launcher(context.runtime_dir, argv, env, context)
-
       wait =
         if context[:prepare],
           do: Keyword.get(config, :sandbox_import_wait, @import_wait_ms),
           else: 0
 
-      case Tmux.start(session, launcher, context.cwd, prepare_wait: wait) do
-        {:error, {:sandbox, :not_prepared}} -> {:error, {:sandbox, :opencode_import}}
-        {:error, {:sandbox, :prepare_timeout}} -> {:error, {:sandbox, :opencode_import_timeout}}
-        started -> started
+      try do
+        note = Map.put(context, :prepare_wait, wait)
+        launcher = Tmux.launcher(context.runtime_dir, argv, env, note)
+        started = Tmux.start(session, launcher, context.cwd, prepare_wait: wait)
+        # After any error no agent runs from this launch, and none will.
+        if started != :ok, do: forget_first_message(session)
+        import_reason(started)
+      catch
+        kind, reason ->
+          forget_first_message(session)
+          :erlang.raise(kind, reason, __STACKTRACE__)
       end
     end
+  end
+
+  # What had to be done before the agent is the import, and nothing else.
+  defp import_reason({:error, {:sandbox, :not_prepared}}),
+    do: {:error, {:sandbox, :opencode_import}}
+
+  defp import_reason({:error, {:sandbox, :prepare_timeout}}),
+    do: {:error, {:sandbox, :opencode_import_timeout}}
+
+  defp import_reason(other), do: other
+
+  @doc """
+  What `Joseph.Harness.Tmux.last_launch/1` says, with a failed import named
+  as `start/3` names it. The first message of a sandboxed launch that is over
+  and started no agent is removed from the task's home.
+  """
+  @impl true
+  def last_launch(session) do
+    answer = Tmux.last_launch(session)
+
+    if answer == :none or match?({:error, {:sandbox, _}}, answer),
+      do: forget_first_message(session)
+
+    import_reason(answer)
   end
 
   @doc """
