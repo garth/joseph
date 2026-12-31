@@ -106,7 +106,7 @@ defmodule Joseph.Workspaces.Push do
         own(nil)
 
       {:error, {:git, reason}} ->
-        {:refused, "the task's repository is not in its place: #{reason}"}
+        {:refused, "the server cannot use the task's repository: #{reason}"}
 
       result ->
         result

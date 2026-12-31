@@ -1963,8 +1963,6 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp message({:unsupported, _, _, _, _} = refusal), do: Joseph.Harness.refusal(refusal)
-  defp message({:unknown_repo, name}), do: "no repository called #{name} is configured"
-  defp message({:not_a_repository, path}), do: "#{path} is not a git repository"
   defp message({:invalid_branch, name}), do: "#{name} is not a valid branch name"
 
   defp message({:invalid_progress, level}),
