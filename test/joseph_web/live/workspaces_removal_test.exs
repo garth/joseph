@@ -96,6 +96,8 @@ defmodule JosephWeb.WorkspacesRemovalTest do
     assert File.dir?(kept.path)
 
     act(view, "remove", %{"id" => id})
+    # The list is read again once the removal is over.
+    render_async(view, 5_000)
     refute File.exists?(kept.path)
     refute found?(view, "workspaces", row)
     assert text(view, "workspaces", "#workspaces-status") =~ "task was removed"
