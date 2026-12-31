@@ -84,17 +84,47 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
   end
 
   # Has `script` run each time the server asks git for its worktrees.
-  defp before_listing(base, script) do
+  defp before_listing(base, script), do: before_git(base, "worktree list", script)
+
+  # Has `script` run each time the server runs git with `args`.
+  defp before_git(base, args, script) do
     path = Path.join(base, "slow-bwrap")
 
     File.write!(path, """
     #!/bin/sh
-    case "$*" in *"worktree list"*) #{script} ;; esac
+    case "$*" in *"#{args}"*) #{script} ;; esac
     exec #{System.find_executable("bwrap")} "$@"
     """)
 
     File.chmod!(path, 0o700)
     Application.put_env(:joseph, :git_jail, path)
+  end
+
+  # Runs `fun` with the folder at `away` put back at `path` at the moment
+  # the server has seen that it is gone and looks for the repository, which
+  # it does before it runs any git.
+  defp back_after_look(away, path, fun) do
+    test = self()
+
+    tracer =
+      spawn_link(fn ->
+        receive do
+          {:trace, ^test, :call, _repository?} ->
+            :erlang.suspend_process(test)
+            File.rename!(away, path)
+            :erlang.resume_process(test)
+        end
+      end)
+
+    :erlang.trace_pattern({Joseph.Workspaces.Git, :repository?, 1}, true, [:global])
+    :erlang.trace(test, true, [:call, {:tracer, tracer}])
+
+    try do
+      fun.()
+    after
+      :erlang.trace(test, false, [:call])
+      :erlang.trace_pattern({Joseph.Workspaces.Git, :repository?, 1}, false, [:global])
+    end
   end
 
   defp registered(source), do: git!(source, ["worktree", "list", "--porcelain"])
@@ -284,6 +314,60 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
         assert text =~ "task-one"
         refute text =~ "{"
       end
+    end
+
+    test "gives the real reason when a workspace of the other form cannot be removed",
+         context do
+      assert {:ok, shared} = worktree("task-one")
+      before_git(context.base, "worktree remove", "echo 'fatal: no room' >&2; exit 1")
+      assert own("task-one") == {:error, {:git, "fatal: no room"}}
+      assert Workspaces.get(shared.id).removed_at == nil
+
+      assert {:ok, mine} = own("task-two")
+      sleep = System.find_executable("sleep")
+      port = Port.open({:spawn_executable, sleep}, args: ["60"], cd: mine.path)
+      {:os_pid, pid} = Port.info(port, :os_pid)
+      on_exit(fn -> System.cmd("kill", [to_string(pid)], stderr_to_stdout: true) end)
+      assert {:error, {:git, reason}} = worktree("task-two")
+      assert reason =~ "a program on this machine still has its folder open"
+    end
+
+    test "does not make a missing folder again while other workspaces are in it", context do
+      scratch = fn _branch -> Workspaces.create(%{type: "scratch"}) end
+
+      for create <- [&worktree/1, &own/1, scratch] do
+        assert {:ok, first} = create.("task-one")
+        folder = Path.dirname(first.path)
+
+        # As when the disk it is on is not mounted.
+        File.rename!(folder, folder <> "-away")
+        on_exit(fn -> File.rename(folder <> "-away", folder) end)
+        assert {:error, {:folder_missing, ^folder} = reason} = create.("task-two")
+        assert Workspaces.explain(reason) =~ "#{folder} is not there"
+        refute File.exists?(folder)
+        capture_log(fn -> assert Workspaces.sweep_missing() == [] end)
+        assert Workspaces.get(first.id).removed_at == nil
+
+        File.rename!(folder <> "-away", folder)
+        assert Workspaces.occupy(first, fn _ -> :used end) == :used
+        assert {:ok, second} = create.("task-two")
+        for made <- [first, second], do: assert({:removed, _} = Workspaces.release(made))
+
+        # With no workspace left in it, it is made as for a first task.
+        File.rename!(folder, Path.join(context.base, Ecto.UUID.generate()))
+        assert {:ok, third} = create.("task-three")
+        assert {:removed, _} = Workspaces.release(third)
+      end
+    end
+
+    test "does not make the folder of a worktree from the older layout again" do
+      assert {:ok, first} = worktree("task-one")
+      folder = Path.join(Joseph.Paths.get(:workspaces), "app")
+      flat = Path.join(folder, Path.basename(first.path))
+      first |> Ecto.Changeset.change(path: flat) |> Joseph.Repo.update!()
+      File.rm_rf!(folder)
+      assert worktree("task-two") == {:error, {:folder_missing, folder}}
+      refute File.exists?(folder)
     end
   end
 
@@ -658,19 +742,63 @@ defmodule Joseph.Workspaces.OwnRepositoryTest do
       assert File.dir?(mine.path)
     end
 
-    test "leaves a worktree that comes back while the server asks git about it", context do
-      for look <- [&Workspaces.release/1, &Workspaces.occupy(&1, fn _ -> :used end), :sweep] do
-        assert {:ok, shared} = worktree("task-two")
-        away = Path.join(context.base, "away")
-        File.rename!(shared.path, away)
-        before_listing(context.base, "[ -d '#{away}' ] && mv '#{away}' '#{shared.path}'")
-        if look == :sweep, do: assert(Workspaces.sweep_missing() == []), else: look.(shared)
+    test "leaves a worktree that comes back while the server looks at it", context do
+      looks = [
+        {&Workspaces.release/1, {:kept, :workspace_changed}},
+        {&Workspaces.occupy(&1, fn _ -> :used end), {:error, :workspace_changed}},
+        {fn _ -> Workspaces.sweep_missing() end, []}
+      ]
 
-        assert File.exists?(Path.join(shared.path, "a.txt"))
+      # Git deletes such a file with the worktree, and says nothing.
+      File.write!(Path.join(context.source, ".git/info/exclude"), "*.local\n")
+      away = Path.join(context.base, "away")
+
+      for back <- [:before_git, :while_listing], {look, answer} <- looks do
+        assert {:ok, shared} = worktree("task-two")
+        File.write!(Path.join(shared.path, "settings.local"), "mine\n")
+        File.rename!(shared.path, away)
+
+        capture_log(fn ->
+          if back == :before_git do
+            assert back_after_look(away, shared.path, fn -> look.(shared) end) == answer
+          else
+            before_listing(context.base, "[ -d '#{away}' ] && mv '#{away}' '#{shared.path}'")
+            assert look.(shared) == answer
+          end
+        end)
+
+        assert File.read!(Path.join(shared.path, "settings.local")) == "mine\n"
         assert registered(context.source) =~ shared.path
         assert Workspaces.get(shared.id).removed_at == nil
         assert Workspaces.occupy(shared, fn _ -> :used end) == :used
       end
+    end
+
+    test "gives a new task the worktree that comes back while git is asked about it",
+         context do
+      stop_sessions_on_exit()
+      joseph = running_session(%{kind: "coordinator", name: "coordinator"})
+      assert {:ok, shared} = worktree("task-two")
+      away = Path.join(context.base, "away")
+      File.rename!(shared.path, away)
+      before_listing(context.base, "[ -d '#{away}' ] && mv '#{away}' '#{shared.path}'")
+
+      spec = %{type: "repo", repo: "app", branch: "task-two"}
+      assert {:ok, task} = Tasks.start_task(joseph, %{brief: "a", workspace: spec})
+      assert task.workspace_id == shared.id
+    end
+
+    test "gives git's own reason when it cannot forget a missing worktree", context do
+      assert {:ok, shared} = worktree("task-two")
+      File.rm_rf!(shared.path)
+      before_git(context.base, "worktree remove", "echo 'fatal: no room' >&2; exit 1")
+
+      log = capture_log(fn -> assert Workspaces.sweep_missing() == [] end)
+      assert log =~ "was not marked removed: fatal: no room"
+      refute log =~ "unlock"
+      assert Workspaces.release(shared) == {:kept, {:git, "fatal: no room"}}
+      assert Workspaces.occupy(shared, fn _ -> :used end) == {:error, {:git, "fatal: no room"}}
+      assert Workspaces.get(shared.id).removed_at == nil
     end
 
     test "keeps the row of a missing worktree while git cannot be asked about it", context do

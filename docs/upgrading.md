@@ -9,7 +9,9 @@ The notes are kept as they were written, so an older one can name a page that ha
 - When you remove a repository in the workspaces overlay and the deletion fails part of the way through, the overlay now says that the removal was only partly done, and why. It used to say that nothing was removed.
 - While one repository is being removed, the **Remove…** buttons of the others wait, so the result is always shown. It is also shown if you close the overlay and open it again. A deletion now finishes even if the page that started it closes or loses its connection.
 - The server now marks a workspace removed only when its folder is certainly gone. It keeps one whose folder it cannot look at, one whose disk may not be mounted, and a worktree that git cannot be asked about. A new task on its branch is refused with the reason, and the hourly sweep puts the reason in the log.
-- If you delete the folder that holds a repository's worktrees yourself, make it again, empty, so that the server can tell that the worktrees in it are gone.
+- When the folder that holds a repository's worktrees, the tasks' own repositories or the scratch areas is missing and other tasks still have workspaces in it, a new task that needs that folder is refused and told so. The server used to make the folder again, and then took the workspaces on a disk that was not mounted for deleted. Mount the disk, or, if you deleted the folder yourself, make it again, empty.
+- A worktree that comes back while the server is clearing up after it keeps all its files, and a new task on its branch uses it.
+- When git cannot remove a worktree, or its record of a missing one, you now get git's own reason. The server used to say that the worktree might be locked, or that it held unsaved work.
 - A sandboxed task's push no longer says that the repository is gone when the server has only just put it back after an interrupted removal.
 - The update needs no step.
 

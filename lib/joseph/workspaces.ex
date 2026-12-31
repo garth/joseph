@@ -156,7 +156,8 @@ defmodule Joseph.Workspaces do
     id = Ecto.UUID.generate()
     path = Path.join(Paths.get(:scratch), id)
 
-    with :ok <- make_dir(path) do
+    with :ok <- not_lost(Path.dirname(path)),
+         :ok <- make_dir(path) do
       ttl = opts[:scratch_ttl] || scratch_ttl()
       Repo.insert(%Workspace{id: id, type: "scratch", path: path, ttl: ttl})
     end
@@ -944,7 +945,7 @@ defmodule Joseph.Workspaces do
   # (`presence/1`).
   defp put_right_missing(%Workspace{} = workspace) do
     with :gone <- presence(workspace),
-         :ok <- forget_worktree(workspace),
+         :ok <- forget_worktree(workspace, :gone),
          {:removed, workspace} <- mark_gone(workspace) do
       note_removal(workspace, "missing")
       {:ok, workspace}
@@ -997,19 +998,24 @@ defmodule Joseph.Workspaces do
   end
 
   # Removes a worktree and git's record of it, and checks that git has let
-  # go of its branch.
-  defp forget_worktree(%Workspace{type: "repo", copy: false} = workspace) do
+  # go of its branch. One that was `:gone` when `presence/1` looked loses
+  # only the record, so its files are safe if they come back meanwhile.
+  defp forget_worktree(%Workspace{type: "repo", copy: false} = workspace, looked) do
     %{repo: repo, path: path, branch: branch} = workspace
+    remove = if looked == :gone, do: &Git.forget_worktree/2, else: &Git.remove_worktree/2
 
     with {:ok, source} <- source(repo),
-         :ok <- Git.remove_worktree(source, path) do
-      if Git.worktree_registered?(source, path),
-        do: {:error, {:worktree_held, path, branch}},
-        else: :ok
+         :ok <- remove.(source, path),
+         false <- Git.worktree_registered?(source, path) do
+      :ok
+    else
+      {:error, :there} -> {:error, still_there(workspace)}
+      held when held in [true, {:error, :locked}] -> {:error, {:worktree_held, path, branch}}
+      {:error, _reason} = error -> error
     end
   end
 
-  defp forget_worktree(_workspace), do: :ok
+  defp forget_worktree(_workspace, _looked), do: :ok
 
   @doc """
   Runs `fun` under the workspace's lock and returns what it returns. The
@@ -1253,7 +1259,7 @@ defmodule Joseph.Workspaces do
 
   defp remove(%Workspace{type: "repo"} = workspace) do
     with looked when looked in [:there, :gone] <- presence(workspace),
-         :ok <- forget_worktree(workspace) do
+         :ok <- forget_worktree(workspace, looked) do
       mark_gone(workspace)
     else
       {:error, reason} -> {:kept, reason}
@@ -1291,6 +1297,7 @@ defmodule Joseph.Workspaces do
     {base, default, fetched} = base(source)
 
     with :ok <- not_default(repo, branch, default, fetched),
+         :ok <- not_lost(Path.dirname(path)),
          :ok <- make_dir(Path.dirname(path)),
          :ok <- Git.add_worktree(source, path, branch, base),
          {:ok, workspace} <-
@@ -1322,6 +1329,7 @@ defmodule Joseph.Workspaces do
     # The folder is the server's before git looks at the remote, so that it
     # is hidden from it, and nothing is made before it is known to be free.
     with :ok <- apart(source, repo),
+         :ok <- not_lost(Path.dirname(path)),
          :ok <- Copy.claim(),
          :ok <- make_dir(Path.dirname(path)),
          {base, default, fetched} = seen_base(source),
@@ -1442,12 +1450,16 @@ defmodule Joseph.Workspaces do
           {:kept, :already_removed} when tries > 1 ->
             branch_worktree(source, repo, branch, copy?, tries - 1)
 
-          # These have a reason of their own, whichever form was asked for.
           {:error, _reason} = error ->
             error
 
-          {:kept, reason}
-          when elem(reason, 0) in [:partly_removed, :worktree_held, :copy_outside] ->
+          {:kept, {:git, _output} = reason} ->
+            if unsaved_work?(workspace),
+              do: {:error, {:workspace_form, repo, branch, copy?}},
+              else: {:error, reason}
+
+          # These have a reason of their own, whichever form was asked for.
+          {:kept, reason} when reason not in [:in_use, :already_removed] ->
             {:error, reason}
 
           _kept ->
@@ -1464,6 +1476,16 @@ defmodule Joseph.Workspaces do
         end
     end
   end
+
+  # Whether work that is not saved, by name, is why `release/1` kept it.
+  defp unsaved_work?(%Workspace{copy: true} = workspace) do
+    with {:ok, %{lost: lost}} <- would_lose(workspace),
+         do: Enum.any?(lost, fn {_what, names} -> names != [] end),
+         else: (_kept -> false)
+  end
+
+  defp unsaved_work?(workspace),
+    do: match?({:ok, %{uncommitted: [_ | _]}}, unsaved(workspace))
 
   # A worktree kept for its branch is looked at under its lock, as it is
   # now. It may have another branch checked out by then, because the task
@@ -2024,6 +2046,12 @@ defmodule Joseph.Workspaces do
         "for it, perhaps because the worktree is locked, so no new worktree can have that " <>
         "branch. Ask the user to bring it back, or to unlock and prune it with git worktree"
 
+  def explain({:folder_missing, folder}),
+    do:
+      "the folder #{folder} is not there, and other tasks have workspaces in it. It may be " <>
+        "on a disk that is not mounted, so the server did not make it again. Ask the user to " <>
+        "bring the folder back or, if it is gone for good, to make it again, empty"
+
   def explain({:worktree_missing, path, branch}),
     do:
       "the worktree for #{branch} at #{path} is no longer there, so the task was not " <>
@@ -2297,6 +2325,26 @@ defmodule Joseph.Workspaces do
   end
 
   defp branch(_branch, _name), do: {:error, :invalid_workspace}
+
+  # Whether `folder` can be made for a new workspace. It cannot while live
+  # workspaces are in a folder that is not there and would be made with it:
+  # they would then count as gone (`presence/1`), though the disk they are
+  # on may only be unmounted.
+  defp not_lost(folder) do
+    from(w in Workspace,
+      where: w.type in ["scratch", "repo"] and is_nil(w.removed_at) and not is_nil(w.path),
+      where: is_nil(w.lane) or w.lane != "direct",
+      select: w.path
+    )
+    |> Repo.all()
+    |> Enum.map(&Path.dirname/1)
+    |> Enum.uniq()
+    |> Enum.find(&(inside?(folder, &1) and File.stat(&1) == {:error, :enoent}))
+    |> case do
+      nil -> :ok
+      missing -> {:error, {:folder_missing, missing}}
+    end
+  end
 
   defp make_dir(path) do
     with {:error, reason} <- File.mkdir_p(path), do: {:error, {:file, path, reason}}
