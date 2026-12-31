@@ -37,6 +37,15 @@ defmodule Joseph.Replies do
 
   and the reference keeps the earlier conversation's session and number
   (`session`, `conversation`) and the emoji of a button (`chosen`).
+
+  A message can be replied to again, also when it is a question that has an
+  answer or is over. The line of such a further reply says what came
+  before it, in one of two attributes that `follow/2` adds as the input is
+  queued: `first_answer`, the answer the question got, masked and cut like
+  the quote, or `closed`, the `settled_how` of a question that closed
+  without one (`Joseph.Needs.Need`):
+
+      <joseph-reply-to message_id="57" first_answer="👍 Yes">The question…</joseph-reply-to>
   """
 
   alias Joseph.Sessions
@@ -161,6 +170,38 @@ defmodule Joseph.Replies do
 
     ~s(<joseph-reply-to message_id="#{seq}"#{earlier}>) <>
       escape_tags(reply[:question] || quote) <> "</joseph-reply-to>"
+  end
+
+  @doc """
+  `body`, which begins with the line of a reply, with what came before the
+  reply in that line: `earlier` has `answer`, the first answer's words, or
+  `closed`, how the question was settled without one.
+  """
+  def follow("<joseph-reply-to " <> _ = body, earlier) do
+    mark =
+      case earlier do
+        %{answer: words} -> ~s( first_answer="#{words |> masked() |> opening() |> attribute()}")
+        %{closed: how} -> ~s( closed="#{how}")
+      end
+
+    # Nothing before the first ">" is anybody's text.
+    [line, rest] = String.split(body, ">", parts: 2)
+    line <> mark <> ">" <> rest
+  end
+
+  @doc "`body` without what `follow/2` added to it."
+  def unmarked(body) do
+    Regex.replace(
+      ~r/\A(<joseph-reply-to message_id="\d+"(?: conversation="earlier")?) (?:first_answer|closed)="[^"]*">/,
+      body,
+      "\\1>"
+    )
+  end
+
+  defp attribute(text) do
+    for {char, entity} <- [{"&", "&amp;"}, {"\"", "&quot;"}, {"<", "&lt;"}, {">", "&gt;"}],
+        reduce: text,
+        do: (text -> String.replace(text, char, entity))
   end
 
   @doc """

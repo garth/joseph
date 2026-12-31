@@ -8,7 +8,8 @@ defmodule JosephWeb.NeedsActions do
   looking at, down to the commit, the question or the pause, so the list
   as it stands by then is not consulted. `Joseph.Needs.admit/3` refuses an
   answer to a matter that is over or has one, in the transaction that
-  would queue it.
+  would queue it. A typed reply to a message of Joseph's is the exception:
+  it is sent all the same, as a further reply.
   """
 
   import JosephWeb.JosephComponents, only: [pr_label: 1]

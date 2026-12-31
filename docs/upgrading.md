@@ -4,6 +4,11 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 31 December 2026: reply to a message of Joseph's again
+
+- You can reply to any of Joseph's messages as often as you like, also after you tapped a choice or replied, and after the question closed. Such a reply used to be refused. Joseph is told what you answered first and goes by the latest reply where that can still be done. The buttons still take one choice.
+- The update needs no step. Joseph's agent gets the new instructions when it is next started, as after **Reset conversation**.
+
 ## 31 December 2026: the sandbox for Codex, Copilot and OpenCode, and a memory limit
 
 - Nothing changes for a server with no sandbox, or for tasks the policy leaves outside it.
