@@ -142,7 +142,7 @@ defmodule Joseph.Harness.OpenCode do
 
   The file may hold only sign-ins that stay as they are when copied: API
   keys, and GitHub Copilot's, which in OpenCode is one token that is
-  never renewed (read in OpenCode 2.3.0's own code: a device sign-in
+  never renewed (read in the code of OpenCode 2.3.0 and 2.4.1: a device sign-in
   with the `read:user` scope, kept with no expiry and no way to renew
   it). Every other account sign-in (ChatGPT, OpenCode Console, GitLab,
   xAI and the like) is renewed by replacing its refresh token, so a
