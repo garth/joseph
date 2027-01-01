@@ -34,7 +34,7 @@ defmodule Joseph.FailureTest do
     for fun <- [fn -> throw({:bad, @secret}) end, fn -> exit({:odd, %{line: @secret}}) end] do
       {text, _kind, _reason} = caught(fun)
       refute text =~ @secret
-      assert is_binary(text) and text != ""
+      assert text != ""
     end
   end
 

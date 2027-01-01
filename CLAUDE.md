@@ -30,7 +30,7 @@ mix test test/path/to_test.exs         # one file
 mix test test/path/to_test.exs:42      # one test, by line
 mix test --failed                      # re-run failures
 node --test assets/test/               # the JavaScript tests alone (mix test runs them too)
-mix precommit                          # compile --warnings-as-errors, unlock unused deps, format, test
+mix precommit                          # compile, unlock unused deps, format, test; warnings fail it, in test files too
 mix ecto.gen.migration <name>          # new migration
 mix ecto.reset                         # drop and recreate the dev DB
 nix build .#joseph                     # build the release with Nix

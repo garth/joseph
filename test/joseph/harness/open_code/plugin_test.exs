@@ -5,9 +5,7 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
 
   alias Joseph.Harness.{Copilot, OpenCode}
 
-  @node System.find_executable("node")
-
-  if @node == nil do
+  if System.find_executable("node") == nil do
     @moduletag skip: "node is not installed"
   end
 
@@ -59,7 +57,7 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
     File.write!(script_file, Jason.encode!(script))
     driver = Path.expand("test/support/fixtures/open_code/plugin_driver.mjs")
 
-    {output, 0} = System.cmd(@node, [driver, plugin, script_file])
+    {output, 0} = System.cmd(System.find_executable("node"), [driver, plugin, script_file])
     decided = output |> String.split("\n", trim: true) |> List.last() |> Jason.decode!()
 
     calls =
