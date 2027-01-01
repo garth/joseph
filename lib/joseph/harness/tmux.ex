@@ -72,11 +72,29 @@ defmodule Joseph.Harness.Tmux do
   # sandbox's own child and not the agent's, and ends when it has spoken.
   # When the `exec` fails the shell ends, and the sandbox and the watcher
   # with it.
+  #
+  # The launch has until a time of the machine's boot clock, which the
+  # server set when it wrote the launcher (`claim!/3`) and gives here
+  # after the program that reads the folders, with the boot it is of. The
+  # shell neither does what comes before the agent nor becomes the agent
+  # once that time is up, or in another boot, and ends with a status of its
+  # own. Its clock is read in whole seconds and rounded up, so it gives up
+  # no later than a server that counts the same time. With no time given
+  # it does not look.
   @unprepared 71
+  @too_late 72
   @inside_shell "/bin/sh"
   @inside """
-  stat=$1
-  shift
+  stat=$1 boot=$2 deadline=$3
+  shift 3
+  in_time() {
+    [ -z "$deadline" ] && return 0
+    booted=
+    IFS= read -r booted </proc/sys/kernel/random/boot_id
+    [ "$booted" = "$boot" ] || return 1
+    read -r up rest </proc/uptime || return 1
+    [ $(( (${up%%.*} + 1) * 1000 )) -le "$deadline" ]
+  }
   while [ $# -gt 0 ]; do
     [ "$("$stat" -c %d:%i -- "$1" 2>/dev/null)" = "$2" ] || {
       echo "joseph: $1 is not the folder that was checked" >&2
@@ -87,9 +105,12 @@ defmodule Joseph.Harness.Tmux do
   . /proc/self/fd/6
   exec 6<&-
   command -v "$1" >/dev/null 2>&1 || { echo "joseph: $1 is not in the sandbox" >&2; exit 127; }
+  late() { echo "joseph: the start ran out of time" >&2; exit #{@too_late}; }
+  in_time || late
   began
   prepare "$@" 8>&- || exit #{@unprepared}
   done_first
+  in_time || late
   IFS= read -r was </proc/$$/cmdline
   [ -n "$was" ] || { echo "joseph: the agent's start could not be watched" >&2; exit 70; }
   (
@@ -409,7 +430,10 @@ defmodule Joseph.Harness.Tmux do
   # launcher to go, and for the sandbox and what comes before the agent. The
   # time is counted from when the claim was written. The claim says when by
   # the machine's boot clock, which a change to the wall clock leaves as it
-  # is. A claim from another boot, or one written without it, is timed by
+  # is, and until when, as the server that wrote it counted and as the
+  # launcher itself keeps to. A claim with no end of its own, from an
+  # earlier version, is given the time this server's settings give. A claim
+  # from another boot, or one written without the clock, is timed by
   # the file's time, which its renaming leaves as it is; a wall clock that
   # has been set back by more than all that time then says nothing, and the
   # time is taken to be up. With no claim nobody knows.
@@ -418,14 +442,16 @@ defmodule Joseph.Harness.Tmux do
          path = Path.join(runtime_dir, name),
          {:ok, %File.Stat{mtime: written}} <- File.stat(path, time: :posix) do
       note = claim_note(path)
-      start = Keyword.get(config(), :start_timeout, @start_timeout_ms)
-      allowed = start + 2 * launch_wait() + prepare_wait(note)
+      allowed = allowed(prepare_wait(note))
 
-      case {note["boot"], boot_clock()} do
-        {[boot, then], {boot, now}} when is_integer(then) ->
+      case {note["boot"], note["until"], boot_clock()} do
+        {[boot, _then], until, {boot, now}} when is_integer(until) ->
+          now > until
+
+        {[boot, then], _until, {boot, now}} when is_integer(then) ->
           now - then > allowed
 
-        _ ->
+        _other ->
           # The file's time is in whole seconds.
           abs(System.os_time(:millisecond) - written * 1_000) > allowed + 1_000
       end
@@ -442,7 +468,13 @@ defmodule Joseph.Harness.Tmux do
     end
   end
 
+  # All the time a start has, with `more` for what comes before the agent.
+  defp allowed(more) do
+    Keyword.get(config(), :start_timeout, @start_timeout_ms) + 2 * launch_wait() + more
+  end
+
   defp prepare_wait(%{"prepare_wait" => wait}) when is_integer(wait) and wait > 0, do: wait
+  defp prepare_wait(%{prepare_wait: wait}) when is_integer(wait) and wait > 0, do: wait
   defp prepare_wait(_note), do: 0
 
   @doc """
@@ -461,8 +493,11 @@ defmodule Joseph.Harness.Tmux do
   terminal that has gone started none (`:none`), and one that is still
   there may yet: `{:error, :sandbox_not_entered}`, to be asked again. That
   lasts as long as `start/4` would have waited, counted from when the
-  launcher was written. After that the launch is ended and its files
-  removed as there, and the answer is the same `{:error, {:sandbox, reason}}`.
+  launcher was written and by the settings of the server that wrote it.
+  After that the launch is ended and its files removed as there, and the
+  answer is the same `{:error, {:sandbox, reason}}`. The launcher keeps to
+  the same time from inside and never becomes the agent after it, so a
+  launch that said it got there did so in time.
   """
   def last_launch(%Session{id: id} = session) do
     dir = Path.join(Joseph.Paths.get(:runtime), id)
@@ -627,7 +662,10 @@ defmodule Joseph.Harness.Tmux do
   `sandbox.status` that the agent ended with status 0.
 
   First of all the shell looks at each of the sandbox's `:pins`, and ends
-  when a folder mounted there is not the one the server checked.
+  when a folder mounted there is not the one the server checked. It has
+  until the end of the time `start/4` would wait, by the machine's boot
+  clock, as the claim says, and once that is up it runs neither what has
+  to be done first nor the agent, and ends with a status of its own.
 
   A sandbox with a memory limit (`Joseph.Sandbox.scope/0`) is started in
   its scope, under a shell that waits for it and then leaves word of the
@@ -637,7 +675,8 @@ defmodule Joseph.Harness.Tmux do
   """
   def launcher(runtime_dir, argv, env, note \\ %{}) do
     path = Path.join(runtime_dir, @launcher)
-    claim = claim!(runtime_dir, note)
+    clock = if match?(%Joseph.Sandbox{}, note[:sandbox]), do: deadline(note)
+    claim = claim!(runtime_dir, note, clock)
     # What an earlier launch left word of is not about this one, whatever
     # limit this one has.
     File.rm(Joseph.Sandbox.memory_marker(runtime_dir))
@@ -652,7 +691,7 @@ defmodule Joseph.Harness.Tmux do
             agent_file(argv, note[:prepare])
           )
 
-          write.(sandboxed(runtime_dir, sandbox, env))
+          write.(sandboxed(runtime_dir, sandbox, env, clock))
         catch
           kind, reason ->
             discard_sandboxed(runtime_dir)
@@ -690,7 +729,7 @@ defmodule Joseph.Harness.Tmux do
 
   # Bubblewrap reads its options from the file as they are, each ended by
   # a zero byte, so no value needs quoting and none can hold that byte.
-  defp sandboxed(runtime_dir, %Joseph.Sandbox{} = sandbox, env) do
+  defp sandboxed(runtime_dir, %Joseph.Sandbox{} = sandbox, env, clock) do
     file = Path.join(runtime_dir, @sandbox_args)
     agent = Path.join(runtime_dir, @sandbox_agent)
     [file_q, agent_q] = Enum.map([file, agent], &shell_quote/1)
@@ -734,6 +773,10 @@ defmodule Joseph.Harness.Tmux do
       [shell_quote(sandbox.command), ~s( --clearenv "$@" --json-status-fd 7 --args 9 -- )],
       [@inside_shell, " -c ", shell_quote(@inside), " sh "],
       shell_quote(sandbox.stat || ""),
+      case clock do
+        {boot, _up, until} -> [" ", shell_quote(boot), " ", Integer.to_string(until)]
+        nil -> " '' ''"
+      end,
       for({folder, identity} <- sandbox.pins, do: [" ", shell_quote(folder), " ", identity]),
       "\n"
     ]
@@ -790,24 +833,33 @@ defmodule Joseph.Harness.Tmux do
     ]
   end
 
-  defp claim!(runtime_dir, note) do
+  defp claim!(runtime_dir, note, clock) do
     for {_state, name} <- claims(runtime_dir), do: File.rm(Path.join(runtime_dir, name))
 
     id = 8 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
     claim = Path.join(runtime_dir, "launch-" <> id)
     kept = Map.take(note, [:native_session_id, :input_seq, :prepare_wait])
-    note = if match?(%Joseph.Sandbox{}, note[:sandbox]), do: put_boot(kept), else: kept
+
+    note =
+      case clock do
+        {boot, up, until} -> Map.merge(kept, %{boot: [boot, up], until: until})
+        nil -> kept
+      end
+
     File.write!(claim <> ".waiting", Jason.encode!(note))
     claim
   end
 
   # A sandboxed launch's claim also says when it was written by the
-  # machine's boot clock, which no setting of the wall clock moves, so that
-  # `time_up?/1` can count the time after a restart of the server.
-  defp put_boot(note) do
+  # machine's boot clock, which no setting of the wall clock moves, and
+  # until when the launch has to come to its agent: `{boot, now, until}`.
+  # The launcher keeps to that time from inside (`@inside`), and
+  # `time_up?/1` counts by it after a restart of the server, whatever the
+  # settings of the server that reads it.
+  defp deadline(note) do
     case boot_clock() do
-      {boot, up} -> Map.put(note, :boot, [boot, up])
-      nil -> note
+      {boot, up} -> {boot, up, up + allowed(prepare_wait(note))}
+      nil -> nil
     end
   end
 

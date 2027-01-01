@@ -430,8 +430,11 @@ defmodule Joseph.Sandbox do
 
   Nothing the task is given may hold a file with a sign-in kept for
   sandboxed tasks, or the folder of another harness's sign-in, and nothing
-  it can write to a link on the way to one: the answer is then
-  `{:error, {:holds_sign_in, folder, key}}`, with the key of the file under
+  it can write to a link on the way to one. Nor may anything it is given be
+  inside such a folder, or be another name for such a file or for one right
+  in such a folder. The answer is then
+  `{:error, {:holds_sign_in, path, key}}`, with what was to be given and the
+  key of the file under
   `config :joseph, Joseph.Sandbox`, or `:claude_login_dir` or
   `:codex_login_dir`. That goes for everything mounted, what every task
   gets from the system included.
@@ -570,12 +573,14 @@ defmodule Joseph.Sandbox do
   # among it. The folders Claude Code and Codex keep a sign-in in are looked
   # for in the same way, apart from the one the task's own harness asked to
   # write to (`own`).
+  #
+  # It is looked at both ways, after every link: nothing given may hold the
+  # sign-in, and nothing given may be in it. A file given is also compared
+  # by what it is, so that a second name for the sign-in file, or for a file
+  # right in a sign-in's folder, is found as well.
   defp sign_ins_apart(mounts, own) do
-    write = for {:write, from, _to} <- mounts, do: {from, Dirs.real(from)}
-
-    read =
-      for {mode, from, _to} <- mounts, mode in [:read, :read_try], do: {from, Dirs.real(from)}
-
+    write = for {:write, from, _to} <- mounts, do: given(from)
+    read = for {mode, from, _to} <- mounts, mode in [:read, :read_try], do: given(from)
     own = Enum.map(own, &Dirs.real/1)
 
     folders =
@@ -589,8 +594,11 @@ defmodule Joseph.Sandbox do
     Enum.find_value(for(key <- @sign_in_files, do: {key, config()[key]}) ++ folders, :ok, fn
       {key, file} ->
         with file when is_binary(file) and file != "" <- file,
-             names = [Dirs.real(file) | Dirs.passed(file)],
-             {path, _real} <- holding(write, names) || holding(read, [hd(names)]) do
+             real = Dirs.real(file),
+             names = [real | Dirs.passed(file)],
+             ids = identities(real),
+             {path, _real, _id} <-
+               holding(write, names, real, ids) || holding(read, [real], real, ids) do
           {:error, {:holds_sign_in, path, key}}
         else
           _none -> nil
@@ -598,8 +606,44 @@ defmodule Joseph.Sandbox do
     end)
   end
 
-  defp holding(given, names),
-    do: Enum.find(given, fn {_path, real} -> Enum.any?(names, &within?(&1, real)) end)
+  defp holding(given, names, sign_in, ids) do
+    Enum.find(given, fn {_path, real, id} ->
+      Enum.any?(names, &within?(&1, real)) or within?(real, sign_in) or
+        (id != nil and id in ids)
+    end)
+  end
+
+  defp given(from) do
+    real = Dirs.real(from)
+    {from, real, identity(real)}
+  end
+
+  # What a file is, apart from its names: `nil` for anything else, and for
+  # a file with no second name, which nothing else can be.
+  defp identity(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular, links: links} = stat} when links > 1 ->
+        {stat.major_device, stat.minor_device, stat.inode}
+
+      _ ->
+        nil
+    end
+  end
+
+  # The identities to compare a file given with: the sign-in file's, or
+  # those of the files right in a sign-in's folder.
+  defp identities(real) do
+    case File.lstat(real) do
+      {:ok, %File.Stat{type: :directory}} ->
+        case File.ls(real) do
+          {:ok, names} -> for name <- names, id = identity(Path.join(real, name)), do: id
+          {:error, _reason} -> []
+        end
+
+      _ ->
+        List.wrap(identity(real))
+    end
+  end
 
   # The task's home is the task's to write, and what it left where one
   # of the user's files is to go (a link, or a file for a folder) would
@@ -1237,9 +1281,10 @@ defmodule Joseph.Sandbox do
 
   defp why({:holds_sign_in, path, key}),
     do:
-      "the folder #{path}, which the task would be given, holds #{sign_in_file(key)} or a " <>
-        "link on the way to it, and a task is to have no sign-in but its own. Keep that " <>
-        "sign-in in a folder of its own, apart from what tasks are given"
+      "#{path}, which the task would be given, holds #{sign_in_file(key)} or a link on " <>
+        "the way to it, or is in it or another name for it, and a task is to have no " <>
+        "sign-in but its own. Keep that sign-in in a folder of its own, apart from what " <>
+        "tasks are given"
 
   defp why(:opencode_import),
     do:
