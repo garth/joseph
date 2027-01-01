@@ -21,7 +21,14 @@ defmodule Joseph.Push.SlotsTest do
 
     holder =
       spawn(fn ->
-        Slots.run(fn -> send(test, :holding) && Process.sleep(:infinity) end, 60_000, slots)
+        Slots.run(
+          fn ->
+            send(test, :holding)
+            Process.sleep(:infinity)
+          end,
+          60_000,
+          slots
+        )
       end)
 
     assert_receive :holding
@@ -40,7 +47,14 @@ defmodule Joseph.Push.SlotsTest do
 
     for n <- 1..3 do
       spawn(fn ->
-        Slots.run(fn -> send(test, {:ran, n}) && Process.sleep(30) end, 1_000, slots)
+        Slots.run(
+          fn ->
+            send(test, {:ran, n})
+            Process.sleep(30)
+          end,
+          1_000,
+          slots
+        )
       end)
 
       Process.sleep(10)

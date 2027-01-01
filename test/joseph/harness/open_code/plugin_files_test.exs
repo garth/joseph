@@ -7,7 +7,6 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
   alias Joseph.Harness.OpenCode
   alias Joseph.Workspaces.Git.Dirs
 
-  @node System.find_executable("node")
   @left_out "(The Joseph server left out text here because it comes from the personal Claude Code " <>
               "files of the user, which OpenCode tasks do not send to a model. The file itself is " <>
               "unchanged. Reading or editing that text needs another harness.)"
@@ -18,7 +17,7 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
         |> Enum.chunk_every(12)
         |> Enum.map_join("\n", &Enum.join(&1, " "))
 
-  if @node == nil do
+  if System.find_executable("node") == nil do
     @moduletag skip: "node is not installed"
   end
 
@@ -56,7 +55,7 @@ defmodule Joseph.Harness.OpenCode.PluginFilesTest do
     File.write!(script_file, Jason.encode!(script))
     driver = Path.expand("test/support/fixtures/open_code/request_driver.mjs")
     args = [driver, plugin, script_file, Path.join(dir, "store.json")]
-    {output, 0} = System.cmd(@node, args, env: env)
+    {output, 0} = System.cmd(System.find_executable("node"), args, env: env)
     Jason.decode!(output)
   end
 

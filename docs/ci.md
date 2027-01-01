@@ -8,7 +8,7 @@ Every pull request, and `master` after each merge, runs what `mix precommit` run
 | --- | --- | --- |
 | What changed | [.github/changes.sh](../.github/changes.sh), which decides whether the jobs below have anything to test | always |
 | Compile, format, lock file, docs | `mix compile --warnings-as-errors`, `mix deps.unlock --check-unused`, `mix format --check-formatted`, and the test that the names and paths in the documentation exist | always |
-| Tests (1 to 4 of 4) | `mix test` in four parts, with tmux, bubblewrap and jq installed | unless only documentation changed |
+| Tests (1 to 4 of 4) | `mix test --warnings-as-errors` in four parts, so a compiler warning in a test file fails them, with tmux, bubblewrap and jq installed | unless only documentation changed |
 | JavaScript and browser tests | `node --test assets/test/` with Chromium, Firefox and WebKit, through [.github/javascript-tests.sh](../.github/javascript-tests.sh). It fails when a test was skipped or when none ran | unless only documentation changed |
 | Nix (module checks), Nix (a machine installed from the module) | the flake's checks | when something the release is built from changed (`lib/`, `assets/`, `priv/`, `config/`, `mix.exs`, `mix.lock`, `.formatter.exs`), or `nix/`, `flake.nix`, `flake.lock` or the workflow itself |
 | CI passed | [.github/gate.sh](../.github/gate.sh), which reads the results of the jobs above. It passes when every one of them passed, or was skipped because "What changed" said outright that it had nothing to test | always |
@@ -33,7 +33,7 @@ runs everything but the Nix checks. The skill [finish-joseph-change](../.claude/
 
 ```sh
 MIX_ENV=test mix compile --warnings-as-errors
-MIX_TEST_PARTITION=2 mix test --partitions 4 --exclude node   # "Tests (2 of 4)"
+MIX_TEST_PARTITION=2 mix test --warnings-as-errors --partitions 4 --exclude node   # "Tests (2 of 4)"
 .github/javascript-tests.sh                                   # needs Node 26 and the browsers, below
 .github/changes.sh origin/master                              # which jobs a branch would run
 mix test test/joseph/ci_test.exs                              # the tests of the workflow's own scripts

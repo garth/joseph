@@ -230,7 +230,7 @@ defmodule Joseph.Usage.CodexTest do
       :ok = :sys.suspend(first)
 
       eventually(fn ->
-        match?([[codex, _child]], pids(dir)) and not running?(hd(hd(pids(dir))))
+        match?([[_codex, _child]], pids(dir)) and not running?(hd(hd(pids(dir))))
       end)
 
       [[codex, child]] = pids(dir)

@@ -452,7 +452,7 @@ defmodule JosephWeb.DashboardTopicsTest do
       say(coordinator, "Your calendar is clear.", ["Calendar"])
       calendar = topic_id(coordinator, "Calendar")
 
-      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
+      {:ok, _view, _html} = live(conn, ~p"/?topic=#{calendar}")
 
       session = create_session(%{name: "done"})
       {:ok, _} = Sessions.cancel(session.id)

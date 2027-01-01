@@ -104,7 +104,13 @@ defmodule Joseph.MCP.WidgetReviewTest do
   defp rpc(caller, method, params) do
     line = Jason.encode!(%{jsonrpc: "2.0", id: 1, method: method, params: params})
     test = self()
-    :ok = Protocol.serve(line, caller, &(send(test, {:reply, &1}) && :ok))
+
+    :ok =
+      Protocol.serve(line, caller, fn reply ->
+        send(test, {:reply, reply})
+        :ok
+      end)
+
     assert_received {:reply, reply}
     reply |> IO.iodata_to_binary() |> Jason.decode!()
   end
