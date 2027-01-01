@@ -460,12 +460,12 @@ defmodule Joseph.Harness.OpenCode do
   def interrupt(session), do: Tmux.send_key(session, "Escape")
 
   @impl true
-  # The first message goes whatever tmux answered: the task is being
-  # stopped, and a later launch writes the file anew.
+  # The first message goes once the agent has: a later launch writes the
+  # file anew. A stop that tmux did not carry out leaves the session open
+  # and its agent perhaps still starting, with the message taken to be
+  # delivered, so the file stays for the plugin until a stop works.
   def stop(session) do
-    stopped = Tmux.stop(session)
-    forget_first_message(session)
-    stopped
+    with :ok <- Tmux.stop(session), do: forget_first_message(session)
   end
 
   @impl true

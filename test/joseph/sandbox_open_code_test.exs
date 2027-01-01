@@ -479,8 +479,9 @@ defmodule Joseph.SandboxOpenCodeTest do
     assert :ok = OpenCode.stop(session)
     refute File.exists?(first_message(session))
 
-    # A stop that tmux does not answer takes the message too: the task is
-    # being stopped, and a later launch writes it anew.
+    # A stop that tmux does not carry out leaves the agent, which may still
+    # be starting, and its message, which the server has taken to be
+    # delivered. The stop that works takes it.
     assert {:ok, _native_id} = OpenCode.start(session, "the brief", launch)
     assert File.exists?(first_message(session))
     tmux = Application.get_env(:joseph, Joseph.Harness.Tmux)
@@ -488,8 +489,10 @@ defmodule Joseph.SandboxOpenCodeTest do
     Application.put_env(:joseph, Joseph.Harness.Tmux, Keyword.put(tmux, :command, missing))
     assert {:error, _reason} = OpenCode.stop(session)
     Application.put_env(:joseph, Joseph.Harness.Tmux, tmux)
-    refute File.exists?(first_message(session))
+    assert OpenCode.status(session) == :running
+    assert File.read!(first_message(session)) =~ "the brief"
     assert :ok = OpenCode.stop(session)
+    refute File.exists?(first_message(session))
 
     # A folder where the launcher goes: the launch raises before it starts.
     launcher = Path.join(launch.runtime_dir, "launch.sh")
