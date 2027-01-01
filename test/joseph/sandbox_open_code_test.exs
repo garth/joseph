@@ -479,8 +479,9 @@ defmodule Joseph.SandboxOpenCodeTest do
     assert :ok = OpenCode.stop(session)
     refute File.exists?(first_message(session))
 
-    # A stop that tmux does not answer takes the message too: the task is
-    # being stopped, and a later launch writes it anew.
+    # A stop that tmux does not carry out leaves the agent, which may still
+    # be starting, and its message, which the server has taken to be
+    # delivered. The stop that works takes it.
     assert {:ok, _native_id} = OpenCode.start(session, "the brief", launch)
     assert File.exists?(first_message(session))
     tmux = Application.get_env(:joseph, Joseph.Harness.Tmux)
@@ -488,8 +489,10 @@ defmodule Joseph.SandboxOpenCodeTest do
     Application.put_env(:joseph, Joseph.Harness.Tmux, Keyword.put(tmux, :command, missing))
     assert {:error, _reason} = OpenCode.stop(session)
     Application.put_env(:joseph, Joseph.Harness.Tmux, tmux)
-    refute File.exists?(first_message(session))
+    assert OpenCode.status(session) == :running
+    assert File.read!(first_message(session)) =~ "the brief"
     assert :ok = OpenCode.stop(session)
+    refute File.exists?(first_message(session))
 
     # A folder where the launcher goes: the launch raises before it starts.
     launcher = Path.join(launch.runtime_dir, "launch.sh")
@@ -534,14 +537,68 @@ defmodule Joseph.SandboxOpenCodeTest do
   # machine's boot clock and by the file's time, which go on together.
   defp written(claim, seconds_ago) do
     note = claim |> File.read!() |> Jason.decode!()
-    [boot, _then] = note["boot"]
-    File.write!(claim, Jason.encode!(%{note | "boot" => [boot, up() - seconds_ago * 1_000]}))
+    [boot, then] = note["boot"]
+    now = up() - seconds_ago * 1_000
+    note = %{note | "boot" => [boot, now], "until" => note["until"] - then + now}
+    File.write!(claim, Jason.encode!(note))
     File.touch!(claim, System.os_time(:second) - seconds_ago)
   end
 
   defp up do
     [seconds | _] = "/proc/uptime" |> File.read!() |> String.split()
     round(String.to_float(seconds) * 1_000)
+  end
+
+  @tag :capture_log
+  test "a launch that comes to its agent after its time, with nobody to end it, starts none",
+       context do
+    %{session: session} = context
+    gate = Path.join(Sandbox.home(session.id), "gate")
+
+    # The import waits for the test, and then ends well.
+    stand_in(context.command, """
+    #!/bin/sh
+    case "$1 $2" in
+      "auth export") echo "[]"; exit 0 ;;
+      "auth import") while [ ! -e "$HOME/gate" ]; do sleep 0.05; done; echo "Imported 1 credential"; exit 0 ;;
+    esac
+    exec cat
+    """)
+
+    tmux = Application.get_env(:joseph, Tmux)
+    on_exit(fn -> Application.put_env(:joseph, Tmux, tmux) end)
+
+    Application.put_env(
+      :joseph,
+      Tmux,
+      Keyword.merge(tmux, start_timeout: 1_000, launch_wait: 1_000)
+    )
+
+    Application.put_env(:joseph, OpenCode, command: context.command, sandbox_import_wait: 1_000)
+    {:ok, launch} = Harness.launch_context(session, OpenCode, [])
+
+    # The server stops in the middle of the start, and its time, 4 s from
+    # when the launch was written, runs out before the import ends.
+    {:ok, starting} = Task.start(fn -> OpenCode.start(session, "the brief", launch) end)
+    claim(session.id)
+    Process.exit(starting, :kill)
+    Process.sleep(5_000)
+
+    # A server started since, with more time for a start, does not give the
+    # launch that time.
+    Application.put_env(:joseph, Tmux, Keyword.merge(tmux, start_timeout: 60_000))
+    File.write!(gate, "")
+    inside = Path.join(launch.runtime_dir, "sandbox.inside")
+    assert wait_for(fn -> Tmux.presence(session) == :gone or File.read!(inside) =~ "inside" end)
+    Process.sleep(200)
+
+    # The launch itself saw that its time was up, and ended.
+    refute File.read!(inside) =~ "inside"
+    status = File.read!(Path.join(launch.runtime_dir, "sandbox.status"))
+    assert status =~ ~r/"exit-code"\s*:\s*72\b/
+    assert OpenCode.status(session) == :exited
+    assert OpenCode.last_launch(session) == :none
+    refute File.exists?(first_message(session))
   end
 
   @tag :capture_log

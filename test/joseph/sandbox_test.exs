@@ -753,6 +753,63 @@ defmodule Joseph.SandboxTest do
                {:error, {:holds_sign_in, dir, :claude_login_dir}}
     end
 
+    test "gives nothing from inside another harness's sign-in, by any name" do
+      session = task()
+      dir = Path.join(System.tmp_dir!(), "joseph-test/in-#{System.unique_integer([:positive])}")
+      [claude, codex, apart] = for name <- ~w(claude codex apart), do: Path.join(dir, name)
+      for path <- [claude, Path.join(codex, "deep"), apart], do: File.mkdir_p!(path)
+      auth = Path.join(codex, "auth.json")
+      File.write!(auth, ~s({"invented": true}))
+      token = Path.join(apart, "token")
+      File.write!(token, "an invented token")
+      File.ln_s!(codex, Path.join(apart, "to-codex"))
+      File.ln_s!(auth, Path.join(apart, "to-auth"))
+      File.ln_s!(token, Path.join(apart, "to-token"))
+      File.ln!(token, Path.join(apart, "same-token"))
+      File.ln!(auth, Path.join(apart, "same-auth"))
+      write_policy("sandbox:\n  default: on\n")
+      put_login(:claude_login_dir, claude)
+      put_login(:codex_login_dir, codex)
+      settings = Application.get_env(:joseph, Sandbox)
+
+      on_exit(fn ->
+        for key <- [:claude_login_dir, :codex_login_dir], do: put_login(key, nil)
+        Application.put_env(:joseph, Sandbox, settings)
+        File.rm_rf!(dir)
+      end)
+
+      plan = fn needs -> Sandbox.plan(session, Harness.context(session), needs) end
+
+      # A folder or a file inside the other harness's, or a link or a
+      # second name that leads there.
+      for mode <- [:read, :write],
+          from <- [
+            auth,
+            Path.join(codex, "deep"),
+            Path.join(apart, "to-codex/deep"),
+            Path.join(apart, "to-auth"),
+            Path.join(apart, "same-auth")
+          ] do
+        needs = %{write: [claude]} |> Map.update(mode, [from], &(&1 ++ [from]))
+        assert {:error, {:holds_sign_in, ^from, :codex_login_dir}} = plan.(needs)
+      end
+
+      # The same for a file that holds a token.
+      Application.put_env(:joseph, Sandbox, [{:claude_token_file, token} | settings])
+
+      for mode <- [:read, :write],
+          from <- [Path.join(apart, "to-token"), Path.join(apart, "same-token")] do
+        assert {:error, {:holds_sign_in, ^from, :claude_token_file}} = plan.(%{mode => [from]})
+      end
+
+      # A harness still gets its own folder, and what is apart from both.
+      Application.put_env(:joseph, Sandbox, settings)
+      assert {:ok, _sandbox} = plan.(%{write: [codex], read: [Path.join(apart, "to-token")]})
+
+      assert {:ok, _sandbox} =
+               plan.(%{write: [claude], read: [token, Path.join(apart, "to-token")]})
+    end
+
     defp put_login(key, nil), do: Application.delete_env(:joseph, key)
     defp put_login(key, dir), do: Application.put_env(:joseph, key, dir)
 

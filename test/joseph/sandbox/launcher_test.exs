@@ -42,7 +42,13 @@ defmodule Joseph.Sandbox.LauncherTest do
     assert script =~
              ~s(exec '/somewhere/bwrap' --clearenv "$@" --json-status-fd 7 --args 9 -- /bin/sh -c ')
 
-    assert String.ends_with?(script, "' sh ''\n")
+    # After the program that reads folders, which has no path here, comes
+    # the time the launch has, by the machine's boot clock, and the boot.
+    [_, boot, deadline] = Regex.run(~r/' sh '' '([0-9a-f-]+)' ([0-9]+)\n\z/, script)
+    assert boot == String.trim(File.read!("/proc/sys/kernel/random/boot_id"))
+    [claim] = Path.wildcard(Path.join(dir, "launch-*.waiting"))
+    assert %{"until" => until} = claim |> File.read!() |> Jason.decode!()
+    assert Integer.to_string(until) == deadline
     assert script =~ "exec 8> '#{dir}/sandbox.inside' 7> '#{dir}/sandbox.status'"
     # What the agent keeps of the server's environment is named, one by one.
     assert script =~ ~s(if [ "${PATH+x}" ]; then set -- "$@" --setenv PATH "$PATH"; fi)

@@ -122,14 +122,23 @@ defmodule Joseph.Sandbox.MountsTest do
     }
 
     list = Mounts.list(spec)
+    args = Mounts.args(spec, list)
 
     for {mode, option} <- options do
       on_list = for {^mode, from, to} <- list, do: {from, to}
-      assert on_list == pairs(Mounts.args(spec), option)
+      assert on_list == pairs(args, option)
       assert on_list != []
     end
 
     assert {:read, "/etc/passwd", "/etc/passwd"} in list
+
+    # The options are made from the list they are given, the one the
+    # sandbox checked, and not from the spec again.
+    checked = [{:read, "/checked", "/checked"} | List.delete(list, {:read, "/r", "/r"})]
+    args = Mounts.args(spec, checked)
+    assert {"/checked", "/checked"} in pairs(args, "--ro-bind")
+    refute {"/r", "/r"} in pairs(args, "--ro-bind")
+    assert Mounts.args(spec) == Mounts.args(spec, list)
   end
 
   test "one place asked for both ways is writable" do
