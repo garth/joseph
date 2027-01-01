@@ -196,8 +196,9 @@ defmodule Joseph.SandboxMemoryTest do
       assert script =~ "'--slice=joseph-tasks.slice' '--description=Joseph sandboxed task'"
       assert script =~ ~S|'/somewhere/bwrap' --clearenv "$@" --json-status-fd 7 --args 9 -- |
       # The agent's command is in a file of its own, and on no command line
-      # of the scope's.
-      assert String.ends_with?(script, "' sh ''\n")
+      # of the scope's: the line ends with the program that reads folders
+      # (none here), the boot and the time the launch has.
+      assert script =~ ~r/' sh '' '[0-9a-f-]+' [0-9]+\n\z/
       refute script =~ "'claude'"
       agent = File.read!(Path.join(dir, "sandbox.agent"))
       assert String.starts_with?(agent, ~S|set -- 'claude' 'it'\''s'| <> "\n")
