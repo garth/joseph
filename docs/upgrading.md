@@ -4,6 +4,14 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 31 December 2026: stricter checks at a sandboxed start
+
+- Nothing changes for a server with no sandbox, or for tasks the policy leaves outside it. The sandbox stays off by default, and [the guide](setup.md#running-tasks-in-a-sandbox) still says to leave it off for now. The rest of this note is for a server that has it on.
+- A task is not given a folder inside the folder of another harness's sign-in, or a link or a second name for a sign-in file. Such a task does not start, and the failure names what it would have been given.
+- A sandboxed launch keeps to the time limit it was given when it began, also across a restart of the server. One that gets to its agent too late ends without starting it.
+- Codex's `auth.json` is checked more closely: a sign-in with ChatGPT needs its `last_refresh`, that time has to be one Codex reads, and an agent identity has to be one Codex can read, with an Ed25519 private key. `codex login` writes such files, so if the check refuses yours, run `CODEX_HOME=<the folder> codex login` again.
+- An OpenCode task whose agent tmux could not stop keeps its first message until a later stop works.
+
 ## 31 December 2026: five more fixes to the sandbox for tasks
 
 - Nothing changes for a server with no sandbox, or for tasks the policy leaves outside it. The sandbox stays off by default, and [the guide](setup.md#running-tasks-in-a-sandbox) still says to leave it off for now. The rest of this note is for a server that has it on.
