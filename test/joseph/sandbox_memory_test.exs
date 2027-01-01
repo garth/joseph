@@ -135,14 +135,17 @@ defmodule Joseph.SandboxMemoryTest do
       assert probe(session) == ["started"]
 
       report = wait_for(fn -> Sandbox.memory_report(session) end)
-      assert report =~ "the sandbox's memory limit had stopped 1 of this task's processes"
+      # The agent, and at times a program of its pipeline after it.
+      assert report =~
+               ~r/the sandbox's memory limit had stopped [1-9]\d* of this task's processes/
+
       # It was the task's own limit, and not the one on all the tasks.
       assert report =~ "than a sandbox may hold (64M)"
       assert report =~ "services.joseph.sandbox.memoryMax"
       assert wait_for(fn -> ClaudeCode.status(session) == :exited end)
 
       # The task could read the folder the word is left in, and not write to it.
-      assert File.read!(Sandbox.memory_marker(launch.runtime_dir)) =~ ~r/\A1 [1-9]\d*\n\z/
+      assert File.read!(Sandbox.memory_marker(launch.runtime_dir)) =~ ~r/\A[1-9]\d* [1-9]\d*\n\z/
     end
   end
 

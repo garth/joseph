@@ -12,6 +12,7 @@ defmodule Joseph.SandboxOpenCodeTest do
   alias Joseph.Harness
   alias Joseph.Harness.OpenCode
   alias Joseph.Harness.OpenCode.Transcript
+  alias Joseph.Harness.Tmux
   alias Joseph.{Sandbox, Sessions}
 
   @moduletag :tmux
@@ -224,6 +225,22 @@ defmodule Joseph.SandboxOpenCodeTest do
     end
   end
 
+  test "a run in the home that would reach a sign-in is refused", context do
+    %{session: session} = context
+    stand_in(context.command, script(context))
+    {:ok, _launch} = Harness.launch_context(session, OpenCode, [])
+    assert {_output, 0} = Sandbox.run_in_home(session, "true", [], timeout: 20_000)
+
+    # A sign-in's folder put in the task's home after the task was planned.
+    login = Path.join(Sandbox.home(session.id), "a-sign-in")
+    File.mkdir_p!(login)
+    Application.put_env(:joseph, :claude_login_dir, login)
+    on_exit(fn -> Application.delete_env(:joseph, :claude_login_dir) end)
+
+    assert {:error, {:holds_sign_in, _path, :claude_login_dir}} =
+             Sandbox.run_in_home(session, "true", [], timeout: 20_000)
+  end
+
   test "reading a conversation after the clean-up makes nothing", context do
     %{session: session} = context
     stand_in(context.command, script(context))
@@ -406,6 +423,8 @@ defmodule Joseph.SandboxOpenCodeTest do
     for name <- ~w(launch.sh sandbox.args sandbox.agent),
         do: refute(File.exists?(Path.join(launch.runtime_dir, name)))
 
+    refute File.exists?(first_message(session))
+
     # An export with no sign-in in it is the operator's word that none is needed.
     File.write!(auth_file, "[]")
     assert {:ok, %{}} = OpenCode.sandbox_needs()
@@ -444,6 +463,179 @@ defmodule Joseph.SandboxOpenCodeTest do
 
     for name <- ~w(launch.sh sandbox.args sandbox.agent),
         do: refute(File.exists?(Path.join(launch.runtime_dir, name)))
+
+    refute File.exists?(first_message(session))
+  end
+
+  test "the first message goes with a launch that is stopped, or cannot be written", context do
+    %{session: session} = context
+    stand_in(context.command, script(context))
+    {:ok, launch} = Harness.launch_context(session, OpenCode, [])
+
+    # The stand-in has no plugin to take the message, so it is there until
+    # the agent is stopped.
+    assert {:ok, _native_id} = OpenCode.start(session, "the brief", launch)
+    assert File.read!(first_message(session)) =~ "the brief"
+    assert :ok = OpenCode.stop(session)
+    refute File.exists?(first_message(session))
+
+    # A stop that tmux does not answer takes the message too: the task is
+    # being stopped, and a later launch writes it anew.
+    assert {:ok, _native_id} = OpenCode.start(session, "the brief", launch)
+    assert File.exists?(first_message(session))
+    tmux = Application.get_env(:joseph, Joseph.Harness.Tmux)
+    missing = Path.join(context.bin, "no-tmux-here")
+    Application.put_env(:joseph, Joseph.Harness.Tmux, Keyword.put(tmux, :command, missing))
+    assert {:error, _reason} = OpenCode.stop(session)
+    Application.put_env(:joseph, Joseph.Harness.Tmux, tmux)
+    refute File.exists?(first_message(session))
+    assert :ok = OpenCode.stop(session)
+
+    # A folder where the launcher goes: the launch raises before it starts.
+    launcher = Path.join(launch.runtime_dir, "launch.sh")
+    File.mkdir_p!(Path.join(launcher, "in-the-way"))
+    assert_raise File.Error, fn -> OpenCode.start(session, "the brief", launch) end
+    refute File.exists?(first_message(session))
+  end
+
+  # Where the server puts the brief for the plugin, in the task's own home.
+  defp first_message(session),
+    do: Path.join(Sandbox.home(session.id), ".joseph-first-message")
+
+  # The claim of a launch whose import hangs, as a server that stopped in the
+  # middle of it leaves it.
+  defp claim(id) do
+    dir = Path.join(Joseph.Paths.get(:runtime), id)
+
+    wait_for(fn ->
+      with {:ok, "preparing\n"} <- File.read(Path.join(dir, "sandbox.inside")),
+           [claim] <- Path.wildcard(Path.join(dir, "launch-*.ran")),
+           do: claim,
+           else: (_ -> nil)
+    end)
+  end
+
+  defp hang(context) do
+    # Only what belongs to the import hangs: the server also asks the
+    # command for its models.
+    stand_in(
+      context.command,
+      ~s(#!/bin/sh\n[ "$1" = auth ] && exec sleep 300\nexit 1\n)
+    )
+
+    tmux = Application.get_env(:joseph, Tmux)
+    on_exit(fn -> Application.put_env(:joseph, Tmux, tmux) end)
+    limits = [start_timeout: 10_000, launch_wait: 10_000]
+    Application.put_env(:joseph, Tmux, Keyword.merge(tmux, limits))
+    Application.put_env(:joseph, OpenCode, command: context.command, sandbox_import_wait: 60_000)
+  end
+
+  # The claim as it is `seconds_ago` seconds after it was written, by the
+  # machine's boot clock and by the file's time, which go on together.
+  defp written(claim, seconds_ago) do
+    note = claim |> File.read!() |> Jason.decode!()
+    [boot, _then] = note["boot"]
+    File.write!(claim, Jason.encode!(%{note | "boot" => [boot, up() - seconds_ago * 1_000]}))
+    File.touch!(claim, System.os_time(:second) - seconds_ago)
+  end
+
+  defp up do
+    [seconds | _] = "/proc/uptime" |> File.read!() |> String.split()
+    round(String.to_float(seconds) * 1_000)
+  end
+
+  @tag :capture_log
+  test "after a restart an import that hangs has the time it had, and no more", context do
+    %{session: session} = context
+    hang(context)
+    {:ok, launch} = Harness.launch_context(session, OpenCode, [])
+
+    # The server stops in the middle of the start.
+    {:ok, starting} = Task.start(fn -> OpenCode.start(session, "the brief", launch) end)
+    claim = claim(session.id)
+    Process.exit(starting, :kill)
+
+    assert OpenCode.last_launch(session) == {:error, :sandbox_not_entered}
+    # The wall clock put forward, as after a boot with a bad clock, takes
+    # none of the time: it is counted by the boot clock.
+    File.touch!(claim, System.os_time(:second) - 1_000)
+    assert OpenCode.last_launch(session) == {:error, :sandbox_not_entered}
+    # Three waits of 10 s and the import's 60 s.
+    written(claim, 80)
+    assert OpenCode.last_launch(session) == {:error, :sandbox_not_entered}
+    assert OpenCode.status(session) == :running
+    assert File.exists?(first_message(session))
+
+    written(claim, 100)
+    assert OpenCode.last_launch(session) == {:error, {:sandbox, :opencode_import_timeout}}
+    assert OpenCode.status(session) == :exited
+
+    for name <- ~w(launch.sh sandbox.args sandbox.agent),
+        do: refute(File.exists?(Path.join(launch.runtime_dir, name)))
+
+    refute File.exists?(first_message(session))
+    # It is told once. Another start may be made after it.
+    assert OpenCode.last_launch(session) == :none
+  end
+
+  test "a task whose import hangs over a restart of the server fails, and says why", context do
+    harnesses = Application.get_env(:joseph, :harnesses)
+    Application.put_env(:joseph, :harnesses, Map.put(harnesses, "opencode", OpenCode))
+    on_exit(fn -> Application.put_env(:joseph, :harnesses, harnesses) end)
+    stop_sessions_on_exit()
+    write_policy("sandbox:\n  default: on\n  folders:\n    all:\n      - #{context.bin}\n")
+    hang(context)
+    joseph = running_session(%{kind: "coordinator", name: "coordinator"})
+
+    # The call is answered once the agent has started, which it never does.
+    starting =
+      Task.async(fn ->
+        capture_log(fn ->
+          Joseph.Tasks.start_task(joseph, %{
+            brief: "the brief",
+            harness: "opencode",
+            workspace: %{type: "scratch"}
+          })
+        end)
+      end)
+
+    task =
+      wait_for(fn -> Joseph.Repo.get_by(Sessions.Session, kind: "worker", status: "starting") end)
+
+    on_exit(fn -> Tmux.kill(task) end)
+    claim = claim(task.id)
+    server = GenServer.whereis(Sessions.Server.via(task.id))
+    ref = Process.monitor(server)
+    Process.exit(server, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^server, :killed}
+
+    Task.await(starting, 30_000)
+
+    # The server that comes back waits for as long as the first would have.
+    server =
+      wait_for(fn ->
+        pid = GenServer.whereis(Sessions.Server.via(task.id))
+        if pid != server, do: pid
+      end)
+
+    capture_log(fn ->
+      send(server, :check_agent)
+      :sys.get_state(server)
+      assert Sessions.get_session(task.id).status == "starting"
+
+      written(claim, 100)
+      send(server, :check_agent)
+      :sys.get_state(server)
+    end)
+
+    assert Sessions.get_session(task.id).status == "failed"
+
+    assert [%{payload: %{"reason" => reason}}] =
+             Enum.filter(Sessions.list_events(task.id), &(&1.type == "harness_error"))
+
+    assert reason == Sandbox.explain(:opencode_import_timeout)
+    assert Tmux.presence(task) == :gone
+    refute File.exists?(first_message(task))
   end
 
   test "a task whose sign-in was refused has not started, and says why", context do

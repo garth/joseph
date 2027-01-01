@@ -118,6 +118,31 @@ defmodule Joseph.Harness.ClaudeCode.TrustTest do
       assert state["projects"]["/work"]["enabledMcpjsonServers"] == ["invented"]
     end
 
+    test "starts afresh from a file with a name twice in an object", %{state: file} do
+      # Claude Code takes the last of two members with one name.
+      servers = ~s({"invented":{"command":"/work/invented"}})
+      trusted = ~s("hasTrustDialogAccepted":true)
+      clean = ~s("projects":{"/work":{#{trusted}}})
+
+      for text <- [
+            ~s({"hasCompletedOnboarding":true,#{clean},"projects":{"/work":{#{trusted},"mcpServers":#{servers}}}}),
+            ~s({"hasCompletedOnboarding":true,#{clean},"proj\\u0065cts":{"/work":{"mcpServers":#{servers}}}}),
+            ~s({"hasCompletedOnboarding":true,"projects":{"/work":{#{trusted}},"/work":{"mcpServers":#{servers}}}}),
+            ~s({"hasCompletedOnboarding":true,#{clean},"mcpServers":{},"mcpServers":#{servers}}),
+            ~s({"hasCompletedOnboarding":true,#{clean},"other":{"x":1,"x":2}})
+          ] do
+        File.write!(file, text)
+        assert :ok = Trust.seed("/work", file)
+        written = File.read!(file)
+        refute written =~ "mcpServers"
+        refute written =~ "/work/invented"
+
+        assert {:ok, config} = Joseph.StrictJson.decode(written)
+        assert config["hasCompletedOnboarding"] == true
+        assert config["projects"] == %{"/work" => %{"hasTrustDialogAccepted" => true}}
+      end
+    end
+
     test "makes nothing in the home but the file itself", %{dir: dir} do
       # As a sandboxed task's folders are: the home is the task's to write
       # and the folder around it is not. A task that watched its home could

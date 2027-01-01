@@ -393,6 +393,17 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
     end
   end
 
+  test "a sign-in of Claude Code's with a name twice is refused", %{login: login} do
+    for text <- [
+          ~s({"claudeAiOauth":{"accessToken":"#{@token}"},"claudeAiOauth":{}}),
+          ~s({"claudeAiOauth":{"accessToken":"#{@token}","accessToken":""}})
+        ] do
+      File.write!(Login.file(login), text)
+      assert Login.sign_in(login) == {:error, :repeated_name}
+      assert Login.explain(:repeated_name) =~ "the same name twice"
+    end
+  end
+
   describe "Codex's auth.json" do
     setup %{dir: dir} do
       codex = private!(Path.join(dir, "codex-login"))
@@ -419,8 +430,26 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
       )
     end
 
+    defp access_keys(changes \\ %{}),
+      do: Map.merge(%{"access_key_id" => "x", "secret_access_key" => @token}, changes)
+
+    defp agent(changes \\ %{}) do
+      Map.merge(
+        %{
+          "agent_runtime_id" => "x",
+          "agent_private_key" => @token,
+          "account_id" => "x",
+          "chatgpt_user_id" => "x",
+          "plan_type" => "x",
+          "chatgpt_account_is_fedramp" => false
+        },
+        changes
+      )
+    end
+
     defp check(codex, auth) do
-      File.write!(Path.join(codex, "auth.json"), Jason.encode!(auth))
+      text = if is_binary(auth), do: auth, else: Jason.encode!(auth)
+      File.write!(Path.join(codex, "auth.json"), text)
       {result, log} = with_log(fn -> Login.check_codex(codex) end)
       refute log =~ @token
       refute log =~ "invented"
@@ -441,8 +470,42 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
             %{"auth_mode" => "chatgpt", "OPENAI_API_KEY" => "", "tokens" => tokens()},
             %{"auth_mode" => "personalAccessToken", "personal_access_token" => @token},
             %{"auth_mode" => "agentIdentity", "agent_identity" => @token},
+            %{"auth_mode" => "agentIdentity", "agent_identity" => agent()},
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent(%{"email" => "x@example.com", "task_id" => nil})
+            },
+            %{"tokens" => tokens(%{"account_id" => nil, "login_owner_id" => nil})},
             %{"bedrock_api_key" => %{"api_key" => @token, "region" => "x"}},
-            %{"OPENAI_API_KEY" => @token, "a_later_key" => 1}
+            %{"bedrock_access_keys" => access_keys()},
+            %{"bedrock_access_keys" => access_keys(%{"session_token" => nil})},
+            %{"bedrock_access_keys" => access_keys(%{"session_token" => @token})},
+            %{"OPENAI_API_KEY" => @token, "a_later_key" => 1},
+            # Codex signs in with the API key here, and only reads the rest
+            # into its types.
+            %{"OPENAI_API_KEY" => @token, "tokens" => tokens(%{"access_token" => ""})},
+            %{"OPENAI_API_KEY" => @token, "agent_identity" => agent(%{"agent_runtime_id" => ""})},
+            %{"auth_mode" => "apikey", "OPENAI_API_KEY" => @token, "personal_access_token" => ""},
+            %{"tokens" => tokens(), "OPENAI_API_KEY" => nil, "personal_access_token" => nil},
+            # Codex reads only the first three parts of an ID token.
+            %{"tokens" => tokens(%{"id_token" => id_token() <> ".more"})},
+            %{
+              "tokens" =>
+                tokens(%{
+                  "id_token" =>
+                    id_token(%{
+                      "email" => "x@example.com",
+                      "https://api.openai.com/profile" => %{"email" => nil},
+                      "https://api.openai.com/auth" => %{
+                        "chatgpt_plan_type" => "x",
+                        "user_id" => "x",
+                        "chatgpt_account_is_fedramp" => true
+                      }
+                    }),
+                  "oauth_provenance" => %{"issuer" => "x", "client_id" => "x"}
+                }),
+              "last_refresh" => "x"
+            }
           ] do
         assert {{:ok, ^codex}, ""} = check(codex, auth)
       end
@@ -466,11 +529,127 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
             %{"auth_mode" => "apikey", "tokens" => tokens()},
             %{"auth_mode" => "chatgpt", "OPENAI_API_KEY" => @token},
             %{"auth_mode" => "an unknown one", "OPENAI_API_KEY" => @token},
-            %{"OPENAI_API_KEY" => @token, "tokens" => 42}
+            %{"OPENAI_API_KEY" => @token, "tokens" => 42},
+            # Without auth_mode, Codex takes the first kind that is there,
+            # even an empty one, in its own order.
+            %{"personal_access_token" => "", "OPENAI_API_KEY" => @token},
+            %{"OPENAI_API_KEY" => "", "tokens" => tokens()},
+            %{
+              "bedrock_api_key" => %{"api_key" => "", "region" => "x"},
+              "OPENAI_API_KEY" => @token
+            },
+            %{"agent_identity" => @token},
+            # Codex reads the whole file into its types, whichever kind it
+            # signs in with.
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => 42},
+            %{"OPENAI_API_KEY" => @token, "tokens" => tokens(%{"oauth_provenance" => "x"})},
+            %{"OPENAI_API_KEY" => @token, "tokens" => tokens(%{"oauth_provenance" => %{}})},
+            %{"OPENAI_API_KEY" => @token, "agent_identity" => 42},
+            %{"tokens" => tokens(%{"id_token" => id_token(%{"email" => 42})})},
+            %{
+              "tokens" =>
+                tokens(%{"id_token" => id_token(%{"https://api.openai.com/profile" => 42})})
+            },
+            %{
+              "tokens" =>
+                tokens(%{
+                  "id_token" =>
+                    id_token(%{
+                      "https://api.openai.com/auth" => %{"chatgpt_account_is_fedramp" => nil}
+                    })
+                })
+            },
+            %{
+              "tokens" =>
+                tokens(%{
+                  "id_token" => id_token(%{"https://api.openai.com/auth" => %{"user_id" => 1}})
+                })
+            },
+            # Codex counts an agent identity of nothing but spaces as none.
+            %{"auth_mode" => "agentIdentity", "agent_identity" => " \n"},
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent(%{"agent_private_key" => " "})
+            }
           ] do
         assert {{:error, :no_codex_login}, log} = check(codex, auth)
         assert log =~ "auth.json in it is not a sign-in Codex can use"
         assert log =~ "codex login"
+      end
+    end
+
+    test "is refused when a kind of sign-in lacks what Codex requires of it", %{codex: codex} do
+      lacking = fn fields ->
+        for {name, _value} <- fields, value <- [:none, nil, 42] do
+          if value == :none, do: Map.delete(fields, name), else: Map.put(fields, name, value)
+        end
+      end
+
+      bedrock = %{"api_key" => @token, "region" => "x"}
+
+      for {mode, kind, values} <- [
+            {"bedrockAccessKeys", "bedrock_access_keys",
+             [%{"invented" => @token}, %{}, "", [], @token] ++
+               lacking.(access_keys()) ++
+               [
+                 access_keys(%{"access_key_id" => ""}),
+                 access_keys(%{"secret_access_key" => ""}),
+                 access_keys(%{"session_token" => 42})
+               ]},
+            {"bedrockApiKey", "bedrock_api_key",
+             [%{"invented" => @token}, %{}, "", @token] ++
+               lacking.(bedrock) ++ [%{bedrock | "api_key" => ""}, %{bedrock | "region" => ""}]},
+            {"agentIdentity", "agent_identity",
+             [%{"invented" => @token}, %{}, 42] ++
+               lacking.(agent()) ++
+               [
+                 agent(%{"agent_runtime_id" => ""}),
+                 agent(%{"agent_private_key" => ""}),
+                 agent(%{"chatgpt_account_is_fedramp" => "false"}),
+                 agent(%{"email" => 42}),
+                 agent(%{"task_id" => 42})
+               ]},
+            {"chatgpt", "tokens",
+             ["", [], %{"invented" => @token}] ++
+               lacking.(tokens()) ++
+               [
+                 tokens(%{"account_id" => 42}),
+                 tokens(%{"login_owner_id" => 42}),
+                 tokens(%{"id_token" => String.replace(id_token(), ~r/\A[^.]+/, "")}),
+                 tokens(%{"id_token" => String.replace(id_token(), ~r/[^.]+\z/, "")})
+               ]}
+          ],
+          value <- values,
+          # Beside a sign-in that is whole it is no better when the value
+          # is in the wrong shape, as Codex reads the file as one, or when
+          # Codex takes this kind ahead of the API key.
+          auth <-
+            [%{kind => value}, %{"auth_mode" => mode, kind => value}] ++
+              if(wrong_shape?(value) or kind in ~w(bedrock_api_key bedrock_access_keys),
+                do: [%{kind => value, "OPENAI_API_KEY" => @token}],
+                else: []
+              ),
+          # A kind with null is one that is not there.
+          value != nil do
+        assert {{:error, :no_codex_login}, _log} = check(codex, auth)
+      end
+    end
+
+    # Whether a value in the test above is in a shape Codex cannot read, and
+    # not only empty.
+    defp wrong_shape?(value) do
+      not is_map(value) or
+        Enum.all?(value, fn {_name, field} -> field != "" end)
+    end
+
+    test "is refused with a name twice, whichever of the two would do", %{codex: codex} do
+      for text <- [
+            ~s({"OPENAI_API_KEY":"#{@token}","OPENAI_API_KEY":null}),
+            ~s({"OPENAI_API_KEY":null,"OPENAI_API_KEY":"#{@token}"}),
+            ~s({"bedrock_api_key":{"api_key":"#{@token}","region":"x","region":"y"}})
+          ] do
+        assert {{:error, :no_codex_login}, log} = check(codex, text)
+        assert log =~ "the same name twice"
       end
     end
   end

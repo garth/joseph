@@ -104,6 +104,34 @@ defmodule Joseph.Sandbox.MountsTest do
     assert {"/data/sandboxes/a/attachments", "/data/uploads"} in pairs(args, "--ro-bind")
   end
 
+  test "the options are made from the list, and every mount in them is on it" do
+    spec = %{
+      home: {"/data/sandboxes/a/home", "/home/user"},
+      tmp: "/data/sandboxes/a/tmp",
+      cwd: "/w",
+      write: ["/w"],
+      read: ["/r"],
+      links: [{"/w/target", "/home/user/link"}]
+    }
+
+    options = %{
+      read: "--ro-bind",
+      read_try: "--ro-bind-try",
+      write: "--bind",
+      link: "--symlink"
+    }
+
+    list = Mounts.list(spec)
+
+    for {mode, option} <- options do
+      on_list = for {^mode, from, to} <- list, do: {from, to}
+      assert on_list == pairs(Mounts.args(spec), option)
+      assert on_list != []
+    end
+
+    assert {:read, "/etc/passwd", "/etc/passwd"} in list
+  end
+
   test "one place asked for both ways is writable" do
     args = args(%{write: ["/both"], read: ["/both"]})
     last = args |> Enum.chunk_every(3, 1, :discard) |> Enum.filter(&(List.last(&1) == "/both"))
