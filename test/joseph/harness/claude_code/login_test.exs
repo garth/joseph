@@ -418,9 +418,59 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
     end
 
     # An ID token as Codex takes it: three parts, the middle one an object.
+    # Claims given as text go in as they are.
     defp id_token(claims \\ %{"sub" => "invented"}) do
-      part = &Base.url_encode64(Jason.encode!(&1), padding: false)
-      "#{part.(%{"alg" => "none"})}.#{part.(claims)}.c2lnbmF0dXJl"
+      "#{jwt_part(%{"alg" => "none"})}.#{jwt_part(claims)}.c2lnbmF0dXJl"
+    end
+
+    defp jwt_part(text) when is_binary(text), do: Base.url_encode64(text, padding: false)
+    defp jwt_part(value), do: jwt_part(Jason.encode!(value))
+
+    # The time of the last refresh as Codex writes it.
+    @refreshed "2026-12-30T09:15:42.123456789Z"
+
+    # An invented Ed25519 key in PKCS#8, as Codex keeps an agent's private
+    # key: alone (version 1) or with its public key (version 2).
+    defp private_key(version \\ 2, public \\ nil) do
+      {own, key} = :crypto.generate_key(:eddsa, :ed25519)
+      algorithm = <<0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70>>
+      secret = <<0x04, 0x22, 0x04, 0x20>> <> key
+
+      der =
+        case version do
+          1 ->
+            <<0x30, 0x2E, 0x02, 0x01, 0x00>> <> algorithm <> secret
+
+          2 ->
+            <<0x30, 0x51, 0x02, 0x01, 0x01>> <>
+              algorithm <> secret <> <<0x81, 0x21, 0x00>> <> (public || own)
+        end
+
+      Base.encode64(der)
+    end
+
+    # An agent identity as a JWT, as Codex reads it before it checks the
+    # signature with ChatGPT's keys.
+    defp agent_jwt(changes \\ %{}, header \\ %{"alg" => "RS256", "kid" => "invented"}) do
+      claims =
+        Map.merge(
+          %{
+            "iss" => "https://chatgpt.com/codex-backend/agent-identity",
+            "aud" => "codex-app-server",
+            "iat" => System.os_time(:second),
+            "exp" => System.os_time(:second) + 3600,
+            "agent_runtime_id" => "x",
+            "agent_private_key" => private_key(),
+            "account_id" => "x",
+            "chatgpt_user_id" => "x",
+            "email" => nil,
+            "plan_type" => "x",
+            "chatgpt_account_is_fedramp" => false
+          },
+          changes
+        )
+
+      "#{jwt_part(header)}.#{jwt_part(claims)}.c2lnbmF0dXJl"
     end
 
     defp tokens(changes \\ %{}) do
@@ -437,7 +487,7 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
       Map.merge(
         %{
           "agent_runtime_id" => "x",
-          "agent_private_key" => @token,
+          "agent_private_key" => private_key(),
           "account_id" => "x",
           "chatgpt_user_id" => "x",
           "plan_type" => "x",
@@ -458,37 +508,79 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
 
     test "is taken in each form Codex signs in with", %{codex: codex} do
       for auth <- [
-            %{"auth_mode" => "chatgpt", "OPENAI_API_KEY" => nil, "tokens" => tokens()},
+            %{
+              "auth_mode" => "chatgpt",
+              "OPENAI_API_KEY" => nil,
+              "tokens" => tokens(),
+              "last_refresh" => @refreshed
+            },
             %{
               "tokens" => tokens(%{"account_id" => "x"}),
               "last_refresh" => "2026-01-01T00:00:00Z"
             },
-            %{"auth_mode" => "chatgptAuthTokens", "tokens" => tokens(%{"refresh_token" => ""})},
+            %{
+              "auth_mode" => "chatgptAuthTokens",
+              "tokens" => tokens(%{"refresh_token" => ""}),
+              "last_refresh" => @refreshed
+            },
             %{"OPENAI_API_KEY" => @token},
             %{"auth_mode" => "apikey", "OPENAI_API_KEY" => @token},
             %{"OPENAI_API_KEY" => @token, "tokens" => tokens()},
-            %{"auth_mode" => "chatgpt", "OPENAI_API_KEY" => "", "tokens" => tokens()},
+            %{
+              "auth_mode" => "chatgpt",
+              "OPENAI_API_KEY" => "",
+              "tokens" => tokens(),
+              "last_refresh" => @refreshed
+            },
             %{"auth_mode" => "personalAccessToken", "personal_access_token" => @token},
-            %{"auth_mode" => "agentIdentity", "agent_identity" => @token},
+            %{"auth_mode" => "agentIdentity", "agent_identity" => agent_jwt()},
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" =>
+                agent_jwt(%{
+                  "email" => "x@example.com",
+                  "exp" => System.os_time(:second) - 30,
+                  "agent_private_key" => private_key(1)
+                })
+            },
             %{"auth_mode" => "agentIdentity", "agent_identity" => agent()},
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent(%{"agent_private_key" => private_key(1)})
+            },
             %{
               "auth_mode" => "agentIdentity",
               "agent_identity" => agent(%{"email" => "x@example.com", "task_id" => nil})
             },
-            %{"tokens" => tokens(%{"account_id" => nil, "login_owner_id" => nil})},
+            %{
+              "tokens" => tokens(%{"account_id" => nil, "login_owner_id" => nil}),
+              "last_refresh" => @refreshed
+            },
             %{"bedrock_api_key" => %{"api_key" => @token, "region" => "x"}},
             %{"bedrock_access_keys" => access_keys()},
             %{"bedrock_access_keys" => access_keys(%{"session_token" => nil})},
             %{"bedrock_access_keys" => access_keys(%{"session_token" => @token})},
             %{"OPENAI_API_KEY" => @token, "a_later_key" => 1},
+            # The times Codex reads, as it writes them or by hand.
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "2026-01-01 00:00:00+02:00"},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "2026-01-01t00:00:00.5z"},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "2026-01-01T00:00:00-0500"},
             # Codex signs in with the API key here, and only reads the rest
             # into its types.
             %{"OPENAI_API_KEY" => @token, "tokens" => tokens(%{"access_token" => ""})},
             %{"OPENAI_API_KEY" => @token, "agent_identity" => agent(%{"agent_runtime_id" => ""})},
             %{"auth_mode" => "apikey", "OPENAI_API_KEY" => @token, "personal_access_token" => ""},
-            %{"tokens" => tokens(), "OPENAI_API_KEY" => nil, "personal_access_token" => nil},
+            %{
+              "tokens" => tokens(),
+              "OPENAI_API_KEY" => nil,
+              "personal_access_token" => nil,
+              "last_refresh" => @refreshed
+            },
             # Codex reads only the first three parts of an ID token.
-            %{"tokens" => tokens(%{"id_token" => id_token() <> ".more"})},
+            %{
+              "tokens" => tokens(%{"id_token" => id_token() <> ".more"}),
+              "last_refresh" => @refreshed
+            },
             %{
               "tokens" =>
                 tokens(%{
@@ -504,7 +596,7 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
                     }),
                   "oauth_provenance" => %{"issuer" => "x", "client_id" => "x"}
                 }),
-              "last_refresh" => "x"
+              "last_refresh" => @refreshed
             }
           ] do
         assert {{:ok, ^codex}, ""} = check(codex, auth)
@@ -512,8 +604,114 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
     end
 
     test "is refused in a form Codex cannot start with", %{codex: codex} do
+      # ChatGPT's tokens are refused without the time of their last refresh,
+      # so each form below has one unless it says otherwise, and is refused
+      # for what it shows.
       for auth <- [
             %{},
+            # Codex gives out ChatGPT's tokens only with that time.
+            %{"tokens" => tokens(), "last_refresh" => nil},
+            %{"auth_mode" => "chatgpt", "tokens" => tokens(), "last_refresh" => nil},
+            %{"auth_mode" => "chatgptAuthTokens", "tokens" => tokens(), "last_refresh" => nil},
+            # Codex reads the time into a time, with its offset, or refuses
+            # the file.
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "x"},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => ""},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "2026-01-01"},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "2026-01-01T00:00:00"},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "2026-01-01T00:00Z"},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "2026-01-01T00:00:00,5Z"},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "2026-13-01T00:00:00Z"},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "2026-02-30T00:00:00Z"},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "2026-01-01T00:00:00Z later"},
+            %{"OPENAI_API_KEY" => @token, "last_refresh" => "20260101T000000Z"},
+            # An ID token's claims are read as Codex reads them: base64url
+            # without padding, and no claim Codex reads twice.
+            %{
+              "tokens" =>
+                tokens(%{"id_token" => id_token(~s({"email":42,"email":"x@example.com"}))})
+            },
+            %{
+              "tokens" =>
+                tokens(%{
+                  "id_token" =>
+                    id_token(~s({"https://api.openai.com/auth":{"user_id":"x","user_id":"y"}}))
+                })
+            },
+            %{
+              "tokens" =>
+                tokens(%{
+                  "id_token" => String.replace(id_token(%{"sub" => "x"}), ".c2ln", "==.c2ln")
+                })
+            },
+            # An agent identity as a JWT: exactly three parts, RS256 with a
+            # key ID, the claims Codex checks and a private key it can use.
+            %{"auth_mode" => "agentIdentity", "agent_identity" => @token},
+            %{"auth_mode" => "agentIdentity", "agent_identity" => agent_jwt() <> ".more"},
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent_jwt(%{}, %{"alg" => "none", "kid" => "x"})
+            },
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent_jwt(%{}, %{"alg" => "RS256"})
+            },
+            %{"auth_mode" => "agentIdentity", "agent_identity" => agent_jwt(%{"iss" => "x"})},
+            %{"auth_mode" => "agentIdentity", "agent_identity" => agent_jwt(%{"aud" => ["x"]})},
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent_jwt(%{"exp" => System.os_time(:second) - 120})
+            },
+            %{"auth_mode" => "agentIdentity", "agent_identity" => agent_jwt(%{"iat" => 1.5})},
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent_jwt(%{"chatgpt_account_is_fedramp" => nil})
+            },
+            %{"auth_mode" => "agentIdentity", "agent_identity" => agent_jwt(%{"email" => 42})},
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent_jwt(%{"plan_type" => nil})
+            },
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent_jwt(%{"agent_private_key" => @token})
+            },
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" =>
+                "#{jwt_part(%{"alg" => "RS256", "kid" => "x"})}." <>
+                  jwt_part(
+                    ~s({"iss":"x","iss":"https://chatgpt.com/codex-backend/agent-identity"})
+                  ) <>
+                  ".c2lnbmF0dXJl"
+            },
+            # An agent's private key is an Ed25519 key in PKCS#8, in
+            # base64 with its padding, with its own public key if any.
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" => agent(%{"agent_private_key" => "aW52ZW50ZWQ="})
+            },
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" =>
+                agent(%{"agent_private_key" => String.trim_trailing(private_key(2), "=")})
+            },
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" =>
+                agent(%{"agent_private_key" => private_key(2, :binary.copy(<<7>>, 32))})
+            },
+            %{
+              "auth_mode" => "agentIdentity",
+              "agent_identity" =>
+                agent(%{
+                  "agent_private_key" =>
+                    private_key(1)
+                    |> Base.decode64!()
+                    |> String.replace(<<0x2B, 0x65, 0x70>>, <<0x2B, 0x65, 0x71>>)
+                    |> Base.encode64()
+                })
+            },
             %{"invented" => @token},
             %{"tokens" => 42},
             %{"tokens" => %{}},
@@ -571,7 +769,8 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
               "auth_mode" => "agentIdentity",
               "agent_identity" => agent(%{"agent_private_key" => " "})
             }
-          ] do
+          ],
+          auth = Map.put_new(auth, "last_refresh", @refreshed) do
         assert {{:error, :no_codex_login}, log} = check(codex, auth)
         assert log =~ "auth.json in it is not a sign-in Codex can use"
         assert log =~ "codex login"
@@ -587,38 +786,53 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
 
       bedrock = %{"api_key" => @token, "region" => "x"}
 
-      for {mode, kind, values} <- [
-            {"bedrockAccessKeys", "bedrock_access_keys",
-             [%{"invented" => @token}, %{}, "", [], @token] ++
-               lacking.(access_keys()) ++
-               [
-                 access_keys(%{"access_key_id" => ""}),
-                 access_keys(%{"secret_access_key" => ""}),
-                 access_keys(%{"session_token" => 42})
-               ]},
-            {"bedrockApiKey", "bedrock_api_key",
-             [%{"invented" => @token}, %{}, "", @token] ++
-               lacking.(bedrock) ++ [%{bedrock | "api_key" => ""}, %{bedrock | "region" => ""}]},
-            {"agentIdentity", "agent_identity",
-             [%{"invented" => @token}, %{}, 42] ++
-               lacking.(agent()) ++
-               [
-                 agent(%{"agent_runtime_id" => ""}),
-                 agent(%{"agent_private_key" => ""}),
-                 agent(%{"chatgpt_account_is_fedramp" => "false"}),
-                 agent(%{"email" => 42}),
-                 agent(%{"task_id" => 42})
-               ]},
-            {"chatgpt", "tokens",
-             ["", [], %{"invented" => @token}] ++
-               lacking.(tokens()) ++
-               [
-                 tokens(%{"account_id" => 42}),
-                 tokens(%{"login_owner_id" => 42}),
-                 tokens(%{"id_token" => String.replace(id_token(), ~r/\A[^.]+/, "")}),
-                 tokens(%{"id_token" => String.replace(id_token(), ~r/[^.]+\z/, "")})
-               ]}
-          ],
+      kinds = [
+        {"bedrockAccessKeys", "bedrock_access_keys", access_keys(),
+         [%{"invented" => @token}, %{}, "", [], @token] ++
+           lacking.(access_keys()) ++
+           [
+             access_keys(%{"access_key_id" => ""}),
+             access_keys(%{"secret_access_key" => ""}),
+             access_keys(%{"session_token" => 42})
+           ]},
+        {"bedrockApiKey", "bedrock_api_key", bedrock,
+         [%{"invented" => @token}, %{}, "", @token] ++
+           lacking.(bedrock) ++ [%{bedrock | "api_key" => ""}, %{bedrock | "region" => ""}]},
+        {"agentIdentity", "agent_identity", agent(),
+         [%{"invented" => @token}, %{}, 42] ++
+           lacking.(agent()) ++
+           [
+             agent(%{"agent_runtime_id" => ""}),
+             agent(%{"agent_private_key" => ""}),
+             agent(%{"chatgpt_account_is_fedramp" => "false"}),
+             agent(%{"email" => 42}),
+             agent(%{"task_id" => 42})
+           ]},
+        {"chatgpt", "tokens", tokens(),
+         ["", [], %{"invented" => @token}] ++
+           lacking.(tokens()) ++
+           [
+             tokens(%{"account_id" => 42}),
+             tokens(%{"login_owner_id" => 42}),
+             tokens(%{"id_token" => String.replace(id_token(), ~r/\A[^.]+/, "")}),
+             tokens(%{"id_token" => String.replace(id_token(), ~r/[^.]+\z/, "")})
+           ]}
+      ]
+
+      # Each kind is taken whole, in the forms that follow, so that what
+      # refuses the forms below is what they lack. Without `auth_mode`,
+      # Codex does not sign in with an agent identity.
+      for {mode, kind, whole, _values} <- kinds,
+          auth <-
+            [
+              %{"auth_mode" => mode, kind => whole},
+              %{kind => whole, "OPENAI_API_KEY" => @token}
+            ] ++ if(kind == "agent_identity", do: [], else: [%{kind => whole}]) do
+        auth = Map.put(auth, "last_refresh", @refreshed)
+        assert {{:ok, ^codex}, ""} = check(codex, auth)
+      end
+
+      for {mode, kind, _whole, values} <- kinds,
           value <- values,
           # Beside a sign-in that is whole it is no better when the value
           # is in the wrong shape, as Codex reads the file as one, or when
@@ -630,8 +844,10 @@ defmodule Joseph.Harness.ClaudeCode.LoginTest do
                 else: []
               ),
           # A kind with null is one that is not there.
-          value != nil do
-        assert {{:error, :no_codex_login}, _log} = check(codex, auth)
+          value != nil,
+          auth = Map.put(auth, "last_refresh", @refreshed) do
+        assert {{:error, :no_codex_login}, log} = check(codex, auth)
+        assert log =~ "auth.json in it is not a sign-in Codex can use"
       end
     end
 

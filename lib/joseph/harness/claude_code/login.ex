@@ -155,13 +155,16 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   # Codex reads the whole file into its types first, so a member in the
   # wrong shape fails it whichever kind it signs in with. Then the kind it
   # signs in with has to have something in it: an empty one passes Codex's
-  # reading of the file, but no request could be made with it. A null is a
-  # member that is not there.
+  # reading of the file, but no request could be made with it. Codex gives
+  # out ChatGPT's tokens only with the time of their last refresh
+  # (`get_token_data`), so they need one. A null is a member that is not
+  # there.
   defp codex_sign_in(text) do
     with {:ok, %{} = auth} <- StrictJson.decode(text),
          true <- Enum.all?(@codex_fields, &(auth[&1] == nil or codex_shape?(&1, auth[&1]))),
          {:ok, kind} <- codex_kind(auth),
-         true <- codex_usable?(kind, auth[kind]) do
+         true <- codex_usable?(kind, auth[kind]),
+         true <- kind != "tokens" or auth["last_refresh"] != nil do
       :ok
     else
       {:error, :repeated_name} -> {:error, :repeated_name}
@@ -178,12 +181,11 @@ defmodule Joseph.Harness.ClaudeCode.Login do
     end
   end
 
-  # Whether a member has the type Codex reads it into. Codex's `last_refresh`
-  # is a time, but chrono reads it leniently, so only its type is checked
-  # here: a stricter check could refuse a file Codex takes.
-  defp codex_shape?(name, value)
-       when name in ~w(auth_mode OPENAI_API_KEY personal_access_token last_refresh),
-       do: is_binary(value)
+  # Whether a member has the type Codex reads it into.
+  defp codex_shape?(name, value) when name in ~w(auth_mode OPENAI_API_KEY personal_access_token),
+    do: is_binary(value)
+
+  defp codex_shape?("last_refresh", value), do: codex_time?(value)
 
   defp codex_shape?("tokens", %{} = tokens) do
     jwt?(tokens["id_token"]) and is_binary(tokens["access_token"]) and
@@ -218,14 +220,27 @@ defmodule Joseph.Harness.ClaudeCode.Login do
 
   defp provenance?(_other), do: false
 
-  # Whether the kind Codex signs in with has something in it. Codex itself
-  # counts an agent identity of nothing but spaces as none.
+  # `last_refresh` as chrono reads it into a time in UTC: a date, a T or a
+  # space, a time to the second with any fraction, and an offset. chrono
+  # takes a few more spellings, such as a leap second, but Codex writes
+  # none of them, and a time it would refuse fails the whole file.
+  defp codex_time?(value) do
+    is_binary(value) and
+      value =~ ~r/\A\d{4}-\d\d-\d\d[Tt ]\d\d:\d\d:\d\d(\.\d+)?([Zz]|[+-]\d\d:?\d\d)\z/ and
+      match?({:ok, _time, _offset}, DateTime.from_iso8601(String.upcase(value)))
+  end
+
+  # Whether the kind Codex signs in with has something in it, and for an
+  # agent identity whether Codex can use it. Codex itself counts an agent
+  # identity of nothing but spaces as none.
   defp codex_usable?("tokens", %{} = tokens), do: filled?(tokens["access_token"])
 
-  defp codex_usable?("agent_identity", value) when is_binary(value), do: String.trim(value) != ""
+  defp codex_usable?("agent_identity", jwt) when is_binary(jwt), do: agent_jwt?(jwt)
 
-  defp codex_usable?("agent_identity", %{} = record),
-    do: Enum.all?(~w(agent_runtime_id agent_private_key), &(String.trim(record[&1]) != ""))
+  defp codex_usable?("agent_identity", %{} = record) do
+    Enum.all?(~w(agent_runtime_id agent_private_key), &(String.trim(record[&1]) != "")) and
+      ed25519_key?(record["agent_private_key"])
+  end
 
   defp codex_usable?("bedrock_api_key", %{} = key),
     do: filled?(key["api_key"]) and filled?(key["region"])
@@ -245,9 +260,78 @@ defmodule Joseph.Harness.ClaudeCode.Login do
     with true <- is_binary(token),
          [head, claims, signature | _rest] when head != "" and signature != "" <-
            String.split(token, "."),
-         {:ok, json} <- Base.url_decode64(claims, padding: false),
-         {:ok, %{} = claims} <- Jason.decode(json) do
+         {:ok, %{} = claims} <- jwt_part(claims) do
       claims?(claims)
+    else
+      _ -> false
+    end
+  end
+
+  # A part of a JWT as Codex decodes it: base64url without padding, in the
+  # one spelling of those bytes, then JSON. Codex refuses a claim it reads
+  # that is there twice, and the check refuses any name twice, which no
+  # token that Codex's login writes has.
+  defp jwt_part(part) do
+    with {:ok, json} <- Base.url_decode64(part, padding: false),
+         true <- Base.url_encode64(json, padding: false) == part do
+      StrictJson.decode(json)
+    else
+      _ -> {:error, :not_json}
+    end
+  end
+
+  @agent_issuer "https://chatgpt.com/codex-backend/agent-identity"
+  @agent_audience "codex-app-server"
+
+  # An agent identity kept as a JWT, as Codex reads it: exactly three
+  # parts, a header for RS256 with a key ID, and claims with Codex's
+  # issuer and audience, its types, an expiry that has not passed by more
+  # than the minute Codex allows, and a private key that Codex can use.
+  # Codex then checks the signature with keys it fetches from ChatGPT,
+  # which this check cannot do.
+  defp agent_jwt?(jwt) do
+    with [head, claims, signature] when head != "" and claims != "" and signature != "" <-
+           String.split(jwt, "."),
+         {:ok, %{"alg" => "RS256", "kid" => kid}} when is_binary(kid) <- jwt_part(head),
+         {:ok, %{} = claims} <- jwt_part(claims) do
+      agent_claims?(claims)
+    else
+      _ -> false
+    end
+  end
+
+  defp agent_claims?(claims) do
+    claims["iss"] == @agent_issuer and claims["aud"] == @agent_audience and
+      Enum.all?(~w(iat exp), &(is_integer(claims[&1]) and claims[&1] >= 0)) and
+      claims["exp"] >= System.os_time(:second) - 60 and
+      Enum.all?(~w(agent_runtime_id account_id chatgpt_user_id plan_type), &is_binary(claims[&1])) and
+      is_boolean(claims["chatgpt_account_is_fedramp"]) and optional?(claims, ~w(email)) and
+      ed25519_key?(claims["agent_private_key"])
+  end
+
+  @ed25519 <<0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70>>
+
+  # An agent's private key as Codex reads it: an Ed25519 key in PKCS#8 DER,
+  # in base64 with its padding and in the one spelling of those bytes.
+  # Codex takes the key alone (version 1) or with its public key
+  # (version 2), which has to be the key's own. PKCS#8 may also hold
+  # attributes, which Codex's own keys do not, and this check refuses them.
+  defp ed25519_key?(text) do
+    with true <- is_binary(text),
+         {:ok, der} <- Base.decode64(text),
+         true <- Base.encode64(der) == text do
+      case der do
+        <<0x30, 0x2E, 0x02, 0x01, 0x00, @ed25519::binary, 0x04, 0x22, 0x04, 0x20,
+          _key::binary-size(32)>> ->
+          true
+
+        <<0x30, 0x51, 0x02, 0x01, 0x01, @ed25519::binary, 0x04, 0x22, 0x04, 0x20,
+          key::binary-size(32), 0x81, 0x21, 0x00, public::binary-size(32)>> ->
+          public == elem(:crypto.generate_key(:eddsa, :ed25519, key), 0)
+
+        _ ->
+          false
+      end
     else
       _ -> false
     end
