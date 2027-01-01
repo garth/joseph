@@ -150,7 +150,7 @@ defmodule JosephWeb.WorkspacesScaleTest do
     refute Process.alive?(lister)
 
     view |> element("#workspaces-toggle") |> render_click()
-    assert_receive {:listing, lister}
+    assert_receive {:listing, _lister}
     view |> with_target("#workspaces-menu") |> render_click("close", %{})
     assert count(view, "#workspaces-panel") == 0
 

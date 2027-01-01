@@ -1551,7 +1551,7 @@ defmodule Joseph.PushTest do
       # With a device to tell, only what it could be told of: logged in
       # after it, and not shown on its page.
       laptop = subscribed("laptop")
-      shown = device("Shown")
+      device("Shown")
       untold = device("Untold")
       :ok = Auth.logins_seen(laptop, Enum.map(Auth.unseen_logins(laptop), & &1.id) -- [untold.id])
       assert Enum.map(Auth.unalerted_logins([laptop.id]), & &1.name) == ["Untold"]

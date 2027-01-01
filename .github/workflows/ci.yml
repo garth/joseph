@@ -111,7 +111,7 @@ jobs:
       - uses: ./.github/actions/setup
       - run: mix compile --warnings-as-errors
       # The JavaScript tests have a job of their own.
-      - run: mix test --partitions 4 --exclude node --slowest 10
+      - run: mix test --warnings-as-errors --partitions 4 --exclude node --slowest 10
         env:
           MIX_TEST_PARTITION: ${{ matrix.part }}
 

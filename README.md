@@ -91,7 +91,7 @@ mix setup          # fetch deps, create and migrate the database, build assets
 mix phx.server     # start the app at http://localhost:4000
 bin/joseph login   # print a login link for your browser
 mix test           # run the tests
-mix precommit      # compile with warnings as errors, unlock unused deps, format, test
+mix precommit      # compile, unlock unused deps, format, test; a warning fails it
 nix build .#joseph # build the release with Nix
 ```
 

@@ -27,7 +27,7 @@ You sign once; the signature covers your later pull requests. A pull request can
 ```sh
 mix setup        # fetch deps, create and migrate the database, build assets
 mix test         # run the tests
-mix precommit    # compile with warnings as errors, unlock unused deps, format, test
+mix precommit    # compile, unlock unused deps, format, test; a warning fails it
 ```
 
 Run `mix precommit` before you open a pull request and keep each pull request to one topic. GitHub runs the same checks on it; [docs/ci.md](docs/ci.md) says what to do when one is red.
