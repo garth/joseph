@@ -143,7 +143,9 @@ defmodule Joseph.Harness.Tmux do
   `{:error, {:sandbox, :not_prepared}}` when what had to be done before the
   agent failed, or `{:error, {:sandbox, :prepare_timeout}}` when that was
   still going on at the end of the wait. `:prepare_wait` in `opts` is how
-  many milliseconds more it may take.
+  many milliseconds more it may take. The launcher is given the same in its
+  note, so that a server started in the middle of the wait keeps to it too
+  (`last_launch/1`).
 
   A start that failed leaves neither the launcher nor, for a session in the
   sandbox, the files with its token and its brief.
@@ -223,7 +225,7 @@ defmodule Joseph.Harness.Tmux do
   # token and is removed. A file that cannot be looked for is not taken to
   # be gone.
   defp launched(session, path, more) do
-    wait = Keyword.get(config(), :launch_wait, @launch_wait_ms)
+    wait = launch_wait()
 
     gone? = within?(fn -> File.lstat(path) in @no_file end, wait, @launch_poll_ms)
     claim = if gone?, do: :gone, else: void(Path.dirname(path))
@@ -249,6 +251,8 @@ defmodule Joseph.Harness.Tmux do
         end
     end
   end
+
+  defp launch_wait, do: Keyword.get(config(), :launch_wait, @launch_wait_ms)
 
   # How often the terminal is asked whether it is still there while a
   # sandbox is being made.
@@ -400,6 +404,47 @@ defmodule Joseph.Harness.Tmux do
     end
   end
 
+  # Whether the launcher that ran in `runtime_dir` has had all the time
+  # `start/4` gives one to come to its agent: for tmux to answer, for the
+  # launcher to go, and for the sandbox and what comes before the agent. The
+  # time is counted from when the claim was written. The claim says when by
+  # the machine's boot clock, which a change to the wall clock leaves as it
+  # is. A claim from another boot, or one written without it, is timed by
+  # the file's time, which its renaming leaves as it is; a wall clock that
+  # has been set back by more than all that time then says nothing, and the
+  # time is taken to be up. With no claim nobody knows.
+  defp time_up?(runtime_dir) do
+    with [name | _] <- for({"ran", name} <- claims(runtime_dir), do: name),
+         path = Path.join(runtime_dir, name),
+         {:ok, %File.Stat{mtime: written}} <- File.stat(path, time: :posix) do
+      note = claim_note(path)
+      start = Keyword.get(config(), :start_timeout, @start_timeout_ms)
+      allowed = start + 2 * launch_wait() + prepare_wait(note)
+
+      case {note["boot"], boot_clock()} do
+        {[boot, then], {boot, now}} when is_integer(then) ->
+          now - then > allowed
+
+        _ ->
+          # The file's time is in whole seconds.
+          abs(System.os_time(:millisecond) - written * 1_000) > allowed + 1_000
+      end
+    else
+      _ -> false
+    end
+  end
+
+  defp claim_note(path) do
+    with {:ok, data} <- File.read(path), {:ok, %{} = note} <- Jason.decode(data) do
+      note
+    else
+      _ -> %{}
+    end
+  end
+
+  defp prepare_wait(%{"prepare_wait" => wait}) when is_integer(wait) and wait > 0, do: wait
+  defp prepare_wait(_note), do: 0
+
   @doc """
   What became of the last launcher written for the session: `{:ran, note}`
   when it started the agent, with the note it was written with, or `:none`
@@ -412,9 +457,12 @@ defmodule Joseph.Harness.Tmux do
   nothing in the note.
 
   For a session in the sandbox a launcher that ran started the agent only
-  if the sandbox said so from inside, as for `start/3`. Without that, a
+  if the sandbox said so from inside, as for `start/4`. Without that, a
   terminal that has gone started none (`:none`), and one that is still
-  there may yet: `{:error, :sandbox_not_entered}`, to be asked again.
+  there may yet: `{:error, :sandbox_not_entered}`, to be asked again. That
+  lasts as long as `start/4` would have waited, counted from when the
+  launcher was written. After that the launch is ended and its files
+  removed as there, and the answer is the same `{:error, {:sandbox, reason}}`.
   """
   def last_launch(%Session{id: id} = session) do
     dir = Path.join(Joseph.Paths.get(:runtime), id)
@@ -441,7 +489,11 @@ defmodule Joseph.Harness.Tmux do
     else
       case presence(session) do
         :alive ->
-          {:error, :sandbox_not_entered}
+          if time_up?(dir) do
+            with :ok <- entered(session, Path.join(dir, @launcher), 0), do: {:ran, note}
+          else
+            {:error, :sandbox_not_entered}
+          end
 
         :gone ->
           give_up(dir)
@@ -536,8 +588,9 @@ defmodule Joseph.Harness.Tmux do
   instead when it gives up on a start. A launcher that finds the claim
   gone exits and runs nothing, so a start that was given up can never
   give the session a second agent. The claim holds `note`: the harness's
-  ID for the session (`:native_session_id`) and the number of the input
-  that goes with the launch (`:input_seq`), and never the token. Writing
+  ID for the session (`:native_session_id`), the number of the input that
+  goes with the launch (`:input_seq`) and the `:prepare_wait` that `start/4`
+  is given, and never the token. Writing
   a launcher does away with the claims of those before it.
 
   Git's numbered settings are exported afresh when the operator has made
@@ -742,9 +795,32 @@ defmodule Joseph.Harness.Tmux do
 
     id = 8 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
     claim = Path.join(runtime_dir, "launch-" <> id)
-    note = Map.take(note, [:native_session_id, :input_seq])
+    kept = Map.take(note, [:native_session_id, :input_seq, :prepare_wait])
+    note = if match?(%Joseph.Sandbox{}, note[:sandbox]), do: put_boot(kept), else: kept
     File.write!(claim <> ".waiting", Jason.encode!(note))
     claim
+  end
+
+  # A sandboxed launch's claim also says when it was written by the
+  # machine's boot clock, which no setting of the wall clock moves, so that
+  # `time_up?/1` can count the time after a restart of the server.
+  defp put_boot(note) do
+    case boot_clock() do
+      {boot, up} -> Map.put(note, :boot, [boot, up])
+      nil -> note
+    end
+  end
+
+  # `{boot_id, milliseconds since the machine started}`, from /proc, or nil.
+  defp boot_clock do
+    with {:ok, boot} <- File.read("/proc/sys/kernel/random/boot_id"),
+         {:ok, uptime} <- File.read("/proc/uptime"),
+         [seconds | _] <- String.split(uptime),
+         {value, ""} <- Float.parse(seconds) do
+      {String.trim(boot), round(value * 1_000)}
+    else
+      _ -> nil
+    end
   end
 
   @doc "Removes the launcher in `runtime_dir` if it is still there."

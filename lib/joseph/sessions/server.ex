@@ -1350,8 +1350,17 @@ defmodule Joseph.Sessions.Server do
 
   # Whether the agent was started with this input already, by a launch that
   # the server stopped too soon after to have written down.
-  defp launched_with?(state, %Input{seq: seq}),
-    do: match?({:ran, %{input_seq: ^seq}}, Harness.last_launch(state.session))
+  defp launched_with?(state, input), do: given_at_launch(state, input) == :given
+
+  # `:given` when it was, the error of a launch in the sandbox that is over
+  # and failed, and nil otherwise.
+  defp given_at_launch(state, %Input{seq: seq}) do
+    case Harness.last_launch(state.session) do
+      {:ran, %{input_seq: ^seq}} -> :given
+      {:error, {:sandbox, _why}} = failed -> failed
+      _ -> nil
+    end
+  end
 
   # A task that waits for the answer to its question is given that answer
   # (`Joseph.Needs.Answer`) and what the server itself sends. Everything
@@ -3401,6 +3410,11 @@ defmodule Joseph.Sessions.Server do
       {:ran, _nothing_known} ->
         adopted(state)
 
+      # It had all the time a start has and did not come to its agent in the
+      # sandbox, so it fails as it would have with the server up.
+      {:error, {:sandbox, _why} = reason} ->
+        harness_failed(state, reason)
+
       {:error, _reason} ->
         %{state | launch_held: true}
 
@@ -3433,9 +3447,14 @@ defmodule Joseph.Sessions.Server do
       {:ok, adapter} ->
         status = adapter.status(session)
 
-        case if(status != :exited and launched_with?(state, input), do: :given, else: status) do
+        case if(status == :exited, do: :exited, else: given_at_launch(state, input) || status) do
           :given ->
             :ok
+
+          # The launch that would have given it failed after a restart of the
+          # server, as `resume_launch/1` has it for a first start.
+          {:error, {:sandbox, _why}} = failed ->
+            failed
 
           :exited ->
             workspace = Workspaces.get(session.workspace_id)

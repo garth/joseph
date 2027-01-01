@@ -59,7 +59,7 @@ defmodule Joseph.Harness.ClaudeCode.Login do
 
   require Logger
 
-  alias Joseph.{Paths, VerifiedFile}
+  alias Joseph.{Paths, StrictJson, VerifiedFile}
   alias Joseph.Workspaces.Git.Dirs
 
   @name ".credentials.json"
@@ -129,9 +129,9 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   end
 
   # What each kind of sign-in is kept under in Codex's auth.json, by the
-  # name `auth_mode` has for it. This is what Codex 0.177.0 reads: it
-  # refuses a file with another mode, or with any of these in the wrong
-  # shape.
+  # name `auth_mode` has for it. This is what Codex 0.177.0 reads
+  # (`AuthDotJson` in its `login` crate): it refuses a file with another
+  # mode, with any of these in the wrong shape, or with a name twice.
   @codex_modes %{
     "apikey" => "OPENAI_API_KEY",
     "chatgpt" => "tokens",
@@ -142,50 +142,127 @@ defmodule Joseph.Harness.ClaudeCode.Login do
     "bedrockAccessKeys" => "bedrock_access_keys"
   }
 
+  # Without `auth_mode`, as in files of older versions, Codex signs in
+  # with the first of these that is there, even with nothing in it, and
+  # with ChatGPT's tokens when none is (`resolved_mode`).
+  @codex_order ~w(personal_access_token bedrock_api_key bedrock_access_keys OPENAI_API_KEY)
+
+  # The members of auth.json Codex reads, each into a type of its own.
+  @codex_fields ~w(auth_mode OPENAI_API_KEY tokens last_refresh agent_identity
+                   personal_access_token bedrock_api_key bedrock_access_keys)
+
   # Whether the text of an auth.json is a sign-in Codex can start with.
-  # Without `auth_mode`, as in files of older versions, one kind has to be
-  # there. An object with nothing in it passes Codex's own check of the
-  # file, but no request could be made with it.
+  # Codex reads the whole file into its types first, so a member in the
+  # wrong shape fails it whichever kind it signs in with. Then the kind it
+  # signs in with has to have something in it: an empty one passes Codex's
+  # reading of the file, but no request could be made with it. A null is a
+  # member that is not there.
   defp codex_sign_in(text) do
-    with {:ok, %{} = auth} <- Jason.decode(text),
-         kinds = @codex_modes |> Map.values() |> Enum.uniq(),
-         held = Enum.filter(kinds, &(auth[&1] not in [nil, ""])),
-         true <- Enum.all?(held, &codex_kind?(&1, auth[&1])) do
-      case auth["auth_mode"] do
-        nil when held != [] -> :ok
-        mode when is_map_key(@codex_modes, mode) -> held_or_none(@codex_modes[mode] in held)
-        _ -> {:error, :no_codex_sign_in}
-      end
+    with {:ok, %{} = auth} <- StrictJson.decode(text),
+         true <- Enum.all?(@codex_fields, &(auth[&1] == nil or codex_shape?(&1, auth[&1]))),
+         {:ok, kind} <- codex_kind(auth),
+         true <- codex_usable?(kind, auth[kind]) do
+      :ok
     else
-      false -> {:error, :no_codex_sign_in}
-      _not_an_object -> {:error, :not_json}
+      {:error, :repeated_name} -> {:error, :repeated_name}
+      {:ok, _not_an_object} -> {:error, :not_json}
+      {:error, :not_json} -> {:error, :not_json}
+      _no_sign_in -> {:error, :no_codex_sign_in}
     end
   end
 
-  defp held_or_none(true), do: :ok
-  defp held_or_none(false), do: {:error, :no_codex_sign_in}
+  defp codex_kind(auth) do
+    case auth["auth_mode"] do
+      nil -> {:ok, Enum.find(@codex_order, "tokens", &(auth[&1] != nil))}
+      mode -> Map.fetch(@codex_modes, mode)
+    end
+  end
 
-  # Codex reads who is signed in from the ID token as it loads the file.
-  defp codex_kind?("tokens", %{"id_token" => id, "access_token" => access, "refresh_token" => new}),
-       do: jwt?(id) and filled?(access) and is_binary(new)
+  # Whether a member has the type Codex reads it into. Codex's `last_refresh`
+  # is a time, but chrono reads it leniently, so only its type is checked
+  # here: a stricter check could refuse a file Codex takes.
+  defp codex_shape?(name, value)
+       when name in ~w(auth_mode OPENAI_API_KEY personal_access_token last_refresh),
+       do: is_binary(value)
 
-  defp codex_kind?("tokens", _value), do: false
-  defp codex_kind?("bedrock" <> _, value), do: is_map(value) and value != %{}
+  defp codex_shape?("tokens", %{} = tokens) do
+    jwt?(tokens["id_token"]) and is_binary(tokens["access_token"]) and
+      is_binary(tokens["refresh_token"]) and optional?(tokens, ~w(account_id login_owner_id)) and
+      provenance?(tokens["oauth_provenance"])
+  end
 
-  defp codex_kind?("agent_identity", value),
-    do: filled?(value) or (is_map(value) and value != %{})
+  defp codex_shape?("agent_identity", value) when is_binary(value), do: true
 
-  defp codex_kind?(_text, value), do: filled?(value)
+  defp codex_shape?("agent_identity", %{} = record) do
+    Enum.all?(
+      ~w(agent_runtime_id agent_private_key account_id chatgpt_user_id plan_type),
+      &is_binary(record[&1])
+    ) and
+      is_boolean(record["chatgpt_account_is_fedramp"]) and optional?(record, ~w(email task_id))
+  end
 
+  defp codex_shape?("bedrock_api_key", %{} = key),
+    do: is_binary(key["api_key"]) and is_binary(key["region"])
+
+  defp codex_shape?("bedrock_access_keys", %{} = keys) do
+    is_binary(keys["access_key_id"]) and is_binary(keys["secret_access_key"]) and
+      optional?(keys, ~w(session_token))
+  end
+
+  defp codex_shape?(_name, _value), do: false
+
+  defp provenance?(nil), do: true
+
+  defp provenance?(%{} = provenance),
+    do: is_binary(provenance["issuer"]) and is_binary(provenance["client_id"])
+
+  defp provenance?(_other), do: false
+
+  # Whether the kind Codex signs in with has something in it. Codex itself
+  # counts an agent identity of nothing but spaces as none.
+  defp codex_usable?("tokens", %{} = tokens), do: filled?(tokens["access_token"])
+
+  defp codex_usable?("agent_identity", value) when is_binary(value), do: String.trim(value) != ""
+
+  defp codex_usable?("agent_identity", %{} = record),
+    do: Enum.all?(~w(agent_runtime_id agent_private_key), &(String.trim(record[&1]) != ""))
+
+  defp codex_usable?("bedrock_api_key", %{} = key),
+    do: filled?(key["api_key"]) and filled?(key["region"])
+
+  defp codex_usable?("bedrock_access_keys", %{} = keys),
+    do: filled?(keys["access_key_id"]) and filled?(keys["secret_access_key"])
+
+  defp codex_usable?(_kind, value), do: filled?(value)
+
+  defp optional?(fields, names),
+    do: Enum.all?(names, &(fields[&1] == nil or is_binary(fields[&1])))
+
+  # An ID token as Codex reads it as it loads the file: the first three
+  # parts, none of them empty, the middle one an object whose claims have
+  # the types Codex takes for them.
   defp jwt?(token) do
     with true <- is_binary(token),
-         [_head, claims, _signature] <- String.split(token, "."),
+         [head, claims, signature | _rest] when head != "" and signature != "" <-
+           String.split(token, "."),
          {:ok, json} <- Base.url_decode64(claims, padding: false),
-         {:ok, %{}} <- Jason.decode(json) do
-      true
+         {:ok, %{} = claims} <- Jason.decode(json) do
+      claims?(claims)
     else
       _ -> false
     end
+  end
+
+  defp claims?(claims) do
+    profile = claims["https://api.openai.com/profile"]
+    auth = claims["https://api.openai.com/auth"]
+
+    optional?(claims, ~w(email)) and
+      (profile == nil or (is_map(profile) and optional?(profile, ~w(email)))) and
+      (auth == nil or
+         (is_map(auth) and
+            optional?(auth, ~w(chatgpt_plan_type chatgpt_user_id user_id chatgpt_account_id)) and
+            is_boolean(Map.get(auth, "chatgpt_account_is_fedramp", false))))
   end
 
   defp filled?(value), do: is_binary(value) and value != ""
@@ -322,11 +399,13 @@ defmodule Joseph.Harness.ClaudeCode.Login do
   @doc """
   Whether the file in the folder `dir` holds a sign-in Claude Code can
   use: `:ok`, or `{:error, reason}` for `explain/1`. It is one when the
-  file is JSON with an access token under `claudeAiOauth`.
+  file is JSON with an access token under `claudeAiOauth`, and no name twice
+  in one object, since Claude Code might then read another token than the
+  one looked at (`Joseph.StrictJson`).
   """
   def sign_in(dir) do
     with {:ok, %{text: text}} <- read(dir) do
-      case Jason.decode(text) do
+      case StrictJson.decode(text) do
         {:ok, %{"claudeAiOauth" => %{"accessToken" => token}}}
         when is_binary(token) and token != "" ->
           :ok
@@ -334,8 +413,8 @@ defmodule Joseph.Harness.ClaudeCode.Login do
         {:ok, _other} ->
           {:error, :no_sign_in}
 
-        {:error, _error} ->
-          {:error, :not_json}
+        {:error, reason} ->
+          {:error, reason}
       end
     end
   end
@@ -440,6 +519,9 @@ defmodule Joseph.Harness.ClaudeCode.Login do
     do: "it is inside the server's #{Keyword.fetch!(@roots, key)}, or holds it"
 
   def explain(:no_file), do: "#{@name} is not in it"
+
+  def explain(:repeated_name),
+    do: "#{@name} in it has the same name twice in one object, so it is not clear what it says"
 
   def explain(:refused),
     do:

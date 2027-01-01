@@ -429,10 +429,12 @@ defmodule Joseph.Sandbox do
   in a folder right in the home).
 
   Nothing the task is given may hold a file with a sign-in kept for
-  sandboxed tasks, and nothing it can write to a link on the way to one: the
-  answer is then
+  sandboxed tasks, or the folder of another harness's sign-in, and nothing
+  it can write to a link on the way to one: the answer is then
   `{:error, {:holds_sign_in, folder, key}}`, with the key of the file under
-  `config :joseph, Joseph.Sandbox`.
+  `config :joseph, Joseph.Sandbox`, or `:claude_login_dir` or
+  `:codex_login_dir`. That goes for everything mounted, what every task
+  gets from the system included.
   """
   def plan(%Session{} = session, context, needs \\ %{}) do
     workspace = Workspaces.get(session.workspace_id)
@@ -476,10 +478,12 @@ defmodule Joseph.Sandbox do
         |> Map.put("HOME", user_home())
         |> Map.merge(if nix == [], do: %{}, else: %{"NIX_REMOTE" => "daemon"})
 
+      mounts = Mounts.list(spec)
+
       sandbox = %__MODULE__{
         command: command,
         home: home,
-        args: Mounts.args(spec),
+        args: Mounts.args(spec, mounts),
         pass: pass(),
         env: env,
         stat: stat,
@@ -487,7 +491,9 @@ defmodule Joseph.Sandbox do
         scope: scope()
       }
 
-      with :ok <- sign_ins_apart(spec), :ok <- home_fits(spec), do: {:ok, sandbox}
+      with :ok <- sign_ins_apart(mounts, Map.get(needs, :write, [])),
+           :ok <- home_fits(spec),
+           do: {:ok, sandbox}
     end
   end
 
@@ -558,23 +564,37 @@ defmodule Joseph.Sandbox do
   # see. In a folder it can write to, no link on the way to the file may be
   # either: the task could change it for one that has the server read another
   # file. In a folder it can only read, a link gives nothing away.
-  defp sign_ins_apart(spec) do
-    from = &for({from, _to} <- &1, do: from)
-
-    write = for path <- spec.write ++ from.(spec.write_at), do: {path, Dirs.real(path)}
+  #
+  # What is looked at is `mounts`, the list bubblewrap's options are made
+  # from (`Joseph.Sandbox.Mounts.list/1`), the system's own folders and files
+  # among it. The folders Claude Code and Codex keep a sign-in in are looked
+  # for in the same way, apart from the one the task's own harness asked to
+  # write to (`own`).
+  defp sign_ins_apart(mounts, own) do
+    write = for {:write, from, _to} <- mounts, do: {from, Dirs.real(from)}
 
     read =
-      for path <- spec.read ++ from.(spec.read_at) ++ Mounts.system(),
-          do: {path, Dirs.real(path)}
+      for {mode, from, _to} <- mounts, mode in [:read, :read_try], do: {from, Dirs.real(from)}
 
-    Enum.find_value(@sign_in_files, :ok, fn key ->
-      with file when is_binary(file) and file != "" <- config()[key],
-           names = [Dirs.real(file) | Dirs.passed(file)],
-           {path, _real} <- holding(write, names) || holding(read, [hd(names)]) do
-        {:error, {:holds_sign_in, path, key}}
-      else
-        _none -> nil
-      end
+    own = Enum.map(own, &Dirs.real/1)
+
+    folders =
+      for {key, dir} <- [
+            claude_login_dir: Harness.ClaudeCode.login_dir(),
+            codex_login_dir: Harness.Codex.login_dir()
+          ],
+          is_binary(dir) and Dirs.real(dir) not in own,
+          do: {key, dir}
+
+    Enum.find_value(for(key <- @sign_in_files, do: {key, config()[key]}) ++ folders, :ok, fn
+      {key, file} ->
+        with file when is_binary(file) and file != "" <- file,
+             names = [Dirs.real(file) | Dirs.passed(file)],
+             {path, _real} <- holding(write, names) || holding(read, [hd(names)]) do
+          {:error, {:holds_sign_in, path, key}}
+        else
+          _none -> nil
+        end
     end)
   end
 
@@ -1095,6 +1115,10 @@ defmodule Joseph.Sandbox do
   It makes no folder: with the task's gone, as after the archive clean-up,
   the answer is `{:error, :missing}`.
 
+  Its view is checked for sign-ins as a task's is (`plan/3`), and one that
+  reaches a sign-in gives `{:error, {:holds_sign_in, path, key}}` and runs
+  nothing.
+
   `:env` in `opts` adds variables, and the other options are those of
   `Joseph.Command.run/3`. `/run` is empty and goes when the program ends, so
   it is the place for what the program would otherwise leave in the home.
@@ -1110,22 +1134,29 @@ defmodule Joseph.Sandbox do
         [{"HOME", at} | for(name <- pass(), value = System.get_env(name), do: {name, value})] ++
           more
 
+      spec = %{home: {home, at}, tmp: tmp, cwd: at}
+      mounts = Mounts.list(spec)
+
       sandbox =
-        [command | Mounts.args(%{home: {home, at}, tmp: tmp, cwd: at})] ++
+        [command | Mounts.args(spec, mounts)] ++
           ["--unshare-net", "--clearenv"] ++
           Enum.flat_map(env, fn {name, value} -> ["--setenv", name, value] end) ++
           ["--", program | args]
 
-      case scope() do
-        [] ->
-          Command.run(hd(sandbox), tl(sandbox), opts)
+      # The view is checked as a task's is, in case a sign-in has been put
+      # where it reaches since the task was planned.
+      with :ok <- sign_ins_apart(mounts, []) do
+        case scope() do
+          [] ->
+            Command.run(hd(sandbox), tl(sandbox), opts)
 
-        scope ->
-          Command.run(
-            "sh",
-            ["-c", scope_setup() <> ~s(exec "$@"), "sh"] ++ scope ++ sandbox,
-            opts
-          )
+          scope ->
+            Command.run(
+              "sh",
+              ["-c", scope_setup() <> ~s(exec "$@"), "sh"] ++ scope ++ sandbox,
+              opts
+            )
+        end
       end
     end
   end
@@ -1207,8 +1238,8 @@ defmodule Joseph.Sandbox do
   defp why({:holds_sign_in, path, key}),
     do:
       "the folder #{path}, which the task would be given, holds #{sign_in_file(key)} or a " <>
-        "link on the way to it, and a task is to have no sign-in but its own. Keep that file " <>
-        "in a folder of its own"
+        "link on the way to it, and a task is to have no sign-in but its own. Keep that " <>
+        "sign-in in a folder of its own, apart from what tasks are given"
 
   defp why(:opencode_import),
     do:
@@ -1345,6 +1376,8 @@ defmodule Joseph.Sandbox do
   defp sign_in_file(:claude_token_file), do: "the file with Claude Code's token"
   defp sign_in_file(:copilot_token_file), do: "the file with Copilot's token"
   defp sign_in_file(:opencode_auth_file), do: "the file with OpenCode's sign-in"
+  defp sign_in_file(:claude_login_dir), do: "the folder of Claude Code's sign-in"
+  defp sign_in_file(:codex_login_dir), do: "the folder of Codex's sign-in"
 
   ## The task's folders
 

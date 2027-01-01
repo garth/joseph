@@ -114,8 +114,11 @@ defmodule Joseph.Harness do
   agent, with the `:native_session_id` and `:input_seq` of its context, or
   `:none`, after which that launch never will. A note with nothing in it is
   for an agent that runs and that nothing is known about. `{:error, reason}`
-  when it could not be found out yet. Only an adapter that does not start
-  its agent with `Joseph.Harness.Tmux.start/3` needs this callback.
+  when it could not be found out yet, except that `{:error, {:sandbox, why}}`
+  is what `c:start/3` would have given: that launch has failed and is over.
+  Only an adapter that does not start its agent with
+  `Joseph.Harness.Tmux.start/4`, or that has more to clear up after a launch,
+  needs this callback.
   """
   @callback last_launch(Session.t()) ::
               {:ran, %{native_session_id: String.t() | nil, input_seq: integer() | nil}}
