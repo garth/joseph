@@ -440,6 +440,29 @@ test("a start that was cancelled and fails afterwards leaves the next recording'
   await page.evaluate(() => hook.cancel())
 })
 
+test("a start that was cancelled and fails at once leaves the next recording's token alone", {skip}, async t => {
+  const page = await open(t)
+  await page.evaluate(() => {
+    window.holdModule = true
+    hook.start()
+  })
+  await page.waitForFunction(() => hook.stream && window.failModule)
+  // The first start fails before the second has its microphone.
+  await page.evaluate(() => {
+    hook.cancel()
+    window.holdModule = false
+    hook.start()
+    window.failModule()
+  })
+  await page.waitForFunction(() => hook.state === "listening")
+  assert.deepEqual((await state(page)).asks, ["dictation_token", "dictation_token"])
+  await page.evaluate(() => answer(1, "second"))
+  await page.waitForFunction(() => channels.length === 1)
+  assert.equal((await state(page)).channels[0].token, "second")
+  await page.evaluate(() => hook.cancel())
+  assert.equal(await page.evaluate(() => busy()), false)
+})
+
 // Android stays in call mode while the WebView has a microphone open, and
 // the volume keys then change the call volume.
 for (const [where, agent, after] of [

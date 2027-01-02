@@ -114,6 +114,49 @@ defmodule JosephWeb.DictationLiveTest do
     assert_reply view, %{ok: false}
   end
 
+  test "the debug log has the event of a retyped word without the words", %{conn: conn} do
+    enable_dictation()
+    {:ok, view, _html} = live(conn, ~p"/")
+    level = Logger.level()
+    Logger.configure(level: :debug)
+
+    log =
+      try do
+        ExUnit.CaptureLog.capture_log([level: :debug], fn ->
+          render_hook(view, "dictation_learn", %{
+            "kind" => "undone",
+            "heard" => "glue wine",
+            "meant" => "Glühwein"
+          })
+
+          assert_reply view, %{ok: _}
+        end)
+      after
+        Logger.configure(level: level)
+      end
+
+    # LiveView's line for the event, with the parameter that is no word.
+    assert log =~ "dictation_learn"
+    assert log =~ ~s("kind" => "undone")
+    refute log =~ "glue wine"
+    refute log =~ "Glühwein"
+
+    # The filters from before are still there, and hide nothing else.
+    assert Phoenix.Logger.filter_values(%{
+             "password" => "a",
+             "token" => "b",
+             "code" => "c",
+             "kind" => "misheard",
+             "body" => "d"
+           }) == %{
+             "password" => "[FILTERED]",
+             "token" => "[FILTERED]",
+             "code" => "[FILTERED]",
+             "kind" => "misheard",
+             "body" => "d"
+           }
+  end
+
   test "a session page's box has one too, which names the session", %{
     conn: conn,
     coordinator: coordinator

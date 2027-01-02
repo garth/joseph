@@ -692,7 +692,8 @@ export const Dictation = {
       this.resumeAudio()
       await this.context.audioWorklet.addModule(worklet())
     } catch (error) {
-      if (this.tokenRequest) this.tokenRequest.drop()
+      // giveUp drops the token's request with the rest, and only when the
+      // error is this dictation's: by now the request may be the next one's.
       return giveUp(error)
     }
     if (!current()) return
