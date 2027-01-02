@@ -1,94 +1,135 @@
-// The parts of stale_copies.js that need no browser: which message from
-// the socket says that a view has joined, and which elements' copies are
-// thrown away then. stale_copies_dom.test.mjs runs it against LiveView's
-// own client.
+// The parts of stale_copies.js that need no browser: which copies are
+// thrown away, when the guard looks, and that app.js gives the guard to
+// its LiveSocket. stale_copies_dom.test.mjs runs it against LiveView's own
+// client.
 import {test} from "node:test"
 import assert from "node:assert/strict"
+import {readFileSync} from "node:fs"
 
-import {dropCopies, dropStaleCopies, joined} from "../js/stale_copies.js"
+import {dropUnlocked, staleCopyGuard} from "../js/stale_copies.js"
 
-const reply = (over = {}) => ({
-  join_ref: "4",
-  ref: "4",
-  topic: "lv:phx-view",
-  event: "phx_reply",
-  payload: {status: "ok", response: {}},
-  ...over,
-})
+const LOCK = "data-phx-ref-lock"
 
-test("only the reply to a LiveView's join counts as joined", () => {
-  assert.equal(joined(reply()), true)
-
-  // The reply to an event carries the join's reference and one of its own.
-  assert.equal(joined(reply({ref: "9"})), false)
-  // A change the server sends has no reference.
-  assert.equal(joined(reply({ref: null, event: "diff"})), false)
-  assert.equal(joined(reply({ref: undefined, join_ref: undefined})), false)
-  // A join that was refused joins nothing.
-  assert.equal(joined(reply({payload: {status: "error", response: {reason: "stale"}}})), false)
-  // Another channel of the same socket, such as the terminal's.
-  assert.equal(joined(reply({topic: "terminal:1"})), false)
-  assert.equal(joined(reply({topic: "phoenix"})), false)
-  assert.equal(joined(null), false)
-})
-
-// An element as far as dropCopies looks at one.
-function element(id, {copy = false, teleported = null, children = []} = {}) {
-  const el = {
-    id,
-    children,
-    getAttribute: name => (name === "data-phx-teleported" ? teleported : null),
-    querySelectorAll: selector => {
-      const all = children.flatMap(child => [child, ...child.querySelectorAll("*")])
-      return selector === "*" ? all : all.filter(child => child.getAttribute("data-phx-teleported") !== null)
-    },
-  }
-  if (copy) el.phxPrivate = {"data-phx-ref-lock": {copyOf: id}, view: "kept"}
+// An element as far as the guard looks at one.
+function element({locked = false, copy = false, others = true} = {}) {
+  const el = {hasAttribute: name => name === LOCK && el.locked, locked}
+  if (others || copy) el.phxPrivate = others ? {view: "kept"} : {}
+  if (copy) el.phxPrivate[LOCK] = {copyOf: el}
   return el
 }
 
-const document = body => ({
-  getElementById: id => [body, ...body.querySelectorAll("*")].find(el => el.id === id) || null,
-  querySelectorAll: selector => body.querySelectorAll(selector),
+const hasCopy = el => Boolean(el.phxPrivate && LOCK in el.phxPrivate)
+
+test("a copy goes when its element is not locked, and only then", () => {
+  const left = element({copy: true})
+  const inUse = element({locked: true, copy: true})
+  const plain = element()
+  const bare = element({others: false})
+
+  // An element can be named more than once, and is counted once.
+  assert.equal(dropUnlocked([left, inUse, plain, bare, left]), 1)
+
+  assert.equal(hasCopy(left), false)
+  // What else LiveView keeps on the element stays.
+  assert.deepEqual(left.phxPrivate, {view: "kept"})
+  assert.equal(hasCopy(inUse), true)
+  assert.deepEqual(plain.phxPrivate, {view: "kept"})
+  assert.equal("phxPrivate" in bare, false)
+  assert.equal(dropUnlocked([]), 0)
 })
 
-const hasCopy = el => Boolean(el.phxPrivate && "data-phx-ref-lock" in el.phxPrivate)
+// A MutationObserver as far as the guard uses one. The test says which
+// elements' locks have changed, and delivers them as the browser would.
+class Observer {
+  static made = []
+  constructor(callback) {
+    this.callback = callback
+    this.records = []
+    Observer.made.push(this)
+  }
+  observe(target, options) {
+    this.watched = {target, options}
+  }
+  takeRecords() {
+    return this.records.splice(0)
+  }
+  changed(...elements) {
+    this.records.push(...elements.map(target => ({type: "attributes", attributeName: LOCK, target})))
+  }
+  deliver() {
+    this.callback(this.takeRecords(), this)
+  }
+}
 
-test("the copies of a view's elements are thrown away, and nothing else", () => {
-  const inner = element("messages", {copy: true})
-  const plain = element("plain")
-  const view = element("phx-view", {copy: true, children: [inner, plain]})
-  const portal = element("portal", {teleported: "phx-view", children: [element("form", {copy: true})]})
-  const other = element("phx-other", {children: [element("theirs", {copy: true})]})
-  const theirPortal = element("their-portal", {teleported: "phx-other", copy: true})
-  const doc = document(element("body", {children: [view, portal, other, theirPortal]}))
+function guard() {
+  const doc = {}
+  const onPatchStart = staleCopyGuard(doc, Observer)
+  return {doc, onPatchStart, observer: Observer.made.at(-1)}
+}
 
-  assert.equal(dropCopies("phx-view", doc), 3)
+test("the guard watches the lock on every element of the page", () => {
+  const {doc, observer} = guard()
 
-  assert.equal(hasCopy(view), false)
-  assert.equal(hasCopy(inner), false)
-  assert.equal(hasCopy(portal.children[0]), false)
-  // What else LiveView keeps on an element stays.
-  assert.equal(view.phxPrivate.view, "kept")
-  assert.equal(plain.phxPrivate, undefined)
-  // Another view's copies are its own.
-  assert.equal(hasCopy(other.children[0]), true)
-  assert.equal(hasCopy(theirPortal), true)
-
-  assert.equal(dropCopies("phx-view", doc), 0)
-  assert.equal(dropCopies("phx-gone", doc), 0)
+  assert.equal(observer.watched.target, doc)
+  assert.deepEqual(observer.watched.options, {attributes: true, attributeFilter: [LOCK], subtree: true})
 })
 
-test("the copies go when a view of the socket has joined", () => {
-  const view = element("phx-view", {copy: true})
-  const doc = document(element("body", {children: [view]}))
-  const callbacks = []
-  dropStaleCopies({socket: {onMessage: callback => callbacks.push(callback)}}, doc)
-  assert.equal(callbacks.length, 1)
+test("before a change to the page, the guard looks at locks the observer has not heard of yet", () => {
+  const {onPatchStart, observer} = guard()
+  // A join has just taken this lock off and is about to draw the page.
+  const left = element({copy: true})
+  // This element was locked a moment ago and has a copy that is in use.
+  const inUse = element({locked: true, copy: true})
+  observer.changed(left, inUse)
 
-  callbacks[0](reply({ref: "9"}))
-  assert.equal(hasCopy(view), true)
+  // LiveSocket calls it with the element it is about to change.
+  onPatchStart({})
 
-  callbacks[0](reply())
-  assert.equal(hasCopy(view), false)
+  assert.equal(hasCopy(left), false)
+  assert.equal(hasCopy(inUse), true)
+  assert.deepEqual(observer.records, [])
+})
+
+test("a lock that is put on again before the guard has looked keeps the copy, so the guard must look first", () => {
+  // What goes wrong when the guard is not called before the page is drawn:
+  // the hook locks its element again in reconnected(), and the old copy
+  // then looks like one in use.
+  const {observer} = guard()
+  const relocked = element({copy: true})
+  observer.changed(relocked)
+  relocked.locked = true
+  observer.changed(relocked)
+
+  observer.deliver()
+
+  assert.equal(hasCopy(relocked), true)
+})
+
+test("the observer's own call throws a left copy away when nothing is drawn", () => {
+  // A join that first sends a form's values again takes the locks off and
+  // then waits. An event in that time would lock its element again.
+  const {observer} = guard()
+  const left = element({copy: true})
+  observer.changed(left)
+
+  observer.deliver()
+
+  assert.equal(hasCopy(left), false)
+})
+
+test("app.js gives the guard to the LiveSocket it connects", () => {
+  // Review of #297, point 4: the browser tests build a LiveSocket of their
+  // own, so they pass whether or not the app's has the guard.
+  const app = readFileSync(new URL("../js/app.js", import.meta.url), "utf8")
+
+  assert.match(app, /^import \{staleCopyGuard\} from "\.\/stale_copies"$/m)
+  // One LiveSocket, and the guard among its options as the browser tests
+  // give it to theirs.
+  assert.equal(app.match(/new LiveSocket\(/g)?.length, 1)
+  const start = app.indexOf("new LiveSocket(")
+  const options = app.slice(start, app.indexOf("\n})", start))
+  assert.match(options, /^  dom: \{onPatchStart: staleCopyGuard\(\)\},$/m)
+
+  const fixture = readFileSync(new URL("./stale_copies_dom.test.mjs", import.meta.url), "utf8")
+  assert.ok(fixture.includes("{onPatchStart: staleCopyGuard()}"))
 })

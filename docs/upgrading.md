@@ -4,10 +4,10 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
-## 1 January 2027: old messages after the newest ones
+## 2 January 2027: old messages after the newest ones
 
 - A page that came back after its connection was lost could show old content: the conversation with older messages after the newest ones, and tasks, questions and widgets as they were before. It stayed that way until the page was loaded again, which in the Android app meant closing the app and opening it. It happened when the page was told of a change just before it noticed that the connection was gone, as a phone's page is when the app comes back from the background.
-- The update needs no step and no new version of the Android app. A page that is open gets the new script by itself: it reloads once when it connects to the updated server.
+- The update needs no step and no new version of the Android app. A page that is open reloads by itself, once, when it connects to the updated server, and has the new script from then on. A page whose script is older than 19 December 2026 is not reloaded that way: it gets the new script when you go to another page or load it again, which in the Android app means closing the app and opening it.
 
 ## 31 December 2026: stricter checks at a sandboxed start
 
