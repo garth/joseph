@@ -40,7 +40,9 @@ In the Android app, from version 0.4.1, holding the phone's power button can sta
 
 A Flic button in the Android app is planned and will drive dictation the same way; [push-to-talk-plan.md](push-to-talk-plan.md) has the plan.
 
-A dictation started with the microphone button does not pick up again after a dropped connection, and does not stop by itself after a silence.
+A dictation gets through a short loss of connection, such as a phone changing networks or the server restarting. The page keeps the recording in its memory until the text has arrived, and when the connection is back it sends the whole recording again, so the text arrives once, with no words missing. You can go on speaking meanwhile. If the connection is not back within twenty seconds the dictation ends with "The connection to the server was lost. Try again.", and you dictate again. The same happens in a few rarer cases: you started another dictation on the device in the meantime, the page was reloaded or closed, or the connection kept coming and going until the wait for the text ran out. It also happens when you stop while the connection is dead and the browser has not noticed yet: the page then waits ten seconds for the server to answer, and ends the dictation with that message when it does not, even if the connection would have been back within the twenty. The recording is never stored, in the browser or on the server.
+
+A dictation started with the microphone button does not stop by itself after a silence.
 
 ### How well it corrects
 
@@ -55,7 +57,7 @@ The model was asked about 13 of the 34. What neither fixes are mishearings that 
 
 ### Privacy
 
-- The audio is kept in memory, in the page and in the channel's process, and is dropped when the text arrives or the dictation ends. Nothing writes it to disk, and the words are never logged.
+- The audio is kept in memory, in the page and in the channel's process, and is dropped when the text arrives or the dictation ends. Nothing writes it to disk. The installed service logs neither the audio nor the words: its log has no line for a frame of audio at any log level, its crash reports leave out what the crashed process held, and the words you retype to teach dictation a term are left out of the line that a debug log has for that event. A development server (`mix phx.server`) keeps full crash reports, so there a crash of the dictation's channel can put audio or text in the log.
 - Neither engine logs the words: `whisper-server` logs the length of each recording, and `llama-server`, which runs with `--no-slots` so that no local process can read a request back, logs request numbers and token counts.
 - With the default settings nothing leaves the machine: `whisper-server` and `llama-server` listen on 127.0.0.1 only and are refused any other address by systemd. So is `joseph-voice`, which sees no device at all, keeps nothing and writes no request to the journal.
 - The quick answers of a locked phone are the exception, and only once you turn them on: the weather is asked of Open-Meteo with about where the phone is, or with the coordinates of the town you said, and with `quick.answers = "anthropic"` the words of a general question go to Anthropic. See [Quick answers at the lock screen](#quick-answers-at-the-lock-screen).

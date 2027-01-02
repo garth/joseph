@@ -4,12 +4,32 @@ defmodule JosephWeb.DictationChannel do
   the text back (`Joseph.Dictation`).
 
   The topic is `dictation:<id>`, with an ID the page chose for this
-  dictation. Joining takes a token from `token/1`, which the page asks
+  recording. Joining takes a token from `token/1`, which the page asks
   its LiveView for just before (the `dictation_token` event, answered by
   `JosephWeb.DictationHook`). The token names the device and lasts five
   minutes, and the device must still be logged in, so a revoked device
   cannot start a dictation. Logging the device out ends one that is open,
-  with the error `unauthorised`. A device has one dictation at a time.
+  with the error `unauthorised`.
+
+  A device has one dictation at a time. A new one replaces the one the
+  device has open, which ends with `replaced`.
+
+  A channel that loses its connection ends, and its audio with it. The
+  page still has the recording, so it joins the same topic again, says so
+  (`again: true`), and sends every frame again from 0, and the `stop` if
+  the recording has ended. Such a join takes the place of that
+  recording's own earlier connection, which after a silent drop lives on
+  until the transport times out. It never takes another recording's
+  place: where the device has one open, the join is refused with `busy`.
+  Its audio may come all at once without being `too_fast`.
+
+  `again` is the page's word, and a page of a logged-in device could say
+  it on every join. It would gain nothing over another device's
+  dictations, which it cannot touch, and only speed over its own: a
+  recording's worth of audio at once in place of at the speed of speech.
+  Every dictation still ends at the longest it may be, in bytes and in
+  frames, a device still has one at a time, and the speech engine still
+  takes one job at a time.
 
   Messages:
 
@@ -104,7 +124,10 @@ defmodule JosephWeb.DictationChannel do
   Nothing here writes it to disk or logs the words.
   """
 
-  use JosephWeb, :channel
+  # Phoenix logs every incoming message with its payload at debug level.
+  # Here that is ten lines a second, each with the start of a frame of
+  # audio, so this channel leaves it out.
+  use Phoenix.Channel, log_handle_in: false
 
   alias Joseph.{Auth, Dictation, QuickAnswers}
   alias Joseph.Dictation.{Checker, Correction, Interim, Turn, Vocabulary}
@@ -146,12 +169,19 @@ defmodule JosephWeb.DictationChannel do
   @impl true
   def join("dictation:" <> id, %{"token" => token} = params, socket)
       when byte_size(id) in 1..64 and is_binary(token) do
+    now = System.monotonic_time(:millisecond)
+    # The page says that this recording had a connection before.
+    again = params["again"] == true
+
     with {:ok, device} <-
            Phoenix.Token.verify(JosephWeb.Endpoint, @salt, token, max_age: @max_age),
          # Subscribed first, so that a logout after the check is seen.
          :ok <- JosephWeb.Endpoint.subscribe(Auth.live_socket_id(device)),
          true <- Auth.check_in(device),
-         {:ok, _owner} <- register(device, id) do
+         {:ok, _owner} <- register(device, id, again) do
+      # The socket ends a channel whose topic is joined again with an exit
+      # signal. Trapped, it still runs terminate/2, which stops the work.
+      Process.flag(:trap_exit, true)
       Process.send_after(self(), :too_long, :timer.seconds(Dictation.max_seconds() + 30))
       check_later()
       wake()
@@ -163,7 +193,10 @@ defmodule JosephWeb.DictationChannel do
           frames: [],
           next: 0,
           bytes: 0,
-          started: System.monotonic_time(:millisecond),
+          # Where the count of how fast audio may come starts (allowed/1).
+          # A recording that joins again sends all it has at once, and none
+          # is longer than a dictation may be.
+          started: if(again, do: now - Dictation.max_seconds() * 1000, else: now),
           state: :recording,
           task: nil,
           interim?: Dictation.interim?(),
@@ -217,9 +250,16 @@ defmodule JosephWeb.DictationChannel do
   # One dictation per device. A new one replaces the one before: after a
   # silent network drop the old channel lives on until the transport times
   # out, and the user would otherwise be told "busy" for up to a minute.
-  defp register(device, id) do
-    case Registry.register(Joseph.Dictation.Registry, device, id) do
-      {:error, {:already_registered, old}} ->
+  # A recording that joins again replaces only its own earlier connection.
+  # Two joins can replace the same dictation at once, and the one that
+  # registers second then replaces the first, so a new dictation is not
+  # told "busy" by a race.
+  defp register(device, id, again, tries \\ 3) do
+    with {:error, {:already_registered, old}} = taken <-
+           Registry.register(Joseph.Dictation.Registry, device, id) do
+      if tries == 0 or (again and other?(device, id)) do
+        taken
+      else
         ref = Process.monitor(old)
         send(old, :replaced)
 
@@ -229,10 +269,16 @@ defmodule JosephWeb.DictationChannel do
           2000 -> Process.demonitor(ref, [:flush])
         end
 
-        Registry.register(Joseph.Dictation.Registry, device, id)
+        register(device, id, again, tries - 1)
+      end
+    end
+  end
 
-      result ->
-        result
+  # Whether the device's open dictation is another recording than `id`.
+  defp other?(device, id) do
+    case Registry.lookup(Joseph.Dictation.Registry, device) do
+      [{_pid, open}] -> open != id
+      [] -> false
     end
   end
 
@@ -545,6 +591,9 @@ defmodule JosephWeb.DictationChannel do
       fail(socket, "unauthorised")
     end
   end
+
+  # The socket ends this channel because its topic was joined again.
+  def handle_info({:EXIT, _from, reason}, socket), do: {:stop, reason, socket}
 
   def handle_info(_message, socket), do: {:noreply, socket}
 

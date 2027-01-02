@@ -286,17 +286,23 @@ test("a dictation cancelled or failed lets the screen go", {skip}, async t => {
       await page.keyboard.press("Escape")
     },
     "an error from the server": () => page.evaluate(() => window.server.emit("error", {reason: "engine_failed"})),
-    // One lost before the join loses nothing: the join's timeout covers it.
-    "a lost connection": () => page.evaluate(() => {
-      window.server.ok()
-      window.server.emit("phx_error")
-    }),
-    "a lost connection while it waits for the text": async () => {
+    // A lost connection alone ends nothing: the channel joins again, and
+    // the screen is held until that join is refused.
+    "a lost connection that is refused when it joins again": async () => {
+      await page.evaluate(() => {
+        window.server.ok()
+        window.server.emit("phx_error")
+      })
+      assert.equal(await held(page), 1)
+      await page.evaluate(() => window.server.joinPush.answers.error({reason: "busy"}))
+    },
+    "a connection lost while it waits for the text, and refused": async () => {
       await page.evaluate(() => window.server.ok())
       await speak(page)
       await stopAndSend(page)
-      assert.equal(await held(page), 1)
       await page.evaluate(() => window.server.emit("phx_error"))
+      assert.equal(await held(page), 1)
+      await page.evaluate(() => window.server.joinPush.answers.error({reason: "busy"}))
     },
     "a join that times out": () => page.evaluate(() => window.server.joinPush.answers.timeout()),
   }

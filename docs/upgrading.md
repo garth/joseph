@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 2 January 2027: a dictation gets through a short loss of connection
+
+- A dictation is no longer lost when the connection drops for a moment or the server restarts while you speak, or before the text has come. The page keeps the recording and sends it again when the connection is back, and the text arrives once. It used to fail at once with "The connection to the server was lost", and what you had said was gone.
+- If the connection is not back within twenty seconds, the dictation ends with that message and you dictate again. It ends the same way ten seconds after you stop, if the connection was dead at that moment and the browser had not noticed. There is nothing to press and nothing is kept.
+- The reload of a page after an update now waits for a dictation of any kind, until its text is in the box, and not only for one the assistant gesture started.
+- A device still has one dictation at a time, and a new one still replaces the one that is open. A recording that comes back after a drop never takes another recording's place: it ends with "Another dictation is open on this device."
+- The server logs nothing of the audio frames a page sends, at any log level. At debug level Phoenix used to log a line for each. The words you retype to teach dictation a term are left out of the debug log too.
+- The update needs no step and no new version of the Android app. A page that is open reloads by itself, once, when it connects to the updated server. A dictation going on in that page at that moment is lost one last time, because the page still has the old script.
+
 ## 2 January 2027: old messages after the newest ones
 
 - A page that came back after its connection was lost could show old content: the conversation with older messages after the newest ones, and tasks, questions and widgets as they were before. It stayed that way until the page was loaded again, which in the Android app meant closing the app and opening it. It happened when the page was told of a change just before it noticed that the connection was gone, as a phone's page is when the app comes back from the background.

@@ -61,6 +61,7 @@ export function userSocket() {
     channel(topic, params) {
       const join = receiver()
       const handlers = {}
+      const errors = []
       const channel = {
         join: () => join.push,
         joinOk: reply => join.handlers.ok(reply),
@@ -68,7 +69,11 @@ export function userSocket() {
           handlers[event] = fn
         },
         says: (event, payload) => handlers[event](payload),
-        onError() {},
+        onError(fn) {
+          errors.push(fn)
+        },
+        // The transport closing under the channel.
+        drop: () => errors.forEach(fn => fn()),
         push: () => receiver().push,
         leave() {},
       }
@@ -97,6 +102,10 @@ const PAGE = `<!doctype html>
 <script type="module">
   window.channels = []
   window.said = []
+  // The twenty seconds a dictation waits for its connection are a fifth
+  // of one when a test says so.
+  const setTimer = window.setTimeout
+  window.setTimeout = (fn, ms, ...rest) => setTimer(fn, ms === 20000 && window.shortWait ? 200 : ms, ...rest)
   // Every track of the microphone that the page was ever given.
   window.tracks = []
   const media = navigator.mediaDevices
@@ -234,6 +243,40 @@ test("the app is told the words as they are heard, and none but the gesture's", 
   await page.evaluate(() => channels.at(-1).says("final", {text: "Remind me to buy milk", correcting: false}))
   assert.deepEqual(await last(page), {type: "assist-state", state: "draft"})
   assert.ok(!JSON.stringify(await page.evaluate(() => said)).includes("secret"))
+})
+
+test("over the lock screen, a recording that loses its connection and finds it again: the app's screen shows no error", {skip}, async t => {
+  const page = await open(t)
+  await gesture(page)
+  await page.evaluate(() => channels.at(-1).says("interim", {seq: 4, stable: "", tentative: "Call"}))
+  await page.evaluate(() => {
+    channels.at(-1).drop()
+    channels.at(-1).joinOk({max_seconds: 120})
+  })
+  // The new connection's live text counts from one again.
+  await page.evaluate(() => channels.at(-1).says("interim", {seq: 1, stable: "Call", tentative: "the garage"}))
+  assert.deepEqual(await last(page), {type: "assist-state", state: "listening", text: "Call the garage"})
+  await finish(page, "Call the garage")
+  assert.equal(await box(page), "Call the garage")
+  assert.equal(await page.evaluate(() => states().some(told => told.state === "error")), false)
+})
+
+test("over the lock screen, a recording whose connection stays away: the app's screen says that it is lost", {skip}, async t => {
+  const page = await open(t)
+  await gesture(page)
+  await page.evaluate(() => {
+    window.shortWait = true
+    channels.at(-1).drop()
+  })
+  await page.waitForFunction(() => hook.state === "error")
+  assert.deepEqual(await last(page), {
+    type: "assist-state",
+    state: "error",
+    text: "The connection to the server was lost. Try again.",
+  })
+  // The next gesture starts anew, and its screen has the error no more.
+  await dictate(page, "Call the garage")
+  assert.notEqual((await last(page)).state, "error")
 })
 
 test("the app is told that Joseph listens once sound comes in, and only then", {skip}, async t => {

@@ -17,9 +17,13 @@ defmodule JosephWeb.DictationChannelTest do
     %{device: device, socket: socket}
   end
 
-  defp start(socket, device, params \\ %{}) do
+  defp start(socket, device, params \\ %{}),
+    do: start_as(socket, device, Ecto.UUID.generate(), params)
+
+  # A recording keeps its ID for every connection it makes.
+  defp start_as(socket, device, id, params) do
     params = Map.merge(%{"token" => DictationChannel.token(device.id)}, params)
-    subscribe_and_join(socket, DictationChannel, "dictation:#{Ecto.UUID.generate()}", params)
+    subscribe_and_join(socket, DictationChannel, "dictation:#{id}", params)
   end
 
   defp send_frames(channel, frames) do
@@ -60,6 +64,82 @@ defmodule JosephWeb.DictationChannelTest do
       assert_push "error", %{reason: "replaced"}
       assert_receive {:DOWN, ^ref, :process, _pid, _reason}
       assert [{_pid, _id}] = Registry.lookup(Joseph.Dictation.Registry, device.id)
+    end
+
+    test "a recording that joins again takes the place of its own earlier connection",
+         %{socket: socket, device: device} do
+      # After a silent drop the server's half lives on for a while.
+      id = Ecto.UUID.generate()
+      assert {:ok, _reply, first} = start_as(socket, device, id, %{})
+      Process.unlink(first.channel_pid)
+      ref = Process.monitor(first.channel_pid)
+
+      assert {:ok, _reply, second} = start_as(socket, device, id, %{"again" => true})
+      assert_push "error", %{reason: "replaced"}
+      assert_receive {:DOWN, ^ref, :process, _pid, _reason}
+      assert [{pid, ^id}] = Registry.lookup(Joseph.Dictation.Registry, device.id)
+      assert pid == second.channel_pid
+    end
+
+    test "a recording that joins again never takes another dictation's place",
+         %{socket: socket, device: device} do
+      # The device has started a dictation since the recording lost its
+      # connection, in another tab.
+      assert {:ok, _reply, open} = start(socket, device)
+      ref = Process.monitor(open.channel_pid)
+
+      assert {:error, %{reason: "busy"}} = start(socket, device, %{"again" => true})
+      refute_push "error", _
+      refute_receive {:DOWN, ^ref, :process, _pid, _reason}, 50
+      assert [{pid, _id}] = Registry.lookup(Joseph.Dictation.Registry, device.id)
+      assert pid == open.channel_pid
+    end
+
+    test "a recording that joins again finds the device free when its old connection has gone",
+         %{socket: socket, device: device} do
+      assert {:ok, _reply, _channel} = start(socket, device, %{"again" => true})
+    end
+
+    test "a new dictation gets the device although another join replaced the old one first",
+         %{socket: socket, device: device} do
+      test = self()
+      registry = Joseph.Dictation.Registry
+
+      # A join that takes the old dictation's place a moment before the new
+      # one's does.
+      rival =
+        spawn(fn ->
+          receive do
+            {:register, old} ->
+              {:ok, _owner} = Registry.register(registry, device.id, "rival")
+              send(old, :registered)
+          end
+
+          receive do
+            :replaced -> send(test, :rival_replaced)
+          end
+        end)
+
+      spawn(fn ->
+        {:ok, _owner} = Registry.register(registry, device.id, "old")
+        send(test, :ready)
+
+        receive do
+          :replaced -> Registry.unregister(registry, device.id)
+        end
+
+        send(rival, {:register, self()})
+
+        receive do
+          :registered -> :ok
+        end
+      end)
+
+      assert_receive :ready
+      assert {:ok, _reply, channel} = start(socket, device)
+      assert_received :rival_replaced
+      assert [{pid, _id}] = Registry.lookup(registry, device.id)
+      assert pid == channel.channel_pid
     end
   end
 
@@ -398,6 +478,49 @@ defmodule JosephWeb.DictationChannelTest do
       assert_closed()
     end
 
+    test "takes at once the recording of a page that joins again after a drop",
+         %{socket: socket, device: device} do
+      enable_dictation(max_seconds: 120)
+      whisper_says("all of it")
+      {:ok, _reply, channel} = start(socket, device, %{"again" => true})
+
+      frames = frames(tone(25))
+      send_frames(channel, frames)
+      ref = push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_reply ref, :ok
+
+      assert_push "final", %{text: "all of it"}, 2000
+      assert_received {:whisper, _path, %{"file" => wav}}
+      assert byte_size(wav) == 44 + 25 * 32_000
+    end
+
+    test "a join that does not say it joins again gets no more room",
+         %{socket: socket, device: device} do
+      enable_dictation(max_seconds: 120)
+
+      for again <- [false, "true", 1, nil] do
+        {:ok, _reply, channel} = start(socket, device, %{"again" => again})
+        Process.unlink(channel.channel_pid)
+
+        send_frames(channel, frames(tone(11)))
+        assert_push "error", %{reason: "too_fast"}
+        assert_closed()
+      end
+    end
+
+    test "a recording that joins again gets no more than a dictation may be",
+         %{socket: socket, device: device} do
+      enable_dictation(max_seconds: 20)
+      whisper_says("twenty seconds")
+      {:ok, _reply, channel} = start(socket, device, %{"again" => true})
+
+      send_frames(channel, frames(tone(25)))
+      assert_push "limit", %{}
+      assert_push "final", %{text: "twenty seconds"}, 2000
+      assert_received {:whisper, _path, %{"file" => wav}}
+      assert byte_size(wav) == 44 + 20 * 32_000
+    end
+
     test "refuses a frame that is not 16-bit audio", %{socket: socket, device: device} do
       {:ok, _reply, channel} = start(socket, device)
       Process.unlink(channel.channel_pid)
@@ -429,6 +552,56 @@ defmodule JosephWeb.DictationChannelTest do
       push(channel, "stop", %{"last" => length(frames) - 1})
 
       assert_push "error", %{reason: "engine_down"}, 2000
+    end
+
+    test "stops its work when the socket ends it for a second join of its topic",
+         %{socket: socket, device: device} do
+      test = self()
+
+      # Whisper is at work and does not answer.
+      Req.Test.stub(Joseph.Dictation.Engines, fn conn ->
+        send(test, {:working, self()})
+
+        receive do
+          :go -> Req.Test.json(conn, %{"text" => "never"})
+        end
+      end)
+
+      {:ok, _reply, channel} = start(socket, device)
+      Process.unlink(channel.channel_pid)
+      frames = frames(tone(0.5))
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_receive {:working, worker}, 2000
+      ref = Process.monitor(worker)
+
+      # What Phoenix.Socket does to the channel a topic already has.
+      Process.exit(channel.channel_pid, {:shutdown, :duplicate_join})
+      assert_receive {:DOWN, ^ref, :process, _pid, _reason}, 1000
+    end
+
+    test "a crash while it holds audio logs none of it", %{socket: socket, device: device} do
+      {:ok, _reply, channel} = start(socket, device)
+      Process.unlink(channel.channel_pid)
+      ref = Process.monitor(channel.channel_pid)
+      [first, second | _rest] = frames(tone(0.5))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          push(channel, "audio", {:binary, first})
+          # The next frame's sum fails.
+          :sys.replace_state(channel.channel_pid, &Phoenix.Socket.assign(&1, :bytes, :broken))
+          push(channel, "audio", {:binary, second})
+          assert_receive {:DOWN, ^ref, :process, _pid, _reason}, 1000
+        end)
+
+      # Joseph.CrashLog writes the report: the error's name and where it
+      # was, without the message that came last or the channel's state.
+      assert log =~ "terminating"
+      refute log =~ "Last message"
+      refute log =~ "State"
+      refute log =~ "frames"
+      refute log =~ "<<"
     end
 
     test "is not transcribed for a device revoked while it spoke", %{
@@ -569,6 +742,32 @@ defmodule JosephWeb.DictationChannelTest do
 
       push(channel, "stop", %{"last" => length(frames) - 1})
       assert_push "final", %{text: "done"}, 2000
+    end
+
+    test "logs nothing of what the page sends, at any level", %{socket: socket, device: device} do
+      # Phoenix logs each incoming message with its payload at debug level:
+      # ten lines a second, each with the start of a frame of audio.
+      level = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      whisper_says("done")
+      frames = frames(tone(0.5))
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :debug], fn ->
+          {:ok, _reply, channel} = start(socket, device)
+          send_frames(channel, frames)
+          push(channel, "stopping", %{"why" => "release", "trace" => ["start@0"]})
+          push(channel, "stop", %{"last" => length(frames) - 1})
+          assert_push "final", %{text: "done"}, 2000
+        end)
+
+      # The join is still logged, with its token left out.
+      assert log =~ "JOINED dictation:"
+      refute log =~ "HANDLED"
+      refute log =~ "binary"
+      refute log =~ "Parameters: %{\"trace\""
     end
 
     test "logs why the page stopped, with event names and times only", %{

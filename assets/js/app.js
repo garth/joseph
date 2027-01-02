@@ -38,7 +38,7 @@ import {clearShown} from "./notification_clear"
 import {watchViewport} from "./viewport"
 import {GlassRefract} from "./glass"
 import {Underlay} from "./underlay"
-import {Dictation} from "./dictation"
+import {Dictation, dictationBusy} from "./dictation"
 import {PushToTalkSetting} from "./ptt"
 import {ReadAloud, ReadAloudSetting} from "./read_aloud"
 import {AssistantSetting, assistBusy} from "./assist"
@@ -76,8 +76,10 @@ const {reloaded, address: unmarked} = takeReloaded(window.location.href)
 if (unmarked) window.history.replaceState(window.history.state, "", unmarked)
 // The server says when this page's files are out of date. The assistant
 // gesture often wakes a page that then reconnects and hears this, so the
-// reload waits until its words are sent or kept.
-window.addEventListener("phx:joseph:reload", onReload(reloaded, assistBusy))
+// reload waits until its words are sent or kept, and until a dictation
+// in hand has ended.
+const busy = () => assistBusy() || dictationBusy()
+window.addEventListener("phx:joseph:reload", onReload(reloaded, busy))
 
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
