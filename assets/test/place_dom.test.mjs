@@ -72,14 +72,21 @@ const PAGE = `<!doctype html>
 
   // The websocket. What the page sends is kept for the test to read, and
   // the test says what comes back.
-  const server = (window.server = {sent: [], sockets: []})
+  const server = (window.server = {sent: [], sockets: [], offline: false})
   class Transport {
     constructor() {
       this.readyState = 0
       server.sockets.push(this)
       setTimeout(() => {
-        this.readyState = 1
-        this.onopen?.({})
+        // While the page is offline no socket opens, and Phoenix tries
+        // again.
+        if (server.offline) {
+          this.readyState = 3
+          this.onclose?.({code: 1006, wasClean: false})
+        } else {
+          this.readyState = 1
+          this.onopen?.({})
+        }
       }, 0)
     }
     send(data) {
@@ -113,6 +120,24 @@ const PAGE = `<!doctype html>
       const step = () => (count-- > 0 ? requestAnimationFrame(step) : resolve())
       step()
     })
+  // What the list scrolls in: the list itself or the page.
+  window.scroller = id => (id === "messages" ? document.getElementById(id) : document.scrollingElement)
+  // The next join the page sends after the first \`from\` messages.
+  window.nextJoin = async from => {
+    for (;;) {
+      const index = server.sent.findIndex((message, at) => at >= from && message[3] === "phx_join")
+      if (index >= 0) return server.sent[index]
+      await new Promise(resolve => setTimeout(resolve, 2))
+    }
+  }
+  // Waits until the scroller has stood still for a while.
+  window.settled = async el => {
+    for (let still = 0, last = el.scrollTop; still < 20; ) {
+      await window.frames(1)
+      still = el.scrollTop === last ? still + 1 : 0
+      last = el.scrollTop
+    }
+  }
   window.ready = true
 </script>
 </body></html>`
@@ -121,23 +146,25 @@ const PAGE = `<!doctype html>
 const LISTS = {
   dashboard: {
     id: "messages",
-    open: '<div id="messages" phx-hook="ScrollBottom" phx-update="stream" data-filter="all" data-earlier="false" data-place="',
+    open: '<div id="messages" phx-hook="ScrollBottom" phx-update="stream" data-filter="all" data-earlier="false" data-target="',
   },
   history: {
     id: "history-messages",
-    open: '<div id="history-messages" phx-hook="ScrollTarget" phx-update="stream" data-place="',
+    open: '<div id="history-messages" phx-hook="ScrollTarget" phx-update="stream" data-target="',
   },
 }
 
 // What the server renders for a page that joins: the list with its place
 // and messages `from` to `to`, each 80 pixels tall but for those in
-// `tall`, which a reaction has made taller.
-const rendered = (list, place, from, to, tall = {}) => {
+// `tall`, which a reaction has made taller. `target` is the message a
+// search hit leads to, which only the History page goes to.
+const rendered = (list, place, from, to, tall = {}, target = "") => {
   const numbers = Array.from({length: to - from + 1}, (_, index) => from + index)
   return {
-    s: [LISTS[list].open, '">', "</div>"],
-    0: place,
-    1: {
+    s: [LISTS[list].open, '" data-place="', '">', "</div>"],
+    0: target,
+    1: place,
+    2: {
       s: ['<div id="messages-', '" style="height: ', 'px">message ', "</div>"],
       k: {
         ...Object.fromEntries(numbers.map((n, index) => [index, {0: `${n}`, 1: `${tall[n] || 80}`, 2: `${n}`}])),
@@ -184,8 +211,16 @@ async function joined(page, from = 0) {
 // Answers a join with the page as the server draws it, and waits for its
 // last message to be there.
 async function answer(page, join, response, last) {
-  const [ref] = join.message
-  await page.evaluate(message => window.server.say(message), [ref, ref, TOPIC, "phx_reply", {status: "ok", response: {rendered: response}}])
+  await say(page, join, response)
+  await drawn(page, last)
+}
+
+// The server's answer to a join, which the page may not draw at once.
+const reply = response => ({status: "ok", response: {rendered: response}})
+const say = (page, join, response) =>
+  page.evaluate(message => window.server.say(message), [join.message[0], join.message[0], TOPIC, "phx_reply", reply(response)])
+
+async function drawn(page, last) {
   await page.waitForFunction(id => document.getElementById(id), `messages-${last}`)
   await page.evaluate(() => window.frames(3))
 }
@@ -264,25 +299,142 @@ for (const list of ["dashboard", "history"]) {
     assert.deepEqual({first: last.first, top: last.top}, {first: later.first, top: later.top})
   })
 
-  test(`a reader at the end of the ${list} page is not held back from it`, {skip}, async t => {
+  test(`a reader at the end of the ${list} page is at its end again, with what came`, {skip}, async t => {
+    // Second review of #299, point 1: the History page was left where
+    // the browser had it, with what came out of sight under it.
+    const held = list === "history" ? `${place}:end` : place
     const page = await open(t)
     const first = await joined(page)
-    await answer(page, first, rendered(list, place, 1, 40), 40)
+    await answer(page, first, rendered(list, held, 1, 40), 40)
     await scroll(page, list, -1)
     const before = await sight(page, list)
     assert.equal(before.toEnd, 0)
 
-    await comeBack(page, first, rendered(list, place, 1, 43, {3: 140}), 43)
+    const second = await comeBack(page, first, rendered(list, held, 1, 43, {3: 140}), 43)
+    // A History page that held the end says so when its reader is there.
+    assert.equal(second.message[4].params.place, held)
     const after = await sight(page, list)
+    assert.equal(after.toEnd, 0)
+  })
+
+  test(`the ${list} page keeps the message in sight when two joins are drawn one after the other`, {skip}, async t => {
+    // Second review of #299, point 3: the connection goes again before
+    // the first join's answer is drawn, and LiveView then draws both
+    // answers and tells the hooks between the two that the page is back.
+    const page = await open(t)
+    const first = await joined(page)
+    await answer(page, first, rendered(list, place, 1, 40), 40)
+    await scroll(page, list, 1000)
+    const before = await sight(page, list)
+
+    // A transition of LiveView's is running, so what the server sends
+    // waits for its end.
+    await page.evaluate(() => window.liveSocket.asyncTransition(new Promise(resolve => (window.release = resolve))))
+    await page.evaluate(() => window.server.lose())
+    const second = await joined(page, first.index + 1)
+    await say(page, second, rendered(list, place, 1, 43, {3: 140}))
+    await page.evaluate(() => window.server.lose())
+    const third = await joined(page, second.index + 1)
+    // Another message has grown between the two.
+    await say(page, third, rendered(list, place, 1, 44, {3: 140, 5: 200}))
+    assert.equal(await page.evaluate(() => !!document.getElementById("messages-41")), false)
+
+    await page.evaluate(() => window.release())
+    await drawn(page, 44)
+    const after = await sight(page, list)
+    assert.deepEqual({first: after.first, top: after.top}, {first: before.first, top: before.top})
+  })
+
+  test(`a jump to a message on the ${list} page goes on through a join that moved nothing`, {skip}, async t => {
+    // Second review of #299, point 4: the hooks wrote the scroll position
+    // at every join, and a write stops a scroll that is under way.
+    const page = await open(t)
+    const first = await joined(page)
+    await answer(page, first, rendered(list, place, 1, 40), 40)
+    await scroll(page, list, 0)
+
+    // What sets the page off to message 30: on the History page the
+    // server names it as the target, and in the conversation a reply's
+    // quote asks for it and the server says that it is on the page.
+    let begin = [null, null, TOPIC, "diff", {0: "messages-30"}]
     if (list === "dashboard") {
-      // The conversation keeps to its end, so the newest message is in
-      // sight.
-      assert.equal(after.toEnd, 0)
-    } else {
-      // The History page leaves the page where the browser has it. What
-      // came is under the last message the reader had, which has moved
-      // down with the one that grew.
-      assert.deepEqual({first: after.first, top: after.top}, {first: before.first, top: before.top + 60})
+      await page.evaluate(() => {
+        document.getElementById("messages").dataset.earlier = "true"
+        const detail = {id: "messages-30", seq: 30, href: "/"}
+        document.getElementById("messages-1").dispatchEvent(new CustomEvent("joseph:show-message", {bubbles: true, cancelable: true, detail}))
+      })
+      const asked = await page.waitForFunction(() => window.server.sent.find(message => message[3] === "event"))
+      const [join, ref] = await asked.jsonValue()
+      begin = [join, ref, TOPIC, "phx_reply", {status: "ok", response: {diff: {e: [["messages:show", {seq: 30, shown: true}]]}}}]
     }
+    const again = reply(rendered(list, place, 1, 40, {}, list === "history" ? "messages-30" : ""))
+
+    const jump = await page.evaluate(
+      async ([id, begin, topic, again]) => {
+        const el = window.scroller(id)
+        const from = window.server.sent.length
+        window.server.say(begin)
+        await window.frames(4)
+        // The page is on its way when the connection goes and comes back.
+        window.server.lose()
+        const join = await window.nextJoin(from)
+        window.server.say([join[0], join[0], topic, "phx_reply", again])
+        const at = el.scrollTop
+        await window.settled(el)
+        // How far the middle of message 30 is from the middle of what the
+        // reader sees.
+        const target = document.getElementById("messages-30").getBoundingClientRect()
+        const seen = id === "messages" ? el.getBoundingClientRect() : {top: 0, height: window.innerHeight}
+        const off = target.top + target.height / 2 - (seen.top + seen.height / 2)
+        return {at, wanted: el.scrollTop + off, off: Math.round(off)}
+      },
+      [LISTS[list].id, begin, TOPIC, again],
+    )
+    assert.ok(jump.at > 0 && jump.at < jump.wanted - 50, `the join came during the jump (${JSON.stringify(jump)})`)
+    assert.ok(Math.abs(jump.off) <= 1, `the jump arrived (${JSON.stringify(jump)})`)
   })
 }
+
+test("a reader at the bottom of an earlier part of a conversation keeps their place", {skip}, async t => {
+  // Second review of #299, point 1: the History page noted nothing for a
+  // reader at the bottom of the page, so the last message they had moved
+  // down with the one that grew.
+  const place = "history:3f2a:1"
+  const page = await open(t)
+  const first = await joined(page)
+  await answer(page, first, rendered("history", place, 1, 40), 40)
+  await scroll(page, "history", -1)
+  const before = await sight(page, "history")
+  assert.equal(before.toEnd, 0)
+
+  await comeBack(page, first, rendered("history", place, 1, 43, {3: 140}), 43)
+  const after = await sight(page, "history")
+  assert.deepEqual({first: after.first, top: after.top}, {first: before.first, top: before.top})
+})
+
+test("the History page says that it held the end only for a reader who is at the end", {skip}, async t => {
+  // Second review of #299, point 2: a page that held the end said so
+  // wherever its reader was, and the server then keeps the last 400
+  // messages, which can leave out the one the reader went back to.
+  const page = await open(t)
+  const first = await joined(page)
+  await answer(page, first, rendered("history", "history:3f2a:1:end", 1, 40), 40)
+  await scroll(page, "history", -1)
+
+  // The reader goes back while the page is offline.
+  await page.evaluate(() => {
+    window.server.offline = true
+    window.server.lose()
+  })
+  await scroll(page, "history", 1000)
+  const before = await sight(page, "history")
+  await page.evaluate(() => (window.server.offline = false))
+  const second = await joined(page, first.index + 1)
+  assert.equal(second.message[4].params.place, "history:3f2a:1")
+
+  // So the server draws from the first message on, and the reader's
+  // message is where it stood.
+  await answer(page, second, rendered("history", "history:3f2a:1", 1, 43, {3: 140}), 43)
+  const after = await sight(page, "history")
+  assert.deepEqual({first: after.first, top: after.top}, {first: before.first, top: before.top})
+})

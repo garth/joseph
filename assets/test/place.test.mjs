@@ -11,6 +11,19 @@ test("the place is what the view's list of messages carries", () => {
   assert.equal(place(view(list("dashboard:3f2a:412"))), "dashboard:3f2a:412")
 })
 
+test("a page that holds the end says so only for a reader who is at the end", () => {
+  // Second review of #299, point 2: it said so wherever the reader was,
+  // and the server then kept the last messages and not the reader's.
+  const page = scrollTop => ({scrollHeight: 2000, clientHeight: 400, scrollTop})
+  const held = view(list("history:3f2a:412:end"))
+  assert.equal(place(held, page(1600)), "history:3f2a:412:end")
+  assert.equal(place(held, page(1570)), "history:3f2a:412:end")
+  assert.equal(place(held, page(500)), "history:3f2a:412")
+  // A page that does not hold the end has nothing to leave out.
+  assert.equal(place(view(list("history:3f2a:412")), page(500)), "history:3f2a:412")
+  assert.equal(place(view(list("dashboard:3f2a:412")), page(500)), "dashboard:3f2a:412")
+})
+
 test("a view with no such list, or none at all, has no place", () => {
   assert.equal(place(view(null)), null)
   assert.equal(place(undefined), null)

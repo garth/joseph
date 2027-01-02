@@ -406,6 +406,27 @@ defmodule JosephWeb.HistoryLiveTest do
       assert place(view) == "history:#{session.id}:#{hd(seqs)}"
     end
 
+    test "a reader who went back on a page that held the end keeps the first message", %{
+      conn: conn,
+      session: session
+    } do
+      # Second review of #299, point 2: the browser leaves `end` out of
+      # the place for a reader who is not at the end of the page
+      # (assets/js/place.js), so what arrived meanwhile pushes nothing off
+      # the page.
+      seqs = for n <- 1..450, do: say(session, "Line #{n}").seq
+      {:ok, view, _html} = live(conn, ~p"/history/1")
+      view |> element("#history-earlier") |> render_click()
+      held = place(view)
+      assert String.ends_with?(held, ":end")
+
+      for n <- 1..30, do: say(session, "Said while the page was away #{n}")
+
+      again = rejoin(conn, String.replace_suffix(held, ":end", ""), ~p"/history/1")
+      assert on_page(again) == Enum.take(seqs, -400)
+      assert has_element?(again, "#history-later")
+    end
+
     test "takes no place from another conversation, another page or a made-up value", %{
       conn: conn,
       session: session

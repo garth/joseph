@@ -12,7 +12,8 @@ defmodule JosephWeb.Place do
   the page it is on, the conversation, the number of the first message it
   holds, and `end` when the page says that it held the conversation's
   last message too. `assets/js/place.js` sends the attribute back with
-  every join, as the connect parameter `place`, and the page reads it in
+  every join, as the connect parameter `place`, without `end` for a
+  reader who is not scrolled to the end of the page. The page reads it in
   its `mount/3` (`read/2`) and draws from that message on.
 
   The page as it is first sent has no place, so only a page that was
@@ -22,8 +23,9 @@ defmodule JosephWeb.Place do
   a limit of its own: `JosephWeb.DashboardLive` draws the latest page for
   a place that is more than a thousand messages back, and
   `JosephWeb.HistoryLive` reads a window of the 400 messages it holds at
-  most: the last 400 from the place on for a page that held the end, so
-  that it comes back to the end, and the first 400 for any other.
+  most: the last 400 from the place on for a reader who was at the end
+  of the conversation, so that the page comes back to the end, and the
+  first 400 for any other.
   """
 
   import Phoenix.LiveView, only: [connected?: 1, get_connect_params: 1]

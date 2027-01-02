@@ -13,7 +13,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 - A page that connects again keeps the messages it had loaded. You used to lose your place when you had scrolled back past the latest hundred messages and the connection dropped for a moment, or you went to another app and came back: the page showed the latest hundred again. Now the same messages are still in view, and what arrived meanwhile is at the end. Someone at the end of the conversation sees the newest messages, as before.
 - One reconnect loads a thousand messages at most. A page with more than that loaded starts from the latest hundred again, and so does a page that is reloaded.
-- The reader of an earlier conversation keeps its place the same way, within the 400 messages it holds. A page that was at the end of its conversation is at the end again, with what arrived meanwhile.
+- The reader of an earlier conversation keeps its place the same way, within the 400 messages it holds. If you were at the end of the conversation, you are at the end again, with what arrived meanwhile. If you had scrolled back, the messages you had are still there, and what no longer fits on the page is under **Later messages**.
 - The message you were reading stays where it was on the screen, also when a message above it has changed height meanwhile, as one that got a reaction has.
 - The update needs no step and no new version of the Android app. A page that is open reloads by itself, once, when it connects to the updated server, and keeps its place from then on. A page whose script is older than 19 December 2026 is not reloaded that way: it gets the new script when you go to another page or load it again, which in the Android app means closing the app and opening it.
 

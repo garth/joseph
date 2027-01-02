@@ -21,8 +21,8 @@ defmodule JosephWeb.HistoryLive do
 
   A page that connects again reads from the first message it had
   (`JosephWeb.Place`), as many as it holds at most, so a reader who went
-  back stays where they are, and a page that held the end of the
-  conversation holds it again.
+  back stays where they are, and a reader who was at the end of the
+  conversation is at its end again.
   """
 
   use JosephWeb, :live_view
@@ -146,12 +146,13 @@ defmodule JosephWeb.HistoryLive do
   end
 
   # What a page that connects again reads: from the first message it had,
-  # in this conversation, as many as it holds at most. A page that held
-  # the end reads the last of them, so that it is at the end again and
-  # follows it, and the oldest have left as they do when messages arrive.
-  # Any other reads the first, and what lies after those is a button
-  # away. Nil for a page with no place, and for a place that is in another
-  # conversation or holds no message.
+  # in this conversation, as many as it holds at most. A page whose
+  # reader was at the end of the conversation reads the last of them, so
+  # that it is at the end again and follows it, and the oldest have left
+  # as they do when messages arrive. Any other reads the first, and what
+  # lies after those is a button away: the browser says "end" only for a
+  # reader who is there. Nil for a page with no place, and for a place
+  # that is in another conversation or holds no message.
   defp kept({id, first, at_end?}, %{id: id}, through) do
     last = if at_end?, do: [before: through + 1], else: []
 
