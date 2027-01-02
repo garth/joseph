@@ -398,6 +398,50 @@ defmodule JosephWeb.DictationChannelTest do
       assert_closed()
     end
 
+    test "takes at once the recording a page already holds: it sends it again after a drop",
+         %{socket: socket, device: device} do
+      enable_dictation(max_seconds: 120)
+      whisper_says("all of it")
+      # The page has recorded for thirty seconds and its connection came back.
+      {:ok, _reply, channel} = start(socket, device, %{"held" => 30_000})
+
+      frames = frames(tone(25))
+      send_frames(channel, frames)
+      ref = push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_reply ref, :ok
+
+      assert_push "final", %{text: "all of it"}, 2000
+      assert_received {:whisper, _path, %{"file" => wav}}
+      assert byte_size(wav) == 44 + 25 * 32_000
+    end
+
+    test "a join that says nothing usable about what the page holds gets no more room",
+         %{socket: socket, device: device} do
+      enable_dictation(max_seconds: 120)
+
+      for held <- [-30_000, "30000", 30_000.5, nil] do
+        {:ok, _reply, channel} = start(socket, device, %{"held" => held})
+        Process.unlink(channel.channel_pid)
+
+        send_frames(channel, frames(tone(11)))
+        assert_push "error", %{reason: "too_fast"}
+        assert_closed()
+      end
+    end
+
+    test "a page that says it holds an hour gets no more than a dictation may be",
+         %{socket: socket, device: device} do
+      enable_dictation(max_seconds: 20)
+      whisper_says("twenty seconds")
+      {:ok, _reply, channel} = start(socket, device, %{"held" => 3_600_000})
+
+      send_frames(channel, frames(tone(25)))
+      assert_push "limit", %{}
+      assert_push "final", %{text: "twenty seconds"}, 2000
+      assert_received {:whisper, _path, %{"file" => wav}}
+      assert byte_size(wav) == 44 + 20 * 32_000
+    end
+
     test "refuses a frame that is not 16-bit audio", %{socket: socket, device: device} do
       {:ok, _reply, channel} = start(socket, device)
       Process.unlink(channel.channel_pid)

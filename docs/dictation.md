@@ -40,7 +40,9 @@ In the Android app, from version 0.4.1, holding the phone's power button can sta
 
 A Flic button in the Android app is planned and will drive dictation the same way; [push-to-talk-plan.md](push-to-talk-plan.md) has the plan.
 
-A dictation started with the microphone button does not pick up again after a dropped connection, and does not stop by itself after a silence.
+A dictation is not lost when the connection drops or the server restarts. The page keeps the recording in its memory until the text has arrived, and when the connection is back it sends the whole recording again, so the text arrives once, with no words missing. While you speak with no connection the recording goes on, up to the longest a dictation may be, and the page says that there is no connection. Once you have stopped, the message has **Try again** and **Discard**, and Escape or a tap on the microphone discards too. A recording waits five minutes for its connection; after that it is dropped and the page says so. It is never stored, in the browser or on the server. Reloading or closing the page loses a recording that has not become text yet, which is why the reload after an update waits for a dictation.
+
+A dictation started with the microphone button does not stop by itself after a silence.
 
 ### How well it corrects
 

@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 2 January 2027: a dictation survives a lost connection
+
+- A dictation is no longer lost when the connection drops for a moment or the server restarts while you speak, or before the text has come. The page keeps the recording and sends it again when the connection is back, and the text arrives once. It used to fail with "The connection to the server was lost", and what you had said was gone.
+- If the connection stays away, the message above the box says so. While you speak the recording goes on, up to the longest a dictation may be (two minutes unless you changed it). Once you have stopped you can **Try again** or **Discard**. A recording that has waited five minutes for its connection is dropped, and the message says that too. The recording is only ever in the page's memory.
+- The reload of a page after an update now waits for a dictation of any kind, until its text is in the box, and not only for one the assistant gesture started. It waits ten minutes at the most.
+- The update needs no step and no new version of the Android app. A page that is open reloads by itself, once, when it connects to the updated server. A dictation going on in that page at that moment is lost one last time, because the page still has the old script.
+
 ## 2 January 2027: old messages after the newest ones
 
 - A page that came back after its connection was lost could show old content: the conversation with older messages after the newest ones, and tasks, questions and widgets as they were before. It stayed that way until the page was loaded again, which in the Android app meant closing the app and opening it. It happened when the page was told of a change just before it noticed that the connection was gone, as a phone's page is when the app comes back from the background.

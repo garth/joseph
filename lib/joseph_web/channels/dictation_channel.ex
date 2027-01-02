@@ -11,6 +11,13 @@ defmodule JosephWeb.DictationChannel do
   cannot start a dictation. Logging the device out ends one that is open,
   with the error `unauthorised`. A device has one dictation at a time.
 
+  A channel that loses its connection ends, and its audio with it. The
+  page still has the recording, so it joins a new channel with a new
+  token and sends every frame again from 0, and the `stop` if the
+  recording has ended. Its join says how much audio it already holds
+  (`held`, in milliseconds, counted up to the longest a dictation may
+  be), and that much may come at once without being `too_fast`.
+
   Messages:
 
       page -> server  "audio"  binary: 4-byte frame number (big-endian,
@@ -163,7 +170,7 @@ defmodule JosephWeb.DictationChannel do
           frames: [],
           next: 0,
           bytes: 0,
-          started: System.monotonic_time(:millisecond),
+          started: System.monotonic_time(:millisecond) - held(params),
           state: :recording,
           task: nil,
           interim?: Dictation.interim?(),
@@ -245,6 +252,16 @@ defmodule JosephWeb.DictationChannel do
   end
 
   defp context(_params), do: %{}
+
+  # How much audio the page already holds, in milliseconds, which may then
+  # come at once (allowed/1): a page whose connection dropped sends the
+  # whole recording again on a new channel. No recording is longer than a
+  # dictation may be, so the claim buys no more audio than the limit
+  # allows anyway.
+  defp held(%{"held" => held}) when is_integer(held) and held > 0,
+    do: min(held, Dictation.max_seconds() * 1000)
+
+  defp held(_params), do: 0
 
   @impl true
   def handle_in(

@@ -8,13 +8,19 @@
 // press that started it has not yet lasted that long, and "assist" for one
 // the phone's assistant gesture started. `heldBefore` says
 // whether the user has ever dictated by holding, so that the tip about
-// holding is shown until they have.
-export function panelText({state, mode, heldBefore}) {
+// holding is shown until they have. `waiting` says that the connection is
+// away and the recording waits for it: while it records the panel says so,
+// and once it has stopped the panel makes way for the page's message, which
+// has the buttons to try again or to discard it.
+const WAITING = "No connection: what you say is kept and sent when it is back"
+
+export function panelText({state, mode, heldBefore, waiting = false}) {
   switch (state) {
     case "starting":
       return {hint: "Starting the microphone…", tip: "", stop: mode !== "hold"}
     case "listening":
-      if (mode === "hold") return {hint: "Release to stop", tip: "", stop: false}
+      if (mode === "hold") return {hint: "Release to stop", tip: waiting ? WAITING : "", stop: false}
+      if (waiting) return {hint: mode === "assist" ? "Listening" : "Tap to stop", tip: WAITING, stop: true}
       // The phone's assistant gesture (assist.js): a pause ends it.
       if (mode === "assist") return {hint: "Listening", tip: "Pause when you have finished, or tap to stop", stop: true}
       return {
@@ -23,7 +29,7 @@ export function panelText({state, mode, heldBefore}) {
         stop: true,
       }
     case "transcribing":
-      return {hint: "Transcribing…", tip: "", stop: false}
+      return waiting ? null : {hint: "Transcribing…", tip: "", stop: false}
     default:
       return null
   }

@@ -223,7 +223,9 @@ defmodule JosephWeb.ComposerComponents do
   `starting`, `listening`, `transcribing`, `error`, on the button because
   LiveView keeps the `data-` attributes of an ignored element in step with
   the server), the level meter (`--level`), the time and the live region
-  that says what is happening.
+  that says what is happening. `data-max-seconds` is the longest a
+  dictation may be, which ends a recording that has no connection to the
+  server to end it.
   """
   attr :id, :string, required: true
   attr :session, :string, default: nil
@@ -242,6 +244,7 @@ defmodule JosephWeb.ComposerComponents do
       data-live={"#{@id}-dictation-live"}
       data-session={@session}
       data-assist={@assist && "#{@id}-assist"}
+      data-max-seconds={Joseph.Dictation.max_seconds()}
       class="dictation flex shrink-0 items-end"
     >
       <span data-dictation-time class="dictation-time self-center text-xs tabular-nums text-ink-muted"></span>
