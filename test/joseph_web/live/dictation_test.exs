@@ -39,8 +39,6 @@ defmodule JosephWeb.DictationLiveTest do
     assert has_element?(view, "#message-mic[type=button][data-state=idle][aria-label=Dictate]")
     assert has_element?(view, "#message-dictation [data-dictation-status][role=status]")
     assert has_element?(view, "#message-dictation-message[role=alert][hidden][phx-update=ignore]")
-    # The longest a dictation may be, for a recording that has no connection.
-    assert has_element?(view, "#message-dictation[data-max-seconds='120']")
 
     # The row for live text, which the hook fills and the box never holds.
     assert has_element?(view, "#message-dictation[data-live=message-dictation-live]")

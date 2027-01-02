@@ -286,31 +286,25 @@ test("a dictation cancelled or failed lets the screen go", {skip}, async t => {
       await page.keyboard.press("Escape")
     },
     "an error from the server": () => page.evaluate(() => window.server.emit("error", {reason: "engine_failed"})),
-    // A lost connection ends nothing: the recording waits for the next
-    // one, and the screen with it (the next test). What ends it then lets
-    // the screen go.
-    "a recording discarded while its connection is away": async () => {
-      await speak(page)
-      await stopAndSend(page)
-      await page.evaluate(() => window.server.emit("phx_error"))
-      assert.equal(await state(page), "transcribing")
-      assert.equal(await held(page), 1)
-      await page.keyboard.press("Escape")
-    },
-    "a recording whose connection stayed away too long": async () => {
-      await speak(page)
-      await stopAndSend(page)
-      await page.evaluate(() => window.server.emit("phx_error"))
-      assert.equal(await held(page), 1)
-      // Six minutes on, the next try finds the recording too old to keep.
+    // A lost connection alone ends nothing: the channel joins again, and
+    // the screen is held until that join is refused.
+    "a lost connection that is refused when it joins again": async () => {
       await page.evaluate(() => {
-        const now = Date.now
-        Date.now = () => now() + 6 * 60_000
-        window.hook.retry()
-        Date.now = now
+        window.server.ok()
+        window.server.emit("phx_error")
       })
-      assert.equal(await state(page), "error")
+      assert.equal(await held(page), 1)
+      await page.evaluate(() => window.server.joinPush.answers.error({reason: "busy"}))
     },
+    "a connection lost while it waits for the text, and refused": async () => {
+      await page.evaluate(() => window.server.ok())
+      await speak(page)
+      await stopAndSend(page)
+      await page.evaluate(() => window.server.emit("phx_error"))
+      assert.equal(await held(page), 1)
+      await page.evaluate(() => window.server.joinPush.answers.error({reason: "busy"}))
+    },
+    "a join that times out": () => page.evaluate(() => window.server.joinPush.answers.timeout()),
   }
   for (const [name, end] of Object.entries(endings)) {
     await t.test(name, async () => {
@@ -329,30 +323,6 @@ test("a dictation cancelled or failed lets the screen go", {skip}, async t => {
     await holds(page, 0)
     assert.deepEqual(await page.evaluate(() => window.awake.reasons()), [])
   })
-})
-
-test("a recording that waits for its connection holds the screen", {skip}, async t => {
-  const page = await open(t)
-  const losses = {
-    "a lost connection": () => page.evaluate(() => {
-      window.server.ok()
-      window.server.emit("phx_error")
-    }),
-    "a join that times out": () => page.evaluate(() => window.server.joinPush.answers.timeout()),
-  }
-  for (const [name, lose] of Object.entries(losses)) {
-    await t.test(name, async () => {
-      await tap(page)
-      await holds(page, 1)
-      await lose()
-      assert.equal(await state(page), "listening")
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)))
-      assert.equal(await held(page), 1)
-      await page.keyboard.press("Escape")
-      await holds(page, 0)
-      assert.deepEqual(await page.evaluate(() => window.awake.reasons()), [])
-    })
-  }
 })
 
 test("the setting and a dictation each hold the screen on their own", {skip}, async t => {

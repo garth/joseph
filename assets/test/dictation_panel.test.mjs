@@ -37,16 +37,3 @@ test("a dictation the assistant gesture started says a pause or a tap ends it", 
   })
   assert.equal(panelText({state: "starting", mode: "assist", heldBefore: false}).stop, true)
 })
-
-test("a recording with no connection says that it is kept, and makes way for the page's message once it has stopped", () => {
-  const tip = "No connection: what you say is kept and sent when it is back"
-  assert.deepEqual(panelText({state: "listening", mode: "tap", heldBefore: false, waiting: true}), {
-    hint: "Tap to stop",
-    tip,
-    stop: true,
-  })
-  assert.deepEqual(panelText({state: "listening", mode: "hold", waiting: true}), {hint: "Release to stop", tip, stop: false})
-  assert.equal(panelText({state: "listening", mode: "assist", waiting: true}).tip, tip)
-  // The message under it has the buttons to try again or discard.
-  assert.equal(panelText({state: "transcribing", mode: "tap", waiting: true}), null)
-})
