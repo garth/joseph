@@ -48,9 +48,14 @@ defmodule JosephWeb.Layouts do
     ~H"""
     <div
       id="app"
-      phx-hook="Visibility"
       class={if(@fill, do: "app-fill overflow-hidden", else: "flex min-h-dvh flex-col")}
     >
+      <%!-- Tells the server whether this page is on screen (Visibility in
+      assets/js/hooks.js). LiveView locks a hook's element while one of its
+      events waits for the reply, and keeps the server's changes to what is
+      inside it until then. So this hook, like the two below, has an empty
+      element of its own and is never put on one that holds the page. --%>
+      <div id="visibility" phx-hook="Visibility" hidden></div>
       <%!-- Tells the server whether the user is using this page (assets/js/activity.js). --%>
       <div id="activity" phx-hook="Activity" hidden></div>
       <%!-- Ties this browser's push subscription to the device it is

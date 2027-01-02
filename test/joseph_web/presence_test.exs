@@ -40,6 +40,28 @@ defmodule JosephWeb.PresenceTest do
     assert Presence.looking_at?(device.id, ["dashboard"])
   end
 
+  test "the hooks that report on a page have empty elements of their own", %{conn: conn} do
+    # LiveView locks a hook's element while one of its events waits for the
+    # reply, and keeps the server's changes to that element until then. The
+    # Visibility hook was on the whole page (`#app`), so a report that got
+    # no reply, because the connection was lost, left LiveView with an old
+    # copy of the page, which a later reply wrote over the new one.
+    {:ok, view, html} = live(conn, ~p"/")
+    page = LazyHTML.from_fragment(html)
+
+    for {id, hook} <- [
+          {"visibility", "Visibility"},
+          {"activity", "Activity"},
+          {"push-claim", "PushClaim"}
+        ] do
+      assert has_element?(view, "##{id}[phx-hook='#{hook}'][hidden]")
+      assert page |> LazyHTML.query("##{id} > *") |> Enum.empty?()
+      assert page |> LazyHTML.query("##{id}") |> LazyHTML.text() |> String.trim() == ""
+    end
+
+    refute has_element?(view, "#app[phx-hook]")
+  end
+
   test "a session page is its own view", %{conn: conn, device: device} do
     session = Joseph.SessionHelpers.create_session()
     {:ok, _view, _html} = live(conn, ~p"/sessions/#{session.id}")
