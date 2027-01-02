@@ -52,6 +52,30 @@ While at its end the list also watches each item with a `ResizeObserver` (`watch
 `:latest` draws the latest page (first load, a change of filter, a reset), `:same` every message from `loaded_from` on (a topic renamed, a message refiled into the middle of the page), so a reader who went back is not thrown forward, and `:keep` leaves the messages alone.
 The line that loads earlier messages (`#messages-earlier`, `@earlier`) is an item of the stream, since anything else in a stream's container is never taken away; `head_line/2` puts it first again after a page went in above it (`stream/4` with `at: 0`, newest first) by deleting it and inserting it afresh, because a stream leaves an item that is already on the page where it is, and deletes it for good with the last page; `ScrollBottom`'s `keepFocus()` gives a reader who pressed it with the keyboard the focus on the new one.
 A change to a message before the page (`redraw/2`: a reaction, a refiling) changes only the counts: a `stream_insert` of something that is not on the page would put it at the end.
+A page that connects again keeps its reader's place.
+`#messages` carries `data-place`, which is the page's name, the conversation's id and `loaded_from` (`JosephWeb.Place.attr/5`); it is written only on a connected render, so a page's first connection is drawn as the page was sent.
+`assets/js/place.js` sends it back as the connect parameter `place`: LiveView calls the socket's `params` at every join with the element of the view that joins, and that element holds the list only when the same page joins again, since after a live navigation it is still empty.
+`JosephWeb.Place.read/2` reads the parameter in `mount/3` and takes nothing that is not a place of its own page, nor a number past the largest that SQLite holds, and the first `:latest` reading draws from that message on when the place is in the conversation the page shows and no more than `@rejoin_limit` (1,000) shown messages follow it.
+Past the limit, and at every later reading, `:latest` draws the latest page.
+What came while the page was away is at the end of what is drawn, a filter that shows fewer messages from there than a page holds gets its latest page (`page/3`), and a conversation begun meanwhile has another id, so the page shows its latest messages.
+The join draws the list again, so a message that changed height while the page was away, as one that got a reaction has, moves every message after it.
+LiveView takes a stream's items out of the list before it tells the list's hook of a join's patch, so `beforeUpdate` is too late to measure anything and the browser's own scroll anchoring has nothing to hold on to.
+The hook therefore notes the message in sight at each scroll and each change (`inSight/3` in `place.js`), with how far the list was scrolled just then, and the `updated/0` that draws a join scrolls by as much as that message has moved within the list (`shifted/2`).
+A scroll that went on after the message was noted is not such a move, and only a change of height above the message is, so a join that moved nothing writes no scroll position: a write stops a smooth scroll that is under way, such as the one to a message a quote leads to.
+A join that did move the message writes it, and stops such a scroll where it is.
+The hook tells a join's redraw by the number of joins LiveView counts for its view (`joined/1` reads `joinCount`, which is LiveView's own name and not part of its interface), and not by `disconnected/0` and `reconnected/0`.
+When the connection goes a second time before the first join's answer is drawn, as it can while a transition holds the answer back, LiveView draws both answers and calls `reconnected/0` after the first, so the second would go unnoticed.
+`ScrollBottom` does this for a reader who is not at the end, where it keeps to the end as always.
+`ScrollTarget` does it on the History page, with one exception: a reader at the end of a page that holds the conversation's last message is taken to the page's new end, with what came.
+At the bottom of an earlier part of a conversation the message in sight is kept like any other.
+`place/2` leaves `:end` out of the place unless the page is scrolled to its end as the join is sent, so a History reader who went back keeps the first message they had ([history.md](history.md)).
+`assets/test/place_dom.test.mjs` runs both hooks with LiveView's own client, in Chromium or WebKit, and checks that a join carries the place, two joins drawn one after the other, a jump that a join comes into, and the end of the History page; `assets/test/place.test.mjs` holds `app.js` to sending the place.
+A paging patch that waits behind a LiveView transition (`show/2` and `hide/2` in `CoreComponents`, 300 ms at most) when the connection goes is dropped, and the join sends the place from before it.
+The reader then has the messages they had, without the page that was on its way, and asks for it again: the dashboard at the next scroll near the head, the History page at the next press.
+A reload sends no place.
+Checked by hand on 2 January 2027 against a development server, in Chromium and in WebKit at a phone's size: with 400 messages loaded, the message at the top of the list stood at the same spot after the socket was dropped and joined again, twice in a row, and without the parameter the list went to its end; a join that drew 1,000 messages of a few paragraphs each took 1.3 s and a frame of 1.7 MB.
+It was not tried on a phone.
+The end of the History page, two joins drawn one after the other and a jump that a join comes into were checked in the browser tests alone.
 `Joseph.Sessions.events_at/2` reads a page's events by number.
 
 In the browser `ScrollBottom` does the rest (`assets/test/message_paging_dom.test.mjs`, which passes in WebKit too with `DOM_TEST_BROWSER=webkit`).
