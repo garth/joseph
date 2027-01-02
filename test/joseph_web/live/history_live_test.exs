@@ -327,7 +327,7 @@ defmodule JosephWeb.HistoryLiveTest do
       view |> element("#history-earlier") |> render_click()
       assert on_page(view) == Enum.take(seqs, -400)
       place = place(view)
-      assert place == "history:#{session.id}:#{Enum.at(seqs, 50)}"
+      assert place == "history:#{session.id}:#{Enum.at(seqs, 50)}:end"
 
       again = rejoin(conn, place, ~p"/history/1")
       assert on_page(again) == Enum.take(seqs, -400)
@@ -368,6 +368,44 @@ defmodule JosephWeb.HistoryLiveTest do
       assert on_page(again) == Enum.slice(seqs, 321, 129)
     end
 
+    test "a page that held the end comes back to the end", %{conn: conn, session: session} do
+      # Review of #299, point 2: what arrived while the page was away was
+      # behind Later messages, where the page follows nothing.
+      seqs = for n <- 1..450, do: say(session, "Line #{n}").seq
+      {:ok, view, _html} = live(conn, ~p"/history/1")
+      view |> element("#history-earlier") |> render_click()
+      assert on_page(view) == Enum.take(seqs, -400)
+      place = place(view)
+
+      missed = for n <- 1..30, do: say(session, "Said while the page was away #{n}").seq
+      all = seqs ++ missed
+
+      # The oldest leave the page, as they do when the messages arrive on
+      # a page that is connected.
+      again = rejoin(conn, place, ~p"/history/1")
+      assert on_page(again) == Enum.take(all, -400)
+      assert has_element?(again, "#history-earlier")
+      refute has_element?(again, "#history-later")
+      assert place(again) == "history:#{session.id}:#{Enum.at(all, 80)}:end"
+
+      new = say(session, "Said after the page came back").seq
+      assert List.last(on_page(again)) == new
+
+      # A page with room for them keeps its first message.
+      {:ok, view, _html} = live(conn, ~p"/history/1")
+      short = place(view)
+      assert short == "history:#{session.id}:#{Enum.at(all, -199)}:end"
+      more = for n <- 1..30, do: say(session, "And more #{n}").seq
+      again = rejoin(conn, short, ~p"/history/1")
+      assert on_page(again) == Enum.take(all ++ [new] ++ more, -230)
+
+      # A page on an earlier window says nothing of the end, and stays.
+      view |> element("#history-earlier") |> render_click()
+      view |> element("#history-earlier") |> render_click()
+      assert has_element?(view, "#history-later")
+      assert place(view) == "history:#{session.id}:#{hd(seqs)}"
+    end
+
     test "takes no place from another conversation, another page or a made-up value", %{
       conn: conn,
       session: session
@@ -382,6 +420,9 @@ defmodule JosephWeb.HistoryLiveTest do
             "history:#{new.id}:#{hd(seqs)}; drop",
             "history:#{new.id}:0",
             "history:#{new.id}:#{List.last(seqs) + 1000}",
+            # Review of #299, point 1: a number SQLite cannot hold.
+            "history:#{new.id}:9223372036854775808",
+            "history:#{new.id}:99999999999999999999999999",
             hd(seqs),
             %{"history" => hd(seqs)}
           ] do

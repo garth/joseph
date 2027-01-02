@@ -1,5 +1,6 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
+import {readFileSync} from "node:fs"
 import {place} from "../js/place.js"
 
 // A view's element, as far as place() looks at it.
@@ -14,4 +15,23 @@ test("a view with no such list, or none at all, has no place", () => {
   assert.equal(place(view(null)), null)
   assert.equal(place(undefined), null)
   assert.equal(place({}), null)
+})
+
+test("app.js sends the place with every join of the LiveSocket it connects", () => {
+  // Review of #299, point 5: nothing failed when app.js did not send it.
+  // The browser tests build a LiveSocket of their own, so they pass
+  // whatever the app gives to its own.
+  const app = readFileSync(new URL("../js/app.js", import.meta.url), "utf8")
+
+  assert.match(app, /^import \{place\} from "\.\/place"$/m)
+  // One LiveSocket, whose parameters are worked out at each join, for the
+  // view that joins, with the place among them as the browser tests give
+  // it to theirs.
+  assert.equal(app.match(/new LiveSocket\(/g)?.length, 1)
+  const start = app.indexOf("new LiveSocket(")
+  const options = app.slice(start, app.indexOf("\n})", start))
+  assert.match(options, /^  params: view => \(\{.*\bplace: place\(view\)[,}]/m)
+
+  const fixture = readFileSync(new URL("./place_dom.test.mjs", import.meta.url), "utf8")
+  assert.ok(fixture.includes("params: view => ({place: place(view)})"))
 })

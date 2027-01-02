@@ -21,7 +21,8 @@ defmodule JosephWeb.HistoryLive do
 
   A page that connects again reads from the first message it had
   (`JosephWeb.Place`), as many as it holds at most, so a reader who went
-  back stays where they are.
+  back stays where they are, and a page that held the end of the
+  conversation holds it again.
   """
 
   use JosephWeb, :live_view
@@ -145,11 +146,18 @@ defmodule JosephWeb.HistoryLive do
   end
 
   # What a page that connects again reads: from the first message it had,
-  # in this conversation, as many as it holds at most, so that what lies
-  # after those is a button away. Nil for a page with no place, and for a
-  # place that is in another conversation or holds no message.
-  defp kept({id, first}, %{id: id}, through) do
-    window = History.window(id, after: first - 1, limit: @max_items, through: through)
+  # in this conversation, as many as it holds at most. A page that held
+  # the end reads the last of them, so that it is at the end again and
+  # follows it, and the oldest have left as they do when messages arrive.
+  # Any other reads the first, and what lies after those is a button
+  # away. Nil for a page with no place, and for a place that is in another
+  # conversation or holds no message.
+  defp kept({id, first, at_end?}, %{id: id}, through) do
+    last = if at_end?, do: [before: through + 1], else: []
+
+    window =
+      History.window(id, [after: first - 1, limit: @max_items, through: through] ++ last)
+
     if window.events != [], do: window
   end
 
@@ -431,7 +439,7 @@ defmodule JosephWeb.HistoryLive do
           phx-update="stream"
           phx-hook="ScrollTarget"
           data-target={@at && "messages-#{@at}"}
-          data-place={Place.attr(@socket, :history, @conversation.id, @first_seq)}
+          data-place={Place.attr(@socket, :history, @conversation.id, @first_seq, not @later?)}
           aria-label={"Messages of conversation #{@conversation.number}"}
           class="space-y-3.5 px-1 pb-4"
         >

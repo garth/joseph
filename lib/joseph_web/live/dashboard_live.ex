@@ -3250,7 +3250,7 @@ defmodule JosephWeb.DashboardLive do
         page =
           case {messages, place} do
             {:same, _place} -> page(shown, socket.assigns.loaded_from)
-            {:latest, {id, from}} when id == coordinator.id -> page(shown, from, @rejoin_limit)
+            {:latest, {id, from, _}} when id == coordinator.id -> page(shown, from, @rejoin_limit)
             {:latest, _place} -> page(shown, nil)
           end
 

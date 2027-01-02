@@ -380,6 +380,8 @@ defmodule JosephWeb.DashboardMessagesPagingTest do
             "history:#{coordinator.id}:#{first}",
             "dashboard:#{coordinator.id}:#{first}; drop",
             "dashboard:#{coordinator.id}:-5",
+            # Review of #299, point 1: a number SQLite cannot hold.
+            "dashboard:#{coordinator.id}:9223372036854775808",
             "dashboard:#{coordinator.id}",
             String.duplicate("dashboard:", 1000),
             first,
