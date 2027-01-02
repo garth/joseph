@@ -60,6 +60,7 @@ import {onReload, takeReloaded} from "./stale_page"
 import {installCopyCommand} from "./copy_command"
 import {installLoginScan} from "./login_scan"
 import {keepLogin} from "./keep_login"
+import {staleCopyGuard} from "./stale_copies"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 // An old link to one schedule (/schedules#schedule-<id>) opens it in the
@@ -81,6 +82,9 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone(), reloaded}),
+  // A page that connects again must not get an old copy of itself written
+  // over what it was just sent (stale_copies.js).
+  dom: {onPatchStart: staleCopyGuard()},
   hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, PermissionCard, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, KeepScreenOnSetting, ReadAloud, ReadAloudSetting, AssistantSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
 })
 

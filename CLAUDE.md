@@ -186,6 +186,7 @@ Web UI:
 
 - Nothing but stream items may go inside a stream's container that has a `limit` (`#history-messages`), and LiveView re-appends a stream's items on every reset, which drops the focus ([history.md](docs/architecture/history.md), [web-ui.md](docs/architecture/web-ui.md)).
 - `data-own={false}` renders nothing in HEEx, so select with `:not([data-own])`.
+- LiveView locks a hook's element while one of its events waits for the reply, and holds back the server's changes to everything inside it until then. A hook that reports to the server by itself, as `Visibility` and `Activity` do, gets an empty element of its own and never one that holds part of the page ([web-ui.md](docs/architecture/web-ui.md)).
 - LiveView applies a JS command's classes a frame later, so a hook that follows one waits two frames ([topics.md](docs/architecture/topics.md)).
 - Text on glass uses the inks (`text-ink`, `text-ink-muted`, `text-ink-faint`), never `text-base-content/NN`. daisyUI's own `glass` class is excluded. Each blurred surface costs the browser a pass, so messages and cards are `glass-solid` ([web-ui.md](docs/architecture/web-ui.md)).
 - Pairs that must change together: `Joseph.Sessions.group/1` and `group_rank_sql/0`; `duration_label/1` and `duration` in `assets/js/hooks.js`; the `--motion-*` tokens in `app.css` and the timings in `list_motion.js`; the Android launcher icon's two layers; `icons/icon.svg` with its PNG renderings and `favicon.ico`.
