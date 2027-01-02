@@ -459,7 +459,7 @@ defmodule JosephWeb.SchedulesPanelTest do
       {:ok, view, _html} = conn |> from("America/Toronto") |> live(~p"/")
 
       view
-      |> element("#app")
+      |> element("#visibility")
       |> render_hook("visibility", %{"visible" => true, "time_zone" => "Europe/Lisbon"})
 
       assert Auth.time_zone(device.id) == "Europe/Lisbon"
@@ -475,7 +475,7 @@ defmodule JosephWeb.SchedulesPanelTest do
 
         # The page still works, and so does the event that carries it.
         view
-        |> element("#app")
+        |> element("#visibility")
         |> render_hook("visibility", %{"visible" => true, "time_zone" => bad})
 
         assert found?(view, "schedules", "#schedules-panel")

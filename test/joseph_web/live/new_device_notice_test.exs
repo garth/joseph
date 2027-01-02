@@ -86,7 +86,7 @@ defmodule JosephWeb.NewDeviceNoticeTest do
     assert_push_event view, "logins_shown", %{ids: [^id], notice: text}
     # The browser finds this text on the page before it says so.
     assert notice(view) =~ text
-    render_hook(element(view, "#app"), "logins_seen", %{"ids" => [id]})
+    render_hook(element(view, "#visibility"), "logins_seen", %{"ids" => [id]})
 
     {:ok, again, _html} = live(conn, ~p"/")
     refute has_element?(again, "#flash-info")
@@ -116,7 +116,7 @@ defmodule JosephWeb.NewDeviceNoticeTest do
     {:ok, again, _html} = live(conn, ~p"/")
     assert notice(again) =~ "reported as Safari on iOS"
 
-    render_hook(element(again, "#app"), "logins_seen", %{"ids" => [id]})
+    render_hook(element(again, "#visibility"), "logins_seen", %{"ids" => [id]})
     {:ok, third, _html} = live(conn, ~p"/")
     refute has_element?(third, "#flash-info")
   end
@@ -134,7 +134,7 @@ defmodule JosephWeb.NewDeviceNoticeTest do
     assert notice(view) =~ "New login with a login code"
     assert notice(view) =~ "(ID #{Auth.short_id(intruder)})"
 
-    render_hook(element(view, "#app"), "logins_seen", %{"ids" => [intruder.id]})
+    render_hook(element(view, "#visibility"), "logins_seen", %{"ids" => [intruder.id]})
     {:ok, next, _html} = live(conn, ~p"/")
     refute has_element?(next, "#flash-info")
   end
