@@ -6,6 +6,7 @@ import {ListMotion} from "./list_motion.js"
 import {restoreReply, reveal} from "./reply.js"
 import {heldFlag} from "./ptt.js"
 import {loginsSeen} from "./logins_seen.js"
+import {atPageEnd, holdsEnd, inSight, joined, moved, shifted} from "./place.js"
 
 // Keeps a scrolling list at its end as items arrive, unless the reader
 // has scrolled back to look at something. It also stays at its end when
@@ -35,6 +36,13 @@ import {loginsSeen} from "./logins_seen.js"
 // change of size, a patch), since a patch has already taken items away by
 // the time the hook is told of it.
 //
+// A page that lost its connection is drawn again when it joins, and an
+// item that changed height meanwhile moves the ones after it. So for a
+// reader who is not at the end the hook also notes the item in sight, and
+// at each join puts it back where it stood (place.js). It writes the
+// scroll position only when the item has moved: a write stops a scroll
+// that is under way, such as the way to an item a quote leads to.
+//
 // A reply's quote that leads to an item the page has not loaded asks for
 // it (`joseph:show-message` from reply.js), the server loads back to it
 // and answers with `messages:show`, and the list goes to the item, or
@@ -57,6 +65,7 @@ export const ScrollBottom = {
     this.seen = new Set()
     this.filter = this.el.dataset.filter
     this.fresh()
+    joined(this)
 
     const jump = document.getElementById(this.el.dataset.jump)
     this.button = jump && jump.querySelector("button")
@@ -118,6 +127,7 @@ export const ScrollBottom = {
   },
   updated() {
     const moving = this.motion ? this.motion.update() : []
+    const again = joined(this)
     this.watchItems()
     // A new filter, or none, is a list read afresh: it starts at its end,
     // and nothing in it counts as new.
@@ -136,7 +146,8 @@ export const ScrollBottom = {
     if (this.atEnd) {
       this.follow(moving)
     } else {
-      if (above > 0) this.keepPlace()
+      if (again) this.keepPlace(shifted(this.sight, this.el.scrollTop))
+      else if (above > 0) this.keepPlace(moved(this.place))
       if (fresh > 0) {
         this.unseen += fresh
         this.show()
@@ -200,21 +211,24 @@ export const ScrollBottom = {
     })
     return {fresh, above}
   },
-  // Notes where the first item stands on the screen.
+  // Notes where the first item stands on the screen, for the items that
+  // go in above it, and for a reader who is not at the end the item in
+  // sight, for a join.
   mark() {
     let first = this.el.firstElementChild
     while (first && !isItem(first)) first = first.nextElementSibling
     this.place = first ? {el: first, top: first.getBoundingClientRect().top} : null
+    this.sight = this.atEnd ? null : inSight(this.el, this.el.getBoundingClientRect().top, this.el.scrollTop)
   },
-  // After items were added above: the item that was first is put back
-  // where it stood on the screen. Chromium and Firefox keep a scrolled
-  // list in place themselves and the item has then not moved; WebKit does
-  // not, and nor does any browser for a list scrolled to its very top.
-  keepPlace() {
-    const place = this.place
-    if (!place || !place.el.isConnected) return
-    const moved = place.el.getBoundingClientRect().top - place.top
-    if (Math.abs(moved) >= 1) this.el.scrollTop += moved
+  // After items were added above, or the page joined again: the item that
+  // was noted is put back where it stood on the screen. Chromium and
+  // Firefox keep a scrolled list in place themselves when items go in
+  // above and the item has then not moved; WebKit does not, and nor does
+  // any browser for a list scrolled to its very top, or for a join. The
+  // list is scrolled by as much as the item has moved (`by`), and is left
+  // alone when that is nothing, so that a scroll under way goes on.
+  keepPlace(by) {
+    if (by) this.el.scrollTop += by
   },
   // The reader pressed the line with the keyboard and it was replaced:
   // the focus goes to the new line, or to the list when the last page has
@@ -387,12 +401,43 @@ export const ScrollBottom = {
 // (`data-target` names its element) and marks it until the reader moves
 // on. The header floats over the page, so the message keeps clear of it
 // (`scroll-mt-24`).
+//
+// A page that joins again keeps the message in sight where it stood, as
+// the conversation does (place.js). The message is noted at each scroll
+// and each change. A reader at the end of a page that holds its
+// conversation's last message is there for what comes, so that page goes
+// to its new end, as long as it still holds the end. At the bottom of an
+// earlier part of the conversation the message in sight is kept like any
+// other. Nothing is written when nothing has moved, since a write stops
+// a scroll that is under way, such as the one to the target.
 export const ScrollTarget = {
   mounted() {
+    joined(this)
     this.go()
+    this.scrolled = () => this.mark()
+    window.addEventListener("scroll", this.scrolled, {passive: true})
+    this.mark()
   },
   updated() {
     this.go()
+    if (joined(this)) this.keepPlace()
+    this.mark()
+  },
+  destroyed() {
+    window.removeEventListener("scroll", this.scrolled)
+  },
+  mark() {
+    this.atEnd = holdsEnd(this.el) && atPageEnd()
+    this.place = inSight(this.el, 0, document.scrollingElement.scrollTop)
+  },
+  keepPlace() {
+    const page = document.scrollingElement
+    if (this.atEnd && holdsEnd(this.el)) {
+      if (page.scrollHeight - page.scrollTop - page.clientHeight >= 1) window.scrollTo(0, page.scrollHeight)
+      return
+    }
+    const by = shifted(this.place, page.scrollTop)
+    if (by) window.scrollBy(0, by)
   },
   go() {
     const id = this.el.dataset.target

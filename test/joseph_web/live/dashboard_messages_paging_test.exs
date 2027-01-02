@@ -279,6 +279,129 @@ defmodule JosephWeb.DashboardMessagesPagingTest do
     end
   end
 
+  describe "a page that connects again" do
+    # The place the page would send as it joins again: what its list of
+    # messages carries, as assets/js/place.js reads it.
+    defp place(view) do
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#messages[data-place]")
+      |> LazyHTML.attribute("data-place")
+      |> List.first()
+    end
+
+    defp rejoin(conn, place, path \\ ~p"/") do
+      {:ok, view, _html} = conn |> put_connect_params(%{"place" => place}) |> live(path)
+      view
+    end
+
+    test "keeps the messages a reader went back to, and adds what came meanwhile", %{
+      conn: conn,
+      coordinator: coordinator
+    } do
+      seqs = fill(coordinator, 230)
+      # The page as it is first sent has no place yet, so the first
+      # connection draws the latest page as it always did.
+      refute conn |> get(~p"/") |> html_response(200) =~ "data-place"
+      {:ok, view, _html} = live(conn, ~p"/")
+      earlier(view)
+      assert on_page(view) == Enum.take(seqs, -200)
+      place = place(view)
+      assert place == "dashboard:#{coordinator.id}:#{Enum.at(seqs, 30)}"
+
+      new = say(coordinator, "Said while the page was away")
+      again = rejoin(conn, place)
+      assert on_page(again) == Enum.take(seqs, -200) ++ [new]
+      assert hd(items(again)) == "messages-earlier"
+      # It joins again from the same place the next time too.
+      assert place(again) == place
+      # And goes further back from there.
+      earlier(again)
+      assert on_page(again) == seqs ++ [new]
+    end
+
+    test "shows a reader at the end what came while the page was away", %{
+      conn: conn,
+      coordinator: coordinator
+    } do
+      seqs = fill(coordinator, 120)
+      {:ok, view, _html} = live(conn, ~p"/")
+      place = place(view)
+
+      new = fill(coordinator, 30)
+      again = rejoin(conn, place)
+      assert on_page(again) == Enum.take(seqs, -100) ++ new
+    end
+
+    test "keeps a place under a topic, and one a reply's quote led to", %{
+      conn: conn,
+      coordinator: coordinator
+    } do
+      garden = fill(coordinator, 150, ["Garden"])
+      fill(coordinator, 20, ["Taxes"])
+      id = Enum.find_value(Topics.list(coordinator.id), &(&1.name == "Garden" && &1.id))
+      {:ok, view, _html} = live(conn, ~p"/?topic=#{id}")
+      assert on_page(view) == Enum.take(garden, -100)
+
+      render_hook(view, "show_message", %{"seq" => Enum.at(garden, 20)})
+      assert on_page(view) == Enum.drop(garden, 15)
+
+      again = rejoin(conn, place(view), ~p"/?topic=#{id}")
+      assert on_page(again) == Enum.drop(garden, 15)
+    end
+
+    test "draws the latest page when the place is more than a thousand messages back", %{
+      conn: conn,
+      coordinator: coordinator
+    } do
+      seqs = fill(coordinator, 1002)
+
+      # A thousand messages are drawn.
+      again = rejoin(conn, "dashboard:#{coordinator.id}:#{Enum.at(seqs, 2)}")
+      assert on_page(again) == Enum.drop(seqs, 2)
+
+      # One more is past what a page may ask for.
+      again = rejoin(conn, "dashboard:#{coordinator.id}:#{Enum.at(seqs, 1)}")
+      assert on_page(again) == Enum.take(seqs, -100)
+      assert place(again) == "dashboard:#{coordinator.id}:#{Enum.at(seqs, -100)}"
+    end
+
+    test "takes no place from another conversation, another page or a made-up value", %{
+      conn: conn,
+      coordinator: coordinator
+    } do
+      seqs = fill(coordinator, 120)
+      latest = Enum.take(seqs, -100)
+      first = hd(seqs)
+
+      for place <- [
+            "dashboard:#{Ecto.UUID.generate()}:#{first}",
+            "history:#{coordinator.id}:#{first}",
+            "dashboard:#{coordinator.id}:#{first}; drop",
+            "dashboard:#{coordinator.id}:-5",
+            # Review of #299, point 1: a number SQLite cannot hold.
+            "dashboard:#{coordinator.id}:9223372036854775808",
+            "dashboard:#{coordinator.id}",
+            String.duplicate("dashboard:", 1000),
+            first,
+            %{"dashboard" => first},
+            ["dashboard", coordinator.id, first]
+          ] do
+        assert on_page(rejoin(conn, place)) == latest
+      end
+
+      # The same number in a conversation begun since then names nothing.
+      {:ok, view, _html} = live(conn, ~p"/")
+      earlier(view)
+      place = place(view)
+      view |> element("#new-conversation") |> render_click()
+      new = Sessions.coordinator()
+      fresh = fill(new, 120)
+      assert on_page(rejoin(conn, place)) == Enum.take(fresh, -100)
+    end
+  end
+
   test "a new conversation starts from its own first page", %{
     conn: conn,
     coordinator: coordinator
