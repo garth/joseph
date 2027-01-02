@@ -289,6 +289,107 @@ defmodule JosephWeb.HistoryLiveTest do
     refute has_element?(view, "#history-later")
   end
 
+  describe "a page that connects again" do
+    # The numbers of the messages on the page, in order.
+    defp on_page(view) do
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#history-messages > [id^='messages-']")
+      |> Enum.map(&(&1 |> LazyHTML.attribute("id") |> hd()))
+      |> Enum.map(fn "messages-" <> seq -> String.to_integer(seq) end)
+    end
+
+    # The place the page would send as it joins again: what its list of
+    # messages carries, as assets/js/place.js reads it.
+    defp place(view) do
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#history-messages[data-place]")
+      |> LazyHTML.attribute("data-place")
+      |> List.first()
+    end
+
+    defp rejoin(conn, place, path) do
+      {:ok, view, _html} = conn |> put_connect_params(%{"place" => place}) |> live(path)
+      view
+    end
+
+    test "keeps the messages a reader went back to", %{conn: conn, session: session} do
+      seqs = for n <- 1..450, do: say(session, "Line #{n}").seq
+
+      # The page as it is first sent has no place yet.
+      refute conn |> get(~p"/history/1") |> html_response(200) =~ "data-place"
+      {:ok, view, _html} = live(conn, ~p"/history/1")
+      assert on_page(view) == Enum.take(seqs, -200)
+
+      view |> element("#history-earlier") |> render_click()
+      assert on_page(view) == Enum.take(seqs, -400)
+      place = place(view)
+      assert place == "history:#{session.id}:#{Enum.at(seqs, 50)}"
+
+      again = rejoin(conn, place, ~p"/history/1")
+      assert on_page(again) == Enum.take(seqs, -400)
+      assert has_element?(again, "#history-earlier")
+      refute has_element?(again, "#history-later")
+      assert place(again) == place
+
+      # It still follows the conversation.
+      new = say(session, "Said after the page came back").seq
+      assert List.last(on_page(again)) == new
+    end
+
+    test "keeps an earlier window, with the later messages a button away", %{
+      conn: conn,
+      session: session
+    } do
+      seqs = for n <- 1..450, do: say(session, "Line #{n}").seq
+      first = hd(seqs)
+
+      # A page that had gone back to the start holds the first 400.
+      again = rejoin(conn, "history:#{session.id}:#{first}", ~p"/history/1")
+      assert on_page(again) == Enum.take(seqs, 400)
+      refute has_element?(again, "#history-earlier")
+
+      again |> element("#history-later") |> render_click()
+      assert List.last(on_page(again)) == List.last(seqs)
+
+      # A place a search hit was left for wins over the hit.
+      middle = Enum.at(seqs, 300)
+      again = rejoin(conn, "history:#{session.id}:#{first}", ~p"/history/1?at=#{middle}")
+      assert on_page(again) == Enum.take(seqs, 400)
+      assert has_element?(again, "#messages-#{middle}[data-target='true']")
+
+      # The place is for the page as it joins. A message the reader goes
+      # to afterwards is opened round as ever.
+      late = Enum.at(seqs, 420)
+      render_patch(again, ~p"/history/1?at=#{late}")
+      assert on_page(again) == Enum.slice(seqs, 321, 129)
+    end
+
+    test "takes no place from another conversation, another page or a made-up value", %{
+      conn: conn,
+      session: session
+    } do
+      for n <- 1..250, do: say(session, "Line #{n}")
+      new = reset()
+      seqs = for n <- 1..250, do: say(new, "Later line #{n}").seq
+
+      for place <- [
+            "history:#{session.id}:#{hd(seqs)}",
+            "dashboard:#{new.id}:#{hd(seqs)}",
+            "history:#{new.id}:#{hd(seqs)}; drop",
+            "history:#{new.id}:0",
+            "history:#{new.id}:#{List.last(seqs) + 1000}",
+            hd(seqs),
+            %{"history" => hd(seqs)}
+          ] do
+        assert on_page(rejoin(conn, place, ~p"/history/2")) == Enum.take(seqs, -200)
+      end
+    end
+  end
+
   @tag :logged_out
   test "needs a logged-in browser", %{conn: conn} do
     assert {:error, {:redirect, %{to: "/login"}}} = live(conn, ~p"/history/1")

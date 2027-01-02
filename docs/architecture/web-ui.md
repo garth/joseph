@@ -52,6 +52,15 @@ While at its end the list also watches each item with a `ResizeObserver` (`watch
 `:latest` draws the latest page (first load, a change of filter, a reset), `:same` every message from `loaded_from` on (a topic renamed, a message refiled into the middle of the page), so a reader who went back is not thrown forward, and `:keep` leaves the messages alone.
 The line that loads earlier messages (`#messages-earlier`, `@earlier`) is an item of the stream, since anything else in a stream's container is never taken away; `head_line/2` puts it first again after a page went in above it (`stream/4` with `at: 0`, newest first) by deleting it and inserting it afresh, because a stream leaves an item that is already on the page where it is, and deletes it for good with the last page; `ScrollBottom`'s `keepFocus()` gives a reader who pressed it with the keyboard the focus on the new one.
 A change to a message before the page (`redraw/2`: a reaction, a refiling) changes only the counts: a `stream_insert` of something that is not on the page would put it at the end.
+A page that connects again keeps its reader's place.
+`#messages` carries `data-place`, which is the page's name, the conversation's id and `loaded_from` (`JosephWeb.Place.attr/4`); it is written only on a connected render, so a page's first connection is drawn as the page was sent.
+`assets/js/place.js` sends it back as the connect parameter `place`: LiveView calls the socket's `params` at every join with the element of the view that joins, and that element holds the list only when the same page joins again, since after a live navigation it is still empty.
+`JosephWeb.Place.read/2` reads the parameter in `mount/3` and takes nothing that is not a place of its own page, and the first `:latest` reading draws from that message on when the place is in the conversation the page shows and no more than `@rejoin_limit` (1,000) shown messages follow it.
+Past the limit, and at every later reading, `:latest` draws the latest page.
+What came while the page was away is at the end of what is drawn, a filter that shows fewer messages from there than a page holds gets its latest page (`page/3`), and a conversation begun meanwhile has another id, so the page shows its latest messages.
+A reload sends no place.
+Checked by hand on 2 January 2027 against a development server, in Chromium and in WebKit at a phone's size: with 400 messages loaded, the message at the top of the list stood at the same spot after the socket was dropped and joined again, twice in a row, and without the parameter the list went to its end; a join that drew 1,000 messages of a few paragraphs each took 1.3 s and a frame of 1.7 MB.
+It was not tried on a phone.
 `Joseph.Sessions.events_at/2` reads a page's events by number.
 
 In the browser `ScrollBottom` does the rest (`assets/test/message_paging_dom.test.mjs`, which passes in WebKit too with `DOM_TEST_BROWSER=webkit`).

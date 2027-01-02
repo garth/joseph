@@ -37,7 +37,9 @@ defmodule JosephWeb.DashboardLive do
   `loaded_from` the number of the first one on the page, so every message
   from there on is on the page and none before it is. A reply's quote that
   leads to a message before the page loads the messages back to it
-  (`show_message`).
+  (`show_message`). A page that connects again is drawn from the message
+  it had first (`JosephWeb.Place`), so a reader who went back stays where
+  they are.
   """
 
   use JosephWeb, :live_view
@@ -61,6 +63,7 @@ defmodule JosephWeb.DashboardLive do
   alias JosephWeb.AttachmentUploads
   alias JosephWeb.NeedsActions
   alias JosephWeb.NeedsComponents
+  alias JosephWeb.Place
 
   require Logger
 
@@ -72,6 +75,10 @@ defmodule JosephWeb.DashboardLive do
   # The messages drawn at first, and the messages each step back adds
   # above them.
   @page_size 100
+  # The most messages a page that connects again is drawn with, when it
+  # names the first message it had. A page that had more draws the latest
+  # page, as one that connects for the first time does.
+  @rejoin_limit 1000
   # The messages loaded before one that a reply's quote leads to, so that
   # it does not stand at the very head of the list.
   @lead_in 5
@@ -106,6 +113,9 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:unseen, %{})
       |> assign(:shown_ids, MapSet.new())
       |> assign(:loaded_from, nil)
+      # The place the page had when it lost its connection, for the first
+      # reading of the conversation, or nil.
+      |> assign(:place, Place.read(socket, :dashboard))
       |> assign(:earlier?, false)
       |> assign(:pinned, MapSet.new())
       |> assign(:hidden_count, 0)
@@ -474,6 +484,7 @@ defmodule JosephWeb.DashboardLive do
             data-jump="messages-jump"
             data-filter={view_key(assigns)}
             data-earlier={to_string(@earlier?)}
+            data-place={Place.attr(@socket, :dashboard, coordinator_id(@coordinator), @loaded_from)}
             aria-label={messages_label(view(assigns))}
             tabindex="-1"
             class="under-scroll -mx-2 space-y-3.5 overflow-y-auto px-2 outline-none"
@@ -3193,14 +3204,23 @@ defmodule JosephWeb.DashboardLive do
   # on `#messages`, which `add_message/2` and `redraw/2` turn on for a
   # live change). `:latest` draws the latest page of it, and `:same` every
   # message from the first that is on the page now, so that a reader who
-  # went back stays where they are.
+  # went back stays where they are. The first reading of a page that
+  # connects again is drawn from the first message the page had, if that
+  # was in this conversation and no more than `@rejoin_limit` messages
+  # are shown from there on.
   defp load_coordinator(socket, messages \\ :latest)
 
   defp load_coordinator(socket, :keep), do: assign(socket, :coordinator, Sessions.coordinator())
 
   defp load_coordinator(socket, messages) when messages in [:latest, :same] do
     coordinator = Sessions.coordinator()
-    socket = socket |> assign(:coordinator, coordinator) |> assign(:message_motion, false)
+    place = socket.assigns.place
+
+    socket =
+      socket
+      |> assign(:coordinator, coordinator)
+      |> assign(:message_motion, false)
+      |> assign(:place, nil)
 
     case coordinator do
       nil ->
@@ -3226,7 +3246,14 @@ defmodule JosephWeb.DashboardLive do
 
         pinned = for message <- all, sent_here?(message, view), into: MapSet.new(), do: message.id
         shown = for message <- all, shown?(message, view, pinned), do: message
-        page = page(shown, messages == :same && socket.assigns.loaded_from)
+
+        page =
+          case {messages, place} do
+            {:same, _place} -> page(shown, socket.assigns.loaded_from)
+            {:latest, {id, from}} when id == coordinator.id -> page(shown, from, @rejoin_limit)
+            {:latest, _place} -> page(shown, nil)
+          end
+
         earlier? = length(page) < length(shown)
         items = for message <- page, do: for_view(message, view)
 
@@ -3245,11 +3272,13 @@ defmodule JosephWeb.DashboardLive do
   defp first_id([]), do: nil
 
   # The messages to draw of those the filter shows: the latest page, or
-  # every message from number `from` on when that is more.
-  defp page(shown, from) do
+  # every message from number `from` on when that is more, and no more
+  # than `limit`.
+  defp page(shown, from, limit \\ nil) do
     latest = Enum.take(shown, -@page_size)
     kept = if is_integer(from), do: Enum.drop_while(shown, &(&1.id < from)), else: []
-    if length(kept) > length(latest), do: kept, else: latest
+    count = length(kept)
+    if count > length(latest) and (limit == nil or count <= limit), do: kept, else: latest
   end
 
   defp not_started(:unanswered),

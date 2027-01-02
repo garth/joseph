@@ -18,6 +18,10 @@ defmodule JosephWeb.HistoryLive do
   events itself, and follows how it ended and whether a later
   conversation has begun; an ended conversation's page stops following
   once the later one has begun.
+
+  A page that connects again reads from the first message it had
+  (`JosephWeb.Place`), as many as it holds at most, so a reader who went
+  back stays where they are.
   """
 
   use JosephWeb, :live_view
@@ -30,6 +34,7 @@ defmodule JosephWeb.HistoryLive do
   alias Joseph.History
   alias Joseph.Reactions
   alias Joseph.Sessions
+  alias JosephWeb.Place
 
   # The most messages a conversation page reads at once, the most on
   # either side of the one `?at=` names, and the most it holds: past that,
@@ -45,6 +50,9 @@ defmodule JosephWeb.HistoryLive do
      socket
      |> assign(:page_title, "History")
      |> assign(:conversation, nil)
+     # The place the page had when it lost its connection, for its first
+     # reading of the conversation, or nil.
+     |> assign(:place, Place.read(socket, :history))
      |> assign(:subscribed, false)}
   end
 
@@ -81,8 +89,11 @@ defmodule JosephWeb.HistoryLive do
     conversation = Map.merge(conversation, History.counts(conversation.id, through))
 
     {events, reactions, earlier?, later?} =
-      case Integer.parse(to_string(at)) do
-        {seq, ""} ->
+      case {kept(socket.assigns.place, conversation, through), Integer.parse(to_string(at))} do
+        {%{} = window, _at} ->
+          {window.events, window.reactions, window.earlier, window.later}
+
+        {nil, {seq, ""}} ->
           back =
             History.window(conversation.id, before: seq + 1, limit: @around, through: through)
 
@@ -106,6 +117,7 @@ defmodule JosephWeb.HistoryLive do
 
     socket =
       socket
+      |> assign(:place, nil)
       |> assign(:subscribed, live?)
       |> assign(:conversation, conversation)
       |> assign(:at, at)
@@ -131,6 +143,17 @@ defmodule JosephWeb.HistoryLive do
       socket
     end
   end
+
+  # What a page that connects again reads: from the first message it had,
+  # in this conversation, as many as it holds at most, so that what lies
+  # after those is a button away. Nil for a page with no place, and for a
+  # place that is in another conversation or holds no message.
+  defp kept({id, first}, %{id: id}, through) do
+    window = History.window(id, after: first - 1, limit: @max_items, through: through)
+    if window.events != [], do: window
+  end
+
+  defp kept(_place, _conversation, _through), do: nil
 
   defp next_number(number), do: if(History.exists?(number + 1), do: number + 1)
 
@@ -408,6 +431,7 @@ defmodule JosephWeb.HistoryLive do
           phx-update="stream"
           phx-hook="ScrollTarget"
           data-target={@at && "messages-#{@at}"}
+          data-place={Place.attr(@socket, :history, @conversation.id, @first_seq)}
           aria-label={"Messages of conversation #{@conversation.number}"}
           class="space-y-3.5 px-1 pb-4"
         >
