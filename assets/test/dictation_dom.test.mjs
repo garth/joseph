@@ -108,6 +108,7 @@ const PAGE = `<!doctype html>
   <span data-dictation-time></span>
 </div>
 <p id="message-note" hidden></p>
+<div id="copy-toast" role="status"></div>
 <script type="module">
   window.channels = []
   // Each ask for a token, with the function that answers it.
@@ -126,8 +127,15 @@ const PAGE = `<!doctype html>
     state: hook.state,
     asks: asks.map(a => a.event),
     frames: hook.frames ? hook.frames.length : 0,
-    channels: channels.map(c => ({token: c.params.token, held: c.params.held, pushed: c.pushed.slice(), left: c.left})),
+    channels: channels.map(c => ({
+      topic: c.topic,
+      token: c.params.token,
+      age: c.params.age,
+      pushed: c.pushed.slice(),
+      left: c.left,
+    })),
     note: document.getElementById("message-note").hidden ? null : document.getElementById("message-note").textContent,
+    toast: document.getElementById("copy-toast").textContent,
     box: document.getElementById("message-body").value,
   })
   window.ready = true
@@ -253,8 +261,11 @@ test("a connection that drops while recording: the recording goes on and is sent
   const {channels, frames} = await state(page)
   assert.equal(channels[0].left, true)
   assert.equal(channels[1].token, "second")
-  // The server is told how much audio comes at once.
-  assert.ok(channels[1].held >= 300)
+  // The server is told which recording this is and how long ago it began:
+  // that much audio may come at once, and a newer dictation is left alone.
+  assert.equal(channels[1].topic, channels[0].topic)
+  assert.ok(channels[1].age >= 300 && channels[1].age < 60_000)
+  assert.ok(channels[1].age > channels[0].age)
   // Every frame from the first, in order, and then the stop. The worklet's
   // last frame comes after the server is told that the recording is ending.
   assert.deepEqual(audioOf(channels[1]), numbered(frames))
@@ -390,16 +401,151 @@ test("a dictation that another one replaced is not sent again", {skip}, async t 
 })
 
 test("a dictation cancelled while the connection is away stays cancelled", {skip}, async t => {
+  await t.test("before the page tries again", async t => {
+    const page = await open(t)
+    await recording(page)
+    await page.evaluate(() => channels[0].drop())
+    // The recording goes on, and the page is about to try again.
+    assert.equal((await state(page)).state, "listening")
+    assert.equal(await page.evaluate(() => busy()), true)
+    await page.evaluate(() => hook.cancel("Dictation cancelled"))
+    const after = await state(page)
+    assert.equal(after.state, "idle")
+    assert.equal(after.frames, 0)
+    await page.waitForTimeout(1_500)
+    assert.equal((await state(page)).asks.length, 1)
+    assert.equal((await state(page)).channels.length, 1)
+  })
+
+  await t.test("while the page waits for the token of its next try", async t => {
+    const page = await open(t)
+    await recording(page)
+    await page.evaluate(() => channels[0].drop())
+    await page.waitForFunction(() => asks.length === 2)
+    await page.evaluate(() => hook.cancel("Dictation cancelled"))
+    // The token comes after all: nothing joins with it.
+    await page.evaluate(() => answer(1, "late"))
+    await page.waitForTimeout(300)
+    const after = await state(page)
+    assert.equal(after.state, "idle")
+    assert.equal(after.channels.length, 1)
+    assert.equal(await page.evaluate(() => busy()), false)
+  })
+})
+
+test("a start that fails late, after it was cancelled, leaves the next dictation its token", {skip}, async t => {
+  // The first start's audio code is still loading when the user cancels
+  // it and starts again. Its load then fails. It dropped whichever ask
+  // for a token was open, which was the second start's: that one then
+  // never joined, and never gave up either.
+  const page = await open(t)
+  await page.evaluate(() => {
+    const real = AudioWorklet.prototype.addModule
+    AudioWorklet.prototype.addModule = function () {
+      AudioWorklet.prototype.addModule = real
+      return new Promise((_resolve, reject) => (window.failLoad = () => reject(new Error("load"))))
+    }
+    hook.start()
+  })
+  await page.waitForFunction(() => window.failLoad)
+  await page.evaluate(() => hook.cancel())
+  await page.evaluate(() => hook.start())
+  await page.waitForFunction(() => hook.state === "listening" && asks.length === 2)
+  await page.evaluate(() => failLoad())
+  await page.waitForTimeout(100)
+  assert.equal((await state(page)).state, "listening")
+  await page.evaluate(() => answer(1, "second"))
+  await page.waitForFunction(() => channels.length === 1)
+  await page.evaluate(() => channels[0].joinOk())
+  await page.waitForFunction(() => channels[0].pushed.length >= 3)
+  assert.equal((await state(page)).channels[0].token, "second")
+  await page.evaluate(() => hook.cancel())
+})
+
+test("a recording that has waited its five minutes does not join with a token that comes late", {skip}, async t => {
+  // It would take the device's dictation from a newer one in another tab.
   const page = await open(t)
   await recording(page)
+  await page.evaluate(() => hook.stop("test"))
+  await page.waitForFunction(() => channels[0].pushed.includes("stop"))
   await page.evaluate(() => channels[0].drop())
-  await page.evaluate(() => hook.cancel("Dictation cancelled"))
+  await page.waitForFunction(() => asks.length === 2)
+  await page.evaluate(() => {
+    const now = Date.now
+    Date.now = () => now() + 6 * 60_000
+    answer(1, "late")
+  })
+  await page.waitForFunction(() => hook.state === "error")
   const after = await state(page)
-  assert.equal(after.state, "idle")
+  assert.equal(after.channels.length, 1)
+  assert.match(after.note, /did not come back/)
   assert.equal(after.frames, 0)
-  await page.waitForTimeout(1_500)
-  assert.equal((await state(page)).asks.length, 1)
-  assert.equal((await state(page)).channels.length, 1)
+})
+
+test("a dictation socket that keeps failing, though tokens come: the page says so and offers to try again or discard", {skip}, async t => {
+  const page = await open(t)
+  await recording(page)
+  // One loss is put right without a word.
+  await page.evaluate(() => channels[0].drop())
+  assert.equal((await state(page)).note, null)
+  await page.waitForFunction(() => asks.length === 2)
+  await page.evaluate(() => answer(1, "second"))
+  await page.waitForFunction(() => channels.length === 2)
+  // The next try fails at once too, with no wait that could be noticed.
+  await page.evaluate(() => channels[1].drop())
+  assert.match((await state(page)).note, /No connection to the server/)
+  await page.evaluate(() => hook.stop("test"))
+  await page.waitForSelector("#message-note [data-dictation-retry]")
+  await page.waitForSelector("#message-note [data-dictation-discard]")
+
+  // A join puts it right again, and the notice goes.
+  const asked = (await state(page)).asks.length
+  await page.click("#message-note [data-dictation-retry]")
+  await rejoin(page, asked, "third")
+  assert.equal((await state(page)).note, null)
+  await page.evaluate(() => channels.at(-1).emit("final", {text: "through at last"}))
+  assert.equal((await state(page)).box, "through at last")
+})
+
+test("a recording whose audio stops coming ends by the clock, and lets the microphone go", {skip}, async t => {
+  // The length is counted in the audio that came. With the audio stalled
+  // and no server to end it, the recording held the microphone and the
+  // screen without end.
+  const page = await open(t)
+  await page.evaluate(() => {
+    hook.el.dataset.maxSeconds = "4"
+    hook.start()
+  })
+  await page.waitForFunction(() => hook.state === "listening" && hook.frames.length >= 3)
+  // Past the one look at whether the audio started.
+  await page.waitForTimeout(1_700)
+  await page.evaluate(() => hook.context.suspend())
+  const held = (await state(page)).frames
+  await page.waitForFunction(() => hook.state === "transcribing" && hook.stopSent, null, {timeout: 9_000})
+  const after = await state(page)
+  assert.ok(after.frames <= held + 2, "the recording ended by the clock, not by its length")
+  assert.equal(await page.evaluate(() => hook.stream), null)
+  assert.ok(await page.evaluate(() => hook.trace.some(entry => entry.startsWith("stop-clock@"))))
+  await page.evaluate(() => hook.cancel())
+})
+
+test("a message box that goes while it holds a recording says that the recording is gone", {skip}, async t => {
+  // A task that ends takes its message box with it.
+  const page = await open(t)
+  await recording(page)
+  await page.evaluate(() => hook.stop("test"))
+  await page.waitForFunction(() => channels[0].pushed.includes("stop"))
+  await page.evaluate(() => channels[0].drop())
+  await page.evaluate(() => hook.destroyed())
+  const after = await state(page)
+  assert.match(after.toast, /dictation was discarded/)
+  assert.equal(after.frames, 0)
+  assert.equal(await page.evaluate(() => busy()), false)
+
+  // One that holds none says nothing.
+  const quiet = await open(t)
+  await quiet.evaluate(() => hook.destroyed())
+  assert.equal((await state(quiet)).toast, "")
 })
 
 test("a reload after an update waits for a dictation from the button, until its text is in the box", {skip}, async t => {

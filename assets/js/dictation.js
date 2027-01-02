@@ -52,13 +52,18 @@
 //
 // A connection that drops, or does not come, ends the server's half of a
 // dictation, and the audio it held. The page still has the whole
-// recording, so it opens a new channel and sends it again (connect, lost).
-// While it waits the recording goes on, the page says that there is no
-// connection, and once the recording has stopped it offers "Try again"
+// recording, so it joins its channel again and sends it again (connect,
+// lost). While it waits the recording goes on, the page says that there is
+// no connection, and once the recording has stopped it offers "Try again"
 // and "Discard". A recording is at most as long as the server allows
-// (data-max-seconds) and waits KEEP_MS for its connection at the most; then
-// it is dropped, and the page says so. It is never anywhere but in this
-// page's memory.
+// (data-max-seconds), by the audio that came and by the clock, and waits
+// KEEP_MS for its connection at the most; then it is dropped, and the page
+// says so. It is never anywhere but in this page's memory.
+//
+// What belongs to one dictation's connection is kept on `this.attempt`:
+// its ID, when it began, its ask for a token, since when and how often
+// the connection has failed, and whether the page says so. A cancel or a
+// failure lets go of the attempt, and all of that with it.
 //
 // The screen is kept on while a dictation listens or waits for its text,
 // whatever the setting says (assets/js/wake_lock.js). Every way of starting
@@ -88,6 +93,7 @@ import {
   QUICK_WAIT_MS,
 } from "./assist.js"
 import {screenReason, DICTATION} from "./wake_lock.js"
+import {showToast} from "./toast.js"
 
 const HOLD_MS = 300
 const TOKEN_MS = 5000
@@ -99,6 +105,9 @@ const RETRY_MS = [1000, 2000, 4000, 8000]
 // said (data-max-seconds).
 const KEEP_MS = 5 * 60_000
 const MAX_SECONDS = 120
+// How far past the longest recording the clock may run before it ends one
+// whose audio has stopped coming.
+const CLOCK_SLACK_MS = 2000
 // Recording goes on this long after a stop, so the last word is not cut.
 const TAIL_MS = 250
 const FLUSH_MS = 500
@@ -400,6 +409,10 @@ export const Dictation = {
     document.removeEventListener("visibilitychange", this.hidden)
     // Before anything that could fail: this box wants the screen no more.
     this.keepScreenOn(false)
+    // The box went with a recording in hand, as a task's does when the
+    // task ends. Nothing is left on the page to say so but the toast.
+    if (this.state === "listening" || this.state === "transcribing")
+      showToast("The dictation was discarded, because its message box has gone.")
     if (this.state !== "idle") this.cancel()
   },
 
@@ -533,7 +546,8 @@ export const Dictation = {
   updatePanel() {
     if (!this.panel) return
     const text =
-      touch() && panelText({state: this.state, mode: this.mode, heldBefore: heldBefore(), waiting: this.waiting})
+      touch() &&
+      panelText({state: this.state, mode: this.mode, heldBefore: heldBefore(), waiting: Boolean(this.attempt?.notice)})
     if (!text) {
       this.panel.hidden = true
       if (this.panelTime) this.panelTime.textContent = ""
@@ -589,12 +603,23 @@ export const Dictation = {
   // it goes on, a phone's panel says it (dictation_panel.js), which lies
   // where the message would.
   showWaiting() {
+    const attempt = this.attempt
+    if (!attempt) return
     const listening = this.state === "listening"
     const text = listening
       ? "No connection to the server. The recording goes on and is sent when the connection is back."
       : `No connection to the server. The recording is kept for ${KEEP_MS / 60_000} minutes and sent when the connection is back.`
-    if (!this.waiting) this.say(text)
-    this.waiting = true
+    if (!attempt.notice) this.say(text)
+    attempt.notice = true
+    // Over the lock screen the app's own screen covers the page, and all
+    // it can show of this is what went wrong. So the gesture's part ends
+    // here: the app says that the recording is kept, and the words go in
+    // the box for the user to send, as any dictation's do.
+    if (!listening && this.assisting && this.assisting.locked)
+      this.unassist(
+        "error",
+        `No connection to the server. Your recording is kept for ${KEEP_MS / 60_000} minutes, and its words go in the message box when the connection is back. Unlock the phone to try again or to discard it.`
+      )
     this.updatePanel()
     if (!this.message) return
     if (listening && this.panel && !this.panel.hidden) return this.hideError()
@@ -625,8 +650,9 @@ export const Dictation = {
   },
 
   hideWaiting() {
-    if (!this.waiting) return
-    this.waiting = false
+    const attempt = this.attempt
+    if (!attempt || !attempt.notice) return
+    attempt.notice = false
     this.hideError()
     this.updatePanel()
   },
@@ -644,22 +670,25 @@ export const Dictation = {
 
   // The token for the dictation's channel, asked for over the LiveView
   // and asked for again if the LiveView reconnects meanwhile
-  // (token_request.js).
-  token() {
-    if (this.tokenRequest) this.tokenRequest.drop()
+  // (token_request.js). The ask is the attempt's own, so that only what
+  // ends that attempt drops it.
+  token(attempt) {
+    if (attempt.request) attempt.request.drop()
     const request = requestToken(reply => this.pushEvent("dictation_token", {}, reply), {timeoutMs: TOKEN_MS})
-    this.tokenRequest = request
+    attempt.request = request
     return request.promise.finally(() => {
-      if (this.tokenRequest === request) this.tokenRequest = null
+      if (attempt.request === request) attempt.request = null
     })
   },
 
   // The LiveView is connected again: an ask for the token may be lost, and
   // a recording that waits for its next try need not wait any longer.
   reconnected() {
-    if (this.tokenRequest) {
+    const attempt = this.attempt
+    if (!attempt) return
+    if (attempt.request) {
       this.note("token-again")
-      this.tokenRequest.again()
+      attempt.request.again()
     } else if (this.timers.retry) {
       this.retry()
     }
@@ -678,8 +707,10 @@ export const Dictation = {
       return
     }
     // Everything this dictation starts checks that it is still the one in
-    // hand; a cancel or a failure clears it.
-    const attempt = {}
+    // hand; a cancel or a failure clears it. The server knows the
+    // recording by its ID, on every connection it makes, and is told how
+    // long ago it began.
+    const attempt = {id: newId(), began: Date.now(), request: null, lostAt: null, tries: 0, notice: false}
     this.attempt = attempt
     this.stopWhenListening = false
     const current = () => this.attempt === attempt
@@ -692,9 +723,6 @@ export const Dictation = {
     this.turnSeq = 0
     this.stopWhy = null
     this.stopSent = false
-    this.lostAt = null
-    this.tries = 0
-    this.waiting = false
     // The server says it again at the join. Until then the page keeps to
     // what it was drawn with, so a recording with no connection ends too.
     this.maxSeconds = Number(this.el.dataset.maxSeconds) || MAX_SECONDS
@@ -750,7 +778,7 @@ export const Dictation = {
     // token takes. A token that does not come while the microphone is
     // still opening fails the dictation, which has recorded nothing. Once
     // it records, the page tries again (connect).
-    const token = this.token()
+    const token = this.token(attempt)
     const giveUp = error => {
       if (current() && this.state !== "starting") return
       // Whichever came first, the other is let go too.
@@ -768,7 +796,6 @@ export const Dictation = {
       this.resumeAudio()
       await this.context.audioWorklet.addModule(worklet())
     } catch (error) {
-      if (this.tokenRequest) this.tokenRequest.drop()
       return giveUp(error)
     }
     if (!current()) return
@@ -791,9 +818,14 @@ export const Dictation = {
     // hears "listening" (assist.js), as a page cannot over the lock screen.
     if (!(this.assisting && inApp())) buzz(15)
     const showTime = () => {
-      const text = clock((performance.now() - this.startedAt) / 1000)
+      const ms = performance.now() - this.startedAt
+      const text = clock(ms / 1000)
       if (this.time) this.time.textContent = text
       if (this.panelTime && !this.panel.hidden) this.panelTime.textContent = text
+      // The length is counted in the audio that came (captured). When the
+      // audio stalls, the clock ends the recording, and with it the hold
+      // on the microphone and the screen.
+      if (ms > this.maxSeconds * 1000 + CLOCK_SLACK_MS) this.stop("clock")
     }
     showTime()
     this.tick = window.setInterval(showTime, 250)
@@ -812,24 +844,29 @@ export const Dictation = {
   // Opens this dictation's channel and sends it all the page holds: every
   // frame from the first, and the stop if the recording has ended. After
   // a lost connection (lost) it is called again, with a new token and a
-  // new channel, because the server's half of the old one is gone.
+  // new join, because the server's half of the old one is gone.
   connect(token) {
     if (this.expired()) return this.failed("gone")
     const attempt = this.attempt
     const current = () => this.attempt === attempt
-    ;(token || this.token()).then(
+    ;(token || this.token(attempt)).then(
       key => {
         if (!current()) return
+        // The token may have been as long in coming as the recording may
+        // wait. A join now could take the device's dictation from a newer
+        // one in another tab.
+        if (this.expired()) return this.failed("gone")
         // The server is told when the assistant gesture started this
         // dictation: its words then come with a nonce for the app to sign
-        // once the phone is unlocked (assist.js). It is also told how much
-        // audio the page already holds, which may then come at once.
+        // once the phone is unlocked (assist.js). It is also told how long
+        // ago the recording began: audio for that long may come at once,
+        // and of two recordings of the device the later one wins.
         const assist = Boolean(this.assisting)
-        const channel = userSocket().channel(`dictation:${newId()}`, () => ({
+        const channel = userSocket().channel(`dictation:${attempt.id}`, () => ({
           token: key,
           session: this.el.dataset.session || null,
           assist,
-          held: Math.ceil((this.samples / RATE) * 1000),
+          age: Date.now() - attempt.began,
         }))
         this.channel = channel
         const dictation = {channel}
@@ -861,7 +898,10 @@ export const Dictation = {
             this.note("joined")
             // A recording that has stopped counts its wait from the first
             // loss, so that a connection that comes and goes has an end.
-            if (this.state === "listening") this.lostAt = null
+            if (this.state === "listening") {
+              attempt.lostAt = null
+              attempt.tries = 0
+            }
             this.hideWaiting()
             this.maxSeconds = max_seconds
             this.turns = turn === true
@@ -888,27 +928,28 @@ export const Dictation = {
   // The connection went, or did not come (`slow`: the page waited for it),
   // and the server's half of the dictation with it. The recording is still
   // here, so the page tries again after a moment, and says why no text
-  // comes once it has waited. Only what is a matter of the connection
-  // comes here: a dictation the server refused or another one replaced
-  // has failed.
+  // comes once it has waited or has failed twice running. Only what is a
+  // matter of the connection comes here: a dictation the server refused
+  // or another one replaced has failed.
   lost(slow = false) {
-    if (this.attempt === null) return
+    const attempt = this.attempt
+    if (attempt === null) return
     this.note("lost")
     if (this.channel) this.channel.leave()
     this.channel = null
-    if (this.tokenRequest) this.tokenRequest.drop()
-    this.tokenRequest = null
+    if (attempt.request) attempt.request.drop()
+    attempt.request = null
     this.joined = false
     this.framesSent = 0
     // The new channel's live text counts from one again.
     this.liveSeq = 0
     clearLive(this.live)
     window.clearTimeout(this.timers.final)
-    this.lostAt ??= Date.now()
+    attempt.lostAt ??= Date.now()
     if (this.expired()) return this.failed("gone")
-    if (slow) this.showWaiting()
-    const wait = RETRY_MS[Math.min(this.tries, RETRY_MS.length - 1)]
-    this.tries++
+    if (slow || attempt.tries > 0) this.showWaiting()
+    const wait = RETRY_MS[Math.min(attempt.tries, RETRY_MS.length - 1)]
+    attempt.tries++
     this.later("retry", wait, () => this.retry())
   },
 
@@ -927,7 +968,8 @@ export const Dictation = {
   // as long as it may. The clock is the wall's, which a sleeping phone
   // does not stop.
   expired() {
-    return this.state === "transcribing" && this.lostAt !== null && Date.now() - this.lostAt > KEEP_MS
+    const lostAt = this.attempt?.lostAt ?? null
+    return this.state === "transcribing" && lostAt !== null && Date.now() - lostAt > KEEP_MS
   },
 
   captured({samples, level: value, last}) {
@@ -1047,8 +1089,9 @@ export const Dictation = {
     this.stopWhy = why
     if (this.joined) this.channel.push("stopping", {why, trace: this.trace})
     // The wait for a connection that is away counts from here.
-    if (this.lostAt !== null) this.lostAt = Date.now()
-    if (this.waiting) this.showWaiting()
+    const attempt = this.attempt
+    if (attempt.lostAt !== null) attempt.lostAt = Date.now()
+    if (attempt.notice) this.showWaiting()
     this.later("tail", TAIL_MS, () => {
       if (this.node) {
         this.node.port.postMessage("flush")
@@ -1350,11 +1393,10 @@ export const Dictation = {
 
   // Everything of this dictation goes, its audio first.
   abandon() {
+    const attempt = this.attempt
     this.attempt = null
-    if (this.tokenRequest) this.tokenRequest.drop()
-    this.tokenRequest = null
-    this.lostAt = null
-    this.hideWaiting()
+    if (attempt && attempt.request) attempt.request.drop()
+    if (attempt && attempt.notice) this.hideError()
     this.forgetLift()
     this.clearTimers()
     clearLive(this.live)

@@ -61,14 +61,20 @@ export function userSocket() {
     channel(topic, params) {
       const join = receiver()
       const handlers = {}
+      const errors = []
       const channel = {
         join: () => join.push,
         joinOk: reply => join.handlers.ok(reply),
+        joinTimeout: () => join.handlers.timeout(),
         on(event, fn) {
           handlers[event] = fn
         },
         says: (event, payload) => handlers[event](payload),
-        onError() {},
+        onError(fn) {
+          errors.push(fn)
+        },
+        // The transport closing under the channel.
+        drop: () => errors.forEach(fn => fn()),
         push: () => receiver().push,
         leave() {},
       }
@@ -183,12 +189,12 @@ async function load(page, box = "") {
 }
 
 // The gesture comes and the user speaks.
-async function gesture(page) {
-  const before = await page.evaluate(() => {
+async function gesture(page, message = {type: "assist"}) {
+  const before = await page.evaluate(message => {
     said.length = 0
-    fromApp({type: "assist"})
+    fromApp(message)
     return channels.length
-  })
+  }, message)
   await page.waitForFunction(n => channels.length > n - 1 && channels.length > 0 && hook.state === "listening", before)
   await page.evaluate(() => channels.at(-1).joinOk({max_seconds: 120}))
   // The room is heard first, then speech, which is still going at the end.
@@ -234,6 +240,80 @@ test("the app is told the words as they are heard, and none but the gesture's", 
   await page.evaluate(() => channels.at(-1).says("final", {text: "Remind me to buy milk", correcting: false}))
   assert.deepEqual(await last(page), {type: "assist-state", state: "draft"})
   assert.ok(!JSON.stringify(await page.evaluate(() => said)).includes("secret"))
+})
+
+// The dictation's connection goes, and its next join gets no answer: the
+// page now says that there is no connection.
+async function loseConnection(page) {
+  const before = await page.evaluate(() => {
+    channels.at(-1).drop()
+    return channels.length
+  })
+  await page.waitForFunction(n => channels.length > n, before)
+  await page.evaluate(() => channels.at(-1).joinTimeout())
+}
+
+// The connection is back: the page's next try joins.
+async function findConnection(page) {
+  const before = await page.evaluate(() => {
+    hook.retry()
+    return channels.length
+  })
+  await page.waitForFunction(n => channels.length > n, before)
+  await page.evaluate(() => channels.at(-1).joinOk({max_seconds: 120}))
+}
+
+const note = page =>
+  page.evaluate(() => {
+    const note = document.getElementById("message-note")
+    return note.hidden ? null : note.textContent
+  })
+
+test("over the lock screen, a recording that waits for its connection: the app's screen says that it is kept", {skip}, async t => {
+  // The app's screen covers the page's notice and its buttons, and showed
+  // "Writing it down" for as long as the recording waited.
+  const page = await open(t)
+  await gesture(page, {type: "assist", locked: true})
+  await fromApp(page, {type: "assist-stop"})
+  await page.waitForFunction(() => hook.state === "transcribing")
+  await loseConnection(page)
+  const told = await last(page)
+  assert.equal(told.state, "error")
+  assert.match(told.text, /^No connection to the server\. Your recording is kept for 5 minutes.*Unlock the phone to try again or to discard it\.$/)
+  assert.match(await note(page), /No connection to the server/)
+
+  // The words come when the connection does. They wait in the box, and
+  // nothing sends them or asks for an unlock.
+  await findConnection(page)
+  await page.evaluate(() => channels.at(-1).says("final", {text: "Call the garage", correcting: false}))
+  assert.equal(await box(page), "Call the garage")
+  assert.equal(await note(page), null)
+  assert.equal((await last(page)).state, "error")
+  assert.deepEqual(await page.evaluate(() => sent), [])
+  assert.equal(await page.evaluate(() => said.some(m => m.type === "unlock")), false)
+})
+
+test("the notice that there is no connection is none of the gesture's waits for an unlock", {skip}, async t => {
+  // The two shared one flag on the hook. The screen going off then gave up
+  // words that were still being recorded, and the notice stayed on the
+  // page over the text that came.
+  const page = await open(t)
+  await gesture(page)
+  await loseConnection(page)
+  assert.match(await note(page), /No connection to the server/)
+  await fromApp(page, {type: "screen-off"})
+  await page.waitForFunction(() => hook.state === "transcribing")
+  // The app is not told that it is over while the words are still to come.
+  assert.notEqual((await last(page)).state, "idle")
+
+  await findConnection(page)
+  assert.equal(await note(page), null)
+  await page.evaluate(() => channels.at(-1).says("final", {text: "Call the garage", correcting: false}))
+  assert.equal(await box(page), "Call the garage")
+  assert.equal(await note(page), null)
+  // The screen went off, so the words are the user's to send.
+  assert.deepEqual(await last(page), {type: "assist-state", state: "idle"})
+  assert.deepEqual(await page.evaluate(() => sent), [])
 })
 
 test("the app is told that Joseph listens once sound comes in, and only then", {skip}, async t => {
