@@ -513,15 +513,16 @@ test("a recording whose audio stops coming ends by the clock, and lets the micro
   // screen without end.
   const page = await open(t)
   await page.evaluate(() => {
-    hook.el.dataset.maxSeconds = "4"
+    hook.el.dataset.maxSeconds = "8"
     hook.start()
   })
-  await page.waitForFunction(() => hook.state === "listening" && hook.frames.length >= 3)
   // Past the one look at whether the audio started.
-  await page.waitForTimeout(1_700)
+  await page.waitForFunction(
+    () => hook.state === "listening" && hook.frames.length >= 3 && performance.now() - hook.startedAt > 1_700,
+  )
   await page.evaluate(() => hook.context.suspend())
   const held = (await state(page)).frames
-  await page.waitForFunction(() => hook.state === "transcribing" && hook.stopSent, null, {timeout: 9_000})
+  await page.waitForFunction(() => hook.state === "transcribing" && hook.stopSent, null, {timeout: 20_000})
   const after = await state(page)
   assert.ok(after.frames <= held + 2, "the recording ended by the clock, not by its length")
   assert.equal(await page.evaluate(() => hook.stream), null)

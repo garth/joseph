@@ -56,7 +56,7 @@ import {TaskMotion} from "./task_motion"
 import {ReplyLine, followReply} from "./reply"
 import {checkOrigin} from "./origin_check"
 import {installConfirmDialog} from "./confirm_dialog"
-import {onReload, takeReloaded} from "./stale_page"
+import {holdOwnReload, onReload, takeReloaded} from "./stale_page"
 import {installCopyCommand} from "./copy_command"
 import {installLoginScan} from "./login_scan"
 import {keepLogin} from "./keep_login"
@@ -75,8 +75,10 @@ const {reloaded, address: unmarked} = takeReloaded(window.location.href)
 if (unmarked) window.history.replaceState(window.history.state, "", unmarked)
 // The server says when this page's files are out of date. The assistant
 // gesture often wakes a page that then reconnects and hears this, so the
-// reload waits until its words are sent or kept.
-window.addEventListener("phx:joseph:reload", onReload(reloaded, () => assistBusy() || dictationBusy()))
+// reload waits until its words are sent or kept, and so does any reload
+// while a dictation is in hand.
+const busy = () => assistBusy() || dictationBusy()
+window.addEventListener("phx:joseph:reload", onReload(reloaded, busy))
 
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
@@ -87,6 +89,8 @@ const liveSocket = new LiveSocket("/live", Socket, {
   dom: {onPatchStart: staleCopyGuard()},
   hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, PermissionCard, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, KeepScreenOnSetting, ReadAloud, ReadAloudSetting, AssistantSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
 })
+// LiveView's own reload waits for the same (stale_page.js).
+holdOwnReload(liveSocket, busy)
 
 // Show progress bar on live navigation and form submits
 topbar.config({barColors: {0: "#8a78ec"}, shadowColor: "rgba(0, 0, 0, .3)"})

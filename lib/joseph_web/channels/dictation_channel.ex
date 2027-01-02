@@ -4,8 +4,9 @@ defmodule JosephWeb.DictationChannel do
   the text back (`Joseph.Dictation`).
 
   The topic is `dictation:<id>`, with an ID the page chose for this
-  recording and keeps for every connection it makes. Joining takes a token from `token/1`, which the page asks
-  its LiveView for just before (the `dictation_token` event, answered by
+  recording and keeps for every connection it makes. Joining takes a
+  token from `token/1`, which the page asks its LiveView for just before
+  (the `dictation_token` event, answered by
   `JosephWeb.DictationHook`). The token names the device and lasts five
   minutes, and the device must still be logged in, so a revoked device
   cannot start a dictation. Logging the device out ends one that is open,
